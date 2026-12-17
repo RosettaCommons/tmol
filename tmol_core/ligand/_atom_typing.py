@@ -411,7 +411,7 @@ def _is_rosetta_aromatic_ring(  # noqa: C901
     return is_aro
 
 
-def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:  # noqa: C901
+def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:
     """Construct Rosetta-like typing state consumed by all classifiers."""
     from tmol_core.ligand._rdkit_mol import _source_subtype
 
@@ -450,26 +450,6 @@ def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:  # noqa: C
         if _is_rosetta_aromatic_ring(mol, ring, hyb_by_idx):
             atms_aro.update(ring)
 
-    neighbor_counts_by_idx: dict[int, tuple[int, int, int, int, int, int]] = {}
-    for atom in mol.GetAtoms():
-        idx = atom.GetIdx()
-        nC = nH = nO = nN = nS = 0
-        ntot = 0
-        for nbr in atom.GetNeighbors():
-            z = nbr.GetAtomicNum()
-            ntot += 1
-            if z == 1:
-                nH += 1
-            elif z == 6:
-                nC += 1
-            elif z == 7:
-                nN += 1
-            elif z == 8:
-                nO += 1
-            elif z == 16:
-                nS += 1
-        neighbor_counts_by_idx[idx] = (nC, nH, nO, nN, nS, ntot)
-
     return RosettaTypingState(
         source_subtype_by_idx=source_subtype_by_idx,
         hyb_by_idx=hyb_by_idx,
@@ -477,7 +457,9 @@ def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:  # noqa: C
         atms_strained=atms_strained,
         rings=rings,
         ring_membership_by_idx=ring_membership_by_idx,
-        neighbor_counts_by_idx=neighbor_counts_by_idx,
+        neighbor_counts_by_idx={
+            atom.GetIdx(): _neighbor_counts(atom) for atom in mol.GetAtoms()
+        },
     )
 
 
@@ -534,9 +516,7 @@ def _prepare_mol_for_typing(mol: Chem.Mol) -> Chem.Mol:
     Idempotent when the mol has already been sanitized + hydrogenated by
     the main pipeline; required for direct unit-test entry points.
     """
-    if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
-        mol = Chem.AddHs(mol, addCoords=mol.GetNumConformers() > 0)
-
+    mol = _ensure_explicit_hydrogens(mol)
     _sanitize_tolerant(mol)
 
     if _should_kekulize_for_typing(mol):
@@ -682,23 +662,7 @@ def _classify_C(  # noqa: C901
     # (``C.2``, ``C.cat``, ``C.3`` even when RDKit aromatized the ring)
     # picks the Kekulé branch and gets ``CD``-flavoured types via the
     # degree-based rules below.
-    if sub == "ar":
-        prefix = "CR"
-    elif sub:
-        # Source explicit non-``.ar`` subtype — never treat as aromatic
-        # for typing purposes, even if RDKit perceived the ring as
-        # aromatic.
-        if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
-            prefix = "CS"
-        elif nbonds == 4:
-            prefix = "CS"
-        elif nbonds == 3:
-            prefix = "CD"
-        elif nbonds <= 2:
-            prefix = "CT"
-        else:
-            return "CS"
-    elif hyb == 9:
+    if sub == "ar" or (not sub and hyb == HYB_AROMATIC):
         prefix = "CR"
     elif atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
         prefix = "CS"

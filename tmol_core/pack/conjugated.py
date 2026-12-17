@@ -8,6 +8,7 @@ import itertools
 import math
 import networkx
 import numpy
+from tmol_core.chemical.atom_resolution import is_inter_block_atom
 from tmol_core.kinematics.chemical import _block_group_kinforest_data
 from tmol_core.pack.chi import budgeted_chi_samples, chi_depths
 
@@ -143,7 +144,7 @@ def group_atom_context(group, types):
 def resolve_group_atom(uaid, owner, block_types, offsets, partners):
     """Resolve a torsion atom into the group's concatenated atom numbering."""
     atom, conn, sep = (int(v) for v in uaid)
-    if conn != -1:
+    if is_inter_block_atom(atom, conn):
         partner = partners.get((owner, conn))
         if partner is None:
             return -1

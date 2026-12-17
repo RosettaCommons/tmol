@@ -554,8 +554,8 @@ def _annotate_residue_kinematics(restype: Any, backend: Any = None) -> None:
 
 
 def _sample_values(be, device, indices, parameters):
-    """Keep dynamic JAX rows on the host and differentiable parameters live."""
-    if be.name == "jax":
+    """Gather dynamic rows on the host unless parameters need an autodiff graph."""
+    if not be.tracks_gradients(*parameters):
         return np, indices, tuple(map(be.to_numpy, parameters))
     return be, tuple(be.from_numpy(i, device=device) for i in indices), parameters
 

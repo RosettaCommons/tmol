@@ -91,6 +91,9 @@ class TorchBackend(Backend):
     def device_kind(self, device: Any) -> str:
         return self.resolve_device(device).type
 
+    def tracks_gradients(self, *arrays: torch.Tensor) -> bool:
+        return torch.is_grad_enabled() and any(a.requires_grad for a in arrays)
+
     def available_cuda_memory(self, device: torch.device) -> int:
         """Include reusable blocks already held by the caching allocator."""
         free, _ = torch.cuda.mem_get_info(device)

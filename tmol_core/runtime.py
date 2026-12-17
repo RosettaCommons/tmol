@@ -59,6 +59,10 @@ class Backend:
     def is_tracer(self, value: Any) -> bool:
         return False
 
+    def tracks_gradients(self, *arrays: Array) -> bool:
+        """Whether eager array operations must preserve a gradient graph."""
+        return False
+
     def check_float64_allowed(self) -> None:
         return None
 
