@@ -191,12 +191,14 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     def set_options(self, options: dict) -> None:
         self.soft_repulsive = options.get("soft_rep", False)
 
-    def get_pose_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_pose_score_term_function() -> Callable:
         from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores
 
         return _ljlk_pose_scores
 
-    def get_rotamer_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_rotamer_score_term_function() -> Callable:
         from tmol.score.ljlk.potentials._compiled import _ljlk_rotamer_scores
 
         return _ljlk_rotamer_scores
@@ -346,12 +348,14 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         self._scoring_global_params = None
         self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
 
-    def get_pose_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_pose_score_term_function() -> Callable:
         from tmol.score.elec.potentials._compiled import _elec_pose_scores
 
         return _elec_pose_scores
 
-    def get_rotamer_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_rotamer_score_term_function() -> Callable:
         from tmol.score.elec.potentials._compiled import _elec_rotamer_scores_shared
 
         return _elec_rotamer_scores_shared
@@ -1522,10 +1526,12 @@ class RefEnergyTerm(EnergyTerm):
             block_fields=("ref_weight",),
         )
 
-    def get_pose_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_pose_score_term_function() -> Callable:
         return _eval_ref_energy_for_pose
 
-    def get_rotamer_score_term_function(self) -> Callable:
+    @staticmethod
+    def get_rotamer_score_term_function() -> Callable:
         return _eval_ref_energy_for_rotamers
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:

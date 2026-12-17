@@ -34,6 +34,38 @@ To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
 
+## Use the stages independently
+
+For a custom loss, render only the stages you need. Both frontends accept
+the same calls. The builder takes heavy coordinates in angstroms. OptH and
+the scorer take complete coordinates shaped `[1, n_atoms, 3]`.
+
+```python
+from tmol import beta2016_score_function
+from tmol.score import TensorModule, render_leaf_atom_module, render_opt_h_module
+
+builder = render_leaf_atom_module(pose)
+opth = render_opt_h_module(pose)
+sfxn = beta2016_score_function(device=device)
+score = sfxn.render_whole_pose_scoring_module(pose)
+x = pose.coords[0, builder.source_heavy_to_packed].detach().requires_grad_()
+energy = score(opth(builder(x), seed=42))
+energy.sum().backward()
+assert torch.isfinite(x.grad).all()
+
+opth.save("opth.bin")
+opth = TensorModule.load("opth.bin", device=device)
+```
+
+The standalone stages use float32 coordinates. Use `render_scoring_module(pose, sfxn)`
+from the same score package for a portable scorer. Each module supports
+`.save(path)` and `.to(device)`. Load its file in either frontend. OptH keeps
+heavy atoms fixed (`flip_NHQ=False`). In JAX use eager `jax.value_and_grad`.
+
+For repeated training calls use the plan or store. The plan prepares the
+shared leaf geometry once and preserves float64 heavy coordinates for scoring.
+The store can anneal several poses together on CUDA.
+
 ## Score a batch
 
 Prepare the store once offline. Here two coordinate samples share one plan.

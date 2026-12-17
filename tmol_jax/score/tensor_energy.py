@@ -35,7 +35,8 @@ from tmol_core.scoring.tensor_leaf import (
 )
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
-    BaseBoundEnergyTensors,
+    BaseBoundCoordinates,
+    BaseTensorModule,
     BaseScoringTensorParameters,
     BaseEnergyTensorStore,
     ScoreRecord,
@@ -86,7 +87,7 @@ from tmol_jax.score._native import (
     whole_pose_plan_workspace_sizes,
     workspace_sizes,
 )
-from tmol_jax.score import terms
+from tmol_jax.score import _tensor_export, terms
 from tmol_jax.score.terms import (
     ElecEnergyTerm,
     HBondEnergyTerm,
@@ -275,6 +276,34 @@ def _place_leaves(coords, args, pullbacks):
     if pullbacks is not None:
         pullbacks.append(run)
     return run()
+
+
+def _coordinate_vjp(steps, gradient, source=None):
+    for back in reversed(steps):
+        gradient = back(gradient)
+    if source is not None:
+        return dlpack_gather_rows(gradient[0], source)
+    return gradient
+
+
+def _coordinate_call(fn, coords, source=None):
+    """Expose the same eager pullbacks as batched scoring to standalone stages."""
+    if not isinstance(coords, jax.core.Tracer):
+        return fn(coords, None)
+
+    def evaluate(x, steps):
+        if isinstance(x, jax.core.Tracer):
+            raise TypeError("Tensor modules require eager coordinates")
+        return fn(x, steps)
+
+    def forward(x):
+        steps = []
+        out = evaluate(x, steps)
+        return out, tuple(jax.tree_util.Partial(back) for back in steps)
+
+    apply = jax.custom_vjp(lambda x: evaluate(x, None))
+    apply.defvjp(forward, lambda steps, g: (_coordinate_vjp(steps, g, source),))
+    return apply(coords)
 
 
 class _JaxLeafPlan:
@@ -468,6 +497,7 @@ class _RefDecoder:
 
     def __init__(self, state, parameters, *, rotamers, fmode="f32"):
         ScoreRecord.validate(state, parameters, rotamers=rotamers)
+        self.rotamers = rotamers
         self.local_np = state["tensors"]
         self.parameters = parameters
         self.device = parameters.device
@@ -604,30 +634,32 @@ class _RefDecoder:
             *self.many(p, (25, 27), self.fmode),
         )
 
+    def _native_args(self, name, p):
+        # The pose-only mobility mask is not a native term parameter.
+        if not self.rotamers and _NATIVE_TERMS[name]._native.movable:
+            p = p[:-1]
+        return p[CONNECTION_INDEX[name] :]
+
     def connection(self, name, p, ports):
-        if name == "MetalCoordination":
-            return self(p[0], "i32"), self.pad(p[1], ports), *self.auto(p[2:11])
-        return (
-            self(p[1], "i32"),
-            self(p[2]),
-            self.pad(p[3], ports),
-            self(p[4], self.fmode),
-        )
+        conns, *params = self._native_args(name, p)
+        if name == "Disulfide":
+            identities, downstream, values = params
+            return (
+                self(conns, "i32"),
+                self(identities),
+                self.pad(downstream, ports),
+                self(values, self.fmode),
+            )
+        return self(conns, "i32"), self.pad(params[0], ports), *self.auto(params[1:])
 
     def bonded(self, name, p, ports):
+        params = self._native_args(name, p)[2:]
         if name == "GenBonded":
             return tuple(
                 self.pad(r, ports, 0) if i in (5, 6) else self.auto((r,))[0]
-                for i, r in enumerate(p[2:15])
+                for i, r in enumerate(params)
             )
-        return self.auto(p[_BONDED_ARGS[name]])
-
-
-_BONDED_ARGS = {
-    "CartBonded": slice(2, 17),
-    "Dunbrack": slice(2, 32),
-    "BackboneTorsion": slice(3, 13),
-}
+        return self.auto(params)
 
 
 class _JaxRotamerScorer:
@@ -688,6 +720,8 @@ class _JaxRotamerScorer:
 
         for cname, (term, tw) in by_name.items():
             p = term["arguments"]
+            cls = _NATIVE_TERMS.get(cname)
+            family = cls._native.family if cls is not None else None
             precise = "_precise" if self.is_gpu else ""
             if fuse_nb and cname in ("LJLK", "Elec"):
                 if fused_done:
@@ -747,7 +781,7 @@ class _JaxRotamerScorer:
                         *dec.nonbonded(p, ports, elec=cname == "Elec"),
                     )
                 add(evaluate, (target, len(tw), params, reach), tw, reach)
-            elif cname in ("CartBonded", "GenBonded"):
+            elif family == "bonded":
                 conns = dec(p[0], "i32")
                 if bonded_cand is None:
                     bonded_cand = dlpack_rotamer_candidates(
@@ -764,9 +798,9 @@ class _JaxRotamerScorer:
                     c[6],
                     owners,
                 )
-                target = _NATIVE_TERMS[cname]._rotamer_target
+                target = cls._rotamer_target
                 add(sparse_bonded_scores, ((target, len(tw), params, 0.0), indices), tw)
-            elif cname == "BackboneTorsion":
+            elif family == "backbone_torsion":
                 conns = dec(p[1], "i32")
                 upper_conn = dec(p[6], "i32")
                 _, indices = dlpack_rotamer_candidates(
@@ -781,9 +815,9 @@ class _JaxRotamerScorer:
                     c[6],
                     c[11],
                 )
-                target = _NATIVE_TERMS[cname]._rotamer_target + precise
+                target = cls._rotamer_target + precise
                 add(sparse_bonded_scores, ((target, 2, params, 0.0), indices), tw)
-            elif cname == "Dunbrack":
+            elif family == "dunbrack":
                 params = (
                     *rot_head,
                     dec(p[0], "i32"),
@@ -798,7 +832,7 @@ class _JaxRotamerScorer:
                     RotamerDunbrackState(params, c[5], self.is_gpu),
                     tw,
                 )
-            elif cname in ("Disulfide", "MetalCoordination"):
+            elif family == "connection":
                 params = (
                     *rot_head,
                     *dec.connection(cname, p, ports),
@@ -808,9 +842,7 @@ class _JaxRotamerScorer:
                     c[9],
                 )
                 dummy = jax.device_put(np.zeros((n_rot_atoms, 3), np.float32), dev)
-                state = _connection_candidates(
-                    dummy, params, c[11], _NATIVE_TERMS[cname]
-                )
+                state = _connection_candidates(dummy, params, c[11], cls)
                 add(sparse_bonded_scores, state, tw)
             elif cname == "NaTorsion":
                 if not bool(dec.raw(p[0])):
@@ -1295,16 +1327,68 @@ class _JaxWholePoseScorer:
 # ---------------------------------------------------------------------------
 
 
+class _BoundCoordinates(BaseBoundCoordinates):
+    _float_dtypes = (jnp.float32, jnp.float64)
+    _tracers = (jax.core.Tracer,)
+
+    _bind_leaf = _JaxLeafPlan
+    _bind_opth = _JaxBoundOptH
+
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = np.zeros(self.coordinate_shape[:2], np.bool_)
+        mask[0, hydrogen] = True
+        return jax.device_put(mask, self._leaf.device)
+
+    def complete(self, heavy_coords: jax.Array) -> jax.Array:
+        h = self.heavy_coords(heavy_coords)
+        return _coordinate_call(
+            self._leaf, h.astype(jnp.float32), self.source_heavy_to_packed
+        )
+
+    def optimize_hydrogens(self, coords: jax.Array, seed: int = 0) -> jax.Array:
+        def apply(x, steps):
+            self._check_opth_layout(x)
+            res = self._apply_opth(x, seed, steps)
+            checked = () if res is x else (res.reshape(-1, 3),)
+            if not dlpack_all_finite(x.reshape(-1, 3), *checked):
+                raise ValueError("Nonfinite coordinates in tensor OptH")
+            return res
+
+        return _coordinate_call(apply, coords)
+
+    def _rebuild_selected(self, coords, packed, pullbacks):
+        args = self._leaf.leaf_args
+        return _place_leaves(
+            coords, (args[0], self._hydrogen_mask, *args[2:], packed), pullbacks
+        )
+
+
+class TensorModule(BaseTensorModule):
+    """Reusable leaf, OptH or scoring module with portable parameter tables."""
+
+    _param_cls = ScoringTensorParameters
+    _coordinates_cls = _BoundCoordinates
+
+    _prepare_leaf = staticmethod(_tensor_export.prepare_leaf)
+    _export_opth = staticmethod(_tensor_export._export_opth_packing_numpy)
+    _prepare_scorer = staticmethod(_tensor_export._export_sfxn_numpy)
+
+    @staticmethod
+    def _bind_scorer(state, parameters, dtype=jnp.dtype(jnp.float32)):
+        scorer = _JaxWholePoseScorer(state, parameters, dtype)
+        return scorer, scorer.coordinate_shape, scorer._local_gpu_bytes
+
+
+render_leaf_atom_module = TensorModule.render_leaf_atom_module
+render_opt_h_module = TensorModule.render_opt_h_module
+render_scoring_module = TensorModule.render_scoring_module
+
+
 class EnergyTensorPlan(BaseEnergyTensorPlan):
     """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
 
+    _module_cls = TensorModule
     _param_cls = ScoringTensorParameters
-
-    @staticmethod
-    def _export(*args):
-        from tmol_jax.score._tensor_export import export_jax_pose_plan
-
-        return export_jax_pose_plan(*args)
 
     def to(self, device: jax.Device | str) -> EnergyTensorPlan:
         return type(self)(
@@ -1335,62 +1419,20 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         device: jax.Device | str | None = None,
     ) -> BoundEnergyTensors:
         """Bind once for eager scoring, using float64 if x64 is enabled and float32 otherwise."""
-        score_dtype = _resolve_jax_score_dtype(dtype)
-        st = self._state
-        parameters = self._parameters(parameters, device)
-        target = parameters.device
-        leaf = _JaxLeafPlan(st["leaf"], target)
-        scorer = _JaxWholePoseScorer(st["scoring"], parameters, score_dtype)
-        pk = st["packing"]
-        opth = _JaxBoundOptH(pk, parameters) if pk is not None else None
-        return BoundEnergyTensors(
-            leaf,
-            opth,
-            scorer,
-            st["hydrogen"],
-            coordinate_shape=scorer.coordinate_shape,
-            score_dtype=score_dtype,
-            _gpu_bytes=(
-                (self._decoded_bytes or 0) + scorer._local_gpu_bytes
-                if scorer.is_gpu
-                else None
-            ),
+        params = self._parameters(parameters, device)
+        gpu_bytes = (
+            (self._decoded_bytes or 0) if params.device.platform == "gpu" else None
+        )
+        return self._bind(
+            BoundEnergyTensors, params, _resolve_jax_score_dtype(dtype), gpu_bytes
         )
 
 
-class BoundEnergyTensors(BaseBoundEnergyTensors):
-    """Callable fixed-topology completion, ``OptH``, and differentiable JAX scorer."""
-
-    _float_dtypes = (jnp.float32, jnp.float64)
-    _tracers = (jax.core.Tracer,)
-
-    def _make_hydrogen_mask(self, hydrogen):
-        mask = np.zeros(self.coordinate_shape[:2], np.bool_)
-        mask[0, hydrogen] = True
-        return jax.device_put(mask, self._leaf.device)
+class BoundEnergyTensors(_BoundCoordinates):
+    """Callable fixed-topology completion, OptH and differentiable scorer."""
 
     def fork(self) -> BoundEnergyTensors:
         return self
-
-    def complete(self, heavy_coords: jax.Array) -> jax.Array:
-        h = self.heavy_coords(heavy_coords)
-        if isinstance(h, jax.core.Tracer):
-            raise TypeError("complete requires eager heavy_coords")
-        return self._leaf(h.astype(jnp.float32))
-
-    def optimize_hydrogens(self, coords: jax.Array, seed: int = 0) -> jax.Array:
-        self._check_opth_layout(coords)
-        res = self._apply_opth(coords, seed)
-        checked = () if res is coords else (res.reshape(-1, 3),)
-        if not dlpack_all_finite(coords.reshape(-1, 3), *checked):
-            raise ValueError("Nonfinite coordinates in tensor OptH")
-        return res
-
-    def _rebuild_selected(self, coords, packed, pullbacks):
-        args = self._leaf.leaf_args
-        return _place_leaves(
-            coords, (args[0], self._hydrogen_mask, *args[2:], packed), pullbacks
-        )
 
     def _score_completed(
         self,
@@ -1425,9 +1467,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             g = copy_conformer_rows(
                 g[0], jnp.zeros_like(heavy, dtype=g.dtype), *hc[:3], n_rows=hc[3]
             )[None]
-        for back in reversed(pullbacks):
-            g = back(g)
-        g_heavy = dlpack_gather_rows(g[0], source)
+        g_heavy = _coordinate_vjp(pullbacks, g, source)
         if restore:
             g_heavy = g_heavy + dlpack_gather_rows(g_full[0], source)
         return e, g_heavy

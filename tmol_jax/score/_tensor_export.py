@@ -258,6 +258,10 @@ def _export_sfxn_numpy(
     rotamers: RotamerSet | None = None,
     share_block_types: bool = False,
 ) -> dict[str, Any]:
+    from tmol_jax.score import ScoreFunction
+
+    if not isinstance(sfxn, ScoreFunction):
+        raise TypeError("Expected a JAX ScoreFunction for tensor export")
     record = ScoreRecord(
         parameters, rotamers=rotamers is not None, share_blocks=share_block_types
     )
@@ -340,19 +344,8 @@ def _export_opth_packing_numpy(
     }
 
 
-def export_jax_pose_plan(
-    pose_stack,
-    active,
-    source,
-    scorer,
-    orientation_score,
-    share_blocks,
-):
-    from tmol_jax.score import ScoreFunction
-
+def prepare_leaf(pose_stack, source):
     dev = pose_stack.coords.device
-    if not isinstance(scorer, ScoreFunction):
-        raise TypeError("Expected a JAX ScoreFunction for tensor export")
 
     def run_probe(coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]) -> np.ndarray:
         c_d = jax.device_put(np.ascontiguousarray(coords_np, np.float32), dev)
@@ -369,15 +362,4 @@ def export_jax_pose_plan(
         )
         return np.asarray(out)
 
-    leaf, hydrogen = prepare_tensor_leaf_plan_numpy(
-        pose_stack, source, run_leaf_probe=run_probe
-    )
-    packing = None
-    if orientation_score is not None:
-        packing = _export_opth_packing_numpy(
-            pose_stack, orientation_score, active, share_block_types=share_blocks
-        )
-    scoring = _export_sfxn_numpy(
-        scorer, pose_stack, active, share_block_types=share_blocks
-    )
-    return leaf, hydrogen, packing, scoring
+    return prepare_tensor_leaf_plan_numpy(pose_stack, source, run_leaf_probe=run_probe)
