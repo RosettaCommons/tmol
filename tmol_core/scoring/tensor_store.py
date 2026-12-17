@@ -44,6 +44,7 @@ TENSOR_STORE_SCHEMA = "tmol.energy_tensor_store.v2"
 DEFAULT_SQLITE_THRESHOLD = 4096
 ALIGNMENT = 64
 HEADER_LIMIT = 16 * 2**20
+_TABLE_CHUNK = 256 * 1024
 STRUCTURE_SUFFIXES = frozenset({".pdb", ".cif", ".mmcif", ".bcif"})
 NP_DTYPES: dict[str, np.dtype[Any]] = {
     "bool": np.dtype(np.bool_),
@@ -80,6 +81,19 @@ def array_sha256_key(arr: np.ndarray) -> str:
     if c.nbytes:
         h.update(memoryview(c).cast("B"))
     return h.hexdigest()
+
+
+def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
+    """Compare exact bytes, including NaN payloads and signed zeros."""
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    # Bound the comparison buffer for multi-megabyte rotamer tables.
+    left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
+    chunk = _TABLE_CHUNK
+    return all(
+        np.array_equal(left[i : i + chunk], right[i : i + chunk])
+        for i in range(0, left.size, chunk)
+    )
 
 
 @cache
@@ -449,11 +463,11 @@ class ScoreRecord:
             if term["name"] == "NaTorsion" and not term["zero"]:
                 _check_na_arguments(len(term["arguments"]))
 
-    def encode(self, value, shared=False):
+    def encode(self, value, shared=False, *, slot=None):
         if type(value) in (int, float, bool, type(None)):
             return ("scalar", value)
         if shared:
-            return ("shared", self.parameters._add(value))
+            return ("shared", self.parameters._add(value, slot))
         key = str(len(self.local))
         self.local[key] = self.parameters._local(value)
         return ("local", key)
@@ -466,7 +480,9 @@ class ScoreRecord:
             "zero": False,
             "n_score_types": channels,
             "common": tuple(self.encode(p) for p in common),
-            "arguments": tuple(self.encode(p, i in shared) for i, p in enumerate(args)),
+            "arguments": tuple(
+                self.encode(p, i in shared, slot=(name, i)) for i, p in enumerate(args)
+            ),
             "cutoff": cutoff,
         }
 
@@ -492,17 +508,26 @@ class BaseScoringTensorParameters:
             raise ValueError("An explicit qualified runtime identity is required")
         self.device = self._resolve_device("cpu")
         self._tables = {}
+        self._last_key_by_slot = {}
         self._sealed = False
 
-    def _add(self, value):
+    def _add(self, value, slot=None):
         if self._sealed:
             raise ValueError("A loaded parameter bundle cannot be extended")
         arr = self._to_numpy(value)
         if arr is None:
             raise ValueError("Unsupported shared scoring tensor")
+        # Treat the previous table for this term and argument as a hint only.
+        # A new pose can use different chemistry or an in-place parameter edit.
+        large = slot is not None and arr.nbytes >= _TABLE_CHUNK
+        if large and (key := self._last_key_by_slot.get(slot)) is not None:
+            if _same_table(arr, self._to_numpy(self._tables[key])):
+                return key
         key = array_sha256_key(arr)
         if key not in self._tables:
             self._tables[key] = self._table(arr.copy(), self.device)
+        if large:
+            self._last_key_by_slot[slot] = key
         return key
 
     def save(self, path: str | Path) -> dict[str, Any] | None:

@@ -96,6 +96,8 @@ from tmol_core.scoring.hbond import (
 )
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
+    LJLK_TILE_SIZE,
+    pack_ljlk_tiles,
     ljlk_global_columns,
     ljlk_type_columns,
 )
@@ -154,7 +156,7 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     _rotamer_dispatch_key = "sphere_overlap"
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
-    tile_size: int = 32
+    tile_size: int = LJLK_TILE_SIZE
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
@@ -235,15 +237,8 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
 
         def build():
-            blocks = [self.setup_block_type(bt) for bt in pbt.active_block_types]
-            max_tiles = (pbt.max_n_atoms - 1) // self.tile_size + 1
-            heavy = numpy.full(
-                (pbt.n_types, max_tiles * self.tile_size), -1, dtype=numpy.int32
-            )
-            n_heavy = numpy.zeros((pbt.n_types, max_tiles), dtype=numpy.int32)
-            for i, (h, c) in enumerate(blocks):
-                heavy[i, : c.shape[0] * self.tile_size] = h
-                n_heavy[i, : c.shape[0]] = c
+            blocks = (self.setup_block_type(bt) for bt in pbt.active_block_types)
+            n_heavy, heavy = pack_ljlk_tiles(pbt, self.tile_size, blocks=blocks)
             distances, all_lig = packed_ljlk_distances(
                 pbt.active_block_types, pbt.max_n_atoms, self.rosetta_typed
             )
