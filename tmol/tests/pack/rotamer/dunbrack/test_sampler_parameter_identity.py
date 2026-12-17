@@ -8,7 +8,7 @@ import torch
 from tmol import PackerPalette, PackerTask
 from tmol.pack import SetPackerTask, DunbrackChiSampler
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from .poses import fresh_sampler_pose, sampler_ubiquitin
+from tests.scientific.score.dunbrack import fresh_sampler_pose, sampler_ubiquitin
 
 
 def samplers(default_database, device):

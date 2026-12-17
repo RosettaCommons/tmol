@@ -246,6 +246,16 @@ class Execution:
 
     numpy = staticmethod(to_numpy)
 
+    def assert_close(self, actual, expected, *, atol=0, rtol=0):
+        """Check device, dtype and shape as well as values. Exact by default."""
+        if self.framework == "torch":
+            self.module.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+            return
+        assert actual.device == expected.device
+        np.testing.assert_allclose(
+            actual, expected, atol=atol, rtol=rtol, strict=True, equal_nan=False
+        )
+
     def _elec_resolver(self, elec, chem_db=None):
         from tmol.score.elec._params import ElecParamResolver
 
@@ -305,7 +315,9 @@ class Execution:
             atom_ids = forest.id
 
             def refold(x):
-                return kin(forest.inverse(x))
+                dofs = forest.inverse(x)
+                assert dofs is not None
+                return kin(dofs)
 
         else:
             forest = kin.forest._indices
@@ -959,6 +971,8 @@ class Execution:
         else:
             val, pullback = self.module.vjp(scorer, coords)
             (grad,) = pullback(self.xp.ones_like(val) if weights is None else weights)
+        assert val.device == grad.device == coords.device
+        assert grad.shape == coords.shape and grad.dtype == coords.dtype
         return to_numpy(val), to_numpy(grad)
 
     def assert_ligand_minimizes(self, pose, database):

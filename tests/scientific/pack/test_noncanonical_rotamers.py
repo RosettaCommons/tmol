@@ -1,17 +1,17 @@
-"""What a noncanonical residue takes from the rotamer library it borrows.
+"""Noncanonical residues with explicitly sampled chi or a borrowed library.
 
-A residue with no library of its own is sampled from a canonical one, which
-means more than reusing that library's chi values: it takes the library's chi
-*definitions*, transferred through the correspondence the reference matcher
-already found. Which bond each chi turns and which atoms it is measured
-between both come from the reference, because a chi value is meaningless
-without the frame it was measured in.
+A residue that borrows a library takes its chi definitions and angles
+together. The reference atom correspondence identifies both the bond to
+turn and the four atoms that define the angle. A residue with explicit chi
+samples can still be packed when the library is empty.
 
 A nucleotide borrows the same way, from the base its own skeleton is closest
 to, and its glycosidic chi is derived rather than transferred.
 """
 
 from __future__ import annotations
+
+import itertools
 
 import biotite.structure.info as info
 import numpy
@@ -23,6 +23,12 @@ from tmol_core.runtime import get_runtime
 from tmol_core.ligand._preparation import _prepare_polymer_residue
 from tmol_core.ligand._registry import _rebuild_canonical_ordering
 from tests.data import data_path
+from tests.scientific.score.dunbrack import (
+    own_chi_pose,
+    select_libraries,
+    target_types,
+    with_library,
+)
 
 FIXTURE_DIR = data_path("ncaa_fixtures")
 
@@ -342,3 +348,127 @@ def test_pack_a_capped_structure(stem, api, backend, default_database):
         backend.numpy(pose.block_type_ind), backend.numpy(packed.block_type_ind)
     )
     assert numpy.isfinite(backend.numpy(packed.coords)).all()
+
+
+def _explicit_angles(samples):
+    """Enumerate the Cartesian product independently of the sampler."""
+    axes = []
+    for sample in samples:
+        offsets = [0, *(d for x in sample.expansions for d in (-x, x))]
+        axes.append([a + d for a in sample.samples for d in offsets])
+    return numpy.deg2rad(list(itertools.product(*axes))).astype(numpy.float32)
+
+
+def _measure_chi(coords, block, name):
+    atoms = [a[0] for a in block.torsion_to_uaids[name]]
+    return get_runtime().coord_dihedrals(
+        *(coords[:, i] for i in atoms), output_dtype=coords.dtype
+    )
+
+
+def _explicit_task(pose, db, mask, budget=None):
+    sampler = get_runtime().dunbrack_sampler(db, device=pose.device)
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    task.add_conformer_sampler_by_block_mask(sampler, mask)
+    if budget is not None:
+        task.set_chi_sample_budget(*budget)
+    return sampler, SetPackerTask.from_packer_task(task)
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+@pytest.mark.parametrize("masked", [False, True])
+def test_own_heavy_chi_rows_and_pose_masks(
+    expanded, masked, ubq_pdb, default_database, backend
+):
+    pose, samples = own_chi_pose(ubq_pdb, backend.device, expanded, n_poses=2)
+    mask = numpy.ones(pose.block_type_ind.shape, dtype=bool)
+    mask[1] = not masked
+    sampler, task = _explicit_task(pose, default_database, backend.array(mask))
+    counts, ids, defining_atoms, chi = sampler.sample_chi_for_poses(pose, task)
+    kinds = backend.numpy(task.cons_bt_block_type)
+    targets = numpy.flatnonzero(
+        numpy.isin(kinds, target_types(pose)) & backend.numpy(task.is_cons_bt_allowed)
+    )
+    assert len(targets) == 2
+    expected = _explicit_angles(samples)
+    for gbt in targets:
+        active = not masked or int(task.cons_bt_pose[gbt]) == 0
+        assert int(counts[gbt]) == (len(expected) if active else 0)
+        rows = ids == int(gbt)
+        if not active:
+            assert not bool(rows.any())
+            continue
+        numpy.testing.assert_allclose(
+            backend.numpy(chi[rows, : len(samples)]), expected, atol=1e-6
+        )
+        bt = pose.packed_block_types.active_block_types[kinds[gbt]]
+        atoms = [bt.torsion_to_uaids[s.chi_dihedral][2][0] for s in samples]
+        assert defining_atoms[rows, : len(samples)].tolist() == [atoms] * len(expected)
+
+
+def test_own_chi_count_obeys_explicit_budget(ubq_pdb, default_database, api, backend):
+    pose, samples = own_chi_pose(ubq_pdb, backend.device, expanded=True)
+    mask = numpy.isin(backend.numpy(pose.block_type_ind), target_types(pose))
+    budget = (len(_explicit_angles(samples)) - 1, 1)
+    sampler, task = _explicit_task(pose, default_database, backend.array(mask), budget)
+    counts, *_ = sampler.sample_chi_for_poses(pose, task)
+    assert int(counts.max()) == 1
+    _, rotamers = api.pack.build_rotamers(pose, task, default_database.chemical)
+    targets = numpy.isin(
+        backend.numpy(rotamers.block_type_ind_for_rot), target_types(pose)
+    )
+    assert targets.any()
+    for rot in numpy.flatnonzero(targets):
+        block = int(rotamers.block_ind_for_rot[rot])
+        bt = pose.block_type(0, block)
+        first = int(rotamers.coord_offset_for_rot[rot])
+        original = int(pose.block_coord_offset[0, block])
+        built = rotamers.coords[None, first : first + bt.n_atoms]
+        source = pose.coords[:, original : original + bt.n_atoms]
+        for sample in samples:
+            actual = _measure_chi(built, bt, sample.chi_dihedral)
+            expected = _measure_chi(source, bt, sample.chi_dihedral)
+            xp = backend.xp
+            diff = actual - expected
+            delta = xp.atan2(xp.sin(diff), xp.cos(diff))
+            backend.assert_close(delta, xp.zeros_like(delta), atol=2e-5)
+    assert (
+        sampler.chi_sample_limit if backend.framework == "torch" else sampler.limit
+    ) == 1000
+
+
+@pytest.mark.parametrize("gapped", [False, True])
+@pytest.mark.parametrize("empty_libraries", [False, True])
+def test_own_chi_builds_requested_coordinates(
+    gapped, empty_libraries, ubq_pdb, default_database, backend, api
+):
+    db = default_database
+    if empty_libraries:
+        dun = getattr(db.scoring, db._dunbrack_attribute)
+        db = with_library(db, select_libraries(dun, "empty"))
+    pose, samples = own_chi_pose(ubq_pdb, backend.device, gapped=gapped)
+    task = _task(pose, db, include_current=False, nucleic=False)
+    _, rotamers = api.pack.build_rotamers(
+        pose, SetPackerTask.from_packer_task(task), db.chemical
+    )
+    targets = numpy.isin(backend.numpy(pose.block_type_ind), target_types(pose))
+    ((p, block),) = numpy.argwhere(targets)
+    bt = pose.block_type(p, block)
+    count = int(rotamers.n_rots_for_block[p, block])
+    expected = _explicit_angles(samples)[:, 0]
+    assert count == len(expected)
+    first = int(rotamers.rot_offset_for_block[p, block])
+    starts = backend.numpy(rotamers.coord_offset_for_rot)[first : first + count]
+    coords = rotamers.coords[backend.array(starts[:, None] + numpy.arange(bt.n_atoms))]
+    assert bool(backend.xp.isfinite(coords).all())
+    measured = backend.numpy(_measure_chi(coords, bt, samples[0].chi_dihedral))
+    numpy.testing.assert_allclose(numpy.sin(measured - expected), 0.0, atol=2e-5)
+    numpy.testing.assert_allclose(numpy.cos(measured - expected), 1.0, atol=2e-5)
+    if gapped:
+        start = int(pose.block_coord_offset[p, block])
+        original = _measure_chi(pose.coords[p, None, start:], bt, "chi1")
+        frozen = _measure_chi(coords, bt, "chi1")
+        backend.assert_close(
+            frozen, backend.xp.broadcast_to(original, frozen.shape), atol=2e-5
+        )

@@ -12,7 +12,7 @@ from tmol.pack import (
     DunbrackChiSampler,
 )
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.pack.rotamer.dunbrack.poses import (
+from tests.scientific.score.dunbrack import (
     sampler_ubiquitin,
     own_chi_pose,
     target_types,
@@ -40,9 +40,8 @@ def build(pose, samplers, chemical, masks=None):
     task.add_conformer_sampler(FixedAAChiSampler())
     _, rotamers = build_rotamers(pose, SetPackerTask.from_packer_task(task), chemical)
     results = []
-    for p, block in torch.nonzero(
-        torch.isin(pose.block_type_ind, target_types(pose))
-    ).tolist():
+    targets = torch.tensor(target_types(pose), device=pose.device)
+    for p, block in torch.nonzero(torch.isin(pose.block_type_ind, targets)).tolist():
         bt = pose.packed_block_types.active_block_types[
             int(pose.block_type_ind[p, block])
         ]

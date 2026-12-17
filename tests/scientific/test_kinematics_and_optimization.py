@@ -28,11 +28,9 @@ def jagged(api, device, ubiquitin):
 
 def _assert_roundtrip(backend, pose, edges=None, *, tolerance=1e-5):
     _, coords, refold = backend.forest_coordinates(pose, edges)
-    actual = refold(backend.array(coords))
-    assert actual.device == pose.device
-    np.testing.assert_allclose(
-        to_numpy(actual), coords, rtol=tolerance, atol=tolerance, strict=True
-    )
+    xyz = backend.array(coords)
+    assert xyz.device == pose.device
+    backend.assert_close(xyz, refold(xyz), rtol=tolerance, atol=tolerance)
 
 
 def test_get_scans_for_two_copies_of_6_res_ubq_H(backend, six_residues, ff_2ubq_6res_H):
@@ -86,8 +84,8 @@ def test_inverse_forward_kin_roundtrip_with_collinear_frame(
     xyz[k] = xyz[p] + direction / np.linalg.norm(direction) * np.linalg.norm(
         xyz[k] - xyz[p]
     )
-    actual = refold(backend.array(xyz))
-    np.testing.assert_allclose(to_numpy(actual), xyz, rtol=1e-4, atol=1e-4, strict=True)
+    coords = backend.array(xyz)
+    backend.assert_close(coords, refold(coords), rtol=1e-4, atol=1e-4)
 
 
 def test_kin_module_for_lone_ion_chain(backend, api, device, ubq_pdb):

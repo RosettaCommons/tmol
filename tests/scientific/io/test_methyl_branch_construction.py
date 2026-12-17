@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 
 from tests.scientific.io.atom37 import atomized_atom37
+from tests.scientific.io.hydrogens import methyl_input
+from tmol_core.io.methyl_branches import build_methyl_branch_plan
 from tmol_core.runtime import to_numpy
 
 
@@ -232,3 +234,116 @@ def test_methyl_exchange_preserves_native_score_and_gradient(
         gradients.append(gradient[:, permutation] if swap else gradient)
     np.testing.assert_allclose(*scores, rtol=0, atol=1e-5)
     np.testing.assert_allclose(*gradients, rtol=1e-5, atol=1e-5)
+
+
+@pytest.fixture
+def branch(backend):
+    native, pose, _ = methyl_input(backend.array)
+    return native, pose
+
+
+def test_chemistry_guards(branch):
+    native, pose = branch
+    assert len(build_methyl_branch_plan(native, pose)) == 1
+    for field, index, value in (
+        ("isotope", 5, 2),
+        ("formal_charge", 2, 1),
+        ("formal_charge", 5, 1),
+        ("element", 5, "D"),
+        ("res_name", 2, "MOD"),
+    ):
+        changed = native.copy()
+        changed.get_annotation(field)[index] = value
+        assert build_methyl_branch_plan(changed, pose) == (), (field, index)
+    for a, b, order in ((0, 1, 2), (5, 6, 1)):
+        changed = native.copy()
+        changed.bonds.add_bond(a, b, order)
+        assert build_methyl_branch_plan(changed, pose) == (), (a, b)
+
+
+def test_source_guards(branch):
+    native, pose = branch
+    for field, value in (("isotope", 2), ("formal_charge", 1), ("element", "D")):
+        source = native.copy()
+        source.get_annotation(field)[5] = value
+        assert build_methyl_branch_plan(native, pose, source=source) == (), field
+
+
+def test_heavy_only_source_and_single_pose(branch, backend):
+    native, pose = branch
+    diagnostics = {}
+    plan = build_methyl_branch_plan(
+        native, pose, source=native[:4], diagnostics=diagnostics
+    )
+    assert (
+        len(plan)
+        == diagnostics["qualified_residues"]
+        == diagnostics["candidate_residues"]
+        == 1
+    )
+    assert diagnostics["skipped_residues"] == 0
+    pose.block_type_ind64 = backend.array([[0], [0]])
+    with pytest.raises(ValueError, match="single"):
+        build_methyl_branch_plan(native, pose)
+
+
+def test_invalid_template_and_source_identity(branch):
+    native, pose = branch
+    source = native.copy()
+    source.res_name[2] = "MOD"
+    assert build_methyl_branch_plan(native, pose, source=source) == ()
+    pose.packed_block_types.active_block_types[0].ideal_coords[2, 0] = np.nan
+    with pytest.raises(ValueError, match="nonfinite"):
+        build_methyl_branch_plan(native, pose)
+
+
+def test_icoor_order_differs_from_atom_order(branch):
+    native, pose = branch
+    bt = pose.packed_block_types.active_block_types[0]
+    original = build_methyl_branch_plan(native, pose)
+    order = np.array([4, 2, 7, 0, 8, 1, 9, 3, 10, 5, 6])
+    bt.ideal_coords = bt.ideal_coords[order]
+    bt.icoors_index = {name: i for i, name in enumerate(native.atom_name[order])}
+    assert build_methyl_branch_plan(native, pose) == original
+
+
+def test_explicit_and_implicit_h_contract(branch):
+    native, pose = branch
+    source = native.copy()
+    source.set_annotation("nhyd", np.zeros(len(source), int))
+    assert len(build_methyl_branch_plan(native, pose, source=source)) == 1
+    # Explicit bonds take precedence over a stale hydrogen count.
+    source.nhyd[:] = 3
+    source.nhyd[0] = 1
+    assert len(build_methyl_branch_plan(native, pose, source=source)) == 1
+    heavy = source[:4]
+    assert len(build_methyl_branch_plan(native, pose, source=heavy)) == 1
+    for index in (2, 0):
+        missing = heavy.copy()
+        missing.nhyd[index] = 0
+        assert build_methyl_branch_plan(native, pose, source=missing) == ()
+
+
+def test_native_formal_charge_neutrality(branch):
+    native, pose = branch
+    native.formal_charge[2:4] = 1
+    assert build_methyl_branch_plan(native, pose) == ()
+
+
+def test_source_hidden_substituents(branch):
+    native, pose = branch
+    source = native.copy()
+    source.atom_name[5] = "D11"
+    source.element[5] = "D"
+    assert build_methyl_branch_plan(native, pose, source=source) == ()
+    for a, b, order in ((2, 1, 1), (0, 2, 2), (0, 2, None), (2, 5, None)):
+        source = native.copy()
+        if order is None:
+            source.bonds.remove_bond(a, b)
+        else:
+            source.bonds.add_bond(a, b, order)
+        assert build_methyl_branch_plan(native, pose, source=source) == (), (
+            a,
+            b,
+            order,
+        )

@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+import biotite.structure as struc
 import numpy
 
 from tmol_core.runtime import to_numpy
@@ -46,3 +49,39 @@ def his68_as_his_d(biotite_1ubq):
     structure.atom_name[he2] = "HD1"
     structure.coord[he2] = nd1 + 1.01 * out / numpy.linalg.norm(out)
     return structure
+
+
+def methyl_input(array, residue="VAL"):
+    """Build the two equivalent methyl groups and their shared tetrahedral center."""
+    names = (
+        ("CB", "CA", "CG1", "CG2", "HB")
+        if residue == "VAL"
+        else ("CG", "CB", "CD1", "CD2", "HG")
+    )
+    atoms = struc.AtomArray(11)
+    atoms.atom_name = numpy.array([*names, "H11", "H12", "H13", "H21", "H22", "H23"])
+    atoms.element = numpy.array(["C"] * 4 + ["H"] * 7)
+    atoms.res_name[:] = residue
+    atoms.chain_id[:] = "A"
+    atoms.res_id[:] = 1
+    for name in ("formal_charge", "isotope"):
+        atoms.set_annotation(name, numpy.zeros(len(atoms), int))
+    edges = (
+        [(0, i, 1) for i in range(1, 5)]
+        + [(2, i, 1) for i in range(5, 8)]
+        + [(3, i, 1) for i in range(8, 11)]
+    )
+    atoms.bonds = struc.BondList(len(atoms), numpy.array(edges))
+    xyz = numpy.array([[0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1]], float)
+    bt = SimpleNamespace(
+        base_name=residue,
+        atom_to_idx={n: i for i, n in enumerate(atoms.atom_name)},
+        icoors_index={n: i for i, n in enumerate(atoms.atom_name)},
+        ideal_coords=numpy.pad(xyz, ((0, 7), (0, 0))),
+    )
+    pose = SimpleNamespace(
+        block_type_ind64=array([[0]]),
+        block_coord_offset=array([[0]]),
+        packed_block_types=SimpleNamespace(active_block_types=[bt]),
+    )
+    return atoms, pose, xyz
