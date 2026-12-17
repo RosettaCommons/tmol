@@ -7,8 +7,8 @@ import pytest
 
 from tmol_core.chemical import _is_metal_cluster
 from tmol_core.database.metal_coordination import MetalWellDepth
-from tmol_core.runtime import to_numpy
-from tests.scientific.io.metal_fixtures import EXPECTED, residue_key
+from tmol_core.runtime import get_runtime, to_numpy
+from tests.scientific.io.metal_fixtures import EXPECTED, FIXTURE_DIR, residue_key
 from . import metal_oracle
 from .metal_oracle import global_index
 
@@ -373,3 +373,84 @@ def test_pose_without_metals_is_zero(ubiquitin, backend, default_database):
         assert backend.prepare_term("metal", default_database)(pose) == ()
         scorer = backend.term_renderer("metal", default_database, pose)()
     assert not np.count_nonzero(to_numpy(scorer(pose.coords)))
+
+
+def test_rotamer_scores_match_oracle(api, backend, default_database, device):
+    """Check all metal and donor rotamer pairs and each metal's fan."""
+    from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+
+    pose_stack, context = api.pose_stack_from_atom_array(
+        api.atom_array_from_file(FIXTURE_DIR / "zn_tetrahedral_3ks3.cif.zst"),
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+        return_context=True,
+    )
+    task = PackerTask(pose_stack, PackerPalette())
+    task.restrict_to_repacking()
+    sampler_db = (
+        context.parameter_database if backend.framework == "jax" else default_database
+    )
+    task.add_conformer_sampler(
+        get_runtime().dunbrack_sampler(sampler_db, device=device)
+    )
+    pose_stack, rotamer_set = api.pack.build_rotamers(
+        pose_stack,
+        SetPackerTask.from_packer_task(task),
+        pose_stack.packed_block_types.chem_db,
+    )
+    values, indices = backend.single_channel_rotamer_scores(
+        "metal", default_database, pose_stack, rotamer_set
+    )
+    got = {}
+    for key, value in zip(map(tuple, indices.T), values, strict=True):
+        got[key] = got.get(key, 0.0) + float(value)
+
+    site_rows, site_params, fan_rows, fan_params = metal_oracle.restraints(
+        default_database, pose_stack
+    )
+    coords = to_numpy(rotamer_set.coords, np.float64)
+    offset = to_numpy(rotamer_set.coord_offset_for_rot)
+    rot_offset = to_numpy(rotamer_set.rot_offset_for_block)
+    n_rots = to_numpy(rotamer_set.n_rots_for_block)
+    bt_for_rot = to_numpy(rotamer_set.block_type_ind_for_rot)
+    block_types = to_numpy(pose_stack.block_type_ind64)
+
+    def rots(pose, block):
+        start = int(rot_offset[pose, block])
+        return range(start, start + int(n_rots[pose, block]))
+
+    expected = {}
+    donor_rot_counts = []
+    for (pose, mblock, matom, vatom, dblock, datom), params in zip(
+        site_rows, site_params
+    ):
+        donor_rots = rots(pose, dblock)
+        donor_rot_counts.append(len(donor_rots))
+        for rm in rots(pose, mblock):
+            for rd in donor_rots:
+                assert bt_for_rot[rd] == block_types[pose, dblock]
+                e = metal_oracle.site_energies(
+                    np,
+                    coords[offset[rm] + matom],
+                    coords[offset[rd] + datom],
+                    coords[offset[rm] + max(vatom, 0)],
+                    np.asarray(vatom >= 0),
+                    np.asarray(params, dtype=np.float64),
+                )
+                key = (pose, min(rm, rd), max(rm, rd))
+                expected[key] = expected.get(key, 0.0) + float(e)
+    for (pose, block, a, b), params in zip(fan_rows, fan_params):
+        for rm in rots(pose, block):
+            e = metal_oracle.fan_energies(
+                coords[offset[rm] + a],
+                coords[offset[rm] + b],
+                np.asarray(params, dtype=np.float64),
+            )
+            key = (pose, rm, rm)
+            expected[key] = expected.get(key, 0.0) + float(e)
+
+    assert max(donor_rot_counts) > 1, "no metal donor was given rotamers"
+    assert got.keys() == expected.keys()
+    for key, value in expected.items():
+        assert got[key] == pytest.approx(value, rel=1e-4, abs=1e-3), key

@@ -1,25 +1,37 @@
 """Native complete and streaming interaction graphs on identical sparse inputs."""
 
+import itertools
+from contextlib import contextmanager
+
 import numpy as np
 import pytest
 
 from tmol_core.pack.annealing import MIN_CPU_FUNNEL_THREADS
+from tmol_core.pack.correlation import interaction_graph_inputs
 from tmol_core.runtime import get_runtime, to_numpy
+from tests.data import ubiquitin_interaction_graph
 from . import (
     graph_execution,
     graph_metadata,
     packing_driver,
     score_entries,
+    sparse_annealer_cases,
+    sparse_annealer_graph,
     staged_graph,
 )
 
 
-def _complete(backend, layout, indices, values, width, *, bump=False):
+def _complete(backend, layout, indices, values, width, *, bump=False, unique=False):
     if backend.framework == "torch":
         from tmol.pack.compiled._compiled import _build_interaction_graph
 
         return _build_interaction_graph(
-            bump, width, layout, indices, values, n_unique=0 if bump else -1
+            bump,
+            width,
+            layout,
+            indices,
+            values,
+            n_unique=0 if bump and not unique else -1,
         )
     from tmol_jax._dlpack import dlpack_build_ig
 
@@ -196,6 +208,204 @@ def test_chunk_topology_scales_with_observed_block_edges(backend, device):
     assert to_numpy(topology[4]).size == 2
 
 
+def _ubiquitin_entries(backend, api, pose, batch):
+    """Expand the recorded 1UBQ two-body tables in pose, block and rotamer order."""
+    one, two = ubiquitin_interaction_graph()
+    counts = [len(one[str(i + 1)]) for i in range(len(one))]
+    if batch > 1:
+        pose = api.PoseStackBuilder.from_poses([pose] * batch, device=backend.device)
+    totals, starts, sizes, offsets, owners, blocks = graph_metadata(
+        [counts] * batch, backend.device
+    )
+    types = (
+        pose.block_type_ind64 if backend.framework == "torch" else pose.block_type_ind
+    )
+    rotamers = api.pack.RotamerSet(
+        n_rots_for_pose=totals,
+        rot_offset_for_pose=starts,
+        n_rots_for_block=sizes,
+        rot_offset_for_block=offsets,
+        pose_for_rot=owners,
+        block_type_ind_for_rot=types[owners, blocks],
+        block_ind_for_rot=blocks,
+        # The graph uses only the rotamer layout.
+        coord_offset_for_rot=backend.array(np.zeros(len(blocks), np.int32)),
+        coords=backend.array(np.zeros((pose.max_n_block_atoms, 3), np.float32)),
+    )
+
+    entries, energies = [], []
+    for p, row in enumerate(to_numpy(offsets)):
+        for i, j in itertools.combinations(range(len(row)), 2):
+            table = two.get(f"{i + 1}-{j + 1}")
+            if table is None:
+                continue
+            a, b = np.indices(table.shape, dtype=np.int32).reshape(2, -1)
+            entries.append((np.full_like(a, p), row[i] + a, row[j] + b))
+            energies.append(table.ravel())
+    indices = backend.array(np.concatenate(entries, axis=1), np.int32)
+    values = backend.array(np.concatenate(energies), np.float32)
+    return rotamers, indices, values
+
+
+def test_recorded_rotamer_layout(backend, api, ubiquitin, device):
+    # The Torch ABI uses int64 for layout indices and JAX uses int32.
+    index = backend.xp.int64 if backend.framework == "torch" else backend.xp.int32
+    for batch in (1, 2):
+        rots, indices, values = _ubiquitin_entries(backend, api, ubiquitin(), batch)
+        n = 1518 * batch
+        for array, shape, dtype in (
+            (rots.n_rots_for_pose, (batch,), index),
+            (rots.rot_offset_for_pose, (batch,), index),
+            (rots.n_rots_for_block, (batch, 76), index),
+            (rots.rot_offset_for_block, (batch, 76), index),
+            (rots.pose_for_rot, (n,), index),
+            (rots.block_type_ind_for_rot, (n,), index),
+            (rots.block_ind_for_rot, (n,), backend.xp.int32),
+            (indices, (3, 304426 * batch), backend.xp.int32),
+            (values, (304426 * batch,), backend.xp.float32),
+        ):
+            assert array.device == device
+            assert array.shape == shape
+            assert array.dtype == dtype
+
+
+def _remaining_blocks(graph):
+    fixed = _host(graph[7])
+    remaining = np.count_nonzero(fixed == -1, axis=1)
+    np.testing.assert_array_equal(remaining, remaining[0])
+    np.testing.assert_array_equal(_host(graph[1]), remaining)
+    return int(remaining[0])
+
+
+def _dense_pair_offsets(backend, graph, batch, remaining):
+    """Expand the CSR rows on the selected device, including absent edges."""
+    rows, neighbors, starts = graph[11:14]
+    row = np.repeat(np.arange(batch * remaining), np.diff(_host(rows)))
+    runtime = get_runtime()
+    with backend.double_precision():
+        dense = runtime.full(
+            (batch * remaining, remaining),
+            -1,
+            dtype=backend.xp.int64,
+            device=backend.device,
+        )
+        dense = runtime.scatter_set(
+            dense, (backend.array(row), neighbors), backend.array(_host(starts))
+        )
+        return dense.reshape(batch, remaining, remaining)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_recorded_interaction_graph(backend, api, ubiquitin, device, batch):
+    """Check every surviving sparse entry in both directions after bump pruning."""
+    rots, indices, values = _ubiquitin_entries(backend, api, ubiquitin(), batch)
+    width = 16
+    graph = _complete(
+        backend,
+        interaction_graph_inputs(rots),
+        indices,
+        values,
+        width,
+        bump=True,
+        unique=True,
+    )
+    remaining = _remaining_blocks(graph)
+    dense = _dense_pair_offsets(backend, graph, batch, remaining)
+    assert dense.shape == (batch, remaining, remaining)
+    assert dense.dtype == backend.xp.int64
+    assert dense.device == device
+    assert all(array.device == device for array in graph[11:])
+    chunks, energies = map(_host, graph[14:])
+    assert chunks.shape == (3698 * batch,)
+    assert chunks.dtype == np.int64
+    assert energies.shape == (423884 * batch,)
+    assert energies.dtype == np.float32
+
+    counts, offsets, blocks, _, original = map(_host, graph[4:9])
+    retained = np.full(rots.n_rotamers_total, -1, np.int32)
+    retained[original] = np.arange(len(original))
+    pose, left, right = to_numpy(indices)
+    a, b = retained[left], retained[right]
+    keep = (a >= 0) & (b >= 0)
+    pose, a, b = pose[keep], a[keep], b[keep]
+    expected = to_numpy(values)[keep]
+    np.testing.assert_array_equal(np.bincount(pose, minlength=batch), 211942)
+    np.testing.assert_array_equal(
+        np.bincount(pose[expected != 0], minlength=batch), 153259
+    )
+    pairs = to_numpy(dense)
+    for first, second in ((a, b), (b, a)):
+        i, j = blocks[first], blocks[second]
+        pair = pairs[pose, i, j]
+        x, u = divmod(first - offsets[pose, i], width)
+        y, v = divmod(second - offsets[pose, j], width)
+        columns = counts[pose, j]
+        stride = (columns + width - 1) // width
+        start = chunks[np.where(pair >= 0, pair + x * stride + y, 0)]
+        present = (pair >= 0) & (start >= 0)
+        np.testing.assert_array_equal(expected[~present], 0)
+        # The last chunk may be narrower than the nominal chunk size.
+        position = start + u * np.minimum(width, columns - y * width) + v
+        np.testing.assert_array_equal(energies[position[present]], expected[present])
+
+
+@contextmanager
+def _torch_rng(backend, seed):
+    torch = backend.module
+    cuda = backend.requested_device == "cuda"
+    with torch.random.fork_rng(devices=[backend.device] if cuda else []):
+        if cuda:
+            torch.cuda.manual_seed(seed)
+        else:
+            torch.random.default_generator.manual_seed(seed)
+        yield
+
+
+def _anneal_graph(backend, graph, width, seed):
+    """Run the native schedule using the graph's retained rotamers."""
+    tables = (*graph[1:7], *graph[11:15], graph[10], graph[15])
+    if backend.framework == "torch":
+        driver = packing_driver(backend)
+        prepared = driver.PackerEnergyTables(
+            graph[0].item(), *tables[:6], width, *tables[6:]
+        )
+        with _torch_rng(backend, seed):
+            return driver._run_simulated_annealing(prepared)
+    maximum = int(_host(graph[2]).max()) if backend.requested_device == "cuda" else 0
+    run = _jax_annealer(backend, tables, width, maximum, seed, 128)
+    return run()
+
+
+@pytest.mark.parametrize("chunk_size", [7, 16, 32])
+@sparse_annealer_cases
+def test_sparse_annealing_minimum(backend, device, chunk_size, counts, edges):
+    graph, expected = sparse_annealer_graph(counts, edges, device, chunk_size)
+    scores, assignments = _anneal_graph(backend, graph, chunk_size, 20261006)
+    assert scores.shape == (len(counts), _finalists(backend))
+    assert assignments.shape == (*scores.shape, graph[4].shape[1])
+    assert assignments.device == scores.device == device
+    assert not np.count_nonzero(to_numpy(assignments))
+    target = np.repeat(
+        np.asarray(expected, np.float32)[:, None], scores.shape[1], axis=1
+    )
+    backend.assert_close(scores, backend.array(target))
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_recorded_annealing(backend, api, ubiquitin, device, batch):
+    rots, indices, values = _ubiquitin_entries(backend, api, ubiquitin(), batch)
+    width = 16
+    graph = _complete(backend, interaction_graph_inputs(rots), indices, values, width)
+    remaining = _remaining_blocks(graph)
+    scores, assignments = _anneal_graph(backend, graph, width, 42)
+    assert scores.device == assignments.device == device
+    assert scores.shape == (batch, _finalists(backend))
+    assert assignments.shape == (*scores.shape, remaining)
+    scores = to_numpy(scores)
+    assert np.all(np.isfinite(scores))
+    assert np.all(np.diff(scores, axis=1) >= 0)
+
+
 def _annealer_tables(counts, width, *, independent=False):
     """Empty first pose, then independent blocks or a chain with a unique minimum."""
     n = len(counts)
@@ -236,6 +446,31 @@ def _annealer_tables(counts, width, *, independent=False):
     )
 
 
+def _finalists(backend):
+    """The serial CPU annealer returns one winner. The funnel returns 80."""
+    if backend.requested_device != "cuda":
+        threads = (
+            backend.module.get_num_threads()
+            if backend.framework == "torch"
+            else packing_driver(backend)._cpu_thread_budget()
+        )
+        if threads < MIN_CPU_FUNNEL_THREADS:
+            return 1
+    return 80
+
+
+def _jax_annealer(backend, tables, width, maximum, seed, trials):
+    driver = packing_driver(backend)
+    options = dict(chunk_size=width, n_trajectories=trials)
+    if backend.requested_device == "cuda":
+        options.update(
+            phase_seeds=backend.array(driver.cuda_phase_seeds(seed, 0)),
+            max_rotamers=maximum,
+        )
+        return lambda: driver.anneal_cuda(*tables, **options)
+    return lambda: driver.anneal_cpu(*tables, seed=seed, **options)
+
+
 def _annealer(backend, counts, width, seed, *, independent=False):
     """Prepare native tables once and replay the same seed on every call."""
     tables = _annealer_tables(counts, width, independent=independent)
@@ -249,11 +484,7 @@ def _annealer(backend, counts, width, seed, *, independent=False):
         rng = torch.cuda if cuda else torch
 
         def run():
-            with torch.random.fork_rng(devices=[backend.device] if cuda else []):
-                if cuda:
-                    torch.cuda.manual_seed(seed)
-                else:
-                    torch.random.default_generator.manual_seed(seed)
+            with _torch_rng(backend, seed):
                 scores, assignments = _pack_anneal(
                     sum(counts), *args[:6], width, *args[6:], trials
                 )
@@ -261,23 +492,11 @@ def _annealer(backend, counts, width, seed, *, independent=False):
 
     else:
         from tmol_jax._ffi import encode_i64
-        from tmol_jax.pack.packing import anneal_cpu, anneal_cuda, cuda_phase_seeds
 
         args = tuple(
             backend.array(encode_i64(a) if a.dtype == np.int64 else a) for a in tables
         )
-        options = dict(chunk_size=width, n_trajectories=trials)
-        if cuda:
-            options.update(
-                phase_seeds=backend.array(cuda_phase_seeds(seed, 0)),
-                max_rotamers=sum(counts),
-            )
-        else:
-            options.update(seed=seed)
-        anneal = anneal_cuda if cuda else anneal_cpu
-
-        def run():
-            return anneal(*args, **options)
+        run = _jax_annealer(backend, args, width, sum(counts), seed, trials)
 
     def replay():
         return tuple(to_numpy(a).copy() for a in run())
@@ -303,17 +522,7 @@ def test_annealer_determinism_and_empty_pose(backend, counts):
 def test_annealer_assignment_cache_boundaries(backend, chunk_size, n_res):
     counts = [35, 36, 17] if n_res == 3 else [1 if n_res <= 2 else 2] * n_res
     scores, assignments, *_ = _annealer(backend, counts, chunk_size, 20260911)()
-    # CUDA and the threaded CPU annealer quench 80 trajectories. The serial
-    # CPU algorithm returns just its winner. Every result must reach zero.
-    finalists = 80
-    if backend.requested_device != "cuda":
-        threads = (
-            backend.module.get_num_threads()
-            if backend.framework == "torch"
-            else packing_driver(backend)._cpu_thread_budget()
-        )
-        if threads < MIN_CPU_FUNNEL_THREADS:
-            finalists = 1
+    finalists = _finalists(backend)
     assert scores.shape == (2, finalists)
     assert assignments.shape == (2, finalists, n_res)
     assert not np.count_nonzero(scores)

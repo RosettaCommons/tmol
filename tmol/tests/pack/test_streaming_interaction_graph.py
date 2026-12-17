@@ -1,7 +1,13 @@
 import pytest
 import torch
 
-from tests.scientific.pack import graph_metadata, score_entries, staged_graph
+from tests.scientific.pack import (
+    graph_metadata,
+    score_entries,
+    sparse_annealer_cases,
+    sparse_annealer_graph,
+    staged_graph,
+)
 from tmol.pack.compiled._compiled import _build_interaction_graph, _pack_anneal
 from tmol.pack._pack_rotamers import _build_streaming_interaction_graph
 from tmol.tests import requires_cuda
@@ -10,17 +16,9 @@ from tmol.tests import requires_cuda
 def annealer_inputs(graph, chunk_size):
     return (
         graph[0].item(),
-        graph[1].to(torch.int32),
-        graph[2].to(torch.int32),
-        graph[3].to(torch.int32),
-        graph[4].to(torch.int32),
-        graph[5].to(torch.int32),
-        graph[6].to(torch.int32),
+        *(a.to(torch.int32) for a in graph[1:7]),
         chunk_size,
-        graph[11],
-        graph[12],
-        graph[13],
-        graph[14],
+        *graph[11:15],
         graph[10],
         graph[15],
         128,  # high-temperature trajectories; 320 low-temperature, 80 quenched
@@ -196,33 +194,14 @@ def test_cuda_annealer_reuses_order_workspace():
 
 @requires_cuda
 @pytest.mark.parametrize("chunk_size", [7, 16, 32])
-@pytest.mark.parametrize(
-    "side_stream", [False, True], ids=["current_stream", "side_stream"]
-)
-@pytest.mark.parametrize(
-    "counts,edges",
-    [
-        (
-            [[35, 17, 3, 2], [2, 33, 5, 0]],
-            [(0, 0, 1), (0, 0, 3), (0, 1, 3), (0, 2, 3), (1, 0, 2), (1, 1, 2)],
-        ),
-        ([[2] * 8, [0] * 8], [(0, 0, 7), (0, 3, 5)]),
-    ],
-    ids=["full_order_larger", "lite_order_larger"],
-)
-def test_cuda_annealer_sparse_transposes_have_exact_minimum(
-    chunk_size, side_stream, counts, edges
-):
-    # Unequal rotamer counts, row degrees and pose lengths exercise transposed
-    # chunk offsets, including partial chunks and padded rows.
+@sparse_annealer_cases
+def test_cuda_sparse_annealing_on_side_stream(chunk_size, counts, edges):
     device = torch.device("cuda")
-    metadata = graph_metadata(counts, device)
-    indices, values = score_entries(metadata, edges)
-    graph = staged_graph(metadata, [(indices, values)], chunk_size)
+    graph, expected = sparse_annealer_graph(counts, edges, device, chunk_size)
     inputs = annealer_inputs(graph, chunk_size)
     torch.manual_seed(20261006)
     current_stream = torch.cuda.current_stream(device)
-    stream = torch.cuda.Stream(device=device) if side_stream else current_stream
+    stream = torch.cuda.Stream(device=device)
     # Metadata and converted inputs were produced on the current stream.
     stream.wait_stream(current_stream)
     with torch.cuda.stream(stream):
@@ -230,18 +209,5 @@ def test_cuda_annealer_sparse_transposes_have_exact_minimum(
     # Assertions consume outputs only after every annealing phase finishes.
     current_stream.wait_stream(stream)
 
-    # score_entries increases every one- and two-body energy with either local
-    # rotamer index. Full quenching must reach zero at every molten position.
     assert torch.count_nonzero(assignments).item() == 0
-    expected = []
-    for pose, pose_counts in enumerate(counts):
-        energy = sum(
-            0.5 + pose + block * 0.0625 for block, n in enumerate(pose_counts) if n
-        )
-        energy += sum(
-            1.0 + pose + first * 0.25 + second * 0.125
-            for edge_pose, first, second in edges
-            if edge_pose == pose
-        )
-        expected.append(energy)
     assert torch.equal(scores, scores.new_tensor(expected)[:, None].expand_as(scores))

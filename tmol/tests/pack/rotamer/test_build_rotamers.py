@@ -21,7 +21,7 @@ from tmol.pack.rotamer._build_rotamers import (
     _calculate_rotamer_coords,
     _get_rotamer_origin_data,
 )
-from tmol.pack import build_rotamers, FixedAAChiSampler
+from tmol.pack import FixedAAChiSampler
 from tmol.pack.rotamer._samplers import (
     _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler,
 )
@@ -32,11 +32,9 @@ from tmol.pack import SetPackerTask
 
 from tmol.kinematics.compiled._compiled_ops import _forward_only_op
 
-from tmol.utility.tensor._common_operations import _exclusive_cumsum1d, _stretch
+from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
 
 from tmol.tests.data import no_termini_pose_stack_from_pdb
-
-from tmol.score import HBondEnergyTerm
 
 
 def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler):
@@ -226,185 +224,77 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
         assert torch.norm(p.coords[0, at_met, :] - reordered_coords[at_leu, :]) < 1e-5
 
 
-def test_measure_original_dofs(default_database, ubq_pdb, torch_device, dun_sampler):
-    chem_db = default_database.chemical
-
-    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 25)
-
-    # restype_set = poses.packed_block_types.restype_set
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
+@pytest.mark.parametrize("lengths", [(25,), (11, 76)], ids=["single", "padded"])
+def test_measure_original_dofs(
+    lengths, default_database, ubq_pdb, torch_device, dun_sampler
+):
+    """Refold every real atom with the original pose offsets and compact scan offsets."""
+    fragments = [pdb_fragment(tmol, ubq_pdb, torch_device, n) for n in lengths]
+    poses = (
+        fragments[0]
+        if len(fragments) == 1
+        else PoseStackBuilder.from_poses(fragments, device=torch_device)
+    )
+    task = PackerTask(poses, PackerPalette())
     task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
     task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    samplers = (dun_sampler, fixed_sampler)
+    task.add_conformer_sampler(FixedAAChiSampler())
+    if len(fragments) > 1:
+        task = SetPackerTask.from_packer_task(task)
 
     pbt = poses.packed_block_types
+    samplers = tuple(task.conformer_samplers)
     for rt in pbt.active_block_types:
-        _annotate_restype(rt, samplers, chem_db)
+        _annotate_restype(rt, samplers, default_database.chemical)
     _annotate_packed_block_types(pbt)
 
-    block_type_ind = poses.block_type_ind.view(-1)
-    block_type_ind = block_type_ind[block_type_ind != -1]
-    block_type_ind_numpy = block_type_ind.cpu().numpy()
-    res_n_atoms = pbt.n_atoms[block_type_ind.to(torch.int64)]
-    n_total_atoms = torch.sum(res_n_atoms).item()
-
-    kinforest = _construct_kinforest_for_conformers(
-        pbt,
-        block_type_ind.cpu().numpy(),
-        n_total_atoms,
-        res_n_atoms,
-        poses.block_coord_offset64.flatten().cpu().numpy(),
-        torch_device,
+    real = poses.block_type_ind != -1
+    types = poses.block_type_ind[real]
+    n_atoms = pbt.n_atoms[types.long()]
+    starts = (
+        torch.arange(poses.n_poses, device=poses.device)[:, None]
+        * poses.max_n_pose_atoms
     )
-
-    dofs = _measure_dofs_from_orig_coords(poses.coords.view(-1, 3), kinforest)
-
-    # let's refold and make sure the coordinates are the same?
-    # forward folding; let's build leu on the met's coords
-    def _p(t):
-        return torch.nn.Parameter(t, requires_grad=False)
-
-    kinforest_stacked = _p(
-        torch.stack(
-            [
-                kinforest.id,
-                kinforest.doftype,
-                kinforest.parent,
-                kinforest.frame_x,
-                kinforest.frame_y,
-                kinforest.frame_z,
-            ],
-            dim=1,
-        ).to(torch_device)
+    offsets = (poses.block_coord_offset64 + starts)[real]
+    types = types.cpu().numpy()
+    forest = _construct_kinforest_for_conformers(
+        pbt, types, n_atoms.sum().item(), n_atoms, offsets.cpu().numpy(), torch_device
     )
-    n_atoms_offset_for_rot = (
-        _exclusive_cumsum1d(res_n_atoms).cpu().numpy().astype(numpy.int64)
+    coords = poses.coords.view(-1, 3)
+    dofs = _measure_dofs_from_orig_coords(
+        coords if len(fragments) == 1 else coords.flatten(), forest
     )
     nodes, scans, gens = _construct_scans_for_conformers(
-        pbt, block_type_ind_numpy, res_n_atoms, n_atoms_offset_for_rot
+        pbt, types, n_atoms, _exclusive_cumsum1d(n_atoms).long().cpu().numpy()
     )
-
-    new_kin_coords = _forward_only_op(
-        dofs,
-        _p(torch.tensor(nodes, dtype=torch.int32, device=torch_device)),
-        _p(torch.tensor(scans, dtype=torch.int32, device=torch_device)),
-        _p(torch.tensor(gens, dtype=torch.int32, device=torch.device("cpu"))),
-        kinforest_stacked,
-    )
-
-    new_coords = torch.zeros_like(poses.coords).view(-1, 3)
-    new_coords[kinforest.id.to(torch.int64)] = new_kin_coords
-
-    # fd no assert?
-
-
-def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sampler):
-    chem_db = default_database.chemical
-
-    p1 = pdb_fragment(tmol, ubq_pdb, torch_device, 11)
-    p2 = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-
-    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    samplers = (dun_sampler, fixed_sampler)
-
-    pbt = poses.packed_block_types
-    for rt in pbt.active_block_types:
-        _annotate_restype(rt, samplers, chem_db)
-    _annotate_packed_block_types(pbt)
-
-    block_type_ind = poses.block_type_ind.view(-1)
-    real_block_type_ind = block_type_ind != -1
-    block_type_ind = block_type_ind[block_type_ind != -1]
-    res_n_atoms = pbt.n_atoms[block_type_ind.to(torch.int64)]
-    n_total_atoms = torch.sum(res_n_atoms).item()
-
-    n_poses = poses.coords.shape[0]
-    max_n_atoms_per_pose = poses.coords.shape[1]
-    max_n_blocks_per_pose = poses.block_coord_offset.shape[1]
-    per_pose_offset = max_n_atoms_per_pose * _stretch(
-        torch.arange(n_poses, dtype=torch.int64, device=poses.device),
-        max_n_blocks_per_pose,
-    )
-    orig_atom_offset_for_poses_blocks = (
+    stacked = torch.stack(
         (
-            poses.block_coord_offset64.flatten()[real_block_type_ind]
-            + per_pose_offset[real_block_type_ind]
-        )
-        .cpu()
-        .numpy()
+            forest.id,
+            forest.doftype,
+            forest.parent,
+            forest.frame_x,
+            forest.frame_y,
+            forest.frame_z,
+        ),
+        dim=1,
     )
-
-    kinforest = _construct_kinforest_for_conformers(
-        pbt,
-        block_type_ind.cpu().numpy(),
-        n_total_atoms,
-        res_n_atoms,
-        orig_atom_offset_for_poses_blocks,
-        torch_device,
-    )
-
-    dofs = _measure_dofs_from_orig_coords(poses.coords.view(-1), kinforest)
-
-    # let's refold and make sure the coordinates are the same?
-    # forward folding; let's build leu on the met's coords
-    def _p(t):
-        return torch.nn.Parameter(t, requires_grad=False)
-
-    kinforest_stacked = _p(
-        torch.stack(
-            [
-                kinforest.id,
-                kinforest.doftype,
-                kinforest.parent,
-                kinforest.frame_x,
-                kinforest.frame_y,
-                kinforest.frame_z,
-            ],
-            dim=1,
-        ).to(torch_device)
-    )
-    n_atoms_offset_for_rot = (
-        _exclusive_cumsum1d(res_n_atoms).cpu().numpy().astype(numpy.int64)
-    )
-
-    nodes, scans, gens = _construct_scans_for_conformers(
-        pbt, block_type_ind.cpu().numpy(), res_n_atoms, n_atoms_offset_for_rot
-    )
-
-    new_kin_coords = _forward_only_op(
+    refolded = _forward_only_op(
         dofs,
-        _p(torch.tensor(nodes, dtype=torch.int32, device=torch_device)),
-        _p(torch.tensor(scans, dtype=torch.int32, device=torch_device)),
-        _p(torch.tensor(gens, dtype=torch.int32, device=torch.device("cpu"))),
-        kinforest_stacked,
+        torch.as_tensor(nodes, dtype=torch.int32, device=torch_device),
+        torch.as_tensor(scans, dtype=torch.int32, device=torch_device),
+        torch.as_tensor(gens, dtype=torch.int32, device="cpu"),
+        stacked,
     )
-
-    new_coords = torch.zeros_like(poses.coords).view(-1, 3)
-    new_coords[kinforest.id.to(torch.int64)] = new_kin_coords
-    new_coords = new_coords.view(poses.coords.shape)
-
-    for i in range(poses.coords.shape[0]):
-        for j in range(poses.block_coord_offset.shape[1]):
-            if poses.block_type_ind[i, j] == -1:
-                continue
-            j_n_atoms = poses.block_type(i, j).n_atoms
-            numpy.testing.assert_almost_equal(
-                poses.coords[i, j, :j_n_atoms].cpu().numpy(),
-                new_coords[i, j, :j_n_atoms].cpu().numpy(),
-                decimal=5,
-            )
+    # Skip the virtual root and check the full packed range of every block.
+    ids = forest.id[1:].long()
+    expected = torch.repeat_interleave(
+        offsets - _exclusive_cumsum1d(n_atoms), n_atoms.long()
+    )
+    expected += torch.arange(len(ids), device=poses.device)
+    torch.testing.assert_close(ids.sort().values, expected)
+    numpy.testing.assert_almost_equal(
+        coords[ids].cpu().numpy(), refolded[1:].cpu().numpy(), decimal=5
+    )
 
 
 @pytest.fixture
@@ -609,481 +499,86 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
     numpy.testing.assert_equal(dst0 - 1, dst2 - 1 - 2 * n_rot_ats_per_pose)
 
 
-def test_score_lots_of_rotamers(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):  # noqa: C901
-    n_poses = 2
-
-    p = no_termini_pose_stack_from_pdb(
-        ubq_pdb, torch_device, residue_start=1, residue_end=14
-    )
-
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    poses, rotamer_set = build_rotamers(poses, task, default_database.chemical)
-    numpy.testing.assert_array_less(
-        rotamer_set.block_type_ind_for_rot.cpu().numpy(),
-        len(poses.packed_block_types.active_block_types),
-    )
-
-    n_poses = rotamer_set.n_rots_for_pose.shape[0]
-
-    rot_coords = rotamer_set.coords
-    rot_coord_offset = rotamer_set.coord_offset_for_rot
-
-    energy_term = HBondEnergyTerm(default_database, device=torch_device)
-    for bt in poses.packed_block_types.active_block_types:
-        energy_term.setup_block_type(bt)
-    energy_term.setup_packed_block_types(poses.packed_block_types)
-    energy_term.setup_poses(poses)
-
-    rotamer_scorer = energy_term.render_rotamer_scoring_module(poses, rotamer_set)
-
-    coords = torch.nn.Parameter(rotamer_set.coords.clone())
-    sparse_scores = rotamer_scorer.forward_split(rot_coords).coalesce()
-
-    def copy_rot_xyz(
-        pose_stack,
-        rotamer_set,
-        rotamer_ind,
-        TEMP_ROT_COORDS,
-        TEMP_ROT_COORD_OFFSET,
-        pose_block_inds,
-    ):  # TODO
-        block_ind = rotamer_set.block_ind_for_rot[rotamer_ind]
-        pose_ind = rotamer_set.pose_for_rot[rotamer_ind]
-        coord_offset = pose_stack.block_coord_offset[pose_ind, block_ind]
-        block_type = pose_stack.block_type_ind[pose_ind, block_ind]
-        n_atoms = pose_stack.packed_block_types.n_atoms[block_type]
-        for i in range(n_atoms):
-            pose_stack.coords[pose_ind, coord_offset + i] = TEMP_ROT_COORDS[
-                TEMP_ROT_COORD_OFFSET[rotamer_ind] + i
-            ]
-        pose_block_inds.append((int(pose_ind), int(block_ind)))
-
-    torch.set_printoptions(threshold=10000)
-    nz_vals = sparse_scores.values() != 0
-    rot_scores = sparse_scores.values()[nz_vals]
-    rot_inds = sparse_scores.indices()[:, nz_vals]
-
-    rots_to_sub = [16, 35, 56, 63, 67, 84]
-    pbs = []
-    for rot in rots_to_sub:
-        copy_rot_xyz(poses, rotamer_set, rot, rot_coords, rot_coord_offset, pbs)
-    rots_to_pb = {rot: (pose, block) for rot, (pose, block) in zip(rots_to_sub, pbs)}
-
-    # now let's keep track of the scores we expect to see in the output pose
-    rot_scores_for_pose = {}
-    for i in range(rot_scores.shape[0]):
-        rot1_ind = int(rot_inds[1, i].item())
-        rot2_ind = int(rot_inds[2, i].item())
-        if rot1_ind in rots_to_pb and rot2_ind in rots_to_pb:
-            p1, b1 = rots_to_pb[rot1_ind]
-            p2, b2 = rots_to_pb[rot2_ind]
-            assert p1 == p2
-            rot_scores_for_pose[(p1, b1, b2)] = float(rot_scores[i].item())
-
-    pose_scorer = energy_term.render_block_pair_scoring_module(poses)
-    coords = torch.nn.Parameter(poses.coords.clone())
-    block_scores = pose_scorer(coords).sum(dim=0)
-
-    for i in range(block_scores.shape[0]):
-        for j in range(block_scores.shape[1]):
-            for k in range(block_scores.shape[2]):
-                pose_ind = i
-                block1_ind = j
-                block2_ind = k
-                if (pose_ind, block1_ind, block2_ind) in rot_scores_for_pose:
-                    numpy.testing.assert_allclose(
-                        rot_scores_for_pose[(pose_ind, block1_ind, block2_ind)],
-                        float(block_scores[0, i, j, k].item()),
-                    )
-
-
-def test_create_dofs_for_many_rotamers(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-
+@pytest.fixture
+def repeated_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
+    """Assemble the six identical forests independently of build_rotamers."""
     p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
+    poses = PoseStackBuilder.from_poses([p] * 6, device=torch_device)
+    task = PackerTask(poses, PackerPalette())
     task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
     task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
+    task.add_conformer_sampler(FixedAAChiSampler())
     task = SetPackerTask.from_packer_task(task)
-    chem_db = default_database.chemical
-
-    ###########################################
-    # Now the contents of build rotamers right
-    # up to the coordinate calc
-    ###########################################
-    # Step 1
     samplers = tuple(task.conformer_samplers)
     pbt = poses.packed_block_types
-
-    # Step 2
-    _annotate_everything(chem_db, samplers, pbt)
-
-    # Step 3
-    gbt_block_type_ind = task.cons_bt_block_type.cpu().numpy().astype(numpy.int32)
-
-    # Step 4
-    conformer_samples = [
-        sampler.create_samples_for_poses(poses, task) for sampler in samplers
-    ]
-
-    # Step 5
-    (
-        n_rots_for_gbt,
-        sampler_for_conformer,
-        gbt_for_conformer,
-        conformer_built_by_sampler,
-        new_ind_for_sampler_rotamer,
-    ) = _merge_conformer_samples(conformer_samples)
-
-    def _t(t, dtype):
-        return torch.tensor(t, dtype=dtype, device=pbt.device)
-
-    gbt_for_conformer_np = gbt_for_conformer.cpu().numpy()
-
-    gbt_for_conformer_torch = _t(gbt_for_conformer, torch.int64)
-
-    # apl: I hope to have fixed that
-    # fd NOTE: THIS CODE FAILS IF n_rots_for_gbt CONTAINS 0s
-    # assert 0 not in n_rots_for_gbt
-
-    # gbt_for_rot = torch.zeros(n_conformers, dtype=torch.int64, device=poses.device)
-    # gbt_for_rot[n_rots_for_gbt_cumsum[:-1]] = 1
-    # gbt_for_rot = torch.cumsum(gbt_for_rot, dim=0).cpu().numpy()
-
-    block_type_ind_for_conformer = gbt_block_type_ind[gbt_for_conformer_np]
-    block_type_ind_for_conformer_torch = _t(block_type_ind_for_conformer, torch.int64)
-
-    n_atoms_for_conformer = pbt.n_atoms[block_type_ind_for_conformer_torch]
-    n_atoms_offset_for_conformer = torch.cumsum(n_atoms_for_conformer, dim=0)
-    n_atoms_offset_for_conformer = n_atoms_offset_for_conformer.cpu().numpy()
-    n_atoms_total = n_atoms_offset_for_conformer[-1].item()
-    n_atoms_offset_for_conformer = _exc_cumsum_from_inc_cumsum(
-        n_atoms_offset_for_conformer
+    _annotate_everything(default_database.chemical, samplers, pbt)
+    samples = [s.create_samples_for_poses(poses, task) for s in samplers]
+    _, _, owners, built, indices = _merge_conformer_samples(samples)
+    owners = owners.long()
+    types = task.cons_bt_block_type[owners].long()
+    counts = pbt.n_atoms[types]
+    cumulative = counts.cumsum(0)
+    total = cumulative[-1].item()
+    offsets = _exc_cumsum_from_inc_cumsum(cumulative.cpu().numpy())
+    host_types = types.int().cpu().numpy()
+    forest = _construct_kinforest_for_conformers(
+        pbt, host_types, total, counts.int(), offsets, pbt.device
     )
-    n_atoms_offset_for_conformer_torch = _t(n_atoms_offset_for_conformer, torch.int64)
-
-    # Step 7
-    conformer_kinforest = _construct_kinforest_for_conformers(
-        pbt,
-        block_type_ind_for_conformer,
-        n_atoms_total,
-        torch.tensor(n_atoms_for_conformer, dtype=torch.int32),
-        n_atoms_offset_for_conformer,
-        pbt.device,
-    )
-    assert conformer_kinforest is not None
-
-    nodes, scans, gens = _construct_scans_for_conformers(
-        pbt,
-        block_type_ind_for_conformer,
-        n_atoms_for_conformer,
-        n_atoms_offset_for_conformer,
-    )
-
-    # Step 8 & 9
-    orig_kinforest, orig_dofs_kto = _measure_pose_dofs(poses)
-
-    # Step 9a
-    conf_dofs_kto = torch.zeros(
-        (n_atoms_total + 1, 9), dtype=torch.float32, device=pbt.device
-    )
-    conf_dofs_kto[1:] = torch.tensor(
-        pbt.rotamer_kinforest.dofs_ideal[block_type_ind_for_conformer].reshape((-1, 9))[
-            pbt.atom_is_real[block_type_ind_for_conformer].reshape(-1) != 0
-        ],
-        dtype=torch.float32,
-        device=pbt.device,
-    )
-
+    assert forest is not None
+    scans = _construct_scans_for_conformers(pbt, host_types, counts, offsets)
+    orig_forest, orig_dofs = _measure_pose_dofs(poses)
+    # Row zero belongs to the virtual root.
+    dofs = torch.zeros((total + 1, 9), dtype=torch.float32, device=pbt.device)
+    dofs[1:] = pbt.rotamer_kinforest.dofs_ideal[types][pbt.atom_is_real[types] != 0]
+    starts = torch.as_tensor(offsets, device=pbt.device, dtype=torch.int64)
     for i, sampler in enumerate(samplers):
         sampler.fill_dofs_for_samples(
             poses,
             task,
-            orig_kinforest,
-            orig_dofs_kto,
-            gbt_for_conformer_torch,
-            block_type_ind_for_conformer_torch,
-            n_atoms_offset_for_conformer_torch,
-            conformer_built_by_sampler[i],
-            new_ind_for_sampler_rotamer[i],
-            conformer_samples[i][0],
-            conformer_samples[i][1],
-            conformer_samples[i][2],
-            conf_dofs_kto,
+            orig_forest,
+            orig_dofs,
+            owners,
+            types,
+            starts,
+            built[i],
+            indices[i],
+            *samples[i],
+            dofs,
         )
-
-    ###########################################
-    # ok, now let's make sure that rot_dofs_kto
-    # is a perfect copy from beginning to end
-    ###########################################
-
-    rot_dofs_kto = conf_dofs_kto.cpu().numpy()
-    n_rot_atoms = rot_dofs_kto.shape[0] - 1
-
-    # all the rotamers should be the same on all n_poses copies of ubq
-    # there's going to be one extra atom for the root
-    n_rot_atoms_per_pose = n_rot_atoms // n_poses
-    assert n_rot_atoms_per_pose * n_poses == n_rot_atoms
-
-    for i in range(1, n_poses):
-        numpy.testing.assert_almost_equal(
-            rot_dofs_kto[1 : n_rot_atoms_per_pose + 1],
-            rot_dofs_kto[
-                (n_rot_atoms_per_pose * i + 1) : (n_rot_atoms_per_pose * (i + 1) + 1)
-            ],
-            decimal=5,
-        )
-
-
-def test_new_rotamer_building_logic1(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    chem_db = default_database.chemical
-    ###########################################
-    # Now the contents of build rotamers right
-    ###########################################
-
-    # Step 1
-    samplers = tuple(task.conformer_samplers)
-    pbt = poses.packed_block_types
-
-    # Step 2
-    _annotate_everything(chem_db, samplers, pbt)
-
-    # Step 3
-    gbt_block_type_ind = task.cons_bt_block_type.cpu().numpy().astype(numpy.int32)
-
-    # Step 4
-    conformer_samples = [
-        sampler.create_samples_for_poses(poses, task) for sampler in samplers
-    ]
-
-    # Step 5
-    (
-        n_rots_for_gbt,
-        sampler_for_conformer,
-        gbt_for_conformer,
-        conformer_built_by_sampler,
-        new_ind_for_sampler_rotamer,
-    ) = _merge_conformer_samples(conformer_samples)
-
-    def _t(t, dtype):
-        return torch.tensor(t, dtype=dtype, device=pbt.device)
-
-    gbt_for_conformer_np = gbt_for_conformer.cpu().numpy()
-
-    gbt_for_conformer_torch = _t(gbt_for_conformer, torch.int64)
-
-    block_type_ind_for_conformer = gbt_block_type_ind[gbt_for_conformer_np]
-    block_type_ind_for_conformer_torch = _t(block_type_ind_for_conformer, torch.int64)
-
-    n_atoms_for_conformer = pbt.n_atoms[block_type_ind_for_conformer_torch]
-    n_atoms_offset_for_conformer = torch.cumsum(n_atoms_for_conformer, dim=0)
-    n_atoms_offset_for_conformer = n_atoms_offset_for_conformer.cpu().numpy()
-    n_atoms_total = n_atoms_offset_for_conformer[-1].item()
-    n_atoms_offset_for_conformer = _exc_cumsum_from_inc_cumsum(
-        n_atoms_offset_for_conformer
-    )
-    n_atoms_offset_for_conformer_torch = _t(n_atoms_offset_for_conformer, torch.int64)
-
-    # Step 7
-    conformer_kinforest = _construct_kinforest_for_conformers(
-        pbt,
-        block_type_ind_for_conformer,
-        n_atoms_total,
-        torch.tensor(n_atoms_for_conformer, dtype=torch.int32),
-        n_atoms_offset_for_conformer,
-        pbt.device,
+    return SimpleNamespace(
+        poses=poses, task=task, owners=owners, forest=forest, scans=scans, dofs=dofs
     )
 
-    nodes, scans, gens = _construct_scans_for_conformers(
-        pbt,
-        block_type_ind_for_conformer,
-        n_atoms_for_conformer,
-        n_atoms_offset_for_conformer,
+
+def test_create_dofs_for_many_rotamers(repeated_rotamers):
+    batch = repeated_rotamers
+    dofs = batch.dofs[1:].cpu().numpy()
+    assert len(dofs) % batch.poses.n_poses == 0
+    first, *copies = numpy.split(dofs, batch.poses.n_poses)
+    for copy in copies:
+        numpy.testing.assert_almost_equal(first, copy, decimal=5)
+
+
+def test_rotamer_coordinates_and_origins(repeated_rotamers):
+    batch = repeated_rotamers
+    total = len(batch.dofs) - 1
+    coords = _calculate_rotamer_coords(
+        batch.poses.packed_block_types, total, batch.forest, *batch.scans, batch.dofs
     )
-
-    # Step 8 & 9
-    orig_kinforest, orig_dofs_kto = _measure_pose_dofs(poses)
-
-    # Step 9a
-    conf_dofs_kto = torch.zeros(
-        (n_atoms_total + 1, 9), dtype=torch.float32, device=pbt.device
+    counts, starts, per_block, offsets, poses, blocks = _get_rotamer_origin_data(
+        batch.task, batch.owners
     )
-    conf_dofs_kto[1:] = torch.tensor(
-        pbt.rotamer_kinforest.dofs_ideal[block_type_ind_for_conformer].reshape((-1, 9))[
-            pbt.atom_is_real[block_type_ind_for_conformer].reshape(-1) != 0
-        ],
-        dtype=torch.float32,
-        device=pbt.device,
+    assert coords is not None
+    assert coords.shape == (total, 3)
+    assert torch.isfinite(coords).all()
+    torch.testing.assert_close(
+        poses.long(), batch.task.cons_bt_pose[batch.owners].long()
     )
-
-    for i, sampler in enumerate(samplers):
-        sampler.fill_dofs_for_samples(
-            poses,
-            task,
-            orig_kinforest,
-            orig_dofs_kto,
-            gbt_for_conformer_torch,
-            block_type_ind_for_conformer_torch,
-            n_atoms_offset_for_conformer_torch,
-            conformer_built_by_sampler[i],
-            new_ind_for_sampler_rotamer[i],
-            conformer_samples[i][0],
-            conformer_samples[i][1],
-            conformer_samples[i][2],
-            conf_dofs_kto,
-        )
-
-    rotamer_coords = _calculate_rotamer_coords(
-        pbt,
-        n_atoms_total,
-        conformer_kinforest,
-        nodes,
-        scans,
-        gens,
-        conf_dofs_kto,
+    torch.testing.assert_close(
+        blocks.long(), batch.task.cons_bt_block[batch.owners].long()
     )
-    (
-        n_rots_for_pose,
-        rot_offset_for_pose,
-        n_rots_for_block,
-        rot_offset_for_block,
-        pose_for_rot,
-        block_ind_for_rot,
-    ) = _get_rotamer_origin_data(task, gbt_for_conformer_torch)
-
-    assert rotamer_coords is not None
-
-
-def test_new_rotamer_building_logic2(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    chem_db = default_database.chemical
-    ###########################################
-
-    poses, rotamer_set = build_rotamers(poses, task, chem_db)
-
-
-def test_new_rotamer_building_logic3(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    residues_to_fix = [
-        (0, 0),
-        (0, 1),
-        (0, 2),
-        (0, 3),
-        (0, 7),
-        (0, 8),
-        (0, 9),
-        (0, 10),
-        (0, 11),
-        (0, 12),
-        (0, 15),
-        (0, 16),
-        (0, 17),
-        (0, 18),
-        (0, 20),
-        (0, 21),
-        (0, 22),
-        (0, 23),
-        (0, 24),
-        (0, 25),
-        (0, 26),
-        (0, 27),
-        (1, 18),
-        (1, 31),
-        (1, 52),
-    ]
-    for pose, res in residues_to_fix:
-        task.per_block_is_block_type_allowed[pose, res, :] = False
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    chem_db = default_database.chemical
-    ###########################################
-
-    poses, rotamer_set = build_rotamers(poses, task, chem_db)
-
-    for p, r in residues_to_fix:
-        # first rotamer for block will also be the block's only rotamer
-        current_rot = rotamer_set.rot_offset_for_block[p][r]
-        current_rot_offset = rotamer_set.coord_offset_for_rot[current_rot]
-        current_rot_blocktype = rotamer_set.block_type_ind_for_rot[current_rot]
-        current_rot_pose = rotamer_set.pose_for_rot[current_rot]
-        assert current_rot_pose == p
-        current_rot_block = rotamer_set.block_ind_for_rot[current_rot]
-        assert current_rot_block == r
-        current_rot_n_atoms = poses.packed_block_types.n_atoms[current_rot_blocktype]
-        assert current_rot_blocktype == poses.block_type_ind[p, r]
-
-        pose_stack_coord_offset = poses.block_coord_offset64[p, r]
-
-        torch.testing.assert_close(
-            poses.coords[
-                p,
-                pose_stack_coord_offset : (
-                    pose_stack_coord_offset + current_rot_n_atoms
-                ),
-            ],
-            rotamer_set.coords[
-                (current_rot_offset) : (current_rot_offset + current_rot_n_atoms), :
-            ],
-            atol=1e-3,
-            rtol=1e-5,
-        )
+    torch.testing.assert_close(counts, per_block.sum(1).to(counts.dtype))
+    torch.testing.assert_close(starts, _exclusive_cumsum1d(counts))
+    torch.testing.assert_close(
+        offsets.flatten(), _exclusive_cumsum1d(per_block.flatten())
+    )

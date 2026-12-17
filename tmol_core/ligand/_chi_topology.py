@@ -62,7 +62,10 @@ from __future__ import annotations
 from rdkit import Chem
 
 from tmol_core.chemical import ChiSamples, Torsion, UnresolvedAtom
-from tmol_core.ligand._atom_typing import _find_special_biaryl_pivots
+from tmol_core.ligand._atom_typing import (
+    _CONJUGATING_ATOM_CLASSES,
+    _find_special_biaryl_pivots,
+)
 
 # RosettaVS hard-coded constant (Molecule.py): controls EXTRA expansion.
 MAX_CONFS = 5000
@@ -75,30 +78,8 @@ _POLAR_HEAVY = {7, 8, 16}
 # this set. Notably it excludes hydroxyl ``Ohx`` and most carbonyl/carboxyl
 # oxygens, so phenol C-OH and aniline C-NH stay rotatable — unlike RDKit's
 # blanket ``GetIsConjugated()``.
-_CONJUGATING_ACLASSES = frozenset(
-    {
-        "CD",
-        "CD1",
-        "CD2",
-        "CR",
-        "CDp",
-        "CRp",
-        "Nad",
-        "Nin",
-        "Nim",
-        "Ngu1",
-        "Ngu2",
-        "NG2",
-        "NG21",
-        "NG22",
-        "Nad3",
-        "Ofu",
-        "OG2",
-        "OS2",
-        "Ssl",
-        "SG2",
-    }
-)
+# The proton-chi rule also includes OS2, unlike bond-order correction.
+_CONJUGATING_ACLASSES = _CONJUGATING_ATOM_CLASSES | {"OS2"}
 
 
 def _is_heavy(mol: Chem.Mol, idx: int) -> bool:

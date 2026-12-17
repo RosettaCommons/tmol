@@ -1,24 +1,21 @@
-"""Every movable torsion is constrained exactly once.
+"""Check which energy terms claim each rotatable bond.
 
-Five terms can claim a torsion, and they decide by different means: genbonded
-by atom type, cartbonded by atom name, and dunbrack, backbone_torsion and
-na_torsion by naming the torsion outright. A term that claims by name can reach
-a bond whose atom types say it belongs to someone else, which is how a bond ends
-up scored twice, so the check has to ask every term rather than reason about
-types alone.
-
-The comparison is per rotatable bond, not per four-atom torsion: genbonded
-scores every torsion about a bond while the named-torsion terms each score one
-dihedral, and the bond is the only level at which "exactly once" is well posed.
+Genbonded uses atom types, cartbonded uses atom names and the Dunbrack,
+backbone and nucleic acid terms use named torsions. Several genbonded
+dihedrals can describe the same bond, so compare owners by central bond.
 """
 
+import numpy as np
 import pytest
-import torch
 
-from tmol.chemical._restypes import BondType
-from tmol.chemical import ResidueTypeSet
-from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
-from tmol.score.na_torsion._params import _scored_torsion_bonds
+from tests.data import data_path
+from tmol_core.chemical.restypes import BondType
+from tmol_core.runtime import to_numpy
+from tmol_core.scoring.cartbonded import CartBondedPreparation
+from tmol_core.scoring.dunbrack_topology import prepare_dunbrack_block
+from tmol_core.scoring.genbonded import GenBondedPreparation
+from tmol_core.scoring.na_torsion import _scored_torsion_bonds
+from . import pdb_pose
 
 
 def _adjacency(block_type):
@@ -98,10 +95,8 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
 
     named = _named_bonds(block_type)
 
-    # dunbrack scores chi1..chi{n_chi}; anything past that is a proton chi it
-    #    only samples, and cartbonded's hydroxyl torsion owns
-    dunbrack.setup_block_type(block_type)
-    attrs = getattr(block_type, "dunbrack_attrs", None)
+    # Dunbrack only samples the proton chis after n_chi. Cartbonded scores them.
+    attrs = dunbrack(block_type)
     if attrs is not None and int(attrs.rotamer_table_set) >= 0:
         for index in range(1, int(attrs.n_chi) + 1):
             bond = named.get("chi%d" % index)
@@ -119,20 +114,30 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
     return claims
 
 
-@pytest.fixture
-def _claim_terms(default_database):
-    cpu = torch.device("cpu")
-    return (
-        CartBondedEnergyTerm(param_db=default_database, device=cpu),
-        DunbrackEnergyTerm(param_db=default_database, device=cpu),
-    )
-
-
-def test_no_bond_is_constrained_twice(default_database, _claim_terms):
+def test_no_bond_is_constrained_twice(default_database, default_restype_set, backend):
     """No rotatable bond is scored by two terms at once."""
-    cartbonded, dunbrack = _claim_terms
+    if backend.framework == "torch":
+        from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
+
+        cartbonded = CartBondedEnergyTerm(default_database, device=backend.device)
+        term = DunbrackEnergyTerm(default_database, device=backend.device)
+
+        def dunbrack(bt):
+            term.setup_block_type(bt)
+            return bt.dunbrack_attrs
+
+    else:
+        scoring = default_database.scoring
+        cartbonded = CartBondedPreparation(
+            scoring.cartbonded, scoring.genbonded.rosetta_typed
+        )
+        tables = backend.dunbrack_tables(default_database)
+
+        def dunbrack(bt):
+            return prepare_dunbrack_block(bt, *tables.block_parameters)
+
     conflicts = []
-    for block_type in ResidueTypeSet.get_default().residue_types:
+    for block_type in default_restype_set.residue_types:
         names = [a.name for a in block_type.atoms]
         claims = claiming_terms(block_type, default_database, cartbonded, dunbrack)
         for bond, terms in claims.items():
@@ -142,106 +147,84 @@ def test_no_bond_is_constrained_twice(default_database, _claim_terms):
     assert conflicts == []
 
 
-def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, torch_device):
+def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, backend, api):
     """The backbone impropers restrain planarity, so omega must not move them.
 
     They were once imported as proper torsions about the peptide bond, which
     left the amide centres unrestrained and counted omega three times over.
     """
-    import numpy
-
-    from tmol import pose_stack_from_file
-    from tmol import ScoreFunction
-    from tmol import ScoreType
-
-    pose_stack = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = ScoreFunction(default_database, device=torch_device)
-    for score_type in (ScoreType.cart_impropers, ScoreType.omega):
+    pose_stack = pdb_pose(backend, ubq_pdb)
+    sfxn = api.ScoreFunction(default_database, device=backend.device)
+    for score_type in (api.ScoreType.cart_impropers, api.ScoreType.omega):
         sfxn.set_weight(score_type, 1.0)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)
     order = [st.name for st in sfxn.all_score_types()]
 
     def terms(coords):
         values = module(coords, sum_terms=False, apply_weights=False)
-        values = values.detach().cpu().numpy()
+        values = to_numpy(values)
         return {name: float(values[i].sum()) for i, name in enumerate(order)}
 
-    pbt = pose_stack.packed_block_types
-    block_types = pose_stack.block_type_ind[0].cpu().numpy()
+    block_types = to_numpy(pose_stack.block_type_ind)[0]
+    offsets = to_numpy(pose_stack.block_coord_offset)[0]
 
     def atom_index(block, name):
-        bt = pbt.active_block_types[block_types[block]]
-        offset = int(pose_stack.block_coord_offset[0][block].cpu())
-        for i, atom in enumerate(bt.atoms):
-            if atom.name == name:
-                return offset + i
-        return None
+        bt = pose_stack.packed_block_types.active_block_types[block_types[block]]
+        return offsets[block] + bt.atom_to_idx[name]
 
     lower, upper = 1, 2
-    start = int(pose_stack.block_coord_offset[0][upper].cpu())
-    coords = pose_stack.coords.detach().cpu().numpy()[0]
+    start = offsets[upper]
+    coords = to_numpy(pose_stack.coords)[0]
     axis = coords[atom_index(upper, "N")] - coords[atom_index(lower, "C")]
-    axis = axis / numpy.linalg.norm(axis)
+    axis = axis / np.linalg.norm(axis)
     origin = coords[atom_index(upper, "N")].copy()
 
     base = terms(pose_stack.coords)
     turned = coords.copy()
-    angle = numpy.radians(45.0)
-    cross = numpy.array(
+    angle = np.radians(45.0)
+    cross = np.array(
         [
             [0.0, -axis[2], axis[1]],
             [axis[2], 0.0, -axis[0]],
             [-axis[1], axis[0], 0.0],
         ]
     )
-    rotation = (
-        numpy.eye(3)
-        + numpy.sin(angle) * cross
-        + (1 - numpy.cos(angle)) * (cross @ cross)
-    )
-    # everything downstream turns together, or the next junction is distorted
+    rotation = np.eye(3) + np.sin(angle) * cross + (1 - np.cos(angle)) * (cross @ cross)
+    # Turn all downstream atoms together to keep the next junction intact.
     for i in range(start, coords.shape[0]):
         turned[i] = origin + rotation @ (coords[i] - origin)
-    moved = terms(
-        torch.tensor(
-            turned, dtype=pose_stack.coords.dtype, device=torch_device
-        ).unsqueeze(0)
-    )
+    moved = terms(backend.array(turned[None]))
 
     assert moved["omega"] != pytest.approx(base["omega"], abs=1e-2)
     assert moved["cart_impropers"] == pytest.approx(base["cart_impropers"], abs=1e-2)
 
 
-def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, torch_device):
+def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, api, backend):
     """na_torsion scores the glycosidic torsion of a modified base by name.
 
-    Its two atoms are mixed-typed -- the base nitrogen is ligand-typed and C1'
-    is not -- so the atom-type rule alone would hand the bond to genbonded too.
+    Only the base nitrogen has a ligand atom type. That would make
+    genbonded score its bond to C1' as well without the exclusion.
     """
-    from tmol import atom_array_from_file
-    from tmol.ligand import prepare_ligands
-    from tmol.score import GenBondedEnergyTerm
-    from tmol.tests.data import data_path
-
     element_for_atom_type = {
         a.name: a.element for a in default_database.chemical.atom_types
     }
     rosetta_typed = default_database.scoring.genbonded.rosetta_typed
-    genbonded = GenBondedEnergyTerm(
-        param_db=default_database, device=torch.device("cpu")
-    )
+    if backend.framework == "torch":
+        from tmol.score import GenBondedEnergyTerm
+
+        genbonded = GenBondedEnergyTerm(default_database, device=backend.device)
+    else:
+        genbonded = GenBondedPreparation(
+            default_database.chemical, default_database.scoring.genbonded
+        )
 
     exercised = []
     for path in sorted(data_path("ncaa_fixtures").glob("na_*.cif")):
-        prepared, _ = prepare_ligands(
-            atom_array_from_file(path), param_db=default_database
+        prepared, _ = api.ligand.prepare_ligands(
+            api.atom_array_from_file(path), param_db=default_database
         )
-        for block_type in ResidueTypeSet.from_database(prepared.chemical).residue_types:
+        restypes = api.chemical.ResidueTypeSet.from_database(prepared.chemical)
+        for block_type in restypes.residue_types:
             na_bonds = _scored_torsion_bonds(block_type, element_for_atom_type)
             types = [a.atom_type for a in block_type.atoms]
             mixed = {

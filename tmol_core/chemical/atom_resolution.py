@@ -3,6 +3,11 @@
 import numpy as np
 
 
+def is_inter_block_atom(atom, connection):
+    """As in the native UAID resolver, an explicit local atom takes precedence."""
+    return (atom == -1) & (connection >= 0)
+
+
 def resolve_selected_uaids(
     uaids,
     pose,
@@ -16,7 +21,7 @@ def resolve_selected_uaids(
     uaids = np.asarray(uaids, dtype=np.int64)
     atom, conn, sep = (uaids[..., i] for i in range(3))
     real = block_type[pose, block] >= 0
-    is_inter = (conn >= 0) & real
+    is_inter = is_inter_block_atom(atom, conn) & real
     if not np.any(is_inter):
         return pose, block_coord_offset[pose, block] + atom, (atom >= 0) & real
     if inter_res_conn.shape[2] == 0:
@@ -87,7 +92,7 @@ def resolve_atom_id(
     atom, conn, sep = (int(x) for x in uaid)
     if int(block_type[pose, block]) < 0:
         return -1
-    if conn < 0:
+    if not is_inter_block_atom(atom, conn):
         target, local = block, atom
     else:
         if conn >= inter_res_conn.shape[2]:
