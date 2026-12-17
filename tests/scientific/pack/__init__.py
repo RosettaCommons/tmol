@@ -2,6 +2,7 @@
 
 import itertools
 
+import cattr
 import numpy as np
 import pytest
 
@@ -10,6 +11,14 @@ from tmol_core.pack.samplers import FixedAAChiSampler, IncludeCurrentSampler
 from tmol_core.pack.task import PackerTask
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol_core.runtime import backend_for_device, to_numpy
+
+
+def residue_types(api, chemical, names):
+    return [
+        cattr.structure(cattr.unstructure(res), api.chemical.RefinedResidueType)
+        for res in chemical.residues
+        if res.name in names
+    ]
 
 
 def setup_pose_stack_and_task(poses, device, sampler):

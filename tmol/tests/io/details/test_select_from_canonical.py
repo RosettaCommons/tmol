@@ -711,3 +711,34 @@ def test_select_best_block_type_candidate_accept_one_extraneous(torch_device, pd
     cf = _canonical_form_from_pdb(co, pdb_1r21, torch_device)
     block_types, _ = _assign(co, pbt, cf)
     assert block_types.shape == cf.res_types.shape
+
+
+@pytest.fixture
+def methionine_input(default_database, ubq_pdb, torch_device):
+    chemistry = default_database.chemical
+    only_met = [res for res in chemistry.residues if res.name == "MET"]
+    patched = PatchedChemicalDatabase.from_chem_db(evolve(chemistry, residues=only_met))
+    co = CanonicalOrdering.from_chemdb(patched)
+    cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=1)
+    return co, cf.res_types, cf.coords
+
+
+def test_resolve_his_taut_no_his_in_canonical_ordering(methionine_input):
+    co, types, coords = methionine_input
+    present = not_any_nancoord(coords)
+    variants = torch.zeros_like(types)
+    states, new_variants, xyz, mask = _resolve_his_tautomerization(
+        co, types, variants, coords, present
+    )
+    assert new_variants is variants
+    assert xyz is coords
+    assert mask is present
+    numpy.testing.assert_equal(variants.cpu().numpy(), states.cpu().numpy())
+
+
+def test_find_disulf_w_no_cys_in_canonical_ordering(methionine_input):
+    co, types, coords = methionine_input
+    found, variants = _find_disulfides(co, types, coords)
+    assert found.shape == (0, 3)
+    assert found.dtype == torch.int64
+    torch.testing.assert_close(torch.zeros_like(types), variants)

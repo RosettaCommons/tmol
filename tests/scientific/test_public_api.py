@@ -107,3 +107,9 @@ def test_database_hash_has_a_clear_constructor_name_and_preserves_read_alias(api
     database = CartBondedDatabase(residue_params={}, database_hash="content-key")
     assert "hash" not in signature(CartBondedDatabase).parameters
     assert database.database_hash == database.hash == "content-key"
+
+
+def test_model_specific_constructors_are_not_public(api):
+    for name in ("pose_stack_from_openfold", "pose_stack_from_rosettafold2"):
+        assert not hasattr(api, name)
+        assert not hasattr(api.io, name)

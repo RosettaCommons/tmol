@@ -6,7 +6,6 @@ import torch
 from tests.scientific.execution import setup_torch_term
 from tmol import ParameterDatabase, pose_stack_from_file
 from tmol.score import NaTorsionEnergyTerm
-from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 
 def _term_and_pose(pdb, torch_device):
@@ -19,25 +18,6 @@ def _term_and_pose(pdb, torch_device):
     return (
         setup_torch_term("NaTorsionEnergyTerm", ParameterDatabase.get_default(), ps),
         ps,
-    )
-
-
-def test_smoke(default_database, torch_device):
-    term = NaTorsionEnergyTerm(param_db=default_database, device=torch_device)
-    assert term.device == torch_device
-
-
-def test_interaction_only_omits_diagonal_na_torsions(dna_pdb, torch_device):
-    term, pose_stack = _term_and_pose(dna_pdb, torch_device)
-
-    scorer = term.render_block_pair_scoring_module(pose_stack, interaction_only=True)
-
-    assert isinstance(scorer, ZeroTermPoseScoringModule)
-    assert scorer(pose_stack.coords).shape == (
-        2,
-        pose_stack.n_poses,
-        pose_stack.max_n_blocks,
-        pose_stack.max_n_blocks,
     )
 
 
@@ -115,23 +95,6 @@ def test_native_cuda_pose_scoring_is_graph_capture_safe(
 
     torch.testing.assert_close(graph_score, eager_score)
     torch.testing.assert_close(graph_grad, eager_grad)
-
-
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
-def test_gradcheck(fixture, request, torch_device):
-    term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    module = term.render_whole_pose_scoring_module(ps)
-    # a handful of nucleotides is enough and keeps the numeric jacobian cheap
-    coords = ps.coords.clone().to(torch.float64)
-    n = 40
-    head = torch.nn.Parameter(coords[:, :n])
-
-    def f(x):
-        full = torch.cat([x, coords[:, n:]], dim=1)
-        return module(full).sum()
-
-    # eps must be small for this input structure (very large curvature)
-    torch.autograd.gradcheck(f, (head,), eps=1e-6, atol=1e-4, rtol=1e-3)
 
 
 @pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])

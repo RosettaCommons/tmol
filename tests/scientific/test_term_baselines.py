@@ -260,3 +260,69 @@ def test_water_box_nonbonded_score(backend, api, default_database, pbt, term_key
     np.testing.assert_allclose(
         to_numpy(scorer(pose.coords)), gold, rtol=2e-5, atol=2e-5
     )
+
+
+@pytest.mark.parametrize(
+    "name,expected,atol,rtol",
+    [
+        ("backbone_torsion", [-4.582839, 4.100153], 1e-3, 0),
+        ("elec", [-0.419618], 1e-5, 1e-5),
+        ("hbond", [-55.6756], 1e-5, 1e-5),
+        ("lk_ball", [422.0388, 172.1965, 1.581745, 11.031567], 1e-3, 1e-3),
+    ],
+    ids=["backbone_torsion", "elec", "hbond", "lk_ball"],
+)
+def test_whole_pose_scoring_module_smoke(
+    api,
+    backend,
+    default_database,
+    ubq_pdb,
+    ubiquitin,
+    device,
+    name,
+    expected,
+    atol,
+    rtol,
+):
+    pose = pdb_pose(backend, ubq_pdb, (0, 3)) if name == "elec" else ubiquitin()
+    if name == "lk_ball" and backend.requested_device == "cuda":
+        pose = api.PoseStackBuilder.from_poses([pose] * 30, device=device)
+    module = backend.term_renderer(name, default_database, pose)()
+    values, grad = backend.scorer_value_and_grad(module, pose.coords)
+    assert np.isfinite(grad).all()
+    gold = np.repeat(
+        np.array(expected, dtype=np.float32)[:, None], pose.n_poses, axis=1
+    )
+    np.testing.assert_allclose(gold, values, atol=atol, rtol=rtol, strict=True)
+
+
+def test_pose_without_disulfides_uses_zero_term(ubiquitin, backend, default_database):
+    pose = ubiquitin(10)
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+        from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
+
+        term = setup_torch_term("DisulfideEnergyTerm", default_database, pose)
+        whole = term.render_whole_pose_scoring_module(pose)
+        pairs = term.render_block_pair_scoring_module(pose)
+        assert isinstance(whole, ZeroTermPoseScoringModule)
+        assert isinstance(pairs, ZeroTermPoseScoringModule)
+    else:
+        assert backend.prepare_term("disulfide", default_database)(pose) == ()
+        whole = backend.term_renderer("disulfide", default_database, pose)()
+        pairs = backend.term_renderer(
+            "disulfide", default_database, pose, block_pairs=True
+        )()
+    backend.assert_close(
+        whole(pose.coords), backend.array(np.zeros((1, 1), np.float32))
+    )
+    backend.assert_close(
+        pairs(pose.coords), backend.array(np.zeros((1, 1, 10, 10), np.float32))
+    )
+    # A coordinate-independent term still supports backward on its scalar output.
+    if backend.framework == "torch":
+        coords = pose.coords.detach().clone().requires_grad_(True)
+        whole(coords).sum().backward()
+    else:
+        _, gradient = backend.scorer_value_and_grad(whole, pose.coords)
+        assert not np.count_nonzero(gradient)

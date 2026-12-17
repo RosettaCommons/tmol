@@ -260,3 +260,11 @@ def term_baseline(term_class, test, *, update=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump(labels(update), sort_keys=False))
     return np.array(values(yaml.safe_load(path.read_text())))
+
+
+def ubiquitin_interaction_graph():
+    """Reference one-body and two-body rotamer energies for 1UBQ."""
+    import pickle
+
+    with data_path("pack", "1ubq_ig").open("rb") as stream:
+        return pickle.load(stream)

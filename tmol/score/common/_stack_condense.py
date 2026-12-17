@@ -4,21 +4,11 @@ For example, the mask [[0, 1, 0, 1], [1, 1, 0, 1]] selects column indices
 [[1, 3, -1], [0, 1, 3]]. A destination mask can place those entries elsewhere.
 """
 
-import numpy
 import torch
 
-from tmol.types._array import NDArray
+from tmol_core.array import condense_indices as _condense_numpy_inds  # noqa: F401
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
-
-
-def _condense_numpy_inds(selection: NDArray[bool][:, :]):
-    """Return selected column indices in row order."""
-    counts = selection.sum(axis=1, keepdims=True)
-    width = counts.max(initial=0)
-    indices = numpy.full((selection.shape[0], width), -1, dtype=int)
-    indices[numpy.arange(width) < counts] = numpy.nonzero(selection)[1]
-    return indices
 
 
 def _condensed_mask(selection, device):

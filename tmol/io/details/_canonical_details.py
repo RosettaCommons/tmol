@@ -386,22 +386,6 @@ def _apply_conjugated_variants(
     )
 
 
-def _termini_the_atoms_state(pbt, present, restypes, variants, termini, broken, real):
-    ann = pbt.canonical_ordering_annotation
-    out = _sel.canonical_atom_termini(
-        present.cpu().numpy(),
-        restypes.cpu().numpy(),
-        variants.cpu().numpy(),
-        termini.cpu().numpy(),
-        broken.cpu().numpy(),
-        real.cpu().numpy(),
-        ann.var_combo_candidate_bt_index.cpu().numpy(),
-        ann.var_combo_is_real_candidate.cpu().numpy(),
-        ann.bt_canonical_atom_is_absent.cpu().numpy(),
-    )
-    return torch.from_numpy(out).to(present.device)
-
-
 @_validate_args
 def _assign_block_types(
     canonical_ordering: CanonicalOrdering,

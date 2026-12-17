@@ -1,31 +1,10 @@
 import pytest
 import torch
-from tmol import pose_stack_from_file, PoseStackBuilder
+from tmol import pose_stack_from_file
 from tmol.score import (
     constrain_all_ca,
     constrain_closest_interchain_ca_pair,
-    create_mainchain_coordinate_constraints,
 )
-
-
-def test_create_mainchain_coordinate_constraints(
-    ubq_pdb, default_database, torch_device
-):
-    pose_stack1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack10 = PoseStackBuilder.from_poses([pose_stack1] * 10, device=torch_device)
-
-    pose_stack10 = create_mainchain_coordinate_constraints(pose_stack10)
-    assert pose_stack10.constraint_set is not None
-
-    torch.testing.assert_close(
-        pose_stack10.constraint_set.constraint_params[:3, 1:4],
-        pose_stack10.coords[0, :3, :],
-    )
 
 
 def test_constrain_all_ca(ubq_pdb, default_database, torch_device):

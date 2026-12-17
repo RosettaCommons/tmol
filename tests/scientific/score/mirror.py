@@ -6,7 +6,7 @@ from tests.data import data_path
 from tmol_core.backend import get_backend
 from tmol_core.pack.samplers import FixedAAChiSampler, IncludeCurrentSampler
 from tmol_core.pack.task import PackerTask, SetPackerTask
-from tmol_core.runtime import backend_for_device, to_numpy
+from tmol_core.runtime import backend_for_device
 
 
 def mirror_atoms(api, side):
@@ -27,8 +27,8 @@ def mirror_pose(side, database, device, hydrogen_policy="preserve"):
     )
 
 
-def mirror_pair(database, device):
-    poses = [mirror_pose(side, database, device) for side in ("l", "d")]
+def mirror_pair(database, backend):
+    poses = [mirror_pose(side, database, backend.device) for side in ("l", "d")]
     # Preparation may reorder atoms even when input order matches.
     left, right = poses
     assert left.max_n_blocks == right.max_n_blocks
@@ -36,7 +36,7 @@ def mirror_pair(database, device):
         assert [a.name for a in left.block_type(0, b).atoms] == [
             a.name for a in right.block_type(0, b).atoms
         ]
-    np.testing.assert_array_equal(to_numpy(left.coords), -to_numpy(right.coords))
+    backend.assert_close(left.coords, -right.coords)
     return poses
 
 

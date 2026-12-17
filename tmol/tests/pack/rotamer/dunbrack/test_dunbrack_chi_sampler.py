@@ -1,68 +1,23 @@
-import cattr
 import numpy
 import pytest
 import torch
 
 import tmol.pack.rotamer.dunbrack._compiled  # noqa F401
-from tmol.chemical import RefinedResidueType, ResidueTypeSet
 from tmol import (
-    pose_stack_from_file,
     PackerPalette,
     PackerTask,
-    PackedBlockTypes,
     PoseStackBuilder,
 )
-from tmol.pack import SetPackerTask, create_dunbrack_sampler_from_database
+from tmol.pack import (
+    DunbrackChiSampler,
+    SetPackerTask,
+    create_dunbrack_sampler_from_database,
+)
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
-from . import get_compiled, table_indices
-
-
-def test_annotate_residue_type(default_database):
-    torch_device = torch.device("cpu")
-
-    tyr_restype = cattr.structure(
-        cattr.unstructure(
-            next(res for res in default_database.chemical.residues if res.name == "TYR")
-        ),
-        RefinedResidueType,
-    )
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    sampler.annotate_residue_type(tyr_restype)
-
-    assert hasattr(tyr_restype, "dun_sampler_cache")
-
-    assert isinstance(tyr_restype.dun_sampler_cache.bbdihe_uaids, numpy.ndarray)
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids.shape == (2, 4, 3)
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 0] == -1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 1] == 0
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 2] == 0
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 0] == -1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 1] == 1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 2] == 0
-
-    assert isinstance(tyr_restype.dun_sampler_cache.chi_defining_atom, numpy.ndarray)
-    assert tyr_restype.dun_sampler_cache.chi_defining_atom.shape == (3,)
-    # chi_defining_atom stores the 3rd atom of each chi dihedral:
-    # chi1: N-CA-CB-CG  →  CB
-    # chi2: CA-CB-CG-CD1  →  CG
-    # chi2.5: ...-CZ-OH  →  OH
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[0]
-        == tyr_restype.atom_to_idx["CB"]
-    )
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[1]
-        == tyr_restype.atom_to_idx["CG"]
-    )
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[2]
-        == tyr_restype.atom_to_idx["OH"]
-    )
+from tests.scientific.score.dunbrack import table_indices
+from . import get_compiled
 
 
 def test_sampler_resolves_unindexed_cuda(default_database, torch_device):
@@ -83,41 +38,6 @@ def test_sampler_resolves_unindexed_cuda(default_database, torch_device):
     assert sampler.device == torch_device
     assert sampler.dun_param_resolver is concrete_sampler.dun_param_resolver
     assert sampler.dun_param_resolver is keyword_resolver
-
-
-def test_annotate_packed_block_types(default_database, torch_device):
-    # torch_device = torch.device("cpu")
-    desired = {"ALA", "CYS", "ASP", "GLU", "PHE", "HIS", "ARG", "SER", "TYR"}
-
-    all_restypes = [
-        cattr.structure(cattr.unstructure(res), RefinedResidueType)
-        for res in default_database.chemical.residues
-        if res.name in desired
-    ]
-    restype_set = ResidueTypeSet.from_restype_list(
-        default_database.chemical, all_restypes
-    )
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    for restype in all_restypes:
-        sampler.annotate_residue_type(restype)
-
-    pbt = PackedBlockTypes.from_restype_list(
-        default_database.chemical, restype_set, all_restypes, device=torch_device
-    )
-    sampler.annotate_packed_block_types(pbt)
-
-    assert hasattr(pbt, "dun_sampler_cache")
-
-    assert isinstance(pbt.dun_sampler_cache.bbdihe_uaids, torch.Tensor)
-    assert pbt.dun_sampler_cache.bbdihe_uaids.shape == (pbt.n_types, 2, 4, 3)
-    assert pbt.dun_sampler_cache.bbdihe_uaids.device == torch_device
-
-    assert isinstance(pbt.dun_sampler_cache.chi_defining_atom, torch.Tensor)
-    assert pbt.dun_sampler_cache.chi_defining_atom.shape == (pbt.n_types, 4)
-    assert pbt.dun_sampler_cache.chi_defining_atom.device == torch_device
 
 
 def test_determine_n_possible_rots(default_database, torch_device):
@@ -884,115 +804,23 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
     numpy.testing.assert_equal(rt_for_rot_gold, results[1].cpu().numpy())
 
 
-def test_chi_sampler_smoke(ubq_pdb, default_database):
-    torch_device = torch.device("cpu")
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=5,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=7,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    task.add_conformer_sampler(sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    for rt in poses.packed_block_types.active_block_types:
-        sampler.annotate_residue_type(rt)
-    sampler.annotate_packed_block_types(poses.packed_block_types)
-    sampler.sample_chi_for_poses(poses, task)
-
-
-def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_device):
-    n_poses = 10
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    task.add_conformer_sampler(sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    for rt in poses.packed_block_types.active_block_types:
-        sampler.annotate_residue_type(rt)
-    sampler.annotate_packed_block_types(poses.packed_block_types)
-    chi_samples = sampler.sample_chi_for_poses(poses, task)
-
-    n_rots_for_rt, rt_for_rotamer, chi_defining_atom, chi = chi_samples
-
-    assert n_rots_for_rt.shape[0] == 2100
-    n_rots = chi_defining_atom.shape[0]
-    n_rots_per_pose = n_rots // n_poses
-    assert n_rots_per_pose * n_poses == n_rots
-
-
-@pytest.mark.parametrize("expanded", [False, True])
-def test_shared_missing_backbone_resolves_each_library_orientation(
-    default_database, torch_device, expanded
-):
-    from scipy.optimize import linear_sum_assignment
-    from scipy.spatial.distance import cdist
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    left_table, right_table = table_indices(
-        sampler.dun_param_resolver, ("ARG", "DARG"), torch_device
+def test_library_metadata_stays_on_host(dun_sampler, torch_device, monkeypatch):
+    resolver = dun_sampler.dun_param_resolver
+    names = numpy.array([["ILE", "LEU", "DAL", "not-a-library"]], dtype=object)
+    expected = (
+        resolver._indices_from_names(resolver.all_table_indices, names, torch_device)
+        .cpu()
+        .tolist()[0]
     )
 
-    def integer(values):
-        return torch.tensor(values, dtype=torch.int32, device=torch_device)
+    def device_lookup(*args, **kwargs):
+        raise AssertionError("Host library lookup must not create a device tensor")
 
-    expansion = torch.zeros((2, 4), dtype=torch.int32, device=torch_device)
-    if expanded:
-        expansion[:, :2] = 1
-    # Two chirality choices at the same physical residue share one pair of
-    # unresolved backbone torsions. Defaults must be resolved per library,
-    # without choosing either target's chirality during backbone measurement.
-    counts, _, brt, chi = sampler.launch_rotamer_building(
-        torch.zeros((1, 3), device=torch_device),
-        integer([2]),
-        integer([0]),
-        torch.full((2, 4), -1, dtype=torch.int32, device=torch_device),
-        integer([[0, left_table], [0, right_table]]),
-        expansion,
-        torch.zeros((2, 4, 1), device=torch_device),
-        torch.zeros((2, 4), dtype=torch.int32, device=torch_device),
-        torch.full((2,), 0.98, device=torch_device),
-        integer([4, 4]),
-    )
-    assert int(counts[0]) == int(counts[1]) > 1
-    left, right = chi[brt == 0].cpu().numpy(), -chi[brt == 1].cpu().numpy()
-    circular_left = numpy.concatenate((numpy.cos(left), numpy.sin(left)), axis=1)
-    circular_right = numpy.concatenate((numpy.cos(right), numpy.sin(right)), axis=1)
-    rows, columns = linear_sum_assignment(cdist(circular_left, circular_right))
-    numpy.testing.assert_allclose(
-        circular_left[rows], circular_right[columns], atol=2e-5, rtol=0
-    )
+    monkeypatch.setattr(DunbrackParamResolver, "_indices_from_names", device_lookup)
+    assert [dun_sampler._library_index(name) for name in names[0]] == expected
+
+
+def test_sampler_equality_requires_a_sampler(dun_sampler):
+    assert dun_sampler == DunbrackChiSampler(dun_sampler.dun_param_resolver)
+    assert dun_sampler != None  # noqa: E711
+    assert dun_sampler != hash(dun_sampler)

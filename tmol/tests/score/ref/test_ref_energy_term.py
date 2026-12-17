@@ -3,12 +3,6 @@ import torch
 from tmol.score import RefEnergyTerm
 
 
-def test_smoke(default_database, torch_device: torch.device):
-    ref_energy = RefEnergyTerm(param_db=default_database, device=torch_device)
-
-    assert ref_energy.device == torch_device
-
-
 def test_reused_key_observes_override_edits_and_resets(
     fresh_default_packed_block_types, default_database, torch_device
 ):

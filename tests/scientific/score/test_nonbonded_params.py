@@ -4,7 +4,7 @@ import attr
 import numpy as np
 import pytest
 
-from tests.data import tile_examples
+from tests.data import data_path, tile_examples
 from tmol_core.database.elec import CountPairReps, PartialCharges
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CLASSES
@@ -357,3 +357,301 @@ def test_empty_tiles(backend, max_entry, n_tiles):
         np.testing.assert_array_equal(
             to_numpy(sizes), np.zeros(n_tiles, np.int32), strict=True
         )
+
+
+def test_beta_nov16_water_ljlk_parameters(default_database):
+    params = {
+        row.name: row for row in default_database.scoring.ljlk.atom_type_parameters
+    }
+    assert (
+        params["Owat"].lj_radius,
+        params["Owat"].lj_wdepth,
+        params["Owat"].lk_dgfree,
+    ) == (1.542743, 0.161947, -4.5480)
+    assert (params["Hwat"].lj_radius, params["Hwat"].lj_wdepth) == (
+        0.901681,
+        0.01,
+    )
+
+
+def test_hbond_in_sfxn(default_database, api, device, backend):
+    sfxn = api.ScoreFunction(default_database, device=device)
+    sfxn.set_weight(api.ScoreType.hbond, 1.0)
+    assert len(sfxn.all_terms()) == 1
+    assert isinstance(sfxn.all_terms()[0], backend.term_classes().HBondEnergyTerm)
+
+
+def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
+    """1MBO: the dioxygen on the haem iron (OXY) is an acceptor whose base is
+    undefined, so gen_hbond_bases leaves its base coordinates NaN. Its pairs
+    scored 0 with a NaN gradient (NaN * 0), which minimization spread into NaN
+    coordinates."""
+    structure = api.atom_array_from_file(
+        data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
+    )
+    pose_stack, context = api.pose_stack_from_atom_array(
+        structure,
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        return_context=True,
+        optimize_hydrogens=False,
+    )
+    assert any(
+        bt.name.startswith("OXY")
+        for bt in pose_stack.packed_block_types.active_block_types
+    )
+    sfxn = api.ScoreFunction(context.parameter_database, device=device)
+    sfxn.set_weight(api.ScoreType.hbond, 1.0)
+    _, grad = backend.score_and_grad(pose_stack, sfxn)
+    assert np.isfinite(grad).all()
+    assert np.isfinite(to_numpy(api.run_cart_min(pose_stack, sfxn).coords)).all()
+
+
+def test_every_donor_acceptor_pair_is_parameterized(default_database):
+    hbdb = default_database.scoring.hbond
+    listed = {(p.donor_type, p.acceptor_type) for p in hbdb.pair_parameters}
+    donors = [g.name for g in hbdb.donor_type_params]
+    acceptors = [g.name for g in hbdb.acceptor_type_params]
+
+    missing = [(d, a) for d in donors for a in acceptors if (d, a) not in listed]
+    assert not missing, f"pairs with no polynomials: {missing}"
+
+
+def _pair_parameters(backend, chemical, hb):
+    """Return family names and each polynomial's range, bounds and coefficients."""
+    if backend.framework == "jax":
+        from tmol_core.scoring.hbond import hbond_pair_parameters
+
+        params = hbond_pair_parameters(chemical, hb)
+        return params.donor_names, params.acceptor_names, params.polynomials
+    from tmol.score.hbond._params import HBondParamResolver
+
+    result = HBondParamResolver.from_database(chemical, hb, backend.device)
+    polynomials = {}
+    for kind in ("AHdist", "cosBAH", "cosAHD"):
+        poly = getattr(result.pair_params, kind)
+        polynomials[kind] = np.concatenate(
+            [to_numpy(x) for x in (poly.range, poly.bound, poly.coeffs)], axis=-1
+        )
+    return (
+        tuple(result.donor_type_index),
+        tuple(result.acceptor_type_index),
+        polynomials,
+    )
+
+
+def _compact_parameters(backend, chemical, hb):
+    if backend.framework == "jax":
+        from tmol_core.scoring.hbond import native_hbond_parameters
+
+        tables = native_hbond_parameters(chemical, hb)
+        return tables["pair_poly_table"], tables["global_param_table"]
+    from tmol.score.hbond._params import CompactedHBondDatabase
+
+    tables = CompactedHBondDatabase.from_database(chemical, hb, backend.device)
+    return to_numpy(tables.pair_poly_table), to_numpy(tables.global_param_table)
+
+
+def test_resolved_pair_params_are_finite(backend, default_database):
+    _, _, polynomials = _pair_parameters(
+        backend, default_database.chemical, default_database.scoring.hbond
+    )
+    for kind in ("AHdist", "cosBAH", "cosAHD"):
+        assert np.isfinite(polynomials[kind]).all()
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    [_pair_parameters, _compact_parameters],
+    ids=["HBondParamResolver", "CompactedHBondDatabase"],
+)
+def test_missing_declared_pair_rejected(default_database, backend, resolver):
+    hb = default_database.scoring.hbond
+    missing = hb.pair_parameters[0]
+    hb = attr.evolve(hb, pair_parameters=hb.pair_parameters[1:])
+    with pytest.raises(
+        ValueError,
+        match=f"Missing HBond pair.*{missing.donor_type}.*{missing.acceptor_type}",
+    ):
+        resolver(backend, default_database.chemical, hb)
+
+
+@pytest.fixture(params=["donor", "acceptor", "both"])
+def empty_family(default_database, request):
+    empty = request.param
+    hb = default_database.scoring.hbond
+    fields = dict(pair_parameters=(), polynomial_parameters=())
+    for kind in (["donor", "acceptor"] if empty == "both" else [empty]):
+        fields[kind + "_type_params"] = ()
+        fields[kind + "_atom_types"] = ()
+        fields[kind + "_type_mapper"] = (
+            getattr(hb, kind + "_type_mapper").iloc[:0].copy()
+        )
+    return attr.evolve(hb, **fields)
+
+
+def test_empty_family_can_omit_polynomials(default_database, backend, empty_family):
+    chemical = default_database.chemical
+    _, _, polynomials = _pair_parameters(backend, chemical, empty_family)
+    assert polynomials["AHdist"][..., 4:].size == 0
+    poly, params = _compact_parameters(backend, chemical, empty_family)
+    assert poly.size == 0
+    assert np.isfinite(params).all()
+
+
+def test_empty_family_scores_zero(default_database, backend, ubiquitin, empty_family):
+    database = attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, hbond=empty_family),
+    )
+    pose = ubiquitin()
+    module = backend.term_renderer("hbond", database, pose)()
+    energy, grad = backend.scorer_value_and_grad(module, pose.coords)
+    assert np.count_nonzero(energy) == 0
+    assert np.count_nonzero(grad) == 0
+
+
+def test_last_pair_and_polynomial_definition_wins(default_database, backend):
+    hb = default_database.scoring.hbond
+    first = hb.pair_parameters[0]
+    poly = next(p for p in hb.polynomial_parameters if p.name == first.AHdist)
+    replacement = attr.evolve(poly, name="replacement", c_0=0.123456789123)
+    pair = attr.evolve(first, AHdist=replacement.name)
+    hb = attr.evolve(
+        hb,
+        pair_parameters=(*hb.pair_parameters, pair),
+        polynomial_parameters=(
+            *hb.polynomial_parameters,
+            attr.evolve(replacement, c_0=99.0),
+            replacement,
+        ),
+    )
+    donors, acceptors, polynomials = _pair_parameters(
+        backend, default_database.chemical, hb
+    )
+    row = polynomials["AHdist"][
+        donors.index(first.donor_type), acceptors.index(first.acceptor_type)
+    ]
+    assert row[-1] == replacement.c_0
+    np.testing.assert_array_equal(row[:2], [replacement.xmin, replacement.xmax])
+
+
+@pytest.mark.parametrize(
+    "term",
+    ["base", "hbond", "ljlk", "lk_ball"],
+    ids=[
+        "AtomTypeDependentTerm",
+        *(TERM_CLASSES[k] for k in ("hbond", "ljlk", "lk_ball")),
+    ],
+)
+def test_used_unregistered_chemical_type_rejected(
+    default_database, backend, ala, ala_pose, term
+):
+    chemical = default_database.chemical
+    atoms = tuple(a for a in chemical.atom_types if a.name != "CH3")
+    database = attr.evolve(
+        default_database, chemical=attr.evolve(chemical, atom_types=atoms)
+    )
+    with pytest.raises(ValueError, match="ALA.*CB.*CH3"):
+        if backend.framework == "torch":
+            from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
+
+            cls = (
+                AtomTypeDependentTerm
+                if term == "base"
+                else getattr(backend.term_classes(), TERM_CLASSES[term])
+            )
+            cls(database, device=backend.device).setup_block_type(ala)
+        elif term in ("base", "ljlk"):
+            # LJ/LK checks palette compatibility before mapping individual atoms.
+            from tmol_core.scoring.atom_types import (
+                atom_type_parameters,
+                block_type_indices,
+            )
+
+            names, _ = atom_type_parameters(atoms)
+            block_type_indices(names, ala)
+        else:
+            backend.prepare_term(term, database)(ala_pose)
+    if backend.framework == "jax" and term == "ljlk":
+        with pytest.raises(
+            ValueError, match="scoring database atom types differ from pose chemistry"
+        ):
+            backend.prepare_term(term, database)(ala_pose)
+
+
+def test_low_level_invalid_parameter_row_preserved(default_database, backend):
+    if backend.framework == "torch":
+        from tmol.score.ljlk._params import LJLKParamResolver
+
+        resolver = LJLKParamResolver.from_database(
+            default_database.chemical, default_database.scoring.ljlk, backend.device
+        )
+        assert resolver.atom_type_index.isna()[-1]
+        radius = resolver.type_params.lj_radius[-1].cpu().item()
+    else:
+        from tmol_core.scoring.atom_types import atom_type_parameters
+        from tmol_core.scoring.ljlk import ljlk_type_parameters
+
+        names, flags = atom_type_parameters(default_database.chemical.atom_types)
+        table = ljlk_type_parameters(names, default_database.scoring.ljlk)
+        assert table.names[-1] is None
+        radius = table.fields(flags)["lj_radius"][-1]
+    assert np.isnan(radius)
+
+
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_pose_total_matches_precise_sum_of_block_pairs(
+    api, backend, device, requires_grad
+):
+    pose, context = api.pose_stack_from_file(
+        data_path("covalent_fixtures", "nglycan_tree_1ax2.cif"),
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=20250828,
+        optimize_hydrogens=False,
+        return_context=True,
+    )
+    database = context.parameter_database
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+
+        term = setup_torch_term("LJLKEnergyTerm", database, pose)
+        whole = term.render_whole_pose_scoring_module(pose)
+        pairs = term.render_block_pair_scoring_module(pose)
+    else:
+        whole = backend.term_renderer("ljlk", database, pose)()
+        pairs = backend.term_renderer("ljlk", database, pose, block_pairs=True)()
+
+    def score(module, coords):
+        if backend.framework == "jax" and requires_grad:
+            return backend.module.vjp(module, coords)[0]
+        return module(coords)
+
+    # CPU accumulates in double and rounds once. CUDA float32 atomics can
+    # reorder partial sums, so also exercise its double path at the CPU bound.
+    cuda = backend.requested_device == "cuda"
+    with backend.double_precision():
+        for dtype in ([np.float32, np.float64] if cuda else [np.float32]):
+            coords = (
+                pose.coords
+                if dtype == np.float32
+                else backend.array(to_numpy(pose.coords), dtype)
+            )
+            if backend.framework == "torch":
+                coords = coords.detach().requires_grad_(requires_grad)
+            blocks = score(pairs, coords)
+            expected = (
+                blocks.double().sum(dim=(-1, -2))
+                if backend.framework == "torch"
+                else blocks.sum(axis=(-1, -2), dtype=np.float64)
+            )
+            actual = score(whole, coords)
+            rtol = 1e-5 if cuda and dtype == np.float32 else np.finfo(np.float32).eps
+            if backend.framework == "torch":
+                backend.module.testing.assert_close(
+                    actual, expected, rtol=rtol, atol=0, check_dtype=False
+                )
+            else:
+                backend.assert_close(actual.astype(np.float64), expected, rtol=rtol)

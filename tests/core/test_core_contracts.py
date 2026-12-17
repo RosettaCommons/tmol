@@ -560,3 +560,19 @@ def test_host_tiles(indices, return_args, limit, padded, counts, dtype):
     values, sizes = tile_subset_indices(np.array(indices, dtype), 8, return_args, limit)
     np.testing.assert_array_equal(values, np.array(padded, dtype), strict=True)
     np.testing.assert_array_equal(sizes, np.array(counts, dtype), strict=True)
+
+
+def test_leaf_icoor_can_reference_any_declared_connection():
+    from types import SimpleNamespace
+    from tmol_core.io.missing_atoms import _uaid_for_at
+
+    block = SimpleNamespace(
+        atom_to_idx={"NZ": 7},
+        connection_to_cidx={"down": 0, "conj_NZ": 1, "custom_link": 2},
+    )
+    assert _uaid_for_at(block, "conj_NZ") == (-1, 1, 0)
+    assert _uaid_for_at(block, "custom_link") == (-1, 2, 0)
+    assert _uaid_for_at(block, "NZ") == (7, -1, -1)
+    assert _uaid_for_at(block, "up") == (-1, -1, 0)
+    with pytest.raises(KeyError):
+        _uaid_for_at(block, "undeclared_link")

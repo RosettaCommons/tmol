@@ -6,6 +6,7 @@ import pytest
 from tests.data import data_path
 from tests.scientific.pose import block_type_names
 from tmol_core.io import atom_array_from_file, file_from_atom_array
+from tmol_core.io.chain_deduction import chain_indices_for_pose
 from tmol_core.io.structure_context import RESIDUE_ANNOTATIONS
 from tmol_core.runtime import to_numpy
 
@@ -161,3 +162,66 @@ def test_export_rebuilds_without_its_context(api, build_pose, path, route, tmp_p
         equal_nan=False,
         strict=True,
     )
+
+
+def _atoms(pdb):
+    return sum(line.startswith("ATOM  ") for line in pdb.splitlines())
+
+
+def test_atom_records_from_pose_stack_1(ubq_pdb, backend):
+    from tests.scientific.score import pdb_pose
+
+    pose = pdb_pose(backend, ubq_pdb)
+    assert _atoms(backend.pdb_text(pose)) == _atoms(ubq_pdb)
+
+
+def test_atom_records_from_pose_stack_2(ubq_pdb, api, device, backend):
+    poses = [
+        api.pose_stack_from_file(
+            ubq_pdb,
+            device=device,
+            residue_end=end,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+        for end in (5, 7)
+    ]
+    pdb = backend.pdb_text(api.PoseStackBuilder.from_poses(poses, device=device))
+    assert _atoms(pdb) == 220
+    if backend.framework == "torch":
+        assert pdb.startswith("MODEL 1\n")
+        assert len(pdb) == 14778
+    else:
+        assert pdb.startswith("MODEL        1\n")
+        # The JAX writer includes element columns and padded model numbers.
+        assert len(pdb) == 17436
+
+
+def test_atom_records_for_multi_chain_pdb(pertuzumab_pdb, backend):
+    pose = backend.canonical_pdb_pose(pertuzumab_pdb)
+    assert _atoms(backend.pdb_text(pose)) > _atoms(pertuzumab_pdb)
+
+
+def test_deduce_chains_for_monomer(ubiquitin):
+    np.testing.assert_equal(
+        np.zeros((1, 5), np.int32), chain_indices_for_pose(ubiquitin(5))
+    )
+
+
+@pytest.mark.parametrize("copies", [1, 2], ids=["two", "four"])
+def test_deduce_chains_monomers(ubiquitin, api, device, copies):
+    poses = api.PoseStackBuilder.from_poses(
+        [ubiquitin(5), ubiquitin(7)] * copies, device=device
+    )
+    expected = np.array(
+        [[0, 0, 0, 0, 0, -1, -1], [0, 0, 0, 0, 0, 0, 0]] * copies, np.int32
+    )
+    np.testing.assert_equal(expected, chain_indices_for_pose(poses))
+
+
+def test_deduce_chains_dslf_dimer(pertuzumab_pdb, backend):
+    # The inter-chain disulfide must not join the two polymer chains.
+    pose = backend.canonical_pdb_pose(pertuzumab_pdb)
+    expected = np.zeros((1, pose.max_n_blocks), np.int32)
+    expected[0, 214:] = 1
+    np.testing.assert_equal(expected, chain_indices_for_pose(pose))

@@ -232,6 +232,15 @@ class Execution:
 
         return prepare_dunbrack_parameters(database)
 
+    def sample_dunbrack(self, resolver, coords, *request):
+        """Run the same prepared chi request through the selected native sampler."""
+        if self.framework == "torch":
+            sampler = self.api().pack.DunbrackChiSampler(resolver)
+            return sampler.launch_rotamer_building(coords, *request)
+        from tmol_jax.pack._native import sample_chi
+
+        return sample_chi(resolver, coords, *request)
+
     def double_precision(self):
         return self.module.enable_x64() if self.framework == "jax" else nullcontext()
 
@@ -580,7 +589,9 @@ class Execution:
             from io import StringIO
 
             out = StringIO()
-            self.api().io.write_pose_stack_pdb(pose, out)
+            self.api().io.write_pose_stack_pdb(
+                pose, out, pose_index=0 if pose.n_poses == 1 else None
+            )
             return out.getvalue()
 
         from tmol.io._canonical import _atom_records_from_pose_stack, _to_pdb
@@ -718,12 +729,12 @@ class Execution:
             else owner.render_whole_pose_scoring_module
         )
 
-        def render_pose(*, refresh=False):
+        def render_pose(*, refresh=False, target=pose):
             if torch:
-                if refresh:
-                    prepare_torch_term(owner, pose)
-                return render(pose)
-            return partial(render(pose), sum_terms=False, apply_weights=False)
+                if refresh or target is not pose:
+                    prepare_torch_term(owner, target)
+                return render(target)
+            return partial(render(target), sum_terms=False, apply_weights=False)
 
         return render_pose
 

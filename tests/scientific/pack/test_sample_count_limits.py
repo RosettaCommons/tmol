@@ -1,12 +1,48 @@
 """Validate sampler budgets and ordered row merges before allocation."""
 
-import pytest
+import attr
 import numpy as np
+import pytest
 
 from tmol_core.pack.samplers import _checked_sample_count
 from tmol_core.runtime import get_runtime
 
 INT_MAX = np.iinfo(np.int32).max
+
+
+@pytest.mark.parametrize("library_count,n_brt", [(2**31, 1), (2**30, 2)])
+def test_public_sampler_rejects_possible_count_overflow(
+    default_database, backend, library_count, n_brt
+):
+    resolver = backend.dunbrack_tables(default_database)
+    sampling = resolver.sampling_db
+    xp = backend.xp
+    if backend.framework == "torch":
+        counts = xp.full_like(sampling.n_rotamers_for_tableset, library_count)
+        sampling = attr.evolve(sampling, n_rotamers_for_tableset=counts)
+    else:
+        counts = np.full_like(sampling["n_rotamers_for_tableset"], library_count)
+        sampling = dict(sampling, n_rotamers_for_tableset=counts)
+    resolver = attr.evolve(resolver, sampling_db=sampling)
+
+    def zeros(shape, dtype=xp.int32):
+        return xp.zeros(shape, dtype=dtype)
+
+    # Possible-library counts must be checked before interpolation or allocation.
+    with pytest.raises(backend.native_error, match="Dunbrack sampling count"):
+        backend.sample_dunbrack(
+            resolver,
+            zeros((1, 3), xp.float32),
+            zeros(n_brt),
+            zeros(n_brt),
+            zeros((0, 4)),
+            backend.array([[i, 0] for i in range(n_brt)], np.int32),
+            zeros((n_brt, 1)),
+            zeros((n_brt, 1, 1), xp.float32),
+            zeros((n_brt, 1)),
+            xp.full((n_brt,), 0.98, dtype=xp.float32),
+            xp.ones(n_brt, dtype=xp.int32),
+        )
 
 
 @pytest.mark.parametrize(

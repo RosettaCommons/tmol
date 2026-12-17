@@ -350,6 +350,21 @@ def _conjugations(pbt, prepared):
     return cached[1]
 
 
+def _cyclic_closures(cf, types, chains, coords, connection_atoms):
+    cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
+    if cf.get("find_additional_cyclic_closures", True):
+        ports = connection_atoms.astype(np.int32)
+        partners = canonical_cycles(
+            types, chains, ports[:, 1], ports[:, 0], coords, cycles
+        )
+        p, r = np.nonzero(partners >= 0)
+        if len(p):
+            cycles = np.concatenate(
+                (cycles, np.stack((p, r, partners[p, r]), axis=1).astype(np.int32))
+            )
+    return cycles
+
+
 def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     from .pose_stack_construction import _canonical_metadata
 
@@ -359,17 +374,9 @@ def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     )
     prepared, _ = _canonical_metadata(pbt, co)
     conjugations = _conjugations(pbt, prepared)
-    cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
-    if cf.get("find_additional_cyclic_closures", True):
-        ports = prepared.co_polymer_connection_atoms.astype(np.int32)
-        partners = canonical_cycles(
-            types, chains, ports[:, 1], ports[:, 0], coords_np, cycles
-        )
-        p, r = np.nonzero(partners >= 0)
-        if len(p):
-            cycles = np.concatenate(
-                (cycles, np.stack((p, r, partners[p, r]), axis=1).astype(np.int32))
-            )
+    cycles = _cyclic_closures(
+        cf, types, chains, coords_np, prepared.co_polymer_connection_atoms
+    )
     selected, connections = select_and_wire_canonical_host(
         co,
         pbt.active_block_types,

@@ -7,6 +7,7 @@ import pytest
 
 from tmol_core.chemical import ChiSamples
 from tmol_core.pack.chi import apply_chi_sample_budget, budgeted_chi_samples
+from tmol_core.pack.conformer_layout import _load_rotamer_parents
 from tmol_core.pack.conjugated import (
     ConjugatedGroup,
     GroupSamplingTopology,
@@ -105,3 +106,26 @@ def test_topology_cache_separates_external_constraints_and_is_bounded(monkeypatc
         topology(attached)
     assert len(pbt.conjugated_sampling_topology_cache) == 32
     assert topology(group) is not free
+
+
+def test_load_rotamer_parents_accepts_empty_conformer():
+    parents = np.zeros((1, 1), dtype=np.int32)
+    n_atoms = np.zeros(1, dtype=np.int32)
+    offsets = np.zeros(1, dtype=np.int64)
+
+    compact = _load_rotamer_parents(parents, 0, n_atoms, offsets)
+
+    np.testing.assert_array_equal(compact, np.zeros(1, dtype=np.int32))
+
+
+def test_load_ig():
+    from tests.data import ubiquitin_interaction_graph
+
+    one_body, two_body = ubiquitin_interaction_graph()
+    assert len(one_body) == 76
+    counts = [one_body[str(i + 1)].shape[0] for i in range(76)]
+    for i, rows in enumerate(counts, 1):
+        for j, columns in enumerate(counts, 1):
+            key = f"{i}-{j}"
+            if key in two_body:
+                assert two_body[key].shape[:2] == (rows, columns)

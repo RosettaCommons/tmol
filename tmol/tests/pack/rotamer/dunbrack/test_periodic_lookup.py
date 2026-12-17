@@ -4,7 +4,8 @@ import pytest
 import torch
 
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from . import get_compiled, table_indices
+from tests.scientific.score.dunbrack import table_indices
+from . import get_compiled
 
 
 def evaluate_boundary(resolver, axis, angle, stage):

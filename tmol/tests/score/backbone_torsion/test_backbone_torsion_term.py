@@ -1,17 +1,7 @@
-import numpy
 import pytest
-import torch
 
 from tmol import pose_stack_from_file
 from tmol.score import BackboneTorsionEnergyTerm
-
-
-def test_smoke(default_database, torch_device):
-    backbone_torsion_energy = BackboneTorsionEnergyTerm(
-        param_db=default_database, device=torch_device
-    )
-
-    assert backbone_torsion_energy.device == torch_device
 
 
 def test_annotate_restypes(
@@ -51,35 +41,6 @@ def test_annotate_restypes(
     assert pbt.backbone_torsion_params.bt_upper_conn_ind.device == torch_device
     assert pbt.backbone_torsion_params.bt_is_pro.device == torch_device
     assert pbt.backbone_torsion_params.bt_backbone_torsion_atoms.device == torch_device
-
-
-def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device):
-    gold_vals = numpy.array([[-4.582839], [4.100153]], dtype=numpy.float32)
-    backbone_torsion_energy = BackboneTorsionEnergyTerm(
-        param_db=default_database, device=torch_device
-    )
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    for bt in p1.packed_block_types.active_block_types:
-        backbone_torsion_energy.setup_block_type(bt)
-    backbone_torsion_energy.setup_packed_block_types(p1.packed_block_types)
-    backbone_torsion_energy.setup_poses(p1)
-
-    backbone_torsion_pose_scorer = (
-        backbone_torsion_energy.render_whole_pose_scoring_module(p1)
-    )
-
-    coords = torch.nn.Parameter(p1.coords.clone())
-    scores = backbone_torsion_pose_scorer(coords)
-
-    # make sure we're still good
-    numpy.testing.assert_allclose(
-        gold_vals, scores.cpu().detach().numpy(), atol=1e-3, rtol=0
-    )
 
 
 def test_reject_incomplete_omega_table(ubq_pdb, default_database, torch_device):

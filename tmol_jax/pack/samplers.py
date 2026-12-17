@@ -198,7 +198,7 @@ class DunbrackChiSampler(ChiSampler):
     def _annotation_key(self):
         return self.metadata, self.expanded_limit, self.limit
 
-    def _host_metadata(self, pbt):
+    def annotate_packed_block_types(self, pbt):
         types = pbt.active_block_types
         key = AnnotationKey.from_sources(
             self.metadata,
@@ -225,7 +225,7 @@ class DunbrackChiSampler(ChiSampler):
         if task.chi_sample_budget is not None:
             configured = copy.copy(self)
             configured.expanded_limit, configured.limit = task.chi_sample_budget
-        metadata = configured._host_metadata(pbt)
+        metadata = configured.annotate_packed_block_types(pbt)
 
         def _measure_frozen(indices):
             measured = np.full(len(indices), np.nan, dtype=pose_stack.coords.dtype)

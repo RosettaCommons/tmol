@@ -1,4 +1,4 @@
-"""Framework-neutral NumPy metadata operations."""
+"""Framework-neutral integer array and metadata operations."""
 
 import numpy
 from typing import Optional
@@ -38,3 +38,30 @@ def invert_mapping(
 
     b_2_a[a_2_b] = numpy.arange(a_2_b.shape[0], dtype=a_2_b.dtype)
     return b_2_a
+
+
+def exclusive_cumsum(values, *, return_totals=False):
+    """Integer prefix sums along the last axis, preserving dtype and empty rows."""
+    inclusive = values.cumsum(-1, dtype=values.dtype)
+    offsets = inclusive - values
+    if not return_totals:
+        return offsets
+    totals = (
+        inclusive[..., -1] if values.shape[-1] else values.sum(-1, dtype=values.dtype)
+    )
+    return offsets, totals
+
+
+def host_offsets(counts):
+    """NumPy start offsets with a leading zero and NumPy's integer promotion."""
+    first = numpy.zeros((*counts.shape[:-1], 1), dtype=counts.dtype)
+    return numpy.concatenate((first, counts.cumsum(axis=-1)[..., :-1]), axis=-1)
+
+
+def condense_indices(selection: numpy.ndarray):
+    """Return selected column indices in row order."""
+    counts = selection.sum(axis=1, keepdims=True)
+    width = counts.max(initial=0)
+    indices = numpy.full((selection.shape[0], width), -1, dtype=int)
+    indices[numpy.arange(width) < counts] = numpy.nonzero(selection)[1]
+    return indices

@@ -280,3 +280,21 @@ def test_create_coordinate_constraints(api, backend, device, score, ubq_pdb):
     np.testing.assert_allclose(energy(pose), [0], atol=1e-5)
     minimized = pdb_pose(backend, data_path("pdb", "kin_minimized_1ubq.pdb"))
     np.testing.assert_allclose(energy(minimized), [4554.6299], atol=1e-3, rtol=1e-3)
+
+
+def test_create_mainchain_coordinate_constraints(ubq_pdb, api, backend, device):
+    pose = pdb_pose(backend, ubq_pdb)
+    batch = api.PoseStackBuilder.from_poses([pose] * 10, device=device)
+    if backend.framework == "torch":
+        from tmol.score import create_mainchain_coordinate_constraints
+
+        batch = create_mainchain_coordinate_constraints(batch)
+        constraints, start = batch.constraint_set, 1
+    else:
+        from tmol_jax.score.constraint import create_mainchain_coordinate_constraints
+
+        constraints, start = create_mainchain_coordinate_constraints(batch), 0
+    assert constraints is not None
+    backend.assert_close(
+        constraints.constraint_params[:3, start : start + 3], batch.coords[0, :3]
+    )

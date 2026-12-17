@@ -1,5 +1,7 @@
 """Generic torsion energies, derivatives and parameter ownership on both frontends."""
 
+from functools import partial
+
 import attr
 import numpy as np
 import pytest
@@ -355,3 +357,32 @@ def test_database_scaling_on_reused_pose(
                     strict=True,
                     equal_nan=False,
                 )
+
+
+@pytest.mark.parametrize("reference", ["missing_type", "HN", "C*", ""])
+def test_invalid_reference_is_rejected(
+    default_database, api, backend, device, reference
+):
+    from tests.core.database import lysine
+
+    chemical = default_database.chemical
+    bt = lysine(chemical, {"CE": reference})
+    if backend.framework == "torch":
+        from tmol.score import GenBondedEnergyTerm
+
+        term = GenBondedEnergyTerm(default_database, device=device)
+        prepare = partial(term.setup_block_type, bt)
+    else:
+        from tmol_jax.score.terms import GenBondedEnergyTerm
+
+        term = GenBondedEnergyTerm(default_database)
+        types = api.chemical.ResidueTypeSet.from_restype_list(chemical, [bt])
+        pbt = api.PackedBlockTypes.from_restype_list(
+            chemical, types, [bt], device=device
+        )
+        pose = api.extended_pose_stack_from_sequences("K", device=device)
+        prepare = partial(term.setup_for_pose_stack, pose, pbt, include_empty=True)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="LYS atom CE: invalid genbonded_type"):
+            prepare()
+        assert not hasattr(bt, "genbonded_intra_subgraphs")

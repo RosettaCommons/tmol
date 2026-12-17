@@ -13,7 +13,6 @@ from tmol.io._pose_stack_construction import (
 from tmol import (
     atom_array_from_file,
     pose_stack_from_atom_array,
-    pose_stack_from_file,
     PackerPalette,
     PackerTask,
 )
@@ -198,15 +197,3 @@ def test_rotamer_scores_match_oracle(default_database, dun_sampler, torch_device
     assert got.keys() == expected.keys()
     for key, value in expected.items():
         assert got[key] == pytest.approx(value, rel=1e-4, abs=1e-3), key
-
-
-def test_pose_without_metals_is_zero(ubq_pdb, default_database, torch_device):
-    pose_stack = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
-    render(term, pose_stack)
-    assert term.pose_score_term_is_invariant_zero(pose_stack)

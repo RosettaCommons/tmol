@@ -3,12 +3,6 @@ import torch
 from tmol.score import DunbrackEnergyTerm
 
 
-def test_smoke(default_database, torch_device: torch.device):
-    dunbrack_energy = DunbrackEnergyTerm(param_db=default_database, device=torch_device)
-
-    assert dunbrack_energy.device == torch_device
-
-
 def test_annotate_block_types(
     fresh_default_packed_block_types, default_database, torch_device: torch.device
 ):

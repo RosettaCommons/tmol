@@ -4,15 +4,6 @@ import json
 from pathlib import Path
 
 
-def test_model_specific_constructors_are_not_public():
-    import tmol
-    import tmol.io
-
-    for name in ("pose_stack_from_openfold", "pose_stack_from_rosettafold2"):
-        assert not hasattr(tmol, name)
-        assert not hasattr(tmol.io, name)
-
-
 def test_model_input_notebook(torch_device, monkeypatch):
     root = Path(__file__).parents[3]
     path = root / "docs/model_input_example.ipynb"

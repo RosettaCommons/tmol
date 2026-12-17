@@ -5,12 +5,12 @@ import pytest
 import torch
 
 from tmol.io._pose_stack_construction import (
-    _pose_stack_from_canonical_form,
     _add_metal_coordination,
+    _pose_stack_from_canonical_form,
     _remove_metal_coordination,
 )
 from tmol import atom_array_from_file, pose_stack_from_atom_array, PoseStackBuilder
-from tmol.io._canonical import _canonical_form_from_pose_stack, _write_pose_stack_pdb
+from tmol.io._canonical import _canonical_form_from_pose_stack
 from tests.scientific.pose import block_type_names
 from tests.scientific.io.metal_fixtures import (
     EXPECTED,
@@ -111,15 +111,6 @@ def test_donor_forms_accumulate_and_stack():
     stacked = PoseStackBuilder.from_poses([zinc, iron], device=torch.device("cpu"))
     assert stacked.packed_block_types is grown
     assert block_type_names(stacked)[: zinc.max_n_blocks] == block_type_names(zinc)
-
-
-def test_written_pdb_has_no_virtual_atoms(built, tmp_path):
-    pose_stack, _ = built("zn_tetrahedral_3ks3")
-    path = tmp_path / "out.pdb"
-    _write_pose_stack_pdb(pose_stack, str(path))
-    with open(path) as infile:
-        zinc = [line[12:16].strip() for line in infile if line[17:20].strip() == "ZN"]
-    assert zinc == ["ZN"]
 
 
 @pytest.mark.parametrize(

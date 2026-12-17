@@ -1,14 +1,17 @@
 import numpy
+import pytest
 import torch
+
+from tests.scientific.io.hydrogens import build_small_component, small_component
 from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
 )
-from tmol.io.details._canonical_details import _find_disulfides
-from tmol.io.details._canonical_details import _resolve_his_tautomerization
 from tmol.io.details._canonical_details import (
     _assign_block_types,
+    _find_disulfides,
+    _resolve_his_tautomerization,
     _take_block_type_atoms_from_canonical,
 )
 from tmol.io.details._missing_atoms import (
@@ -19,23 +22,6 @@ from tmol.io.details._missing_atoms import (
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol.tests import gradcheck
 from tmol.tests.kinematics.test_script_modules import coord_weights_for_device
-
-
-def test_leaf_icoor_can_reference_any_declared_connection():
-    from types import SimpleNamespace
-    import pytest
-    from tmol.io.details._missing_atoms import _uaid_for_at
-
-    block = SimpleNamespace(
-        atom_to_idx={"NZ": 7},
-        connection_to_cidx={"down": 0, "conj_NZ": 1, "custom_link": 2},
-    )
-    assert _uaid_for_at(block, "conj_NZ") == (-1, 1, 0)
-    assert _uaid_for_at(block, "custom_link") == (-1, 2, 0)
-    assert _uaid_for_at(block, "NZ") == (7, -1, -1)
-    assert _uaid_for_at(block, "up") == (-1, -1, 0)
-    with pytest.raises(KeyError):
-        _uaid_for_at(block, "undeclared_link")
 
 
 def not_any_nancoord(coords):
@@ -684,32 +670,6 @@ def _ubq_leaf_builder_inputs(torch_device, ubq_pdb):
     )
 
 
-def test_terminal_chi_siblings_annotation(torch_device):
-    pbt = _default_packed_block_types(torch_device)
-    _annotate_packed_block_types_atom_is_leaf_atom(pbt)
-    expected = {
-        "GLN": ("OE1", "NE2"),
-        "GLU": ("OE1", "OE2"),
-        "ASP": ("OD1", "OD2"),
-        "ASN": ("OD1", "ND2"),
-    }
-    found = {}
-    for bt in pbt.active_block_types:
-        sibling = bt.leaf_atom_ann.terminal_chi_sibling
-        for x in numpy.nonzero(sibling != -1)[0]:
-            found.setdefault(bt.base_name, set()).add(
-                (bt.atoms[x].name, bt.atoms[sibling[x]].name)
-            )
-            # still not a leaf: only buildable when the sibling is present
-            assert not bt.leaf_atom_ann.is_leaf[x]
-    for base_name, pair in expected.items():
-        assert pair in found[base_name]
-    # atoms that are true parents (PHE CD1, ARG's chi4 atom CZ) or have no
-    # sibling (MET CE) are never given one; ARG NH1/NH2 are ordinary leaves
-    # (D-amino acids share the chemistry and so get the annotation as well)
-    assert set(found) == set(expected) | {"D" + name for name in expected}
-
-
 def test_build_missing_terminal_chi_atoms_from_sibling(torch_device, ubq_pdb):
     (
         pbt,
@@ -816,3 +776,26 @@ def test_terminal_chi_atom_gradients_flow_to_sibling_and_parents(torch_device, u
     other = torch.ones(pbt.max_n_atoms, dtype=torch.bool, device=g.device)
     other[[parent, grandparent, sib]] = False
     assert torch.all(g[other] == 0)
+
+
+@pytest.mark.parametrize("smiles", ["[H]N=O", "O"])
+def test_unanchored_small_component_stays_unresolved(torch_device, smiles):
+    pose = small_component(smiles, torch_device)
+    block = torch.full_like(pose.coords[:, None], float("nan"))
+    missing = torch.ones_like(pose.real_atoms[:, None])
+    with pytest.raises(ValueError, match="missing non-leaf atom"):
+        build_small_component(pose, block, missing)
+    unresolved = build_small_component(
+        pose, block, missing, fail_on_missing_nonleaf_atoms=False
+    )
+    assert bool(torch.isnan(unresolved).all())
+
+
+def test_small_component_heavy_atoms_are_not_newly_rebuilt(torch_device):
+    pose = small_component("[H]N=O", torch_device)
+    block = pose.coords[:, None].clone()
+    missing = torch.zeros_like(pose.real_atoms[:, None])
+    block[0, 0, 1] = float("nan")
+    missing[0, 0, 1] = True
+    with pytest.raises(ValueError, match="missing non-leaf atom O"):
+        build_small_component(pose, block, missing)

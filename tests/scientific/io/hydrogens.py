@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import biotite.structure as struc
 import numpy
 
-from tmol_core.runtime import to_numpy
+from tmol_core.runtime import backend_for_array, backend_for_device, to_numpy
 
 
 def hydrogen_mask(pose):
@@ -85,3 +85,103 @@ def methyl_input(array, residue="VAL"):
         packed_block_types=SimpleNamespace(active_block_types=[bt]),
     )
     return atoms, pose, xyz
+
+
+def small_component(smiles, device):
+    # Authored geometry isolates coordinate construction from ligand preparation.
+    # The two noncanonical fixtures test bent and linear three-atom frames.
+    import attr
+
+    from tmol_core.backend import get_backend
+    from tmol_core.chemical import Atom
+
+    runtime = backend_for_device(device)
+    api = get_backend(runtime.name)
+    db = api.ParameterDatabase.get_default()
+    water = next(r for r in db.chemical.residues if r.name == "HOH")
+    if smiles == "O":
+        raw = water
+    else:
+        names = (
+            {"O": "N", "H1": "O", "H2": "HN"}
+            if smiles == "[H]N=O"
+            else {"O": "C", "H1": "N", "H2": "HC"}
+        )
+        atom_types = (
+            ["NG2", "OCbb", "Hpol"] if smiles == "[H]N=O" else ["CH1", "NG2", "Hapo"]
+        )
+        icoors = [
+            attr.evolve(
+                x,
+                name=names[x.name],
+                parent=names[x.parent],
+                grand_parent=names[x.grand_parent],
+                great_grand_parent=names[x.great_grand_parent],
+            )
+            for x in water.icoors
+        ]
+        if smiles == "[H]C#N":
+            icoors[2] = attr.evolve(icoors[2], theta=0.0)
+        raw = attr.evolve(
+            water,
+            name="X_",
+            base_name="X_",
+            name3="X_",
+            io_equiv_class="X_",
+            atoms=tuple(
+                Atom(names[x.name], typ)
+                for x, typ in zip(water.atoms, atom_types, strict=True)
+            ),
+            bonds=(
+                (
+                    names["O"],
+                    names["H1"],
+                    "DOUBLE" if smiles == "[H]N=O" else "TRIPLE",
+                    False,
+                ),
+                (names["O"], names["H2"], "SINGLE", False),
+            ),
+            icoors=tuple(icoors),
+            properties=attr.evolve(water.properties, is_canonical=False),
+            default_jump_connection_atom=names["O"],
+        )
+    bt = api.chemical.ResidueTypeSet._refine(raw)
+    restypes = api.chemical.ResidueTypeSet.from_restype_list(db.chemical, [bt])
+    pbt = api.PackedBlockTypes.from_restype_list(
+        db.chemical, restypes, [bt], device=device
+    )
+
+    pose = api.PoseStackBuilder.from_block_type_names(pbt, [[bt.name]], [[1]])
+    ideal = numpy.array(
+        [bt.ideal_coords[bt.icoors_index[x.name]] for x in bt.atoms],
+        dtype=numpy.float32,
+    )
+    coords = runtime.from_numpy(ideal[None], device=device)
+    return pose.replace(coords=coords)
+
+
+def build_small_component(pose, block, missing, **options):
+    pbt = pose.packed_block_types
+    if backend_for_array(block).name == "torch":
+        from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
+
+        return _build_missing_leaf_atoms(
+            pbt,
+            pose.block_type_ind64,
+            pose.real_atoms[:, None],
+            block,
+            missing,
+            pose.inter_residue_connections,
+            **options,
+        )[0]
+
+    from tmol_core.io.missing_atoms import prepare_leaf_atom_flags
+    from tmol_jax.io._completion import complete_missing_atoms
+
+    flags = prepare_leaf_atom_flags(
+        pbt.active_block_types, numpy.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
+    )
+    available = [[~numpy.asarray(missing[0, 0])]]
+    return complete_missing_atoms(
+        pose.replace(coords=block[:, 0]), available, flags, build_context=True
+    ).coords

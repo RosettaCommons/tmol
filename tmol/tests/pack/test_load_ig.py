@@ -1,8 +1,7 @@
-import numpy
 import torch
-import pickle
 import pytest
 
+from tests.data import ubiquitin_interaction_graph
 from tmol import PoseStackBuilder, pose_stack_from_file
 from tmol.pack._pack_rotamers import PackerEnergyTables
 from tmol.pack._pack_rotamers import _run_simulated_annealing
@@ -14,25 +13,7 @@ from tmol.utility._cumsum import _exclusive_cumsum1d
 
 @pytest.fixture
 def ubq_ig():
-    """This fixture returns two dictionaries of 1-body and a 2-body energies."""
-    with open("tmol/tests/data/pack/1ubq_ig", "rb") as f:
-        return pickle.load(f)
-
-
-def test_load_ig(ubq_ig):
-    # print("test_load_ig")
-    oneb, twob = ubq_ig
-    assert len(oneb) == 76
-    nrots = numpy.zeros((76,), dtype=int)
-    for i in range(76):
-        arrname = "%d" % (i + 1)
-        nrots[i] = oneb[arrname].shape[0]
-    for i in range(76):
-        for j in range(i + 1, 76):
-            arrname = "%d-%d" % (i + 1, j + 1)
-            if arrname in twob:
-                assert nrots[i] == twob[arrname].shape[0]
-                assert nrots[j] == twob[arrname].shape[1]
+    return ubiquitin_interaction_graph()
 
 
 def construct_faux_rotamer_set_and_sparse_energies_table_from_ig(ig, pdb_fname, device):
@@ -387,107 +368,6 @@ def dense_block_pair_offsets(
                 neighbor_chunk_offset_offsets[begin:end]
             )
     return dense
-
-
-@pytest.mark.parametrize(
-    "interacting_blocks",
-    [
-        [(0, 1), (2, 3)],
-        [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)],
-    ],
-    ids=["sparse", "dense"],
-)
-def test_csr_interaction_graph_exact_reference(torch_device, interacting_blocks):
-    """Match a direct dense reference for sparse and complete topologies."""
-    n_blocks = 4
-    rots_per_block = 2
-    n_rots = n_blocks * rots_per_block
-    sparse_indices = []
-    sparse_values = []
-    expected = {}
-    for block1, block2 in interacting_blocks:
-        for local1 in range(rots_per_block):
-            for local2 in range(rots_per_block):
-                rot1 = block1 * rots_per_block + local1
-                rot2 = block2 * rots_per_block + local2
-                value = float(100 * block1 + 10 * block2 + 2 * local1 + local2)
-                sparse_indices.append((0, rot1, rot2))
-                sparse_values.append(value)
-                expected[(block1, block2, local1, local2)] = value
-
-    result = _build_interaction_graph(
-        False,
-        2,
-        (
-            torch.tensor([n_rots], dtype=torch.int64, device=torch_device),
-            torch.tensor([0], dtype=torch.int64, device=torch_device),
-            torch.full(
-                (1, n_blocks),
-                rots_per_block,
-                dtype=torch.int64,
-                device=torch_device,
-            ),
-            torch.arange(
-                0,
-                n_rots,
-                rots_per_block,
-                dtype=torch.int64,
-                device=torch_device,
-            ).unsqueeze(0),
-            torch.zeros(n_rots, dtype=torch.int64, device=torch_device),
-            torch.arange(
-                n_blocks, dtype=torch.int32, device=torch_device
-            ).repeat_interleave(rots_per_block),
-        ),
-        torch.tensor(sparse_indices, dtype=torch.int32, device=torch_device).transpose(
-            0, 1
-        ),
-        torch.tensor(sparse_values, dtype=torch.float32, device=torch_device),
-    )
-    (
-        _,
-        _,
-        _,
-        _,
-        n_rots_for_block,
-        rot_offsets,
-        _,
-        _,
-        _,
-        _,
-        _,
-        row_offsets,
-        neighbors,
-        pair_offsets,
-        chunk_offsets,
-        energy2b,
-    ) = result
-
-    expected_neighbors = [
-        neighbor
-        for block in range(n_blocks)
-        for neighbor in range(n_blocks)
-        if (min(block, neighbor), max(block, neighbor)) in interacting_blocks
-        and block != neighbor
-    ]
-    assert neighbors.cpu().tolist() == expected_neighbors
-
-    dense_offsets = dense_block_pair_offsets(
-        1, n_blocks, row_offsets, neighbors, pair_offsets
-    )
-    for (block1, block2, local1, local2), expected_value in expected.items():
-        for first, second, first_local, second_local in (
-            (block1, block2, local1, local2),
-            (block2, block1, local2, local1),
-        ):
-            pair_offset = dense_offsets[0, first, second]
-            chunk_offset = chunk_offsets[pair_offset]
-            second_chunk_size = n_rots_for_block[0, second]
-            observed = energy2b[
-                chunk_offset + first_local * second_chunk_size + second_local
-            ]
-            assert observed.item() == expected_value
-            assert rot_offsets[0, first].item() == first * rots_per_block
 
 
 def test_build_interaction_graph(ubq_ig, torch_device):
@@ -936,34 +816,3 @@ def test_run_two_poses_simA(ubq_ig, torch_device):
 
     assert rotamer_assignments.device == torch_device
     assert rotamer_assignments.shape == (2, n_traj, n_remaining)
-
-
-def test_no_bump_graph_takes_more_blocks_than_a_block_pair_table_indexes(
-    torch_device,
-):
-    """46,341 blocks square past 2^31 - 1. Only the bump check builds dense
-    block-pair tables, so only it may refuse; the no-bump graph (which the
-    streaming packer builds first to number rotamers) must not. Entries with
-    46-62k blocks (6QL7, 6TBA) failed to pack on that check."""
-    n_blocks = 46_341
-    assert n_blocks * n_blocks > 2**31 - 1
-
-    def build(bump_check):
-        return _build_interaction_graph(
-            bump_check,
-            16,
-            (
-                torch.tensor([n_blocks], dtype=torch.int64, device=torch_device),
-                torch.tensor([0], dtype=torch.int64, device=torch_device),
-                torch.ones((1, n_blocks), dtype=torch.int64, device=torch_device),
-                torch.arange(n_blocks, dtype=torch.int64, device=torch_device)[None],
-                torch.zeros(n_blocks, dtype=torch.int64, device=torch_device),
-                torch.arange(n_blocks, dtype=torch.int32, device=torch_device),
-            ),
-            torch.empty((3, 0), dtype=torch.int32, device=torch_device),
-            torch.empty(0, dtype=torch.float32, device=torch_device),
-        )
-
-    assert len(build(False)) == 16
-    with pytest.raises((OverflowError, RuntimeError), match="block-pair dispatch"):
-        build(True)

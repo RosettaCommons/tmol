@@ -5,17 +5,6 @@ import numpy
 import tmol.score.common._stack_condense as sc
 
 
-def test_condense_numpy_inds():
-    vals = numpy.array(
-        [[0, 1, -1, 3, 4], [-1, 1, 2, -1, -1], [0, -1, 2, 3, -1]], dtype=int
-    )
-    selection = vals != -1
-    condensed_inds = sc._condense_numpy_inds(selection)
-
-    expected = numpy.array([[0, 1, 3, 4], [1, 2, -1, -1], [0, 2, 3, -1]], dtype=int)
-    numpy.testing.assert_equal(condensed_inds, expected)
-
-
 def test_condense_torch_inds(torch_device):
     vals = torch.tensor(
         [[0, 1, -1, 3, 4], [-1, 1, 2, -1, -1], [0, -1, 2, 3, -1]],
@@ -92,13 +81,6 @@ def test_condense_subset(torch_device):
 
     subset = sc._condense_subset(vals, vals_to_keep)
     torch.testing.assert_close(subset, expected)
-
-
-def test_condense_numpy_inds_from_doc_string():
-    input = numpy.array([[0, 1, 0, 1], [1, 1, 0, 1]], dtype=int) == 1
-    expected_output = numpy.array([[1, 3, -1], [0, 1, 3]], dtype=int)
-    actual_output = sc._condense_numpy_inds(input)
-    numpy.testing.assert_equal(actual_output, expected_output)
 
 
 def test_condense_torch_inds_from_doc_string():

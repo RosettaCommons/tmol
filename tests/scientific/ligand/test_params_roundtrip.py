@@ -1,4 +1,4 @@
-"""Prepared attachments must retain their chemistry across params export."""
+"""Exported parameters must retain chemistry, score channels and gradients."""
 
 from dataclasses import replace
 from functools import partial
@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 import yaml
 
+from tests.data import data_path
+from tests.scientific.execution import score_and_minimize
 from tests.scientific.io import assert_finite_score, assert_same_connections
 from tests.scientific.pose import block_type_names
 from tests.scientific.pack.groups import FIXTURES
@@ -25,9 +27,11 @@ def _charges(db):
     return {(p.res, p.atom): p.charge for p in db.scoring.elec.atom_charge_parameters}
 
 
-def _assert_close(actual, expected):
+def _assert_close(actual, expected, *, exact=False):
     # Preserve the original precision-dependent tolerances and dtype check.
     rtol, atol = (1e-7, 1e-7) if actual.dtype == np.float64 else (1.3e-6, 1e-5)
+    if exact:
+        rtol = atol = 0
     np.testing.assert_allclose(
         actual, expected, rtol=rtol, atol=atol, strict=True, equal_nan=False
     )
@@ -41,9 +45,101 @@ def _unweighted_scores(backend, pose, database):
     # Double precision limits CUDA reduction noise when comparing exports.
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
-        return backend.scorer_value_and_grad(
+        values, gradients = backend.scorer_value_and_grad(
             partial(module, sum_terms=False, apply_weights=False), coords
         )
+    return score.all_score_types(), values, gradients
+
+
+BACKBONES = {
+    "alpha_aa": "collagen_hyp_1bkv",
+    "nonstandard_aa": "beta_peptide_3c3g",
+    "dna": "na_dna_5mc_1d17",
+    "nonstandard_na": "na_dna_ttd_1ttd",
+}
+
+SCORE_GOLDEN_ATOL = 5e-4
+
+
+@pytest.mark.parametrize("backbone_class", sorted(BACKBONES))
+def test_noncanonical_parameter_replay_and_minimization(
+    backbone_class, api, backend, device, tmp_path
+):
+    array = api.atom_array_from_file(
+        data_path("ncaa_fixtures", BACKBONES[backbone_class] + ".cif")
+    )
+    supplied = array.coord.copy()
+    path = tmp_path / "prepared.tmol"
+    prepare_ligands = api.ligand.prepare_ligands
+    prepared, _ = prepare_ligands(array, seed=20250828, params_output=str(path))
+    restored, _ = prepare_ligands(array, params_files=[str(path)])
+    # Embedding can vary by architecture, even with a fixed seed. Use the
+    # committed conformer for absolute scores and check generated params by replay.
+    pinned, _ = prepare_ligands(
+        array,
+        params_files=[
+            str(data_path("ligand_params", f"noncanonical_{backbone_class}.tmol"))
+        ],
+    )
+    poses, scores, gradients = [], [], []
+    for database in (prepared, restored, pinned):
+        pose, context = api.pose_stack_from_atom_array(
+            array,
+            device=device,
+            param_db=database,
+            optimize_hydrogens=False,
+            return_context=True,
+        )
+        poses.append(pose)
+        active = [
+            pose.packed_block_types.active_block_types[i]
+            for i in pose.block_type_ind[pose.block_type_ind >= 0].tolist()
+        ]
+        assert backbone_class in {bt.properties.polymer.backbone_type for bt in active}
+        assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
+        terms, value, gradient = _unweighted_scores(backend, pose, database)
+        assert value.dtype == gradient.dtype == np.float64
+        assert np.isfinite(value).all() and np.isfinite(gradient).all()
+        by_name = {st.name: float(v.sum()) for st, v in zip(terms, value, strict=True)}
+        assert by_name["gen_torsions"] != 0
+        scores.append(value)
+        gradients.append(gradient)
+
+    for field in (
+        "coords",
+        "block_type_ind",
+        "block_coord_offset",
+        "inter_residue_connections",
+    ):
+        backend.assert_close(getattr(poses[0], field), getattr(poses[1], field))
+    exact = backend.requested_device != "cuda"
+    _assert_close(scores[0], scores[1], exact=exact)
+    _assert_close(gradients[0], gradients[1], exact=exact)
+
+    score_golden = yaml.safe_load(data_path("noncanonical_scores.yaml").read_text())[
+        backbone_class
+    ]
+    assert score_golden.keys() == by_name.keys()
+    moved = {
+        name: {
+            "golden": score_golden[name],
+            "observed": value,
+            "delta": value - score_golden[name],
+        }
+        for name, value in by_name.items()
+        if not np.isclose(value, score_golden[name], rtol=0, atol=SCORE_GOLDEN_ATOL)
+    }
+    if moved:
+        # Print the complete block when pytest truncates the difference report.
+        print(
+            f"regenerated {backbone_class} goldens:\n"
+            + "".join(
+                f"  {name}: {value:.4f}\n" for name, value in sorted(by_name.items())
+            )
+        )
+    assert not moved, moved
+    score_and_minimize(poses[-1], context, max_iter=5)
+    np.testing.assert_array_equal(array.coord, supplied)
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
@@ -98,10 +194,11 @@ def test_conjugate_params_roundtrip(
     )
     _assert_close(to_numpy(before_pose.coords), to_numpy(after_pose.coords))
     assert block_type_names(before_pose) == block_type_names(after_pose)
-    values, gradients = _unweighted_scores(backend, before_pose, prepared)
-    restored_values, restored_gradients = _unweighted_scores(
+    terms, values, gradients = _unweighted_scores(backend, before_pose, prepared)
+    restored_terms, restored_values, restored_gradients = _unweighted_scores(
         backend, after_pose, loaded
     )
+    assert terms == restored_terms
     _assert_close(values, restored_values)
     _assert_close(gradients, restored_gradients)
 
