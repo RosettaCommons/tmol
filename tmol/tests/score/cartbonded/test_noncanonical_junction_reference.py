@@ -220,9 +220,7 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
     from tmol.ligand._registry import _rebuild_canonical_ordering
     from tests.core.ligand._components import terminal_residue
     from tmol_core.ligand._polymer_profile import _cap_polymer_profile
-    from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (
-        harmonic_reference,
-    )
+    from tests.scientific.score.cartbonded import harmonic_reference
 
     database = ParameterDatabase.get_default()
     source = terminal_residue(cap, connection)
@@ -287,7 +285,7 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
     terms = module(coords)[:, 0, 0, 1]
     assert float(terms[3].detach()) > 1e-6  # Cross-junction planarity stays active.
     actual = terms[:2]
-    expected = harmonic_reference(pose, coords, record)
+    expected = harmonic_reference(torch, pose, coords, record)
     assert bool((expected > 0.01).all())
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(

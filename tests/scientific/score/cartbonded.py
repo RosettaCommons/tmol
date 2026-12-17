@@ -49,3 +49,38 @@ def check_gradients(backend, coords, score, reference, weights):
     assert_close(values, expected)
     assert_close(grad, ref_grad)
     return expected
+
+
+def harmonic_terms(xp, xyz, record):
+    """Use float32 table parameters even when differentiating double coordinates."""
+
+    def norm(v):
+        return (v * v).sum(-1) ** 0.5
+
+    terms = []
+    for rows in (record.length_parameters, record.angle_parameters):
+        total = 0.0
+        for row in rows:
+            first = xyz(row.atm1) - xyz(row.atm2)
+            if hasattr(row, "atm3"):
+                second = xyz(row.atm3) - xyz(row.atm2)
+                value = xp.acos((first * second).sum(-1) / (norm(first) * norm(second)))
+            else:
+                value = norm(first)
+            target, force = float(np.float32(row.x0)), float(np.float32(row.K))
+            total = total + 0.5 * force * (value - target) ** 2
+        terms.append(total)
+    return xp.stack(terms)
+
+
+def harmonic_reference(xp, pose, coords, record):
+    blocks = [pose.block_type(0, i) for i in range(2)]
+    offsets = to_numpy(pose.block_coord_offset[0])
+
+    def xyz(name):
+        side = int(name.startswith("+"))
+        return coords[
+            0, offsets[side] + blocks[side].atom_to_idx[name.removeprefix("+")]
+        ]
+
+    return harmonic_terms(xp, xyz, record)

@@ -16,7 +16,13 @@ from tmol_core.database.context import _inject_residue_params
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded_connections import _compile_connection_parameters
 from . import pdb_pose, repack_rotamers
-from .cartbonded import assert_close, check_gradients, peptide_record
+from .cartbonded import (
+    assert_close,
+    check_gradients,
+    harmonic_reference,
+    harmonic_terms,
+    peptide_record,
+)
 
 
 @pytest.fixture
@@ -65,41 +71,6 @@ def reverse_record(record):
     )
 
 
-def _harmonic(xp, xyz, record):
-    """Use float32 table parameters even when differentiating double coordinates."""
-
-    def norm(v):
-        return (v * v).sum(-1) ** 0.5
-
-    terms = []
-    for rows in (record.length_parameters, record.angle_parameters):
-        total = 0.0
-        for row in rows:
-            first = xyz(row.atm1) - xyz(row.atm2)
-            if hasattr(row, "atm3"):
-                second = xyz(row.atm3) - xyz(row.atm2)
-                value = xp.acos((first * second).sum(-1) / (norm(first) * norm(second)))
-            else:
-                value = norm(first)
-            target, force = float(np.float32(row.x0)), float(np.float32(row.K))
-            total = total + 0.5 * force * (value - target) ** 2
-        terms.append(total)
-    return xp.stack(terms)
-
-
-def _reference(backend, pose, coords, record):
-    blocks = [pose.block_type(0, i) for i in range(2)]
-    offsets = to_numpy(pose.block_coord_offset[0])
-
-    def xyz(name):
-        side = int(name.startswith("+"))
-        return coords[
-            0, offsets[side] + blocks[side].atom_to_idx[name.removeprefix("+")]
-        ]
-
-    return _harmonic(backend.xp, xyz, record)
-
-
 @pytest.mark.parametrize("block_pairs", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("retain_legacy", [False, True])
@@ -128,7 +99,7 @@ def test_connection_energy_gradient_and_single_ownership(
         return values
 
     def reference(coords):
-        return _reference(backend, peptide, coords, record)
+        return harmonic_reference(backend.xp, peptide, coords, record)
 
     with backend.double_precision():
         coords = _perturb(backend, peptide.coords, 0.2)
@@ -203,7 +174,8 @@ def test_connection_records_survive_database_serialization(
     with backend.double_precision():
         coords = backend.array(to_numpy(peptide.coords), np.float64)
         assert_close(
-            module(coords)[:2, 0], _reference(backend, peptide, coords, record)
+            module(coords)[:2, 0],
+            harmonic_reference(backend.xp, peptide, coords, record),
         )
 
 
@@ -245,7 +217,7 @@ def test_rotamer_connection_pairs_and_gradients(
                 atom = atom_ids[side][name.removeprefix("+")]
                 return x[offsets[indices[1 + side, cross]] + atom]
 
-            return _harmonic(backend.xp, xyz, record)
+            return harmonic_terms(backend.xp, xyz, record)
 
         expected, expected_gradient = backend.scorer_value_and_grad(
             reference, coords, weights=backend.array(weights[:2, cross], np.float64)
@@ -290,8 +262,8 @@ def test_connection_records_are_scoped_in_a_mixed_pose_batch(
     module = backend.term_renderer("cartbonded", database, pose)()
 
     def reference(coords):
-        first = _reference(backend, peptide, coords[:1], record)
-        last = _reference(backend, peptide, coords[2:3], record)
+        first = harmonic_reference(backend.xp, peptide, coords[:1], record)
+        last = harmonic_reference(backend.xp, peptide, coords[2:3], record)
         return backend.xp.stack([first, backend.xp.zeros_like(first), last]).T
 
     with backend.double_precision():
@@ -360,6 +332,6 @@ def test_public_injection_retains_connection_records_when_residue_rows_change(
     after = backend.term_renderer("cartbonded", second, peptide, block_pairs=True)()
     with backend.double_precision():
         coords = backend.array(to_numpy(peptide.coords), np.float64)
-        expected = _reference(backend, peptide, coords, record)
+        expected = harmonic_reference(backend.xp, peptide, coords, record)
         for module in (before, after):
             assert_close(module(coords)[:2, 0, 0, 1], expected)
