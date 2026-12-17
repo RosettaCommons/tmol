@@ -40,7 +40,6 @@ from tmol_core.scoring.tensor_store import (
     score_topology,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
-    encode_tensor_record,
     is_zstd_tensor_record,
     parse_record_header,
     write_tensor_record,
@@ -61,10 +60,6 @@ def _torch_to_numpy(val: Any) -> np.ndarray | None:
             raise ValueError("Unsupported or live-gradient tensor in record")
         return val.detach().cpu().contiguous().numpy()
     return None
-
-
-def _encode_tensor_record(state: Any) -> bytes:
-    return encode_tensor_record(state, to_numpy=_torch_to_numpy)
 
 
 def _read_record_host(

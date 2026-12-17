@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,9 @@ import textwrap
 
 import numpy as np
 import pytest
+import zstandard
+
+from tmol_core.scoring.tensor_store import encode_tensor_record
 
 from .execution import assert_fd, both_backends
 
@@ -307,6 +311,30 @@ def test_reference_only_plan_has_zero_gradient(backend, api, device, default_dat
         equal_nan=False,
     )
     assert np.count_nonzero(grad) == 0
+
+
+def test_invalid_tensor_records_fail_before_device_transfer(api, device, tmp_path):
+    plan = api.score.EnergyTensorPlan
+    path = tmp_path / "malformed.bin"
+    raw = encode_tensor_record({"x": np.arange(4, dtype=np.int64)})
+    compress = zstandard.ZstdCompressor().compress
+
+    # Keep a valid layout but point outside its table of tensors.
+    path.write_bytes(compress(raw.replace(b'"tensor":0', b'"tensor":9', 1)))
+    with pytest.raises(ValueError, match="Invalid tensor record tag"):
+        plan.load(path, device=device)
+
+    # A matching checksum must not hide a truncated compression frame.
+    truncated = compress(raw)[:-1]
+    path.write_bytes(truncated)
+    spec = {
+        "file": path.name,
+        "bytes": len(truncated),
+        "decoded_bytes": len(raw),
+        "sha256": hashlib.sha256(truncated).hexdigest(),
+    }
+    with pytest.raises(ValueError, match="Invalid compressed|Truncated"):
+        plan._load_plan(tmp_path, spec, device=device)
 
 
 def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):

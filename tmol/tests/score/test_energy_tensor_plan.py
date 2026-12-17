@@ -1,11 +1,8 @@
 import copy
-import hashlib
-import json
 
 import numpy as np
 import pytest
 import torch
-import zstandard
 
 from tmol import (
     ParameterDatabase,
@@ -36,9 +33,7 @@ from tmol.score import (
 )
 from tmol.score._energy_tensor_plan import (
     _bind_scorer,
-    _encode_tensor_record,
     _export_scorer,
-    _read_record_host,
 )
 from tmol.tests import requires_cuda
 from tmol.tests.data import data_path
@@ -164,9 +159,7 @@ def _write_crop(path, pdb, end):
     return path
 
 
-def test_from_file_self_contained_opth_guards_and_corrupt_records(
-    ubq_pdb, torch_device, tmp_path
-):
+def test_from_file_self_contained_opth_guards(ubq_pdb, torch_device, tmp_path):
     short_pdb = _write_crop(tmp_path / "short_ubq.pdb", ubq_pdb, 8)
     EnergyTensorPlan.from_file(short_pdb, device=torch_device).save(
         tmp_path / "1ubq.bin"
@@ -243,33 +236,6 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
         rtol=0,
         atol=0,
     )
-
-    # Corrupt / truncated binary record rejection before device staging
-    bad_hdr = json.dumps([{"tensor": 99}, [[0, [1], "int64"]]]).encode()
-    pad = (len(bad_hdr) + 8 + 63) // 64 * 64
-    bad_path = tmp_path / "malformed.bin"
-    bad_path.write_bytes(
-        zstandard.ZstdCompressor().compress(
-            len(bad_hdr).to_bytes(8, "little")
-            + bad_hdr
-            + bytes(pad - 8 - len(bad_hdr) + 64)
-        )
-    )
-    with pytest.raises(ValueError):
-        EnergyTensorPlan.load(bad_path, device=torch.device("cpu"))
-    raw = _encode_tensor_record({"x": torch.arange(4)})
-    trunc = zstandard.ZstdCompressor().compress(raw)[:-1]
-    bad_path.write_bytes(trunc)
-    with pytest.raises(ValueError):
-        _read_record_host(
-            tmp_path,
-            spec={
-                "file": "malformed.bin",
-                "bytes": len(trunc),
-                "decoded_bytes": len(raw),
-                "sha256": hashlib.sha256(trunc).hexdigest(),
-            },
-        )
 
 
 def test_energy_tensor_store_sharded_from_poses_and_from_files(

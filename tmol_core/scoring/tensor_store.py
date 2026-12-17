@@ -65,22 +65,22 @@ def aligned_offset(size: int) -> int:
     return (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
 
 
-def dtype_name_of(arr: np.ndarray) -> str:
-    name = _DTYPE_TO_NAME.get(arr.dtype.newbyteorder("="))
-    if name is None:
-        raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
-    return name
-
-
-def array_sha256_key(arr: np.ndarray) -> str:
+def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
+    """Normalize once for both the content key and the on-disk payload."""
     c = np.ascontiguousarray(arr)
     if c.dtype.byteorder not in ("=", "<", "|"):
         c = c.astype(c.dtype.newbyteorder("<"), copy=False)
-    kind = dtype_name_of(c)
-    h = hashlib.sha256(f"torch.{kind}:{tuple(int(d) for d in c.shape)}:".encode())
+    kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))
+    if kind is None:
+        raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
+    h = hashlib.sha256(f"torch.{kind}:{c.shape}:".encode())
     if c.nbytes:
         h.update(memoryview(c).cast("B"))
-    return h.hexdigest()
+    return c, kind, h.hexdigest()
+
+
+def array_sha256_key(arr: np.ndarray) -> str:
+    return _record_array(arr)[2]
 
 
 def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
@@ -159,27 +159,23 @@ def encode_tensor_record(
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
 ) -> bytes:
     indices: dict[str, int] = {}
-    arrays: list[tuple[int, np.ndarray, str]] = []
+    index = []
+    payload = []
     size = 0
-
-    def as_np(val: Any) -> np.ndarray | None:
-        if isinstance(val, np.ndarray):
-            return val
-        return None if to_numpy is None else to_numpy(val)
 
     def encode(val: Any) -> Any:
         nonlocal size
-        arr = as_np(val)
+        arr = val if isinstance(val, np.ndarray) else None
+        if arr is None and to_numpy is not None:
+            arr = to_numpy(val)
         if arr is not None:
-            c = np.ascontiguousarray(arr)
-            if c.dtype.byteorder not in ("=", "<", "|"):
-                c = c.astype(c.dtype.newbyteorder("<"), copy=False)
-            kind = dtype_name_of(c)
-            key = array_sha256_key(c)
+            data, kind, key = _record_array(arr)
             if key not in indices:
-                indices[key] = len(arrays)
-                arrays.append((size, c, kind))
-                size += aligned_offset(int(c.nbytes))
+                indices[key] = len(index)
+                index.append((size, data.shape, kind))
+                padded = aligned_offset(data.nbytes)
+                payload.extend((data, bytes(padded - data.nbytes)))
+                size += padded
             return {"tensor": indices[key]}
         if type(val) is dict and all(type(k) is str for k in val):
             return {"dict": {k: encode(v) for k, v in val.items()}}
@@ -192,18 +188,13 @@ def encode_tensor_record(
         raise ValueError(f"Unsupported tensor record value: {type(val).__name__}")
 
     tree = encode(state)
-    index = [(off, [int(d) for d in a.shape], kind) for off, a, kind in arrays]
     hdr = json.dumps([tree, index], separators=(",", ":"), allow_nan=False).encode()
     if len(hdr) > HEADER_LIMIT:
         raise ValueError("Tensor record header exceeds its byte budget")
-    start = aligned_offset(len(hdr) + 8)
-    buf = bytearray(start + size)
-    buf[:8] = len(hdr).to_bytes(8, "little")
-    buf[8 : 8 + len(hdr)] = hdr
-    for off, a, _ in arrays:
-        if a.nbytes:
-            buf[start + off : start + off + a.nbytes] = memoryview(a).cast("B")
-    return bytes(buf)
+    # Join contiguous array buffers directly into the final immutable record.
+    prefix = len(hdr).to_bytes(8, "little")
+    padding = bytes(aligned_offset(8 + len(hdr)) - 8 - len(hdr))
+    return b"".join((prefix, hdr, padding, *payload))
 
 
 def decode_tree(tree: Any, tensors: Sequence[Any]) -> Any:
