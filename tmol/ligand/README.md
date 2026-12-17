@@ -19,12 +19,10 @@ from tmol.ligand import (
     prepare_ligand_from_smiles,
 )
 
-# 1) MOL2 — richest input. With an authoritative charge model (MMFF94), atom
-#    names, coordinates, bond orders, and partial charges are read verbatim; no
-#    SMILES or 3D-generation step in mode="auto" (the default).
-#    mode="keep" requires prepared input; mode="regenerate" always applies pH.
-#    A mol2 with an unsupported or invalid charge model
-#    (e.g. GASTEIGER) instead falls back to the derived-SMILES path below.
+# 1) MOL2 — mode="auto" preserves prepared protonation and charges when valid.
+#    mode="keep" requires prepared input. mode="regenerate" always applies pH.
+#    geometry="optimize" relaxes the reference by default. Use geometry="keep"
+#    to derive bonded parameters from trusted input coordinates.
 param_db, co = prepare_ligand_from_mol2("ligand.mol2")
 
 # 2) CIF — the bond table drives a derived SMILES, which runs through the full

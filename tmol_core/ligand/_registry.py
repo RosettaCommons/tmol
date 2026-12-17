@@ -73,8 +73,8 @@ def _build_cartbonded_params(  # noqa: C901
         raise ValueError(
             f"{residue_type.name}: implausible reference {measurement}. "
             "Check the bond table and supply a trusted reference conformer. "
-            'For prepared MOL2 inputs, mode="regenerate" rebuilds the geometry, '
-            "protonation and charges."
+            'For MOL2 inputs, geometry="optimize" relaxes the reference '
+            "independently of charge selection."
         )
 
     # Keep bond order for reproducible parameter files. Each length is also

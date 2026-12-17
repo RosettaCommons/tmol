@@ -451,8 +451,9 @@ class TestDetectHelpers:
             preparation, "_without_oxyacid_overprotonation", lambda _info: _info
         )
 
-        def keep(_info, *, name_source):
+        def keep(_info, *, name_source, geometry):
             assert name_source is _info
+            assert geometry == "optimize"
             return "kept"
 
         monkeypatch.setattr(preparation, "prepare_single_ligand", keep)

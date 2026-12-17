@@ -411,6 +411,11 @@ def _rename_atoms_to_cif(
     ]
 
 
+def _validate_geometry(geometry):
+    if geometry not in ("optimize", "keep"):
+        raise ValueError("MOL2 geometry must be optimize or keep")
+
+
 def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
@@ -418,6 +423,7 @@ def prepare_single_ligand(
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
+    geometry: str | None = None,
 ) -> LigandPreparation:
     """Build a :class:`LigandPreparation` from a SMILES-derived ligand.
 
@@ -447,11 +453,17 @@ def prepare_single_ligand(
             ``ligand_info``.
         input_hydrogen_names: Name hydrogens after name_source's where they pair
             up parent by parent; otherwise name them by parent.
+        geometry: By default the supplied conformer is already optimized and
+            only generated-geometry corrections apply. Use ``"optimize"`` to
+            relax a copy first, or ``"keep"`` to use the coordinates from
+            ``name_source`` (by default ``ligand_info``) directly.
 
     Raises:
         ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
             charges (there is no charge-generation fallback).
     """
+    if geometry is not None:
+        _validate_geometry(geometry)
     if ligand_info.protonate or not ligand_info.partial_charges:
         raise ValueError(
             f"{ligand_info.res_name}: prepare_single_ligand requires a ligand that "
@@ -462,7 +474,8 @@ def prepare_single_ligand(
             "recomputed here."
         )
 
-    reference = ligand_info.atom_array
+    source = name_source if name_source is not None else ligand_info
+    reference = (source if geometry == "keep" else ligand_info).atom_array
     invalid = ~np.isfinite(reference.coord).all(axis=1)
     if invalid.any():
         raise ValueError(
@@ -471,15 +484,27 @@ def prepare_single_ligand(
         )
 
     from tmol_core.ligand._atom_typing import _sanitize_tolerant
-    from tmol_core.ligand._generated_geometry import _correct_generated_geometry
+    from tmol_core.ligand._generated_geometry import (
+        _correct_generated_geometry,
+        _restore_input_geometry,
+    )
 
     protonated = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
     _sanitize_tolerant(protonated)
 
-    # The generated conformer has correct chemistry but wrong local geometry.
-    # Repair it before computing icoors
-    for applied in _correct_generated_geometry(protonated):
-        logger.info("%s: %s", ligand_info.res_name, applied)
+    if geometry == "optimize":
+        from tmol_core.ligand._rdkit_backend import MINIMIZE_STEPS, _forcefield_minimize
+
+        # MMFF typing can change aromaticity. Transfer only the positions.
+        relaxed = Chem.Mol(protonated)
+        _forcefield_minimize(relaxed, steps=MINIMIZE_STEPS)
+        positions = relaxed.GetConformer().GetPositions()
+        if not np.isfinite(positions).all():
+            raise ValueError(f"{ligand_info.res_name}: nonfinite optimized coordinates")
+        protonated.GetConformer().SetPositions(positions)
+    if geometry != "keep":
+        for applied in _correct_generated_geometry(protonated):
+            logger.info("%s: %s", ligand_info.res_name, applied)
 
     # typing promotes conjugated and amide single bonds; keep the Lewis orders
     chemical_orders = _kekule_bond_orders(protonated)
@@ -499,10 +524,9 @@ def prepare_single_ligand(
     atom_types = _rename_atoms_to_cif(
         protonated,
         atom_types,
-        name_source if name_source is not None else ligand_info,
+        source,
         ligand_info.source_atom_order,
     )
-    source = name_source if name_source is not None else ligand_info
     from_source = (
         _name_hydrogens_from_source(protonated, atom_types, name_source)
         if name_source is not None and input_hydrogen_names
@@ -513,6 +537,13 @@ def prepare_single_ligand(
         if from_source is not None
         else _name_hydrogens_by_parent(protonated, atom_types)
     )
+    if geometry == "keep" and source is not ligand_info:
+        _restore_input_geometry(
+            protonated,
+            atom_types,
+            source.atom_array,
+            keep_hydrogens=from_source is not None,
+        )
 
     template = getattr(source.atom_array, "_custom_ccd_registry", {}).get(
         source.res_name
@@ -983,6 +1014,7 @@ def _prepare_ligand_via_smiles(
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
+    keep_geometry: bool = False,
     conformer_execution=None,
 ) -> LigandPreparation:
     """Prepare one ligand through the unified CIF -> SMILES -> params path.
@@ -1037,6 +1069,7 @@ def _prepare_ligand_via_smiles(
         prep = prepare_single_ligand(
             smiles_info,
             name_source=ligand_info,
+            geometry="keep" if keep_geometry else None,
             assign_ring_chis=assign_ring_chis,
             generate_heavy_chi_samples=generate_heavy_chi_samples,
             input_hydrogen_names=input_hydrogen_names,
@@ -2612,6 +2645,7 @@ def _prepare_mol2(
     *,
     ph=7.4,
     mode="auto",
+    geometry="optimize",
     seed=None,
     conformer_execution=None,
 ):
@@ -2619,16 +2653,20 @@ def _prepare_mol2(
 
     if mode not in ("keep", "auto", "regenerate"):
         raise ValueError("MOL2 mode must be keep, auto, or regenerate")
+    _validate_geometry(geometry)
     lig = _nonstandard_residue_info_from_file(mol2_path, res_name=res_name)
     if mode == "regenerate":
         lig = _without_oxyacid_overprotonation(lig)
     try:
-        return (
-            prepare_single_ligand(lig, name_source=lig)
-            if mode == "keep" or (mode == "auto" and not lig.protonate)
-            else _prepare_ligand_via_smiles(
-                lig, ph=ph, seed=seed, conformer_execution=conformer_execution
-            )
+        if mode == "keep" or (mode == "auto" and not lig.protonate):
+            return prepare_single_ligand(lig, name_source=lig, geometry=geometry)
+        # The SMILES pipeline already optimizes its generated conformer.
+        return _prepare_ligand_via_smiles(
+            lig,
+            ph=ph,
+            seed=seed,
+            keep_geometry=geometry == "keep",
+            conformer_execution=conformer_execution,
         )
     except ValueError as error:
         raise ValueError(f"{mol2_path}: {error}") from error
@@ -2639,6 +2677,7 @@ def prepare_ligand_from_mol2(
     *,
     ph: float = 7.4,
     mode: str = "auto",
+    geometry: str = "optimize",
     res_name: str | None = None,
     seed: int | None = None,
     param_db: Optional[ParameterDatabase] = None,
@@ -2647,10 +2686,8 @@ def prepare_ligand_from_mol2(
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a Tripos mol2 file and inject it.
 
-    A complete, charged MOL2 used by ``keep`` or ``auto`` supplies the equilibrium
-    bond lengths and angles. Use a trusted reference for this step and load
-    the starting pose separately with the returned database. To generate a
-    new conformer, protonation state and charges, use ``mode="regenerate"``.
+    Load starting coordinates separately with the returned database.
+    Geometry optimization only changes the reference for ligand parameters.
 
     Args:
         mol2_path: Path to the ligand MOL2 or SDF file.
@@ -2660,6 +2697,9 @@ def prepare_ligand_from_mol2(
             charges; ``"auto"`` (default) regenerates only unprepared input;
             ``"regenerate"`` always runs pH-dependent preparation. Complete
             hydrogens and supported charges do not establish the intended pH.
+        geometry: ``"optimize"`` (default) relaxes the reference conformer.
+            ``"keep"`` uses input coordinates, rebuilding hydrogens if their
+            number or attachment changes during protonation.
         seed: Reproducible conformer seed when charges must be generated.
         strict_atom_types: Fail on unknown atom-type element mappings.
         res_name: Optional residue name override.
@@ -2672,6 +2712,7 @@ def prepare_ligand_from_mol2(
         res_name,
         ph=ph,
         mode=mode,
+        geometry=geometry,
         seed=seed,
         conformer_execution=conformer_execution,
     )

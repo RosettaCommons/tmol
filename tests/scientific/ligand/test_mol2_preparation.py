@@ -342,7 +342,7 @@ def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
 
 
 @pytest.mark.parametrize(
-    "mode, geometry, error",
+    "mode, distortion, error",
     [
         ("auto", {}, r"bond C-N.*5\.02"),
         ("keep", {}, r"bond C-N.*5\.02"),
@@ -351,16 +351,61 @@ def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
     ],
 )
 def test_invalid_reference_cannot_be_registered_or_saved(
-    api, tmp_path, mode, geometry, error
+    api, tmp_path, mode, distortion, error
 ):
-    path = _amide_mol2(tmp_path, **geometry)
+    path = _amide_mol2(tmp_path, **distortion)
     output = path.with_suffix(".tmol")
-    message = rf"amide\.mol2.*LIG.*{error}.*regenerate"
+    options = dict(res_name="LIG", mode=mode, geometry="keep")
+    message = rf'amide\.mol2.*LIG.*{error}.*geometry="optimize"'
     with pytest.raises(ValueError, match=message):
-        api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", mode=mode)
+        api.ligand.prepare_ligand_from_mol2(path, **options)
     with pytest.raises(ValueError, match=message):
-        api.ligand.write_params_from_mol2(path, output, res_name="LIG", mode=mode)
+        api.ligand.write_params_from_mol2(path, output, **options)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("mode", ["keep", "auto", "regenerate"])
+def test_geometry_is_independent_of_charge_selection(api, tmp_path, mode):
+    from tmol_core.ligand import load_params_file
+
+    path = _amide_mol2(tmp_path, cn=1.65)
+    source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LIG")
+    output = path.with_suffix(".tmol")
+    options = dict(res_name="LIG", mode=mode, seed=17)
+    charges = []
+    for geometry, expected in (("keep", 1.65), ("optimize", 1.36)):
+        api.ligand.write_params_from_mol2(path, output, geometry=geometry, **options)
+        prep = load_params_file(output)[0]
+        (length,) = (
+            p.x0
+            for p in prep.cartbonded_params.length_parameters
+            if {p.atm1, p.atm2} == {"C", "N"}
+        )
+        assert length == pytest.approx(expected, abs=0.01)
+        charges.append(prep.partial_charges)
+    assert charges[0] == charges[1]
+    assert (charges[0] == source.partial_charges) == (mode != "regenerate")
+
+
+def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
+    path = tmp_path / "amine.mol2"
+    path.write_text(
+        "@<TRIPOS>MOLECULE\namine\n2 1 0 0 0\nSMALL\nNO_CHARGES\n"
+        "@<TRIPOS>ATOM\n1 N 1.7 0 0 N.3 1 LIG\n2 C 0 0 0 C.3 1 LIG\n"
+        "@<TRIPOS>BOND\n1 1 2 1\n"
+    )
+    with pytest.raises(ValueError, match="MOL2 geometry"):
+        api.ligand.prepare_ligand_from_mol2(path, geometry="unknown")
+    database, _ = api.ligand.prepare_ligand_from_mol2(
+        path, res_name="LIG", geometry="keep", seed=17
+    )
+    params = database.scoring.cartbonded.residue_params["LIG"]
+    assert len(params.length_parameters) == 7
+    for bond in params.length_parameters:
+        if {bond.atm1, bond.atm2} == {"C", "N"}:
+            assert bond.x0 == pytest.approx(1.7)
+        else:
+            assert 0.9 < bond.x0 < 1.2
 
 
 def test_nonfinite_reference_rejected_before_coordinate_math(api, tmp_path):
@@ -384,12 +429,14 @@ def test_prepared_reference_is_separate_from_starting_pose(
 
     path = _amide_mol2(tmp_path)
     source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LIG")
-    options = dict(res_name="LIG", mode="regenerate", seed=17)
+    options = dict(res_name="LIG")
     database, _ = api.ligand.prepare_ligand_from_mol2(path, **options)
     params = database.scoring.cartbonded.residue_params["LIG"]
     output = path.with_suffix(".tmol")
     api.ligand.write_params_from_mol2(path, output, **options)
-    assert load_params_file(output)[0].cartbonded_params == params
+    loaded = load_params_file(output)[0]
+    assert loaded.cartbonded_params == params
+    assert loaded.partial_charges == source.partial_charges
     (length,) = (
         p.x0 for p in params.length_parameters if {p.atm1, p.atm2} == {"C", "N"}
     )
