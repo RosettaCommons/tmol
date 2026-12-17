@@ -510,16 +510,15 @@
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">chain_a</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">chain_b</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">std_dev</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Restrain the closest CA-CA pair between two chains to its current distance."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_chain_mask</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintEnergyTerm</span>
 
     <span class="n">atoms_np</span><span class="p">,</span> <span class="n">params_np</span> <span class="o">=</span> <span class="n">closest_interchain_ca_pairs</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">get_chain_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_a</span><span class="p">)</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">get_chain_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_b</span><span class="p">)</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">chain_labels</span> <span class="o">==</span> <span class="n">chain_a</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">chain_labels</span> <span class="o">==</span> <span class="n">chain_b</span><span class="p">,</span>
         <span class="n">chain_a</span><span class="p">,</span>
         <span class="n">chain_b</span><span class="p">,</span>
         <span class="n">std_dev</span><span class="o">=</span><span class="n">std_dev</span><span class="p">,</span>
@@ -540,8 +539,8 @@
 
     <span class="n">pose_inds</span><span class="p">,</span> <span class="n">block_inds</span><span class="p">,</span> <span class="n">local_atoms</span><span class="p">,</span> <span class="n">flat_atoms</span> <span class="o">=</span> <span class="n">mainchain_atom_indices</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
         <span class="n">atom_names</span><span class="o">=</span><span class="n">atom_names</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">dev</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>

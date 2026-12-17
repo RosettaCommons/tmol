@@ -109,9 +109,18 @@ Key scoring notes:
 
 ## Differentiable Atom37 & optH
 
+For canonical coordinates, call
+`tmol_jax.io.canonical_form_from_biotite(atoms, atom37_coords=xyz)` and
+read `result["coords"]`. The float32 array `xyz` has shape
+`[poses, tokens, 37, 3]`. Set the integer annotations `token_id` and
+`atom37_slot` on the Biotite structure. A mapped triplet of three NaNs
+marks a missing atom. Only unmapped atoms use the reference coordinates.
+Validate inputs eagerly before tracing. Invalid triplets or missing required
+mainchain atoms raise an error in eager mode and yield NaNs under tracing.
+
 `pose_stack_from_canonical_aa_atom37`, `pose_stack_from_atom37_and_topology`,
 and `prepare_atom37_pose_builder` share the PyTorch defaults
-(`optimize_hydrogens=True`, `backprop_compatible_rebuild=True`):
+(`optimize_hydrogens=True`, `backprop_compatible_rebuild=True`).
 
 - Observed input atoms retain exact values and unit derivatives.
 - Missing hydrogens are optimized without ASN/GLN/HIS flips and rebuilt

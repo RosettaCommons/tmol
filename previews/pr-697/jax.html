@@ -599,9 +599,17 @@ coordinates move and re-render if weights or topology change.</p></li>
 </section>
 <section id="differentiable-atom37-opth">
 <span id="differentiable-atom37--opth"></span><h2>Differentiable Atom37 &amp; optH<a class="headerlink" href="#differentiable-atom37-opth" title="Link to this heading">#</a></h2>
+<p>For canonical coordinates, call
+<code class="docutils literal notranslate"><span class="pre">tmol_jax.io.canonical_form_from_biotite(atoms,</span> <span class="pre">atom37_coords=xyz)</span></code> and
+read <code class="docutils literal notranslate"><span class="pre">result[&quot;coords&quot;]</span></code>. The float32 array <code class="docutils literal notranslate"><span class="pre">xyz</span></code> has shape
+<code class="docutils literal notranslate"><span class="pre">[poses,</span> <span class="pre">tokens,</span> <span class="pre">37,</span> <span class="pre">3]</span></code>. Set the integer annotations <code class="docutils literal notranslate"><span class="pre">token_id</span></code> and
+<code class="docutils literal notranslate"><span class="pre">atom37_slot</span></code> on the Biotite structure. A mapped triplet of three NaNs
+marks a missing atom. Only unmapped atoms use the reference coordinates.
+Validate inputs eagerly before tracing. Invalid triplets or missing required
+mainchain atoms raise an error in eager mode and yield NaNs under tracing.</p>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_canonical_aa_atom37</span></code>, <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom37_and_topology</span></code>,
 and <code class="docutils literal notranslate"><span class="pre">prepare_atom37_pose_builder</span></code> share the PyTorch defaults
-(<code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=True</span></code>, <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=True</span></code>):</p>
+(<code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=True</span></code>, <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=True</span></code>).</p>
 <ul class="simple">
 <li><p>Observed input atoms retain exact values and unit derivatives.</p></li>
 <li><p>Missing hydrogens are optimized without ASN/GLN/HIS flips and rebuilt
