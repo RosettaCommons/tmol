@@ -15,7 +15,6 @@ from .data import (  # noqa: F401
     water_box_pdb,
     pdb_10VB,
     pdb_6DMZ,
-    disulfide_pdb,
     erbb2_and_pertuzumab_pdb,
     openfold_ubq_and_sumo_pred,
     rosettafold2_ubq_pred,

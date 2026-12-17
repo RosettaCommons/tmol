@@ -48,6 +48,23 @@ def pdb_pose(backend, path, *ranges):
     )
 
 
+INFERENCE_TERMS = ("disulfide", "dunbrack", "elec", "genbonded", "hbond")
+
+
+def inference_pose(api, device, ubq_pdb, disulfide_pdb):
+    """The same uneven two-pose batch for value and allocation checks."""
+    options = dict(
+        device=device, optimize_hydrogens=False, missing_density_distance_threshold=0.0
+    )
+    return api.PoseStackBuilder.from_poses(
+        [
+            api.pose_stack_from_file(disulfide_pdb, **options),
+            api.pose_stack_from_file(ubq_pdb, residue_end=15, **options),
+        ],
+        device=device,
+    )
+
+
 def repack_rotamers(api, pose, default_database, *, budget=(128, 64)):
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()

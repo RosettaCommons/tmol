@@ -751,6 +751,17 @@ class Execution:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
 
+    def inference(self, scorer, coords, optimized):
+        """Use eager or compiled JAX evaluation and both untracked Torch modes."""
+        if self.framework == "jax":
+            return self.module.jit(scorer)(coords) if optimized else scorer(coords)
+        torch = self.module
+        coords.requires_grad_(True)
+        with torch.inference_mode() if optimized else torch.no_grad():
+            result = scorer(coords)
+        assert coords.requires_grad and not result.requires_grad
+        return result
+
     def synchronize(self, result):
         """Wait for timed work without copying the output to the host."""
         if self.framework == "jax":

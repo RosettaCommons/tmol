@@ -50,6 +50,11 @@ def ubq_pdb():
 
 
 @pytest.fixture(scope="session")
+def disulfide_pdb():
+    return read_text(data_path("pdb", "3plc.pdb"))
+
+
+@pytest.fixture(scope="session")
 def pdb_1r21():
     return read_text(data_path("pdb", "1R21.pdb"))
 
