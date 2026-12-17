@@ -1223,10 +1223,10 @@
         <span class="n">chi_for_rotamers</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">c</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">opth_sample_cache</span>
+        <span class="n">owners</span> <span class="o">=</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
         <span class="n">atoms</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="n">opth_sampling_proton</span><span class="p">(</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">),</span>
+            <span class="n">_host_array</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
             <span class="n">SimpleNamespace</span><span class="p">(</span>
                 <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
                 <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>

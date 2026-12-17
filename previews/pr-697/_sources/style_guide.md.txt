@@ -1205,6 +1205,13 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For [native score registration](shared_core.md#registering-a-native-score),
+declare the execution family in `tmol_core/scoring/channels.py` and the
+native type in the corresponding list in `tmol/kernels/score_bonded.hh`.
+Reuse the family dispatch for both frontends. Keep numeric operation IDs
+and exported symbol names stable. Put a new term's validation, topology
+and table order in shared code.
+
 For bonded terms, bind the table shapes once in `tmol/kernels/score_bonded.hh`.
 Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
 generic bonded terms use `tmol/score/common/bonded.hh` for dispatch, masks,

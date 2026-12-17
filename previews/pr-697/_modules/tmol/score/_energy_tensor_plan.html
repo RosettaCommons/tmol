@@ -515,12 +515,13 @@
     <span class="n">ZeroTermPoseScoringModule</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">,</span> <span class="n">TERM_CLASSES</span><span class="p">,</span> <span class="n">term_name</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">,</span> <span class="n">term_name</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">BaseEnergyTensorPlan</span><span class="p">,</span>
     <span class="n">BaseBoundEnergyTensors</span><span class="p">,</span>
     <span class="n">BaseScoringTensorParameters</span><span class="p">,</span>
     <span class="n">ScoreRecord</span><span class="p">,</span>
+    <span class="n">native_term_classes</span><span class="p">,</span>
     <span class="n">score_topology</span><span class="p">,</span>
     <span class="n">decode_tree</span> <span class="k">as</span> <span class="n">_decode_tree</span><span class="p">,</span>
     <span class="n">decompress_record_bytes</span> <span class="k">as</span> <span class="n">_decompress_record_bytes</span><span class="p">,</span>
@@ -685,14 +686,9 @@
         <span class="p">),</span>
         <span class="s2">"Ref"</span><span class="p">:</span> <span class="p">(</span><span class="n">_eval_ref_energy_for_pose</span><span class="p">,</span> <span class="n">_eval_ref_energy_for_rotamers</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
     <span class="p">}</span>
-    <span class="k">for</span> <span class="n">cls_name</span> <span class="ow">in</span> <span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
-        <span class="bp">cls</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">_standard_terms</span><span class="p">,</span> <span class="n">cls_name</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="p">(</span><span class="n">ops</span> <span class="o">:=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="s2">"_exact_ops"</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">specs</span><span class="p">[</span><span class="bp">cls</span><span class="o">.</span><span class="n">class_name</span><span class="p">()]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">ops</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span>
-                <span class="n">ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">,</span>
-                <span class="n">ops</span><span class="o">.</span><span class="n">packing</span> <span class="k">if</span> <span class="n">ops</span><span class="o">.</span><span class="n">lockstep</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-            <span class="p">)</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="bp">cls</span> <span class="ow">in</span> <span class="n">native_term_classes</span><span class="p">(</span><span class="n">_standard_terms</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="n">ops</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_exact_ops</span>
+        <span class="n">specs</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">ops</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="n">ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">,</span> <span class="n">ops</span><span class="o">.</span><span class="n">packing</span> <span class="k">if</span> <span class="n">ops</span><span class="o">.</span><span class="n">lockstep</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">specs</span>
 
 
