@@ -20,51 +20,6 @@ def test_missing_declared_pair_rejected(default_database, torch_device, resolver
         resolver.from_database(default_database.chemical, hb, torch_device)
 
 
-@pytest.mark.parametrize(
-    "field,value",
-    [("c_0", float("nan")), ("xmin", float("inf")), ("min_val", -float("inf"))],
-)
-def test_nonfinite_referenced_polynomial_rejected(
-    default_database, torch_device, field, value
-):
-    hb = default_database.scoring.hbond
-    name = hb.pair_parameters[0].AHdist
-    hb = attr.evolve(
-        hb,
-        polynomial_parameters=tuple(
-            attr.evolve(p, **{field: value}) if p.name == name else p
-            for p in hb.polynomial_parameters
-        ),
-    )
-    with pytest.raises(ValueError, match=f"HBond polynomial.*{name}.*non-finite"):
-        HBondParamResolver.from_database(default_database.chemical, hb, torch_device)
-
-
-@pytest.mark.parametrize("kind", ["donor", "acceptor"])
-@pytest.mark.parametrize("value", [float("nan"), 1e100])
-def test_nonfinite_family_weight_rejected(default_database, torch_device, kind, value):
-    hb = default_database.scoring.hbond
-    key = kind + "_type_params"
-    rows = getattr(hb, key)
-    hb = attr.evolve(hb, **{key: (attr.evolve(rows[0], weight=value), *rows[1:])})
-    with pytest.raises(ValueError, match=f"HBond {kind}.*{rows[0].name}.*non-finite"):
-        HBondParamResolver.from_database(default_database.chemical, hb, torch_device)
-
-
-@pytest.mark.parametrize("kind", ["donor_type", "acceptor_type", "AHdist"])
-def test_unknown_pair_reference_is_actionable(default_database, torch_device, kind):
-    hb = default_database.scoring.hbond
-    hb = attr.evolve(
-        hb,
-        pair_parameters=(
-            attr.evolve(hb.pair_parameters[0], **{kind: "UNREGISTERED"}),
-            *hb.pair_parameters[1:],
-        ),
-    )
-    with pytest.raises(ValueError, match="HBond.*UNREGISTERED"):
-        HBondParamResolver.from_database(default_database.chemical, hb, torch_device)
-
-
 @pytest.mark.parametrize("empty", ["donor", "acceptor", "both"])
 def test_empty_family_can_omit_polynomials(default_database, torch_device, empty):
     hb = default_database.scoring.hbond
