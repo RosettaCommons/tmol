@@ -507,60 +507,6 @@ class PoseStackBuilder:
             )
 
     @classmethod
-    def _find_connections_in_sequences(
-        cls, pbt: PackedBlockTypes, sequences: Sequence[Sequence[str]]
-    ):
-        del pbt
-        return find_connections_in_sequences(sequences)
-
-    @classmethod
-    def _find_connection_pairs_for_residue_subset(
-        cls,
-        pbt: PackedBlockTypes,
-        sequences: Sequence[Sequence[str]],
-        block_types64: Array,
-        residue_connections: list[list[tuple[int, str, int, str]]],
-    ) -> list[list[tuple[int, int, int, int]]]:
-        return resolve_connection_pairs(
-            pbt.active_block_types,
-            sequences,
-            backend_for_array(block_types64).to_numpy(block_types64),
-            residue_connections,
-        )
-
-    @classmethod
-    def _incorporate_extra_connections_into_inter_res_conn_set(
-        cls,
-        expoly_connections: list[list[tuple[int, int, int, int]]],
-        inter_residue_connections64: Array,
-    ) -> None:
-        if not any(expoly_connections):
-            return
-        b = backend_for_array(inter_residue_connections64)
-        dev, i64 = b.device_of(inter_residue_connections64), b.dtype("int64")
-        p = b.from_numpy(
-            np.array(
-                [i for i, cs in enumerate(expoly_connections) for _ in cs], np.int64
-            ),
-            device=dev,
-            dtype=i64,
-        )
-        c = b.from_numpy(
-            np.array([x for cs in expoly_connections for x in cs], np.int64),
-            device=dev,
-            dtype=i64,
-        )
-        b1, c1, b2, c2 = c[:, 0], c[:, 1], c[:, 2], c[:, 3]
-        (
-            inter_residue_connections64[p, b1, c1, 0],
-            inter_residue_connections64[p, b1, c1, 1],
-        ) = (b2, c2)
-        (
-            inter_residue_connections64[p, b2, c2, 0],
-            inter_residue_connections64[p, b2, c2, 1],
-        ) = (b1, c1)
-
-    @classmethod
     def _annotate_pbt_w_canonical_aa1lc_lookup(cls, pbt: PackedBlockTypes) -> None:
         if hasattr(pbt, "bt_mapping_w_lcaa_1lc"):
             return

@@ -30,6 +30,10 @@ from tmol_core.ligand import load_params_file
 from tmol_core.optimization.armijo import armijo_linesearch_segmented
 from tmol_core.pack import annealing, streaming
 from tmol_core.pose.bond_separation import compact_dense_bondsep
+from tmol_core.pose.sequences import (
+    find_connections_in_sequences,
+    resolve_connection_pairs,
+)
 from tmol_core.scoring import (
     atom_types,
     cartbonded,
@@ -423,3 +427,64 @@ def test_resolve_uaids_without_connection_slots(pose_slots, type_slots):
     np.testing.assert_array_equal(atoms[valid], [0, 2, 3, 5, 0, 2])
     assert not valid[..., 2:].any()
     assert not valid[1, 1].any()
+
+
+def test_find_connections_in_sequences():
+    sequences = [
+        ["ALA", "ALA", "CYD--dslf-first", "ALA", "CYD--dslf-first"],
+        ["ALA", "CYD--dslf-foo", "ALA", "CYD--dslf-foo"],
+    ]
+    trimmed, pairs = find_connections_in_sequences(sequences)
+    assert trimmed == [
+        ["ALA", "ALA", "CYD", "ALA", "CYD"],
+        ["ALA", "CYD", "ALA", "CYD"],
+    ]
+    assert pairs == [[(2, "dslf", 4, "dslf")], [(1, "dslf", 3, "dslf")]]
+
+
+def _resolve_pairs(chemistry, first, links):
+    raw = {r.name: r for r in chemistry.residues}
+    types = [restypes.refined_from_raw(raw[name]) for name in ("ALA", "CYD")]
+    sequences = [first, ["ALA", "CYD", "ALA", "CYD"]]
+    indices = np.full((2, len(first)), -1, np.int64)
+    for i, row in enumerate(sequences):
+        indices[i, : len(row)] = [int(name == "CYD") for name in row]
+    return resolve_connection_pairs(
+        types, sequences, indices, [links, [(1, "dslf", 3, "dslf")]]
+    )
+
+
+def test_find_connection_pairs_for_residue_subset(chemistry):
+    pairs = _resolve_pairs(
+        chemistry, ["ALA", "ALA", "CYD", "ALA", "CYD"], [(2, "dslf", 4, "dslf")]
+    )
+    assert pairs == [[(2, 2, 4, 2)], [(1, 2, 3, 2)]]
+
+
+def test_find_connection_pairs_for_residue_subset2(chemistry):
+    pairs = _resolve_pairs(
+        chemistry,
+        ["ALA", "ALA", "CYD", "ALA", "CYD", "ALA", "CYD", "ALA", "CYD", "ALA", "ALA"],
+        [(2, "dslf", 8, "dslf"), (4, "dslf", 6, "dslf")],
+    )
+    assert pairs == [[(2, 2, 8, 2), (4, 2, 6, 2)], [(1, 2, 3, 2)]]
+
+
+def _check_bad_port(chemistry, left, right, missing):
+    with pytest.raises(ValueError) as error:
+        _resolve_pairs(
+            chemistry, ["ALA", "ALA", "CYD", "ALA", "CYD"], [(2, left, 4, right)]
+        )
+    assert str(error.value) == (
+        f"Failed to find connection '{missing}' on residue type 'CYD' which "
+        "is listed as forming a chemical bond to connection 'dslf' on residue type 'CYD'\n"
+        "Valid connection names on 'CYD' are: 'down', 'up', 'dslf'"
+    )
+
+
+def test_find_connection_pairs_for_residue_subset_w_errors1(chemistry):
+    _check_bad_port(chemistry, "bslf", "dslf", "bslf")
+
+
+def test_find_connection_pairs_for_residue_subset_w_errors2(chemistry):
+    _check_bad_port(chemistry, "dslf", "gslf", "gslf")
