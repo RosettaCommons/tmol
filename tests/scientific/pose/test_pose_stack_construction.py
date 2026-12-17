@@ -1,9 +1,11 @@
 """Ragged pose construction, metadata transfer and connection distances."""
 
+import biotite.structure as struc
 import numpy as np
 import pytest
 
-from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION
+from tests.data import DATA
+from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION as CAP
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.pose.builder import _assert_connections_are_well_formed
 from tmol_core.runtime import get_runtime, to_numpy
@@ -126,13 +128,11 @@ def test_assert_connections_are_well_formed_reports_out_of_range(backend):
 
 def test_blocks_without_connections_are_all_the_cap_apart(backend):
     counts = backend.array(np.zeros((2, 3), dtype=np.int32))
-    intra = backend.array(
-        np.full((2, 3, 3, 3), MAX_SIG_BOND_SEPARATION, dtype=np.int32)
-    )
+    intra = backend.array(np.full((2, 3, 3, 3), CAP, dtype=np.int32))
     connections = backend.array(np.full((2, 3, 3, 2), -1, dtype=np.int64))
     result = InterBlockBondsep.from_bonded_graph(counts, intra, connections)
     assert result.shape == (2, 3, 3, 3, 3)
-    assert np.all(to_numpy(result.to_dense()) == MAX_SIG_BOND_SEPARATION)
+    assert np.all(to_numpy(result.to_dense()) == CAP)
 
 
 def _check_extra_connections(api, pbt, first, expected):
@@ -179,10 +179,16 @@ def test_construct_pose_stack_containing_disulfides_smoke(api, pbt):
     np.testing.assert_array_equal(connections[1, 1, 2], [3, 2])
 
 
+def _shortest_paths(distances):
+    """Floyd-Warshall on the small dense reference graph, capped at CAP."""
+    for k in range(len(distances)):
+        np.minimum(distances, distances[:, k, None] + distances[k], out=distances)
+
+
 def _distances(lengths, bridge):
     """Independent shortest paths between down, up and disulfide ports."""
     n = sum(lengths)
-    paths = np.full((n, 3, n, 3), MAX_SIG_BOND_SEPARATION, np.int8)
+    paths = np.full((n, 3, n, 3), CAP, np.int8)
     for i in range(n):
         paths[i, :2, i, :2] = [[0, 2], [2, 0]]
         if i in bridge:
@@ -193,9 +199,7 @@ def _distances(lengths, bridge):
             paths[i - 1, 1, i, 0] = paths[i, 0, i - 1, 1] = 1
     left, right = bridge
     paths[left, 2, right, 2] = paths[right, 2, left, 2] = 1
-    flat = paths.reshape(3 * n, 3 * n)
-    for k in range(len(flat)):
-        np.minimum(flat, flat[:, k, None] + flat[k], out=flat)
+    _shortest_paths(paths.reshape(3 * n, 3 * n))
     return paths.transpose(0, 2, 1, 3)
 
 
@@ -206,11 +210,98 @@ def test_from_block_type_names_smoke(api, pbt):
     ]
     chain_lengths = [[2, 4], [3, 3, 2]]
     pose = api.PoseStackBuilder.from_block_type_names(pbt, sequences, chain_lengths)
-    gold = np.full(
-        (2, 8, 8, pbt.max_n_conn, pbt.max_n_conn), MAX_SIG_BOND_SEPARATION, np.int8
-    )
+    gold = np.full((2, 8, 8, pbt.max_n_conn, pbt.max_n_conn), CAP, np.int8)
     gold[0, :6, :6, :3, :3] = _distances(chain_lengths[0], (2, 4))
     gold[1, :, :, :3, :3] = _distances(chain_lengths[1], (3, 5))
     np.testing.assert_array_equal(
         to_numpy(pose.inter_block_bondsep.to_dense()), gold, strict=True
     )
+
+
+def _heavy_pose_stack(api, array, device):
+    array = array[np.char.upper(array.element.astype(str)) != "H"]
+    context = api.io.build_context_from_atom_array(array, device=device)
+    return api.pose_stack_from_atom_array(
+        array, device=device, context=context, optimize_hydrogens=False
+    )
+
+
+def _oex_site_5xnl(api, device):
+    """5XNL's Mn4CaO5 cluster (OEX A 401, 12 connections) and residues within 3 A."""
+    path = DATA / "atomworks_regressions" / "decreasing_water_author_ids_5xnl.cif.zst"
+    array = api.atom_array_from_file(path)
+    cluster = array.coord[(array.res_name == "OEX") & (array.chain_id == "A")]
+    distance = np.linalg.norm(array.coord[:, None] - cluster[None], axis=-1)
+    residue = struc.get_all_residue_positions(array)
+    return _heavy_pose_stack(
+        api, array[np.isin(residue, residue[distance.min(axis=1) < 3.0])], device
+    )
+
+
+def _dense_bondsep(pose_stack):
+    """Capped separations between every pair of connection sites."""
+    pbt = pose_stack.packed_block_types
+    types = to_numpy(pose_stack.block_type_ind)
+    n_poses, n_blocks = types.shape
+    dense = np.full(
+        (n_poses, n_blocks, n_blocks, pbt.max_n_conn, pbt.max_n_conn), CAP, np.int8
+    )
+    partners = to_numpy(pose_stack.inter_residue_connections)
+    for pose, block_types in enumerate(types):
+        bts = {
+            b: pbt.active_block_types[t] for b, t in enumerate(block_types) if t >= 0
+        }
+        nodes = [(b, c) for b, bt in bts.items() for c in range(len(bt.connections))]
+        index = {node: i for i, node in enumerate(nodes)}
+        dist = np.full((len(nodes), len(nodes)), CAP, np.int8)
+        for i, (block, conn) in enumerate(nodes):
+            atoms = bts[block].ordered_connection_atoms
+            for other, atom in enumerate(atoms):
+                sep = bts[block].path_distance[atoms[conn], atom]
+                dist[i, index[block, other]] = min(int(sep), CAP)
+            partner = partners[pose, block, conn]
+            if partner[0] >= 0:
+                dist[i, index[tuple(partner)]] = 1
+        _shortest_paths(dist)
+        block, conn = np.array(nodes, np.int64).reshape(-1, 2).T
+        dense[pose, block[:, None], block, conn[:, None], conn] = dist
+    return dense
+
+
+@pytest.mark.parametrize(
+    "structure",
+    [
+        "ubq_and_pertuzumab_stack",
+        "oex_5xnl",
+        "clf_nitrogenase_7adr",
+        "sf4_ferredoxin_1fdn",
+        "zn_tetrahedral_3ks3",
+        "nco_zdna_1dn8",
+        "heme_myoglobin_5yce",
+    ],
+)
+def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
+    structure, ubq_pdb, pertuzumab_pdb, api, device
+):
+    if structure == "ubq_and_pertuzumab_stack":
+        pose = api.PoseStackBuilder.from_poses(
+            [_pose(api, ubq_pdb, device, 9), _pose(api, pertuzumab_pdb, device, 100)],
+            device=device,
+        )
+    elif structure == "oex_5xnl":
+        pose = _oex_site_5xnl(api, device)
+    else:
+        path = DATA / "metal_fixtures" / f"{structure}.cif.zst"
+        pose = _heavy_pose_stack(api, api.atom_array_from_file(path), device)
+    ibb = pose.inter_block_bondsep
+    dense = _dense_bondsep(pose)
+    np.testing.assert_array_equal(to_numpy(ibb.to_dense()), dense, strict=True)
+    near_blocks, bondsep = to_numpy(ibb.near_blocks), to_numpy(ibb.bondsep)
+    assert bondsep.dtype == np.int8
+    stored = near_blocks[..., 0] >= 0
+    assert (stored[..., :-1] | ~stored[..., 1:]).all() and not stored[..., -1].any()
+    assert (bondsep[~stored] == CAP).all() and (near_blocks[~stored][:, 1] == CAP).all()
+    slab_min = bondsep.min(axis=(3, 4)).astype(np.int32)
+    np.testing.assert_array_equal(near_blocks[..., 1], slab_min, strict=True)
+    near = dense.min(axis=(3, 4)) < CAP
+    assert ibb.n_slots == int(near.sum(axis=2).max()) + 1

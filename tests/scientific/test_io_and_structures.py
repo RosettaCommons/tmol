@@ -61,16 +61,8 @@ def test_weird_molecule_load_score_and_gradient(backend, relpath):
 
 
 @pytest.mark.parametrize("fmt", ["pdb", "cif"])
-def test_written_pose_reads_back(backend, fmt, tmp_path):
+def test_written_pose_reads_back(backend, fmt, tmp_path, ubq_pdb, pertuzumab_pdb):
     api = backend.api()
-    ubq_pdb = (DATA / "pdb/1ubq.pdb").read_text()
-    # Chains C and D of the HER2–pertuzumab complex.
-    complex_pdb = (DATA / "pdb/1s78.pdb").read_text()
-    pertuzumab_pdb = "".join(
-        line
-        for line in complex_pdb.splitlines(keepends=True)
-        if line[21:22] in ("C", "D")
-    )
     for pdb in (ubq_pdb, pertuzumab_pdb):
         ps = api.pose_stack_from_file(pdb, optimize_hydrogens=False)
         path = api.file_from_pose_stack(ps, tmp_path / f"out.{fmt}")
