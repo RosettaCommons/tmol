@@ -2,6 +2,8 @@
 
 import copy
 
+import attr
+
 import numpy as np
 import pytest
 
@@ -9,7 +11,77 @@ from tmol_core.pack import samplers
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring import na_torsion_reference
-from tmol_core.scoring.na_torsion import SYN_MEAN, SYN_RANGE
+from tmol_core.scoring.na_torsion import BASE_FOR_NAME3, SYN_MEAN, SYN_RANGE
+
+
+def test_na_sampler_builds_for_nucleotides_only(
+    api, backend, default_database, pbt, device
+):
+    if backend.framework == "torch":
+        # An unindexed CUDA device must resolve to the current GPU.
+        sampler = api.pack.NaChiRotamerSampler.from_database(
+            default_database, device=backend.module.device(device.type)
+        )
+        assert sampler.device == sampler.params.chi_means.device == device
+    else:
+        sampler = backend.na_sampler(default_database)
+    for bt in pbt.active_block_types:
+        assert sampler.defines_rotamers_for_residue_type(bt) == (
+            bt.name3 in BASE_FOR_NAME3
+        ), bt.name
+
+
+def test_na_element_assignments_are_part_of_annotation_identity(
+    backend, default_database, pbt
+):
+    sampler = backend.na_sampler(default_database)
+    initial = to_numpy(sampler.annotate_packed_block_types(pbt)["ring"]).copy()
+    assert np.any(initial >= 0)
+    # Changing the ring oxygen's element in place hides the heterocycle.
+    elements = sampler.element_for_atom_type
+    oxygen = {name: el for name, el in elements.items() if el == "O"}
+    elements.update(dict.fromkeys(oxygen, "C"))
+    changed = sampler.annotate_packed_block_types(pbt)
+    assert np.all(to_numpy(changed["ring"]) == -1)
+    elements.update(oxygen)
+    restored = sampler.annotate_packed_block_types(pbt)
+    np.testing.assert_array_equal(to_numpy(restored["ring"]), initial, strict=True)
+
+
+def test_repeated_tasks_refresh_changed_fingerprints(
+    api, backend, default_database, pbt, device
+):
+    sampler = backend.na_sampler(default_database)
+    chemical = pbt.chem_db
+    residue = pbt.active_block_types[0]
+
+    def annotate(current=sampler, database=chemical):
+        if backend.framework == "torch":
+            from tmol.pack.rotamer._build_rotamers import _annotate_everything
+
+            _annotate_everything(database, (current,), pbt)
+        else:
+            pbt.chem_db = database
+            api.pack.prepare_atom_copy_plan(pbt, (current,))
+        return residue.mc_fingerprints
+
+    original = annotate()
+    assert annotate() is original
+    residue.mc_fingerprints = {}
+    replaced = residue.mc_fingerprints
+    assert annotate() is not replaced
+    previous = residue.mc_fingerprints
+    assert annotate(database=attr.evolve(chemical)) is not previous
+    previous = annotate()
+    sampler.element_for_atom_type["test_type"] = "O"
+    assert annotate() is not previous
+
+    class CustomSampler(api.pack.NaChiRotamerSampler):
+        pass
+
+    options = {"device": device} if backend.framework == "torch" else {}
+    custom = CustomSampler.from_database(default_database, **options)
+    assert annotate(custom) is not annotate(custom)
 
 
 def _set_task(pose, sampler):

@@ -33,7 +33,6 @@ from tmol_core.pack.kinematics import (
     prepare_block_group_rotamer_kinematics,
     prepare_pbt_rotamer_kinematics,
 )
-from tmol_core.pack.na_sampling import CHI_STEPS
 from tmol_core.pack.samplers import (  # noqa: F401
     ChiSampler,
     ConformerSampler,
@@ -275,33 +274,23 @@ class DunbrackChiSampler(ChiSampler):
 class NaChiRotamerSampler(NaChiSamplerBase):
     """Sample DNA/RNA glycosidic and proton chi with the scoring distributions."""
 
-    params: dict
-    element_for_atom_type: dict
-    chi_sample_level: int = 0
-    sample_syn: bool = True
-    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
-    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True
+    )
     _parameter_database: object = attr.ib(
         default=None, init=False, repr=False, eq=False
     )
 
     def __attrs_post_init__(self):
-        if self.chi_sample_level not in CHI_STEPS:
-            raise ValueError("NA chi sample level must be in 0..4")
+        super().__attrs_post_init__()
         copied = copy.deepcopy(self.params)
         for value in copied.values():
             if isinstance(value, np.ndarray):
                 value.setflags(write=False)
-        exp, lim = chi_sample_budget(
-            self.chi_sample_expanded_limit, self.chi_sample_limit
-        )
         object.__setattr__(self, "params", copied)
         object.__setattr__(
             self, "element_for_atom_type", dict(self.element_for_atom_type)
         )
-        object.__setattr__(self, "sample_syn", bool(self.sample_syn))
-        object.__setattr__(self, "chi_sample_expanded_limit", exp)
-        object.__setattr__(self, "chi_sample_limit", lim)
 
     @classmethod
     def from_database(

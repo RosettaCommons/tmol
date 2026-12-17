@@ -9,6 +9,8 @@ import attr
 import numpy as np
 
 from tmol_core.pack.chi import (  # noqa: F401
+    DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
+    DEFAULT_CHI_SAMPLE_LIMIT,
     apply_chi_sample_budget as _apply_chi_sample_budget,
     budgeted_chi_samples as _budgeted_chi_samples,
     checked_sample_count,
@@ -551,23 +553,26 @@ def _annotate_residue_kinematics(restype: Any, backend: Any = None) -> None:
     annotate_residue_rotamer_kinematics(restype, be.inverse_kinematics_cpu)
 
 
-@attr.s(auto_attribs=True, frozen=True)
+def _set_sampler_budget(sampler):
+    from tmol_core.pack.task import chi_sample_budget
+
+    expanded, limit = chi_sample_budget(
+        sampler.chi_sample_expanded_limit, sampler.chi_sample_limit
+    )
+    object.__setattr__(sampler, "chi_sample_expanded_limit", expanded)
+    object.__setattr__(sampler, "chi_sample_limit", limit)
+
+
+@attr.s(auto_attribs=True, frozen=True, kw_only=True)
 class OptHSamplerBase(IncludeCurrentSampler):
     """Shared proton-chi and NHQ-flip conformer sampler."""
 
-    flip_NHQ: bool = True
-    chi_sample_expanded_limit: int = 100
-    chi_sample_limit: int = 1000
+    flip_NHQ: bool = attr.ib(default=True, converter=bool)
+    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
+    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
 
     def __attrs_post_init__(self) -> None:
-        from tmol_core.pack.task import chi_sample_budget
-
-        exp, lim = chi_sample_budget(
-            self.chi_sample_expanded_limit, self.chi_sample_limit
-        )
-        object.__setattr__(self, "flip_NHQ", bool(self.flip_NHQ))
-        object.__setattr__(self, "chi_sample_expanded_limit", exp)
-        object.__setattr__(self, "chi_sample_limit", lim)
+        _set_sampler_budget(self)
 
     budget = property(
         lambda self: (self.chi_sample_expanded_limit, self.chi_sample_limit)
@@ -858,10 +863,19 @@ class NaChiSamplerBase(ChiSampler):
 
     params: Any
     element_for_atom_type: dict
-    chi_sample_level: int = 0
-    sample_syn: bool = True
-    chi_sample_expanded_limit: int = 100
-    chi_sample_limit: int = 1000
+    chi_sample_level: int = attr.ib(default=0, kw_only=True)
+    sample_syn: bool = attr.ib(default=True, kw_only=True, converter=bool)
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
+    )
+    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        from tmol_core.pack.na_sampling import CHI_STEPS
+
+        if self.chi_sample_level not in CHI_STEPS:
+            raise ValueError("NA chi sample level must be in 0..4")
+        _set_sampler_budget(self)
 
     @classmethod
     def sampler_name(cls) -> str:

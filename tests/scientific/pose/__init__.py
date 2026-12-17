@@ -16,7 +16,7 @@ def real_coords(pose, index=0):
     return to_numpy(pose.coords[index])[to_numpy(pose.real_atoms[index])]
 
 
-def pdb_fragment(api, pdb, device, end):
+def pdb_fragment(api, pdb, device, end=None):
     return api.pose_stack_from_file(
         pdb,
         device=device,

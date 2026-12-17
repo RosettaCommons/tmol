@@ -8,7 +8,7 @@ import tmol
 from tests.scientific.score.dunbrack import ubiquitin
 from tmol.database.scoring._mirrored_dunbrack import _mirror_semi_rotameric_library
 from tmol.score import DunbrackEnergyTerm
-from tmol.tests.mirror import MIRROR_PAIR, mirror_pose
+from tests.scientific.score.mirror import mirror_pair
 from . import evaluate, render
 
 
@@ -130,22 +130,7 @@ def test_non_aligned_grid_mirrors_score_and_coordinate_gradients(
         default_database.with_symmetric_gly(),
         {source.table_name: source, mirrored.table_name: mirrored},
     )
-    poses = [
-        mirror_pose(f"{MIRROR_PAIR}_{side}", database, torch_device)
-        for side in ("l", "d")
-    ]
-    for block in range(poses[0].max_n_blocks):
-        names = [
-            tuple(
-                a.name
-                for a in pose.packed_block_types.active_block_types[
-                    int(pose.block_type_ind[0, block])
-                ].atoms
-            )
-            for pose in poses
-        ]
-        assert names[0] == names[1]
-    torch.testing.assert_close(poses[0].coords, -poses[1].coords, rtol=0, atol=0)
+    poses = mirror_pair(database, torch_device)
     term = DunbrackEnergyTerm(database, device=torch_device)
     results = []
     for pose in poses:

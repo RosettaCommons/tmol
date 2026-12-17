@@ -1,6 +1,6 @@
 """Run each scientific test once per selected frontend and device."""
 
-from functools import cache
+from functools import cache, partial
 
 import pytest
 
@@ -64,6 +64,14 @@ def default_database(api):
 @pytest.fixture
 def device(backend):
     return backend.device
+
+
+@pytest.fixture
+def ubiquitin(api, device, ubq_pdb):
+    """Build fresh 1UBQ poses, optionally truncated to the first n residues."""
+    from .pose import pdb_fragment
+
+    return partial(pdb_fragment, api, ubq_pdb, device)
 
 
 @pytest.fixture

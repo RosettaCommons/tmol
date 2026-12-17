@@ -28,10 +28,12 @@ def _jax_x64_ctx(backend):
 @pytest.mark.jax_only
 def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
     import tmol_jax
+    from tmol_jax.database import default_directory
 
     pkg_root = str(Path(tmol_jax.__file__).parents[1])
-    env = os.environ.copy()
-    env.update(JAX_PLATFORMS="cpu")
+    env = dict(
+        os.environ, JAX_PLATFORMS="cpu", TMOL_JAX_DATABASE=str(default_directory())
+    )
     code = textwrap.dedent(f"""
         import sys
 
@@ -53,6 +55,10 @@ def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
             ScoringTensorParameters,
         )
         import jax
+        from tmol_jax.io.structure import default_packed_block_types
+
+        db = tmol_jax.ParameterDatabase.get_default()
+        assert default_packed_block_types().chem_db is db.chemical
         with jax.enable_x64():
             pose = tmol_jax.pose_stack_from_file(
                 {str(UBQ)!r}, residue_start=0, residue_end=6, optimize_hydrogens=False

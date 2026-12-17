@@ -724,6 +724,36 @@ class Execution:
                 )
         return to_numpy(values), to_numpy(indices)
 
+    def rotamer_channels(self, score, pose, rotamers):
+        """Iterate unweighted sparse entries from the full rotamer scorer."""
+        render = score.render_rotamer_scoring_module
+        coords = rotamers.coords
+        if self.framework == "jax":
+            scorer = render(pose, rotamers, sum_terms=False, apply_weights=False)
+            values, indices = map(to_numpy, scorer(coords))
+            for name, lane in zip(score.all_score_types(), values, strict=True):
+                yield name, lane, indices
+            return
+
+        scorer = render(pose, rotamers)
+        terms = score.all_terms()
+        n_host = len(terms)
+        if self.requested_device == "mps":
+            from tmol.score._mps_offload import ROTAMER_SCORE_TYPES, OffloadPlan
+
+            plan = OffloadPlan.for_terms(terms, ROTAMER_SCORE_TYPES)
+            n_host = len(plan.host_terms)
+            terms = (*plan.host_terms, *plan.gpu_terms)
+        for i, (term, module) in enumerate(
+            zip(terms, scorer.term_modules, strict=True)
+        ):
+            if i == n_host:
+                coords = coords.to("mps")
+            with self.module.no_grad():
+                values, indices = map(to_numpy, module(coords))
+            for name, lane in zip(term.score_types(), values, strict=True):
+                yield name, lane, indices
+
     def rotamer_value_and_grad(
         self, scorer, coords, *, weight_end=1.7, pair_weights=None
     ):
@@ -902,23 +932,43 @@ class Execution:
         vals, grad = self.score_function.jitted_value_and_grad(self.pose)(x)
         return self.numpy(vals), self.numpy(grad)
 
-    def channel_values_and_gradients(self, coords):
+    def channel_values_and_gradients(self, coords, *, scorer=None, weights=None):
+        """Unweighted term values and each channel's weighted coordinate gradient."""
         if self.framework == "torch":
-            x = self.module.tensor(coords, device=self.device, requires_grad=True)
-            vals = self.scorer(x, sum_terms=False, apply_weights=False)
+            x = (
+                self.module.as_tensor(coords, device=self.device)
+                .detach()
+                .requires_grad_()
+            )
+            vals = (self.scorer if scorer is None else scorer).unweighted_scores(x)
             grads = self.module.stack(
                 [
-                    self.module.autograd.grad(v.sum(), x, retain_graph=True)[0]
+                    self.module.autograd.grad(
+                        v.sum() if weights is None else v,
+                        x,
+                        grad_outputs=weights,
+                        retain_graph=True,
+                    )[0]
                     for v in vals
                 ]
             )
             return self.numpy(vals), self.numpy(grads)
         x = self.module.device_put(coords, self.device)
-        score = self.score_function.render_whole_pose_scoring_module(
-            self.pose, sum_terms=False, apply_weights=False
-        )
+        if scorer is None:
+            score = self.score_function.render_whole_pose_scoring_module(
+                self.pose, sum_terms=False, apply_weights=False
+            )
+        else:
+            score = scorer.unweighted_scores
+
+        def totals(c):
+            values = score(c)
+            if weights is not None:
+                values = values * weights
+            return values.reshape(values.shape[0], -1).sum(axis=1)
+
         return self.numpy(self.module.jit(score)(x)), self.numpy(
-            self.module.jit(self.module.jacrev(lambda c: score(c).sum(axis=1)))(x)
+            self.module.jit(self.module.jacrev(totals))(x)
         )
 
     def assert_directional_derivative(

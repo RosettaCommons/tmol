@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tests.data import DATA
 from tests.scientific.score import single_term
 from tests.scientific.score.constraints import constrained_pose
 from tmol_core.pack.streaming import (
@@ -19,20 +18,6 @@ from . import get_packer_sfxn, setup_pose_stack_and_task
 
 # An AIB position offers all 21 canonical choices plus AIB itself.
 PADDED = 22
-
-
-@pytest.fixture
-def ubiquitin(api, device):
-    def load(end=None):
-        return api.pose_stack_from_file(
-            DATA / "pdb/1ubq.pdb",
-            device=device,
-            residue_end=end,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-
-    return load
 
 
 @pytest.fixture
@@ -295,15 +280,13 @@ def test_registration_samples_each_enabled_residue_once(
     assert defaults == ([sampler, sampler] if registration == "defaults" else [])
 
     if registration != "distinct":
-        allowed = task.per_block_conformer_sampler_allowed
+        if backend.framework == "torch":
+            storage = task.per_block_conformer_sampler_allowed.data_ptr()
         task.disable_sampler_by_block_mask(sampler, first)
         task.add_conformer_sampler_by_block_mask(sampler, first)
         task.add_conformer_sampler(sampler)
         if backend.framework == "torch":
-            assert (
-                task.per_block_conformer_sampler_allowed.data_ptr()
-                == allowed.data_ptr()
-            )
+            assert task.per_block_conformer_sampler_allowed.data_ptr() == storage
         assert len(task.conformer_samplers) == 1
         assert to_numpy(task.per_block_conformer_sampler_allowed).all()
 
