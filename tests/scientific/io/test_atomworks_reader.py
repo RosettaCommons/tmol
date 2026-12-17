@@ -7,6 +7,7 @@ import pytest
 from tests.core.io.atomworks import write_halogen_cif
 from tests.data import DATA, read_text
 from tests.scientific.execution import score_and_minimize
+from tests.scientific.io import assert_finite_score
 from tests.scientific.ligand.preparation import residue_charges
 from tests.scientific.pose import (
     assert_all_source_connections,
@@ -18,13 +19,6 @@ from tmol_core.ligand import LigandPreparationError
 from tmol_core.runtime import to_numpy
 
 pytest.importorskip("atomworks")
-
-
-def _assert_finite_score(backend, pose, database=None):
-    sfxn = backend.api().beta2016_score_function(device=pose.device, param_db=database)
-    energy, grad = backend.score_and_grad(pose, sfxn)
-    assert np.isfinite(energy).all()
-    assert np.isfinite(grad).all()
 
 
 def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb, api, backend, device):
@@ -55,7 +49,7 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb, api, backend, d
         np.testing.assert_allclose(
             result.coord[selected], source.coord[index][None], atol=0.001
         )
-    _assert_finite_score(backend, pose)
+    assert_finite_score(backend, pose)
 
 
 @pytest.mark.parametrize(
@@ -217,7 +211,7 @@ def test_label_chains_sharing_an_author_site_keep_one_residue(backend, api, devi
         return_context=True,
     )
     assert np.isfinite(to_numpy(pose.coords)).all()
-    _assert_finite_score(backend, pose, context.parameter_database)
+    assert_finite_score(backend, pose, context.parameter_database)
 
 
 def _source_coords(pose, xyz, block, names):

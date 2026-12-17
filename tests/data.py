@@ -137,6 +137,14 @@ def cif_1a25_with_pse():
     return atom_array_from_file(data_path("cif", "1a25__1__1.B__1.I.cif"))
 
 
+def unpack_pdbbind(tmp_path, name):
+    """A fixture decompressed under its own name, for readers that go by suffix."""
+    path = tmp_path / name.removesuffix(".zst")
+    fixture = data_path("pdbbind_regressions", name)
+    path.write_bytes(zstandard.decompress(fixture.read_bytes()))
+    return path
+
+
 def gapped_dipeptide():
     """A two-residue structure with a bond spanning a geometry gap."""
     import biotite.structure as struc
