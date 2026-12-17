@@ -651,9 +651,9 @@ def canonical_construction_result(
     if return_block_has_missing_atoms:
         details["block_has_missing_atoms"] = jax.device_put(missing, pose.device)
     if return_chain_ind:
-        details["chain_ind"] = jax.device_put(
-            np.where(real, chains, -1).astype(np.int32), pose.device
-        )
+        # Compaction removes columns that are padding in every input pose.
+        ids = np.where(real, chains, -1)[:, : pose.max_n_blocks]
+        details["chain_ind"] = jax.device_put(ids.astype(np.int32), pose.device)
     if return_atom_mapping:
         details.update(
             canonical_atom_mappings(pose, mapping, pose._canonical_replay.methyl_perms)

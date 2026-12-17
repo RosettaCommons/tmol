@@ -3,6 +3,7 @@
 import os
 from contextlib import nullcontext
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -105,18 +106,26 @@ def _minimize_torch(pose, score, options):
     return initial, closure().detach(), network.pose_stack_from_dofs()
 
 
-def torch_pdb_pose(pdb, device):
+def _torch_pdb_input(pdb, device):
     from tmol.io._canonical import (
         _canonical_form_from_pdb,
         _default_canonical_ordering,
         _default_packed_block_types,
     )
-    from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 
     co = _default_canonical_ordering()
     fields = _canonical_form_from_pdb(co, pdb, device)
+    return fields.as_dict(), SimpleNamespace(
+        canonical_ordering=co, packed_block_types=_default_packed_block_types(device)
+    )
+
+
+def torch_pdb_pose(pdb, device):
+    from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+
+    fields, context = _torch_pdb_input(pdb, device)
     return _pose_stack_from_canonical_form(
-        co, _default_packed_block_types(device), *fields
+        context.canonical_ordering, context.packed_block_types, **fields
     )
 
 
@@ -208,6 +217,22 @@ class Execution:
     @property
     def xp(self):
         return self.module.numpy if self.framework == "jax" else self.module
+
+    def erfc(self, x):
+        if self.framework == "torch":
+            return self.module.erfc(x)
+        return self.module.scipy.special.erfc(x)
+
+    def dunbrack_tables(self, database):
+        if self.framework == "torch":
+            from tmol.score.dunbrack._params import DunbrackParamResolver
+
+            return DunbrackParamResolver.from_database(
+                database.scoring.dun, self.device
+            )
+        from tmol_jax.score.terms import prepare_dunbrack_parameters
+
+        return prepare_dunbrack_parameters(database)
 
     def double_precision(self):
         return self.module.enable_x64() if self.framework == "jax" else nullcontext()
@@ -451,13 +476,22 @@ class Execution:
 
             monkeypatch.setattr(builder, "prepare_conformer_merge", premature_merge)
 
+    def canonical_pdb_input(self, pdb):
+        if self.framework == "torch":
+            return _torch_pdb_input(pdb, self.device)
+        from tmol_jax.io import structure
+
+        fields = structure.canonical_form_from_pdb(
+            pdb, missing_density_distance_threshold=0.0
+        )
+        return fields, SimpleNamespace(
+            canonical_ordering=structure.default_canonical_ordering(),
+            packed_block_types=structure.default_packed_block_types(self.device),
+        )
+
     def canonical_pdb_pose(self, pdb):
         """Use each frontend's PDB parser and canonical pose constructor."""
-        if self.framework == "jax":
-            return self.api().io.pose_stack_from_pdb(
-                pdb, missing_density_distance_threshold=0.0
-            )
-        return torch_pdb_pose(pdb, self.device)
+        return self.canonical_pose(*self.canonical_pdb_input(pdb))
 
     def pdb_atom_ids(self, pdb):
         """Read chain, residue number, residue name and atom name in file order."""
@@ -716,6 +750,75 @@ class Execution:
         else:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
+
+    def gradcheck(
+        self, score, coords, *, eps=1e-6, atol=1e-5, rtol=1e-3, nondet_tol=0.0
+    ):
+        """Check every coordinate against a central difference in double precision."""
+        with self.double_precision():
+            x = self.array(to_numpy(coords), np.float64)
+            if self.framework == "torch":
+                self.module.autograd.gradcheck(
+                    score,
+                    (x.requires_grad_(True),),
+                    eps=eps,
+                    atol=atol,
+                    rtol=rtol,
+                    nondet_tol=nondet_tol,
+                )
+                return
+
+            jax = self.module
+            # Like torch.gradcheck, replay backward on the same saved forward.
+            value, pullback = jax.vjp(score, x)
+            unit = self.xp.ones_like(value)
+            (actual,) = pullback(unit)
+            np.testing.assert_allclose(
+                pullback(unit)[0], actual, atol=nondet_tol, rtol=0, equal_nan=False
+            )
+            np.testing.assert_array_equal(pullback(self.xp.zeros_like(value))[0], 0)
+
+            def difference(i):
+                def shifted(step):
+                    return score(x.ravel().at[i].add(step).reshape(x.shape))
+
+                return (shifted(eps) - shifted(-eps)) / (2 * eps)
+
+            numeric = jax.lax.map(difference, self.xp.arange(x.size)).reshape(x.shape)
+            np.testing.assert_allclose(
+                actual, numeric, atol=atol, rtol=rtol, equal_nan=False, strict=True
+            )
+
+    def inference(self, scorer, coords, optimized):
+        """Use eager or compiled JAX evaluation and both untracked Torch modes."""
+        if self.framework == "jax":
+            return self.module.jit(scorer)(coords) if optimized else scorer(coords)
+        torch = self.module
+        coords.requires_grad_(True)
+        with torch.inference_mode() if optimized else torch.no_grad():
+            result = scorer(coords)
+        assert coords.requires_grad and not result.requires_grad
+        return result
+
+    def synchronize(self, result):
+        """Wait for timed work without copying the output to the host."""
+        if self.framework == "jax":
+            self.module.block_until_ready(result)
+        elif self.device.type == "cuda":
+            self.module.cuda.synchronize(self.device)
+
+    def record_benchmark_resources(self, benchmark, run):
+        """PyTorch exposes thread count and resettable peak allocation counters."""
+        if self.framework == "torch":
+            benchmark.extra_info["threads"] = self.module.get_num_threads()
+            if self.device.type == "cuda":
+                cuda = self.module.cuda
+                run()
+                cuda.reset_peak_memory_stats(self.device)
+                run()
+                benchmark.extra_info["peak_memory_mib"] = (
+                    cuda.max_memory_allocated(self.device) / 2**20
+                )
 
     def score_pass(self, scorer, coords, mode):
         """Bind one synchronized benchmark pass. Backward reuses a saved forward."""

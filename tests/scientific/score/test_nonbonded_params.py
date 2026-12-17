@@ -4,8 +4,11 @@ import attr
 import numpy as np
 import pytest
 
+from tests.data import tile_examples
 from tmol_core.database.elec import CountPairReps, PartialCharges
+from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CLASSES
+from tmol_core.scoring.tiling import tile_subset_indices
 
 
 def _residue(restypes, name):
@@ -327,3 +330,30 @@ def test_unknown_pair_reference_is_actionable(
     )
     with pytest.raises(ValueError, match="HBond.*UNREGISTERED"):
         _prepare_hbond(backend, default_database, ala_pose, hb)
+
+
+@tile_examples([0, 1, 2])
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_device_tiles(backend, indices, return_args, limit, padded, counts, dtype):
+    with backend.double_precision():
+        source = backend.array(indices, dtype)
+        values, sizes = tile_subset_indices(source, 8, return_args, limit)
+    assert values.device == sizes.device == source.device
+    np.testing.assert_array_equal(
+        to_numpy(values), np.array(padded, dtype), strict=True
+    )
+    np.testing.assert_array_equal(to_numpy(sizes), np.array(counts, dtype), strict=True)
+
+
+@pytest.mark.parametrize("max_entry, n_tiles", [(None, 0), (11, 2)])
+def test_empty_tiles(backend, max_entry, n_tiles):
+    source = backend.array([], np.int32)
+    for return_args in (False, True):
+        values, sizes = tile_subset_indices(source, 8, return_args, max_entry)
+        assert values.device == sizes.device == source.device
+        np.testing.assert_array_equal(
+            to_numpy(values), np.full(n_tiles * 8, -1, np.int32), strict=True
+        )
+        np.testing.assert_array_equal(
+            to_numpy(sizes), np.zeros(n_tiles, np.int32), strict=True
+        )

@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
@@ -36,6 +37,28 @@ def read_text(path) -> str:
     return raw.decode()
 
 
+def tile_examples(first_tile):
+    """Known tile-local offsets and input positions for tiles of width eight."""
+    dense = [0, 1, 2, 3, 4, 5, 8, 10, 11, 12, 13]
+    sparse = first_tile + [8, 10, 11]
+    n = len(first_tile)
+    head = first_tile + [-1] * (8 - n)
+    args = head + [n, n + 1, n + 2] + [-1] * 5
+    local = [0, 1, 2, 3, 4, 5, -1, -1, 0, 2, 3, 4, 5, -1, -1, -1]
+    positions = [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, -1, -1, -1]
+    return pytest.mark.parametrize(
+        "indices, return_args, limit, padded, counts",
+        [
+            (dense, False, None, local, [6, 5]),
+            (sparse, False, None, head + [0, 2, 3] + [-1] * 5, [n, 3]),
+            (dense, True, None, positions, [6, 5]),
+            (sparse, True, None, args, [n, 3]),
+            (sparse, True, 20, args + [-1] * 8, [n, 3, 0]),
+        ],
+        ids=["local", "local-sparse", "args", "args-sparse", "args-trailing"],
+    )
+
+
 def load_structure(directory, name):
     """Read all models with their experimental occupancies and B factors."""
     from biotite.structure.io import load_structure as read
@@ -46,6 +69,40 @@ def load_structure(directory, name):
 @pytest.fixture(scope="session")
 def ubq_pdb():
     return read_text(data_path("pdb", "1ubq.pdb"))
+
+
+@pytest.fixture(scope="session")
+def disulfide_pdb():
+    return read_text(data_path("pdb", "3plc.pdb"))
+
+
+@pytest.fixture(scope="session")
+def pdb_1r21():
+    return read_text(data_path("pdb", "1R21.pdb"))
+
+
+@pytest.fixture
+def pertuzumab_and_nearby_erbb2_pdb_and_segments():
+    """Both antibody chains and eight disconnected segments of the antigen."""
+    lines = read_text(data_path("pdb", "1s78.pdb")).splitlines(keepends=True)
+    windows = (
+        (924, 945),
+        (1151, 1176),
+        (1724, 1753),
+        (1804, 1924),
+        (1984, 2035),
+        (2107, 2158),
+        (2173, 2221),
+        (2297, 2360),
+    )
+    pdb = "".join(lines[4278:]) + "".join(
+        "".join(lines[start - 1 : stop - 1]) for start, stop in windows
+    )
+    # Leave each antigen segment open at both ends, without terminal patches.
+    ends = np.cumsum([214 + 222, 3, 3, 3, 15, 7, 8, 6, 9])
+    gaps = np.zeros((1, ends[-1], 2), bool)
+    gaps[0, ends[:-1], 0] = gaps[0, ends[1:] - 1, 1] = True
+    return pdb, gaps
 
 
 @pytest.fixture(scope="session")

@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import os
 import time
 from typing import TYPE_CHECKING
 
@@ -263,7 +262,7 @@ def pack_rotamers(
 
     prepared_task = task if isinstance(task, PreparedOptHTask) else None
     bound_task = prepared_task.bind(pose_stack) if prepared_task is not None else None
-    max_poses_per_chunk = _max_poses_per_packing_chunk(pose_stack)
+    max_poses_per_chunk = packing_pose_chunk_size(pose_stack)
     if pose_stack.n_poses > max_poses_per_chunk:
         if prepared_task is not None:
             task = prepared_task._unprepared_task
@@ -350,21 +349,6 @@ def _in_caller_dtype(packed: PoseStack, original: PoseStack) -> PoseStack:
     if packed.coords.dtype == original.coords.dtype:
         return packed
     return attr.evolve(packed, coords=packed.coords.to(original.coords.dtype))
-
-
-def _interaction_graph_chunk_size(device: torch.device) -> int:
-    return interaction_graph_chunk_size(device.type)
-
-
-def _max_poses_per_packing_chunk(pose_stack: PoseStack) -> int:
-    configured = os.environ.get("TMOL_PACK_MAX_POSES_PER_CHUNK")
-    free_bytes = None
-    if configured is None and pose_stack.device.type == "cuda":
-        free_bytes, _ = torch.cuda.mem_get_info(pose_stack.device)
-        free_bytes += torch.cuda.memory_reserved(
-            pose_stack.device
-        ) - torch.cuda.memory_allocated(pose_stack.device)
-    return packing_pose_chunk_size(pose_stack.max_n_blocks, free_bytes, configured)
 
 
 def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
@@ -463,7 +447,7 @@ def _calculate_packer_energies(
     if verbose:
         _synchronize_device(pose_stack.device)
     t2 = time.perf_counter()
-    chunk_size = _interaction_graph_chunk_size(pose_stack.device)
+    chunk_size = interaction_graph_chunk_size(pose_stack.device.type)
     graph_inputs = interaction_graph_inputs(rotamer_set, collapse)
     if stream_ig:
         graph_result = _build_streaming_interaction_graph(

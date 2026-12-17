@@ -4,8 +4,6 @@ import torch
 from tmol import pose_stack_from_file, PackedBlockTypes
 from tmol.score import ElecEnergyTerm
 
-from tmol.tests.score.common import EnergyTermGradChecks
-
 
 def test_smoke(default_database, torch_device):
     elec_energy = ElecEnergyTerm(param_db=default_database, device=torch_device)
@@ -68,9 +66,3 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     numpy.testing.assert_allclose(
         gold_vals, scores.cpu().detach().numpy(), atol=1e-5, rtol=1e-5
     )
-
-
-class TestElecEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = ElecEnergyTerm
-    grad_resnums = ((0, 5),)
-    block_nondet_tol = 1e-06

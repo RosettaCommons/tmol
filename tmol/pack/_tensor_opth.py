@@ -173,10 +173,7 @@ def _export_opth(
     prepared=None,
 ) -> dict[str, Any]:
     from tmol.database import ParameterDatabase
-    from tmol.pack._pack_rotamers import _max_poses_per_packing_chunk
 
-    if pose.n_poses > _max_poses_per_packing_chunk(pose):
-        raise ValueError("Prepare each qualified OptH packing chunk separately")
     if prepared is None:
         prepared = PreparedOptHTask(pose, flip_NHQ=False)
     conformers, rotamers = _prepare_conformers(pose, prepared)

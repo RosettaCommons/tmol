@@ -1,24 +1,27 @@
 import torch
+
+import tmol
 import tmol.pack._pack_rotamers as build_missing_sidechains_module
 
 from tmol.pack._pack_rotamers import _build_missing_sidechains
 from tmol import beta2016_score_function, PoseStackBuilder
-from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
+from tests.scientific.score import pdb_pose_on_device
+
+
+def _jagged_input(pdb, device):
+    poses = [
+        pdb_pose_on_device(tmol, device, pdb, *ranges)
+        for ranges in ((), ((0, 50),), ((20, 50),))
+    ]
+    stack = PoseStackBuilder.from_poses(poses, device=device)
+    missing = torch.zeros_like(stack.block_type_ind, dtype=torch.bool)
+    missing[0, 40:60] = True
+    missing[2, 10:20] = True
+    return stack, missing
 
 
 def test_build_missing_sidechains_jagged_pose_stack(ubq_pdb, torch_device, dun_sampler):
-    res_50 = [(0, 50)]
-    res_30 = [(20, 50)]
-    p1 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
-    p2 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, res_50)
-    p3 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, res_30)
-    pn = PoseStackBuilder.from_poses([p1, p2, p3], device=torch_device)
-
-    block_has_missing_atoms = torch.zeros(
-        (pn.n_poses, pn.max_n_blocks), dtype=torch.bool, device=torch_device
-    )
-    block_has_missing_atoms[0, 40:60] = True
-    block_has_missing_atoms[2, 10:20] = True
+    pn, block_has_missing_atoms = _jagged_input(ubq_pdb, torch_device)
     sfxn = beta2016_score_function(device=torch_device)
     _build_missing_sidechains(
         pose_stack=pn,
@@ -33,18 +36,7 @@ def test_build_missing_sidechains_jagged_pose_stack(ubq_pdb, torch_device, dun_s
 def test_build_missing_sidechains_without_optimize_hydrogens(
     ubq_pdb, torch_device, dun_sampler
 ):
-    res_50 = [(0, 50)]
-    res_30 = [(20, 50)]
-    p1 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
-    p2 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, res_50)
-    p3 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, res_30)
-    pn = PoseStackBuilder.from_poses([p1, p2, p3], device=torch_device)
-
-    block_has_missing_atoms = torch.zeros(
-        (pn.n_poses, pn.max_n_blocks), dtype=torch.bool, device=torch_device
-    )
-    block_has_missing_atoms[0, 40:60] = True
-    block_has_missing_atoms[2, 10:20] = True
+    pn, block_has_missing_atoms = _jagged_input(ubq_pdb, torch_device)
     sfxn = beta2016_score_function(device=torch_device)
     # A fully frozen middle pose must remain safe across repeated anneals.
     for _ in range(2):
@@ -60,7 +52,7 @@ def test_build_missing_sidechains_without_optimize_hydrogens(
 def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
     ubq_pdb, torch_device, dun_sampler, monkeypatch
 ):
-    pose_stack = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
+    pose_stack = pdb_pose_on_device(tmol, torch_device, ubq_pdb)
     block_has_missing_atoms = torch.zeros(
         (pose_stack.n_poses, pose_stack.max_n_blocks),
         dtype=torch.bool,
@@ -96,7 +88,7 @@ def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
     """Do not send chemically immutable blocks through one-rotamer packing."""
     from tmol.pack import FixedAAChiSampler, OptHSampler
 
-    pose_stack = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
+    pose_stack = pdb_pose_on_device(tmol, torch_device, ubq_pdb)
     missing = torch.zeros(
         (pose_stack.n_poses, pose_stack.max_n_blocks),
         dtype=torch.bool,

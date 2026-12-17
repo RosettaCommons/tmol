@@ -99,6 +99,11 @@ class JaxBackend(Backend):
         plat = self.resolve_device(device).platform
         return "cuda" if plat == "gpu" else plat
 
+    def available_cuda_memory(self, device: jax.Device) -> int:
+        from tmol_jax.pack.packing import cuda_memory_info
+
+        return cuda_memory_info(device)[0]
+
     def same_device(self, *named: tuple[str, Any]) -> jax.Device:
         found = [
             (label, self.resolve_device(dev))

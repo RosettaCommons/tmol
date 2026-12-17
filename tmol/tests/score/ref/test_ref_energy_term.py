@@ -2,8 +2,6 @@ import torch
 
 from tmol.score import RefEnergyTerm
 
-from tmol.tests.score.common import EnergyTermGradChecks
-
 
 def test_smoke(default_database, torch_device: torch.device):
     ref_energy = RefEnergyTerm(param_db=default_database, device=torch_device)
@@ -66,8 +64,3 @@ def test_annotate_block_types(
     assert (
         pbt.ref_weights is ref_weights
     )  # Test to make sure the parameters remain the same instance
-
-
-class TestRefEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = RefEnergyTerm
-    grad_resnums = None

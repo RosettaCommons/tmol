@@ -1,13 +1,5 @@
-import pytest
-import torch
-
-from tmol.score import LJLKEnergyTerm, ElecEnergyTerm
+from tmol.score import LJLKEnergyTerm
 from tmol import PackedBlockTypes
-
-from tmol.tests.score.common import (
-    EnergyTermGradChecks,
-    pose_stack_from_pdb_and_resnums,
-)
 
 
 def test_smoke(default_database, torch_device):
@@ -32,28 +24,6 @@ def test_beta_nov16_water_ljlk_parameters(default_database):
     )
 
 
-@pytest.mark.parametrize(
-    "term_class,gold",
-    [
-        (LJLKEnergyTerm, [[-12.7234735], [1.9350461], [18.1323757]]),
-        (ElecEnergyTerm, [[-4.9202342]]),
-    ],
-)
-def test_water_box_nonbonded_score(
-    water_box_pdb, default_database, torch_device, term_class, gold
-):
-    pose = pose_stack_from_pdb_and_resnums(water_box_pdb, torch_device, [(0, 31)])
-    term = term_class(default_database, device=torch_device)
-    for block_type in pose.packed_block_types.active_block_types:
-        term.setup_block_type(block_type)
-    term.setup_packed_block_types(pose.packed_block_types)
-    term.setup_poses(pose)
-
-    score = term.render_whole_pose_scoring_module(pose)(pose.coords)
-
-    torch.testing.assert_close(score, score.new_tensor(gold), rtol=2e-5, atol=2e-5)
-
-
 def test_annotate_heavy_ats_in_tile(
     fresh_default_restype_set, default_database, torch_device
 ):
@@ -73,8 +43,3 @@ def test_annotate_heavy_ats_in_tile(
     ljlk_energy.setup_packed_block_types(pbt)
     assert hasattr(pbt, "ljlk_heavy_atoms_in_tile")
     assert hasattr(pbt, "ljlk_n_heavy_atoms_in_tile")
-
-
-class TestLJLKEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = LJLKEnergyTerm
-    block_nondet_tol = 1e-06

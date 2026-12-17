@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.channels import TERM_CLASSES
+from . import INFERENCE_TERMS, inference_pose
 
 
 @pytest.fixture
@@ -258,3 +260,51 @@ def test_beta2016_terms_by_body_count(api, backend, device, default_database):
             cls for cls, n in expected.items() if n == count
         ]
     assert sfxn.multi_body_terms() == []
+
+
+@pytest.mark.parametrize("term_class", INFERENCE_TERMS, ids=TERM_CLASSES.__getitem__)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64], ids=["dtype0", "dtype1"])
+@pytest.mark.parametrize("inference", [False, True])
+def test_direct_inference_preserves_values_and_later_gradients(
+    term_class,
+    dtype,
+    inference,
+    ubq_pdb,
+    disulfide_pdb,
+    default_database,
+    backend,
+    api,
+    device,
+):
+    pose = inference_pose(api, device, ubq_pdb, disulfide_pdb)
+    scorer = backend.term_renderer(term_class, default_database, pose)()
+    with backend.double_precision():
+        coords = backend.array(to_numpy(pose.coords), dtype)
+        expected, expected_grad = backend.scorer_value_and_grad(scorer, coords)
+        actual = backend.inference(scorer, coords, inference)
+        assert actual.device == device
+        after, after_grad = backend.scorer_value_and_grad(scorer, coords)
+
+    # Keep the original dtype tolerances on CUDA and for Dunbrack. Other CPU
+    # paths are exact except for rounding in the ARM64 energy-only HBond kernel.
+    exact = backend.requested_device != "cuda" and term_class != "dunbrack"
+    rtol, atol = (1e-7, 1e-7) if dtype == np.float64 else (1.3e-6, 1e-5)
+    if exact:
+        rtol = atol = 0
+    energy_rtol, energy_atol = rtol, atol
+    if exact and term_class == "hbond":
+        energy_rtol, energy_atol = (
+            (1e-13, 1e-12) if dtype == np.float64 else (1e-6, 1e-5)
+        )
+    np.testing.assert_allclose(
+        to_numpy(actual),
+        expected,
+        rtol=energy_rtol,
+        atol=energy_atol,
+        strict=True,
+        equal_nan=False,
+    )
+    for got, want in ((after, expected), (after_grad, expected_grad)):
+        np.testing.assert_allclose(
+            got, want, rtol=rtol, atol=atol, strict=True, equal_nan=False
+        )

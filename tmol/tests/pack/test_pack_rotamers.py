@@ -1,14 +1,10 @@
-import attrs
 import pytest
 import torch
-import math
 from types import SimpleNamespace
 
 from tmol import (
-    ConstraintSet,
     ScoreFunction,
     ScoreType,
-    pack_rotamers,
     pose_stack_from_file,
     beta2016_score_function,
 )
@@ -24,16 +20,7 @@ from tmol.pack._pack_rotamers import _impose_top_rotamer_assignments
 from tests.scientific.pack import get_packer_sfxn, setup_pose_stack_and_task
 from tests.scientific.pack.opth import checked_ubiquitin_rotamers
 
-from tmol.score import ConstraintEnergyTerm
-from tmol.pack._pack_rotamers import (
-    _interaction_graph_chunk_size,
-    _max_poses_per_packing_chunk,
-)
-
-
-def test_interaction_graph_chunk_size_is_backend_specific(torch_device):
-    expected = 32 if torch_device.type == "cuda" else 16
-    assert _interaction_graph_chunk_size(torch_device) == expected
+from tmol_core.pack.streaming import packing_pose_chunk_size
 
 
 def build_packer_energy_tables(
@@ -219,30 +206,17 @@ def test_raw_rotamer_entries_match_coalesced_interaction_graph(
         )
 
 
-@pytest.mark.parametrize("n_blocks,expected", [(256, 25), (257, 10), (1025, 10)])
-def test_default_packing_chunk_size_tiers(n_blocks, expected, monkeypatch):
-    monkeypatch.delenv("TMOL_PACK_MAX_POSES_PER_CHUNK", raising=False)
-    pose_stack = SimpleNamespace(max_n_blocks=n_blocks, device=torch.device("cpu"))
-    assert _max_poses_per_packing_chunk(pose_stack) == expected
-
-
 def test_packing_chunk_size_counts_cached_allocator_memory(monkeypatch):
     monkeypatch.delenv("TMOL_PACK_MAX_POSES_PER_CHUNK", raising=False)
     gib = 1024**3
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * gib, 0))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 100 * gib)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 4 * gib)
-    pose_stack = SimpleNamespace(max_n_blocks=800, device=torch.device("cuda"))
+    pose_stack = SimpleNamespace(
+        n_poses=12, max_n_blocks=800, device=torch.device("cuda")
+    )
     # 0.25 * (4 + 96) GiB over 800 blocks * 2 MiB per block
-    assert _max_poses_per_packing_chunk(pose_stack) == 10
-
-
-@pytest.mark.parametrize("configured", ["0", "-1", "not-an-int"])
-def test_packing_chunk_size_rejects_invalid_override(configured, monkeypatch):
-    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", configured)
-    pose_stack = SimpleNamespace(max_n_blocks=20, device=torch.device("cpu"))
-    with pytest.raises(ValueError, match="must be a positive integer"):
-        _max_poses_per_packing_chunk(pose_stack)
+    assert packing_pose_chunk_size(pose_stack) == 10
 
 
 def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
@@ -789,103 +763,6 @@ def test_pack_rotamers_optH(default_database, torch_device):
     run_pack_and_assert_scores(
         pose, rotamers, get_packer_sfxn(default_database, torch_device)
     )
-
-
-def test_pack_rotamers_w_cst(
-    default_database, ubq_pdb, dun_sampler, torch_device, monkeypatch
-):
-    n_poses = 4
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [p] * n_poses, torch_device, dun_sampler
-    )
-    task = SetPackerTask.from_packer_task(task)
-
-    sfxn = get_constraints_only_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    constraints = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses)
-
-    # a distance constraint
-    cnstr_atoms = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
-    cnstr_params = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
-
-    res1_type = pose_stack.block_type(0, 3)
-    res2_type = pose_stack.block_type(0, 4)
-    cnstr_atoms[0, 0] = torch.tensor([0, 3, res1_type.atom_to_idx["C"]])
-    cnstr_atoms[0, 1] = torch.tensor([0, 4, res2_type.atom_to_idx["N"]])
-    cnstr_params[0, 0] = 1.47
-    cnstr_params[0, 1] = 0.1
-
-    constraints = constraints.add_constraints(
-        ConstraintEnergyTerm.harmonic, cnstr_atoms, cnstr_params
-    )
-
-    # a distance constraint
-    cnstr_atoms = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
-    cnstr_params = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
-
-    res1_type = pose_stack.block_type(0, 5)
-    res2_type = pose_stack.block_type(0, 6)
-    cnstr_atoms[0, 0] = torch.tensor([0, 5, res1_type.atom_to_idx["C"]])
-    cnstr_atoms[0, 1] = torch.tensor([0, 6, res2_type.atom_to_idx["N"]])
-    cnstr_params[0, 0] = 1.47
-    cnstr_params[0, 1] = 0.1
-
-    constraints = constraints.add_constraints(
-        ConstraintEnergyTerm.harmonic, cnstr_atoms, cnstr_params
-    )
-
-    # a circular harmonic constraint
-    cnstr_atoms = torch.full((1, 4, 3), 0, dtype=torch.int32, device=torch_device)
-    cnstr_params = torch.full((1, 3), 0, dtype=torch.float32, device=torch_device)
-
-    # get the omega between res1 and res2
-    res1_type = pose_stack.block_type(0, 0)
-    res2_type = pose_stack.block_type(0, 1)
-    cnstr_atoms[0, 0] = torch.tensor([0, 0, res1_type.atom_to_idx["CA"]])
-    cnstr_atoms[0, 1] = torch.tensor([0, 0, res1_type.atom_to_idx["C"]])
-    cnstr_atoms[0, 2] = torch.tensor([0, 1, res2_type.atom_to_idx["N"]])
-    cnstr_atoms[0, 3] = torch.tensor([0, 1, res2_type.atom_to_idx["CA"]])
-    cnstr_params[0, 0] = math.pi
-    cnstr_params[0, 1] = 0.1
-    cnstr_params[0, 2] = 0.0
-
-    constraints = constraints.add_constraints(
-        ConstraintEnergyTerm.circularharmonic, cnstr_atoms, cnstr_params
-    )
-
-    pose_stack = attrs.evolve(pose_stack, constraint_set=constraints)
-    # Exercise constraint slicing and remapping: constraint pose indices must
-    # be remapped independently for every packing chunk.
-    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "2")
-    packed = pack_rotamers(pose_stack, sfxn, task)
-    assert packed.n_poses == n_poses
-    assert packed.constraint_set is not None
-    assert (
-        packed.constraint_set.constraint_functions == constraints.constraint_functions
-    )
-    for attribute in (
-        "constraint_function_inds",
-        "constraint_atoms",
-        "constraint_params",
-        "constraint_num_unique_blocks",
-        "constraint_unique_blocks",
-    ):
-        torch.testing.assert_close(
-            getattr(packed.constraint_set, attribute), getattr(constraints, attribute)
-        )
-    assert torch.isfinite(packed.coords).all()
-    if torch_device == torch.device("cuda"):
-        torch.cuda.synchronize()
 
 
 def test_pack_rotamers_w_empty_interaction_graph(

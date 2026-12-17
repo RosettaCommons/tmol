@@ -1,10 +1,18 @@
 import ctypes
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from tests.data import DATA
-from tmol_core.pack.streaming import PACKER_TASK_POSE_TENSORS, packing_chunks
+from tests.scientific.score import single_term
+from tests.scientific.score.constraints import constrained_pose
+from tmol_core.pack.streaming import (
+    PACKER_TASK_POSE_TENSORS,
+    interaction_graph_chunk_size,
+    packing_chunks,
+    packing_pose_chunk_size,
+)
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
 from . import get_packer_sfxn, setup_pose_stack_and_task
@@ -240,6 +248,66 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
     assert not bool(task.per_block_is_block_type_allowed[0, 2].any())
 
 
+@pytest.mark.parametrize(
+    "registration", ["split", "repeat", "all", "defaults", "distinct"]
+)
+def test_registration_samples_each_enabled_residue_once(
+    ubiquitin, api, backend, device, monkeypatch, registration
+):
+    poses = api.PoseStackBuilder.from_poses([ubiquitin(3), ubiquitin(5)], device=device)
+    sampler = api.pack.IncludeCurrentSampler()
+    defaults = [sampler, sampler] if registration == "defaults" else []
+    monkeypatch.setattr(
+        PackerPalette, "default_conformer_samplers", lambda self: defaults
+    )
+    task = PackerTask(poses, PackerPalette())
+    task.restrict_to_repacking()
+    first = _mask(task, 0, slice(2))
+    second = _mask(task, 1, slice(1, 4))
+    if registration != "defaults":
+        task.add_conformer_sampler_by_block_mask(sampler, first)
+        if registration == "all":
+            task.add_conformer_sampler(sampler)
+        elif registration == "distinct":
+            other = api.pack.IncludeCurrentSampler()
+            assert other == sampler and other is not sampler
+            task.add_conformer_sampler_by_block_mask(other, second)
+        else:
+            task.add_conformer_sampler_by_block_mask(sampler, second)
+            if registration == "repeat":
+                task.add_conformer_sampler_by_block_mask(sampler, second)
+
+    finalized = SetPackerTask.from_packer_task(task)
+    counts = np.zeros(first.shape, np.int64)
+    for current in finalized.conformer_samplers:
+        _, rows, _ = current.create_samples_for_poses(poses, finalized)
+        positions = (
+            to_numpy(finalized.cons_bt_pose)[to_numpy(rows)],
+            to_numpy(finalized.cons_bt_block)[to_numpy(rows)],
+        )
+        np.add.at(counts, positions, 1)
+    expected = (
+        task.is_real_block if registration in ("defaults", "all") else first | second
+    )
+    np.testing.assert_array_equal(counts, to_numpy(expected))
+    assert len(task.conformer_samplers) == (2 if registration == "distinct" else 1)
+    # A task must not mutate the palette's default sampler list.
+    assert defaults == ([sampler, sampler] if registration == "defaults" else [])
+
+    if registration != "distinct":
+        allowed = task.per_block_conformer_sampler_allowed
+        task.disable_sampler_by_block_mask(sampler, first)
+        task.add_conformer_sampler_by_block_mask(sampler, first)
+        task.add_conformer_sampler(sampler)
+        if backend.framework == "torch":
+            assert (
+                task.per_block_conformer_sampler_allowed.data_ptr()
+                == allowed.data_ptr()
+            )
+        assert len(task.conformer_samplers) == 1
+        assert to_numpy(task.per_block_conformer_sampler_allowed).all()
+
+
 @pytest.mark.parametrize("kind", ["opth", "na", "dunbrack"])
 @pytest.mark.parametrize("before_adding_sampler", [False, True])
 def test_task_limits_apply_when_a_sampler_is_reused(
@@ -349,6 +417,64 @@ def repack(api, default_database, device):
         return stack, score, task
 
     return prepare
+
+
+def test_interaction_graph_chunk_size_is_backend_specific(backend, device):
+    kind = get_runtime().device_kind(device)
+    assert interaction_graph_chunk_size(kind) == (
+        32 if backend.requested_device == "cuda" else 16
+    )
+
+
+@pytest.mark.parametrize("n_blocks,expected", [(256, 25), (257, 10), (1025, 10)])
+def test_default_packing_chunk_size_tiers(
+    n_blocks, expected, device, backend, monkeypatch
+):
+    monkeypatch.delenv("TMOL_PACK_MAX_POSES_PER_CHUNK", raising=False)
+    pose = SimpleNamespace(n_poses=100, max_n_blocks=n_blocks, device=device)
+    if backend.requested_device == "cuda":
+        monkeypatch.setattr(
+            get_runtime(), "available_cuda_memory", lambda dev: 256 * 1024**3
+        )
+        if n_blocks == 256:
+            expected = 64
+    assert packing_pose_chunk_size(pose) == expected
+
+
+@pytest.mark.parametrize("configured", ["0", "-1", "not-an-int"])
+def test_packing_chunk_size_rejects_invalid_override(configured, monkeypatch, device):
+    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", configured)
+    pose = SimpleNamespace(n_poses=1, max_n_blocks=20, device=device)
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        packing_pose_chunk_size(pose)
+
+
+def test_pack_rotamers_w_cst(
+    backend, api, ubiquitin, repack, default_database, device, monkeypatch
+):
+    pose, _, task = repack([ubiquitin(76)] * 4)
+    task = SetPackerTask.from_packer_task(task)
+    pose, _ = api.pack.build_rotamers(pose, task, pose.packed_block_types.chem_db)
+    score = single_term(api, default_database, device, "constraint")
+    pose = constrained_pose(backend, pose, score, packing=True)
+    # Each chunk must remap constraint pose indices independently.
+    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "2")
+    packed = api.pack_rotamers(pose, score, task)
+    assert packed.n_poses == 4
+    expected, actual = pose.constraint_set, packed.constraint_set
+    assert actual is not None
+    assert actual.constraint_functions == expected.constraint_functions
+    for name in (
+        "constraint_function_inds",
+        "constraint_atoms",
+        "constraint_params",
+        "constraint_num_unique_blocks",
+        "constraint_unique_blocks",
+    ):
+        np.testing.assert_array_equal(
+            to_numpy(getattr(actual, name)), to_numpy(getattr(expected, name))
+        )
+    assert np.isfinite(to_numpy(packed.coords)).all()
 
 
 def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(

@@ -1,11 +1,9 @@
-import pytest
 import torch
 
+from tests.scientific.execution import setup_torch_term
 from tmol import pose_stack_from_file
 from tmol.score import DisulfideEnergyTerm
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
-
-from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device: torch.device):
@@ -52,12 +50,9 @@ def test_pose_without_disulfides_uses_zero_term(
         missing_density_distance_threshold=0.0,
     )
 
-    whole_pose = TestDisulfideEnergyTerm.get_whole_pose_scorer(
-        pose_stack, default_database, torch_device
-    )
-    block_pair = TestDisulfideEnergyTerm.get_block_pair_scorer(
-        pose_stack, default_database, torch_device
-    )
+    term = setup_torch_term("DisulfideEnergyTerm", default_database, pose_stack)
+    whole_pose = term.render_whole_pose_scoring_module(pose_stack)
+    block_pair = term.render_block_pair_scoring_module(pose_stack)
 
     assert isinstance(whole_pose, ZeroTermPoseScoringModule)
     assert isinstance(block_pair, ZeroTermPoseScoringModule)
@@ -74,13 +69,3 @@ def test_pose_without_disulfides_uses_zero_term(
     # convention of calling backward() on their scalar output.
     coords = pose_stack.coords.detach().clone().requires_grad_(True)
     whole_pose(coords).sum().backward()
-
-
-class TestDisulfideEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = DisulfideEnergyTerm
-    grad_resnums = None
-    block_resnums = ((2, 4), (21, 23))
-
-    @pytest.fixture
-    def term_pdb(self, disulfide_pdb):
-        return disulfide_pdb

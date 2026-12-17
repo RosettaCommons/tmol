@@ -1,3 +1,26 @@
+import pytest
+
+
+def test_get_default(api):
+    database = api.ParameterDatabase.get_default()
+    assert database is api.ParameterDatabase.get_default()
+
+
+def test_create_stable_subset(default_database):
+    subset = default_database.create_stable_subset(
+        ["ALA", "ASN", "ARG", "PHE"], ["nterm", "cterm"]
+    )
+    assert len(subset.chemical.residues) == 16
+
+
+def test_create_stable_subset_unknown_residue(default_database):
+    with pytest.raises(ValueError) as error:
+        default_database.create_stable_subset(
+            ["ALA", "ASN", "ARG", "FEE"], ["nterm", "cterm"]
+        )
+    assert str(error.value) == "Unknown residue 'FEE' in chemical database subset"
+
+
 def test_residue_defs(default_database):
     atom_types = set(at.name for at in default_database.chemical.atom_types)
     assert len(default_database.chemical.atom_types) == len(

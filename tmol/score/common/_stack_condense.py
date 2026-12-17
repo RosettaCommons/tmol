@@ -4,22 +4,12 @@ For example, the mask [[0, 1, 0, 1], [1, 1, 0, 1]] selects column indices
 [[1, 3, -1], [0, 1, 3]]. A destination mask can place those entries elsewhere.
 """
 
-from typing import Optional, Union
-
 import numpy
 import torch
 
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
-from tmol_core.scoring.tiling import tile_subset_indices
-
-_Indices = Union[
-    Tensor[torch.int32][:],
-    Tensor[torch.int64][:],
-    NDArray[numpy.int32][:],
-    NDArray[numpy.int64][:],
-]
 
 
 def _condense_numpy_inds(selection: NDArray[bool][:, :]):
@@ -113,33 +103,3 @@ def _take_condensed_3d_subset(
     result = values.new_full((*keep.shape, values.shape[2]), default_fill)
     result[rows, cols] = values[rows, keep[keep != -1]]
     return result
-
-
-@_validate_args
-def _tile_subset_indices(
-    indices: _Indices, tile_size: int, max_entry: Optional[int] = None
-):
-    """Return tile-local offsets and counts, with -1 padding in each tile."""
-    return _value_or_arg_tile_subset_indices(indices, tile_size, False, max_entry)
-
-
-@_validate_args
-def _arg_tile_subset_indices(
-    indices: _Indices, tile_size: int, max_entry: Optional[int] = None
-):
-    """Return original array positions instead of tile-local offsets."""
-    return _value_or_arg_tile_subset_indices(indices, tile_size, True, max_entry)
-
-
-def _value_or_arg_tile_subset_indices(
-    indices: _Indices,
-    tile_size: int,
-    return_args: bool,
-    max_entry: Optional[int] = None,
-):
-    if isinstance(indices, numpy.ndarray):
-        return tile_subset_indices(indices, tile_size, return_args, max_entry)
-    arrays = tile_subset_indices(
-        indices.detach().cpu().numpy(), tile_size, return_args, max_entry
-    )
-    return tuple(torch.as_tensor(a, device=indices.device) for a in arrays)
