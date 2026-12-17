@@ -3,7 +3,6 @@
 import io
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
@@ -84,6 +83,8 @@ def pdb_1r21():
 @pytest.fixture
 def pertuzumab_and_nearby_erbb2_pdb_and_segments():
     """Both antibody chains and eight disconnected segments of the antigen."""
+    import numpy as np
+
     lines = read_text(data_path("pdb", "1s78.pdb")).splitlines(keepends=True)
     windows = (
         (924, 945),
