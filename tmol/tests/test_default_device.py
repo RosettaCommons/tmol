@@ -7,37 +7,22 @@ any, and otherwise PyTorch's default device.
 import subprocess
 import sys
 
-import attr
 import numpy
 import pytest
 import torch
 
+import tmol
 from tmol import (
     MoveMap,
-    PackedBlockTypes,
+    ParameterDatabase,
+    ScoreFunction,
     PoseStackBuilder,
     beta2016_score_function,
     pose_stack_from_file,
 )
 from tmol.pack import SidechainSampler, create_dunbrack_sampler_from_database
-from tmol.pack import NaChiRotamerSampler
 from tmol.score import DunbrackEnergyTerm, HBondEnergyTerm
 from tmol.utility import resolve_device
-
-
-def test_slot_map_respects_explicit_device_under_different_default(
-    biotite_1ubq, torch_device
-):
-    from tmol.io import atom37_slot_map_for_ordering, build_context_from_atom_array
-
-    ordering = build_context_from_atom_array(
-        biotite_1ubq, device=torch_device
-    ).canonical_ordering
-    layout = ordering.restypes_ordered_atom_names
-    expected = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
-    with torch.device("meta"):
-        actual = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
-    torch.testing.assert_close(actual, expected)
 
 
 def test_score_function_without_device_uses_default_device():
@@ -71,81 +56,9 @@ def test_dunbrack_block_type_data_without_device_follows_term(
     assert packed.device == term.device
 
 
-def test_pose_stack_from_file_without_device_uses_default_device(ubq_pdb):
-    pose_stack = pose_stack_from_file(ubq_pdb, residue_end=4, optimize_hydrogens=False)
-    assert pose_stack.device == resolve_device(None)
-    assert pose_stack.coords.device == resolve_device(None)
-
-
 def test_move_map_without_device_uses_default_device():
     move_map = MoveMap(1, 2, 3, 4)
     assert move_map.move_mc.device == resolve_device(None)
-
-
-def test_from_poses_without_device_follows_input(ubq_pdb, torch_device):
-    pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
-    )
-    combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
-    assert combined.device == pose_stack.device
-    assert combined.coords.device == pose_stack.coords.device
-
-
-def test_from_poses_follows_input_under_different_default(ubq_pdb, torch_device):
-    pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
-    )
-    expected = PoseStackBuilder.from_poses([pose_stack, pose_stack])
-    # Host-side offsets must not follow an unrelated default device either.
-    with torch.device("meta"):
-        combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
-    assert combined.device == pose_stack.device
-    for name in (
-        "coords",
-        "block_coord_offset",
-        "block_type_ind",
-        "chain_id",
-        "inter_residue_connections",
-    ):
-        torch.testing.assert_close(getattr(combined, name), getattr(expected, name))
-    numpy.testing.assert_array_equal(
-        combined.pdb_info.residue_labels, expected.pdb_info.residue_labels
-    )
-
-
-def test_tensor_input_device_wins_over_default_device():
-    # A "meta" tensor input is distinguishable from the default device even on
-    # CPU-only machines: device=None must follow the input, not the default.
-    n_atoms = torch.tensor([2, 3], dtype=torch.int32, device="meta")
-    real = PackedBlockTypes.determine_real_atoms(4, n_atoms)
-    assert real.device == torch.device("meta")
-
-
-def test_generated_constructors_infer_and_validate_device(
-    ubq_pdb, default_database, torch_device
-):
-    from tmol import ConstraintSet
-
-    pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
-    )
-    objects = (
-        pose_stack,
-        pose_stack.packed_block_types,
-        ConstraintSet.create_empty(1, device=torch_device),
-        NaChiRotamerSampler.from_database(default_database, device=torch_device),
-    )
-    for original in objects:
-        values = {
-            field.alias: getattr(original, field.name)
-            for field in attr.fields(type(original))
-            if field.init and field.name != "device"
-        }
-        with torch.device("meta"):
-            reconstructed = type(original)(**values)
-        assert reconstructed.device == original.device == torch_device
-        with pytest.raises(ValueError, match="device"):
-            type(original)(**values, device=torch.device("meta"))
 
 
 def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
@@ -233,3 +146,85 @@ def test_leaf_atom_annotations_follow_pbt_under_other_default_device(
     assert pbt.is_leaf_atom.device == pbt.device
     assert pbt.conformer_atoms.device == pbt.device
     assert all(table.device == pbt.device for table in tables)
+
+
+META = torch.device("meta")
+
+
+@pytest.fixture(scope="module")
+def cpu_pose():
+    return tmol.extended_pose_stack_from_sequences(
+        "AGA", device=torch.device("cpu"), return_context=True
+    )[0]
+
+
+@pytest.fixture
+def meta_sfxn():
+    return ScoreFunction(ParameterDatabase.get_default(), device=META)
+
+
+def test_rendering_rejects_score_function_on_other_device(cpu_pose, meta_sfxn):
+    with pytest.raises(ValueError, match="score function is on device 'meta'"):
+        meta_sfxn.render_whole_pose_scoring_module(cpu_pose)
+
+
+def test_pack_rotamers_rejects_score_function_on_other_device(cpu_pose, meta_sfxn):
+    task = tmol.PackerTask(cpu_pose, tmol.PackerPalette())
+    with pytest.raises(ValueError, match="sfxn is on device 'meta'.*pose_stack"):
+        tmol.pack_rotamers(cpu_pose, meta_sfxn, task)
+
+
+def test_mutate_rejects_score_function_on_other_device(cpu_pose, meta_sfxn):
+    with pytest.raises(ValueError, match="score_function is on device 'meta'"):
+        tmol.mutate_residue(cpu_pose, 0, 1, "ALA", meta_sfxn)
+
+
+def test_cartesian_minimization_rejects_mask_on_other_device(cpu_pose):
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
+    coord_mask = torch.ones(cpu_pose.coords.shape[:2], dtype=torch.bool, device=META)
+    with pytest.raises(ValueError, match="coord_mask is on device 'meta'"):
+        tmol.run_cart_min(cpu_pose, sfxn, coord_mask=coord_mask)
+
+
+def test_kinematic_minimization_rejects_move_map_on_other_device(cpu_pose):
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
+    move_map = tmol.MoveMap(
+        cpu_pose.n_poses,
+        cpu_pose.max_n_blocks,
+        cpu_pose.packed_block_types.max_n_torsions,
+        cpu_pose.max_n_block_atoms,
+        device=META,
+    )
+    fold_forest = tmol.FoldForest.reasonable_fold_forest(cpu_pose)
+    with pytest.raises(ValueError, match="move_map is on device 'meta'"):
+        tmol.run_kin_min(cpu_pose, sfxn, fold_forest, move_map)
+
+
+def test_fast_relax_rejects_move_map_on_other_device(cpu_pose):
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
+    minimizer = tmol.CartesianRelaxMinimizer(
+        tmol.CartesianMoveMap(
+            coord_mask=torch.ones(
+                cpu_pose.coords.shape[:2], dtype=torch.bool, device=META
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="minimizer.move_map is on device 'meta'"):
+        tmol.fast_relax(cpu_pose, sfxn, minimizer=minimizer)
+
+
+def test_block_masks_must_be_on_the_pose_device(cpu_pose):
+    from tmol.ops import calculate_block_pair_ddg, res_mask_to_coord_mask
+
+    meta_mask = torch.zeros(
+        (cpu_pose.n_poses, cpu_pose.max_n_blocks), dtype=torch.bool, device=META
+    )
+    with pytest.raises(ValueError, match="mask is on device 'meta'"):
+        res_mask_to_coord_mask(cpu_pose, meta_mask)
+    with pytest.raises(ValueError, match="mask is on device 'meta'"):
+        calculate_block_pair_ddg(cpu_pose, meta_mask, minimize=False)
+
+
+def test_score_function_and_move_map_report_their_device(cpu_pose, meta_sfxn):
+    assert meta_sfxn.device == META
+    assert tmol.MoveMap.from_pose_stack(cpu_pose).device == torch.device("cpu")

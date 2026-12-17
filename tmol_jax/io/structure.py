@@ -10,6 +10,7 @@ import numpy as np
 from tmol_core._compat import lazy_exports as _lazy_exports
 from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
+from tmol_core.runtime import get_runtime
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
 from tmol_core.io.canonical_records import (  # noqa: F401
     _canonical_form_from_records,
@@ -403,10 +404,11 @@ def pose_stack_from_atom_array(
         pose_stack_from_canonical_form,
     )
 
-    device = _device(device)
+    device = get_runtime("jax").same_device(
+        ("device", device),
+        ("context", context.packed_block_types if context is not None else None),
+    )
     with jax.default_device(device):
-        if context is not None and context.packed_block_types.n_atoms.device != device:
-            raise ValueError("context and requested device must match")
         structure, context = _structure_context.prepare_pose_input(
             biotite_structure,
             context,

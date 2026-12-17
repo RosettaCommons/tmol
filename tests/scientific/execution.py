@@ -185,10 +185,11 @@ class Execution:
 
         return get_backend(self.framework)
 
-    def device_ctx(self):
-        if self.framework == "torch":
-            return self.device
-        return self.module.default_device(self.device)
+    def device_ctx(self, device=None):
+        device = self.device if device is None else device
+        return (
+            device if self.framework == "torch" else self.module.default_device(device)
+        )
 
     def _render_torch(self):
         from tmol.score._mps_offload import WHOLE_POSE_SCORE_TYPES

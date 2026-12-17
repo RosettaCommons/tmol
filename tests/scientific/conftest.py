@@ -1,11 +1,15 @@
 """Run each scientific test once per selected frontend and device."""
 
 from functools import cache, partial
+import os
 
 import pytest
 
 
 def pytest_configure(config):
+    if "jax-cpu" in config.getoption("backend"):
+        # Exercise real cross-device validation on CPU-only machines.
+        os.environ.setdefault("JAX_NUM_CPU_DEVICES", "2")
     config.addinivalue_line("markers", "cross_backend: compare Torch and JAX together")
     config.addinivalue_line("markers", "jax_only: exercise a JAX-specific API")
 

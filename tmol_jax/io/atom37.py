@@ -26,6 +26,7 @@ from tmol_core.io.atomworks_encoding import (  # noqa: F401
     atomworks_restype_map,
 )
 from tmol_core.io.build_context import PoseBuildContext
+from tmol_core.runtime import get_runtime
 from tmol_core.pack.input_completion import packer_atom_table
 from ._completion import (
     canonical_atom_mappings,
@@ -283,12 +284,11 @@ class PreparedAtom37PoseBuilder:
         self.mainchain = mainchain
 
     def _validate_dtype_and_device(self, coords):
-        device = self.context.packed_block_types.n_atoms.device
         if coords.dtype != jnp.float32:
             raise TypeError("atom37_coords must have dtype float32")
-        if not isinstance(coords, jax.core.Tracer) and coords.device != device:
-            raise ValueError("atom37_coords and context must be on the same device")
-        return device
+        return get_runtime("jax").same_device(
+            ("atom37_coords", coords), ("context", self.context.packed_block_types)
+        )
 
     def _scatter_validated(self, coords, base, target_indices):
         source = self._mapped_source(coords)
