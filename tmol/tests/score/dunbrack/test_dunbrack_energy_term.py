@@ -2,8 +2,6 @@ import torch
 
 from tmol.score import DunbrackEnergyTerm
 
-from tmol.tests.score.common import EnergyTermGradChecks
-
 
 def test_smoke(default_database, torch_device: torch.device):
     dunbrack_energy = DunbrackEnergyTerm(param_db=default_database, device=torch_device)
@@ -30,7 +28,3 @@ def test_annotate_block_types(
     assert first_tensor.device == torch_device
     dunbrack_energy.setup_packed_block_types(pbt)
     assert first_tensor is pbt.dunbrack_packed_block_data[0]
-
-
-class TestDunbrackEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = DunbrackEnergyTerm

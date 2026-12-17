@@ -12,9 +12,7 @@ from .support._rosetta import pyrosetta, rosetta_database  # noqa: F401
 from .data import (  # noqa: F401
     min_pdb,
     big_pdb,
-    water_box_pdb,
     pdb_10VB,
-    pdb_6DMZ,
     erbb2_and_pertuzumab_pdb,
     openfold_ubq_and_sumo_pred,
     rosettafold2_ubq_pred,

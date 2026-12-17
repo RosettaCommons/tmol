@@ -3,9 +3,11 @@
 import pytest
 import torch
 
+import tmol
+
 from tmol.pack._build_missing_sidechains import _build_missing_sidechains
 from tmol import PoseStackBuilder, beta2016_score_function
-from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
+from tests.scientific.score import pdb_pose_on_device
 
 
 @pytest.mark.parametrize("n_poses", [1, 3, 10])
@@ -21,7 +23,7 @@ def test_build_missing_sidechains_benchmark(
     Coordinate/RNG reset is excluded; all device work completes before the
     timed call returns. One iteration per round keeps each input identical.
     """
-    pose = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
+    pose = pdb_pose_on_device(tmol, torch_device, ubq_pdb)
     pose_stack = PoseStackBuilder.from_poses([pose] * n_poses, device=torch_device)
     start_coords = pose_stack.coords.clone()
 

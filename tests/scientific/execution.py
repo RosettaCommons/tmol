@@ -751,6 +751,44 @@ class Execution:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
 
+    def gradcheck(
+        self, score, coords, *, eps=1e-6, atol=1e-5, rtol=1e-3, nondet_tol=0.0
+    ):
+        """Check every coordinate against a central difference in double precision."""
+        with self.double_precision():
+            x = self.array(to_numpy(coords), np.float64)
+            if self.framework == "torch":
+                self.module.autograd.gradcheck(
+                    score,
+                    (x.requires_grad_(True),),
+                    eps=eps,
+                    atol=atol,
+                    rtol=rtol,
+                    nondet_tol=nondet_tol,
+                )
+                return
+
+            jax = self.module
+            # Like torch.gradcheck, replay backward on the same saved forward.
+            value, pullback = jax.vjp(score, x)
+            unit = self.xp.ones_like(value)
+            (actual,) = pullback(unit)
+            np.testing.assert_allclose(
+                pullback(unit)[0], actual, atol=nondet_tol, rtol=0, equal_nan=False
+            )
+            np.testing.assert_array_equal(pullback(self.xp.zeros_like(value))[0], 0)
+
+            def difference(i):
+                def shifted(step):
+                    return score(x.ravel().at[i].add(step).reshape(x.shape))
+
+                return (shifted(eps) - shifted(-eps)) / (2 * eps)
+
+            numeric = jax.lax.map(difference, self.xp.arange(x.size)).reshape(x.shape)
+            np.testing.assert_allclose(
+                actual, numeric, atol=atol, rtol=rtol, equal_nan=False, strict=True
+            )
+
     def inference(self, scorer, coords, optimized):
         """Use eager or compiled JAX evaluation and both untracked Torch modes."""
         if self.framework == "jax":

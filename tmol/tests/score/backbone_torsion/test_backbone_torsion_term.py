@@ -4,7 +4,6 @@ import torch
 
 from tmol import pose_stack_from_file
 from tmol.score import BackboneTorsionEnergyTerm
-from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device):
@@ -93,9 +92,3 @@ def test_reject_incomplete_omega_table(ubq_pdb, default_database, torch_device):
     scorer = term.render_whole_pose_scoring_module(pose)
     with pytest.raises((ValueError, RuntimeError), match="buffer shape mismatch"):
         scorer(pose.coords)
-
-
-class TestBackboneTorsionEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = BackboneTorsionEnergyTerm
-    grad_resnums = ((6, 12),)
-    block_resnums = ((6, 12),)

@@ -8,7 +8,12 @@ import numpy as np
 
 from tmol_core.pack.samplers import FixedAAChiSampler, IncludeCurrentSampler
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.runtime import backend_for_pose, get_runtime, to_numpy
+from tmol_core.runtime import (
+    backend_for_device,
+    backend_for_pose,
+    get_runtime,
+    to_numpy,
+)
 from tmol_core.scoring.channels import TERM_CHANNELS
 
 
@@ -20,8 +25,11 @@ def single_term(api, database, device, term):
 
 
 def pdb_pose(backend, path, *ranges):
+    return pdb_pose_on_device(backend.api(), backend.device, path, *ranges)
+
+
+def pdb_pose_on_device(api, device, path, *ranges):
     """Build selected residue ranges with chemical gaps at peptide cuts."""
-    api, device = backend.api(), backend.device
     if not ranges:
         return api.pose_stack_from_file(
             path,
@@ -42,7 +50,7 @@ def pdb_pose(backend, path, *ranges):
     return api.pose_stack_from_atom_array(
         struc.concatenate(parts),
         device=device,
-        res_not_connected=backend.array(gaps),
+        res_not_connected=backend_for_device(device).from_numpy(gaps, device=device),
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

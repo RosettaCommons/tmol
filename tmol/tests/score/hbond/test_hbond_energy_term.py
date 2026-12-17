@@ -16,7 +16,6 @@ from tmol import (
 from tmol.pack import SetPackerTask, IncludeCurrentSampler, build_rotamers
 from tmol.score import HBondEnergyTerm
 from tmol.tests.data import data_path
-from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device):
@@ -163,12 +162,6 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     numpy.testing.assert_allclose(
         gold_vals, scores.cpu().detach().numpy(), atol=1e-5, rtol=1e-5
     )
-
-
-class TestHBondEnergyTerm(EnergyTermGradChecks):
-    energy_term_class = HBondEnergyTerm
-    grad_resnums = ((6, 8), (10, 12))
-    block_resnums = ((6, 8), (10, 12))
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
