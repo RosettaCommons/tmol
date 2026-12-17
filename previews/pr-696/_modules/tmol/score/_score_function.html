@@ -950,6 +950,19 @@
     <span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_reusable_setup</span><span class="p">(</span><span class="n">fn</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Keep cached parameters and block annotations usable by later autograd calls."""</span>
+
+    <span class="nd">@functools</span><span class="o">.</span><span class="n">wraps</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">setup</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_inference_mode_enabled</span><span class="p">():</span>
+            <span class="k">return</span> <span class="n">fn</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="k">return</span> <span class="n">fn</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">setup</span>
+
+
 <div class="viewcode-block" id="ScoreFunction">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">ScoreFunction</span><span class="p">(</span><span class="n">ScoreTermLifecycle</span><span class="p">):</span>
@@ -981,6 +994,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_read_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">channel</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">channel</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
 
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_create_term_for_score_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">create_term_for_score_type</span><span class="p">(</span>
             <span class="n">st</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span>
@@ -1167,6 +1181,7 @@
         <span class="k">assert</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">twin</span><span class="o">.</span><span class="n">all_score_types</span><span class="p">())</span> <span class="o">==</span> <span class="n">score_types</span>
         <span class="k">return</span> <span class="n">twin</span>
 
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">pre_work_initialization</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"score function"</span><span class="p">,</span> <span class="bp">self</span><span class="p">))</span>
         <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">configured_terms</span><span class="p">()</span>

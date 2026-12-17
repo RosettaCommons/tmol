@@ -490,7 +490,6 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">GEOMETRY_NAMES</span><span class="p">,</span> <span class="n">_site_connections</span><span class="p">,</span> <span class="n">_site_metal</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">_canonical_form_from_pose_stack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details</span><span class="w"> </span><span class="kn">import</span> <span class="n">_canonical_details</span> <span class="k">as</span> <span class="n">_cd</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_assign_block_types</span><span class="p">,</span>
     <span class="n">_find_cyclic_closures</span><span class="p">,</span>
@@ -509,7 +508,10 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_selection</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_canonical_variants_host</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_selection</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">resolve_canonical_variants_host</span><span class="p">,</span>
+    <span class="n">validate_canonical_coordinate_shape</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.metal_detection</span><span class="w"> </span><span class="kn">import</span> <span class="n">declared_metal_sites</span><span class="p">,</span> <span class="n">plan_metal_redetection</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.metal_geometry</span><span class="w"> </span><span class="kn">import</span> <span class="n">_unit</span>
 
@@ -621,29 +623,9 @@
             <span class="n">atom_b_factor</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="k">if</span> <span class="n">res_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"pose_stack_from_canonical_form: no recognized residues found in input. "</span>
-            <span class="s2">"Check that residue names match entries in the CanonicalOrdering and that "</span>
-            <span class="s2">"the structure was parsed via biotite (HETATM records are supported) rather "</span>
-            <span class="s2">"than the internal PDB parser (ATOM records only)."</span>
-        <span class="p">)</span>
+    <span class="n">validate_canonical_coordinate_shape</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="n">res_types</span><span class="o">.</span><span class="n">device</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_find_metals</span><span class="p">(</span><span class="n">co</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">,</span> <span class="n">_t</span><span class="p">,</span> <span class="n">_c</span><span class="p">,</span> <span class="o">**</span><span class="n">kw</span><span class="p">):</span>
-        <span class="n">excl</span> <span class="o">=</span> <span class="n">kw</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"excluded_donor_residues"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">v_t</span><span class="p">,</span> <span class="n">assigns</span> <span class="o">=</span> <span class="n">_cd</span><span class="o">.</span><span class="n">_find_metal_geometries</span><span class="p">(</span>
-            <span class="n">co</span><span class="p">,</span>
-            <span class="n">chem_db</span><span class="p">,</span>
-            <span class="n">res_types</span><span class="p">,</span>
-            <span class="n">coords</span><span class="p">,</span>
-            <span class="n">excluded_donor_residues</span><span class="o">=</span><span class="p">(</span>
-                <span class="kc">None</span> <span class="k">if</span> <span class="n">excl</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">excl</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-            <span class="p">),</span>
-            <span class="o">**</span><span class="n">kw</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">v_t</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">assigns</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_apply_swaps</span><span class="p">(</span><span class="n">swaps</span><span class="p">):</span>
         <span class="k">nonlocal</span> <span class="n">coords</span><span class="p">,</span> <span class="n">atom_is_present</span>
@@ -689,7 +671,6 @@
         <span class="n">extra_bonds</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">covalent_bonds</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">covalent_bonds</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
         <span class="n">grow_palette</span><span class="o">=</span><span class="k">lambda</span> <span class="n">cur</span><span class="p">,</span> <span class="n">patches</span><span class="p">,</span> <span class="n">_mcls</span><span class="p">:</span> <span class="n">_with_donor_patches</span><span class="p">(</span><span class="n">cur</span><span class="p">,</span> <span class="n">patches</span><span class="p">),</span>
         <span class="n">resolve_histidine</span><span class="o">=</span><span class="n">_resolve_his</span><span class="p">,</span>
-        <span class="n">find_metal_geometries_fn</span><span class="o">=</span><span class="n">_find_metals</span><span class="p">,</span>
         <span class="n">on_metal_swaps</span><span class="o">=</span><span class="n">_apply_swaps</span><span class="p">,</span>
         <span class="n">skip_single_res_disulfide</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span>
