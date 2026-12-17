@@ -73,7 +73,6 @@ from tmol_jax.pack.scoring import (
     _weighted_entries,
     _reference,
     sparse_bonded_scores,
-    sparse_connection_scores,
     sparse_dunbrack_scores,
     sparse_hbond_values,
     sparse_lk_ball_values,
@@ -812,7 +811,7 @@ class _JaxRotamerScorer:
                 state = _connection_candidates(
                     dummy, params, c[11], _NATIVE_TERMS[cname]
                 )
-                add(sparse_connection_scores, state, tw)
+                add(sparse_bonded_scores, state, tw)
             elif cname == "NaTorsion":
                 if not bool(dec.raw(p[0])):
                     continue
