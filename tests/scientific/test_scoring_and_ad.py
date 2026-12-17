@@ -57,6 +57,8 @@ def test_stock_term_contract(backend):
         score.set_weight(api.ScoreType[lanes[0]], 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
     assert terms.keys() == channels.TERM_CLASSES.keys()
+    if backend.framework == "torch":
+        assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
         assert term.class_name() == channels.term_name(key)
