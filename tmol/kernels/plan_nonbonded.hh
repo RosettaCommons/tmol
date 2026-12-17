@@ -402,10 +402,7 @@ void plan_run_lk_ball_score_impl(
   score.n_block_pairs = score::common::checked_triangular_size(
       h.blocks, true, "LKBall Plan block pairs");
 
-  // Splitting intra- and inter-residue pairs changes force rounding at a
-  // batch-size threshold. Keep one kernel for the minimizer's wider sums.
-  bool const allow_split =
-      h.movable.size(0) == 0 && std::is_same_v<Real, AccumReal>;
+  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   if (run_water_gen)
     water_gen_forward<Ops, D, Real, I>(ctx, water, score.water_coords);

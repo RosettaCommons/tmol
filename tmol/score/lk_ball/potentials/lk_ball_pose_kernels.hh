@@ -87,13 +87,11 @@ void launch_lk_ball_compact_pose_pair_workgroups(
     int n_poses,
     int max_n_blocks,
     Eval eval,
-    bool allow_split_pairs = true) {
+    bool split_pairs) {
   using common::TilePairMode;
-  constexpr int min_split_workgroups = 1 << 15;
-  if (allow_split_pairs && max_n_blocks > 1
-      && neighbors.size(0) - 1 >= min_split_workgroups) {
+  if (split_pairs && max_n_blocks > 1) {
     // Inter pass scans compact neighbor list; intra pass launches directly
-    // over n_poses * max_n_blocks (no movable filter when allow_split_pairs).
+    // over n_poses * max_n_blocks. Movable filters disable this split.
     auto eval_inter = ([=] TMOL_DEVICE_FUNC(int cta) {
       eval(
           cta,
@@ -228,17 +226,19 @@ void lk_ball_pose_native(
   bool const use_compact = compact_neighbors.size(0) > 0;
 #ifdef __NVCC__
   if (use_compact) {
+    // Use a fixed pair traversal for wider minimizer forces. Switching
+    // specialization with batch size changes the order of float arithmetic.
+    constexpr bool precise =
+        AccumulateEnergy && !std::is_same_v<GradReal, Real>;
+    constexpr int min_split_workgroups = 1 << 15;
+    bool const split =
+        allow_split_pairs && (Backward || !ctx.output_block_pair_energies)
+        && (precise || compact_neighbors.size(0) - 1 >= min_split_workgroups);
     launch_lk_ball_compact_pose_pair_workgroups<
         DeviceDispatch,
         Dev,
         launch_t,
-        Int>(
-        mgr,
-        compact_neighbors,
-        n_poses,
-        ctx.max_n_blocks,
-        eval,
-        allow_split_pairs && (Backward || !ctx.output_block_pair_energies));
+        Int>(mgr, compact_neighbors, n_poses, ctx.max_n_blocks, eval, split);
   } else if constexpr (Backward) {
     int const n_candidates = common::checked_dispatch_product(
         n_poses, ctx.n_block_pairs, "LK-ball derivative block-pair dispatch");
