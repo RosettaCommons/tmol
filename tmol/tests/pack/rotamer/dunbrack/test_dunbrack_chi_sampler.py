@@ -951,3 +951,48 @@ def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_dev
     n_rots = chi_defining_atom.shape[0]
     n_rots_per_pose = n_rots // n_poses
     assert n_rots_per_pose * n_poses == n_rots
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_shared_missing_backbone_resolves_each_library_orientation(
+    default_database, torch_device, expanded
+):
+    from scipy.optimize import linear_sum_assignment
+    from scipy.spatial.distance import cdist
+
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
+    left_table, right_table = table_indices(
+        sampler.dun_param_resolver, ("ARG", "DARG"), torch_device
+    )
+
+    def integer(values):
+        return torch.tensor(values, dtype=torch.int32, device=torch_device)
+
+    expansion = torch.zeros((2, 4), dtype=torch.int32, device=torch_device)
+    if expanded:
+        expansion[:, :2] = 1
+    # Two chirality choices at the same physical residue share one pair of
+    # unresolved backbone torsions. Defaults must be resolved per library,
+    # without choosing either target's chirality during backbone measurement.
+    counts, _, brt, chi = sampler.launch_rotamer_building(
+        torch.zeros((1, 3), device=torch_device),
+        integer([2]),
+        integer([0]),
+        torch.full((2, 4), -1, dtype=torch.int32, device=torch_device),
+        integer([[0, left_table], [0, right_table]]),
+        expansion,
+        torch.zeros((2, 4, 1), device=torch_device),
+        torch.zeros((2, 4), dtype=torch.int32, device=torch_device),
+        torch.full((2,), 0.98, device=torch_device),
+        integer([4, 4]),
+    )
+    assert int(counts[0]) == int(counts[1]) > 1
+    left, right = chi[brt == 0].cpu().numpy(), -chi[brt == 1].cpu().numpy()
+    circular_left = numpy.concatenate((numpy.cos(left), numpy.sin(left)), axis=1)
+    circular_right = numpy.concatenate((numpy.cos(right), numpy.sin(right)), axis=1)
+    rows, columns = linear_sum_assignment(cdist(circular_left, circular_right))
+    numpy.testing.assert_allclose(
+        circular_left[rows], circular_right[columns], atol=2e-5, rtol=0
+    )

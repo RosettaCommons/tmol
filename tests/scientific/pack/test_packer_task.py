@@ -295,15 +295,13 @@ def test_registration_samples_each_enabled_residue_once(
     assert defaults == ([sampler, sampler] if registration == "defaults" else [])
 
     if registration != "distinct":
-        allowed = task.per_block_conformer_sampler_allowed
+        if backend.framework == "torch":
+            storage = task.per_block_conformer_sampler_allowed.data_ptr()
         task.disable_sampler_by_block_mask(sampler, first)
         task.add_conformer_sampler_by_block_mask(sampler, first)
         task.add_conformer_sampler(sampler)
         if backend.framework == "torch":
-            assert (
-                task.per_block_conformer_sampler_allowed.data_ptr()
-                == allowed.data_ptr()
-            )
+            assert task.per_block_conformer_sampler_allowed.data_ptr() == storage
         assert len(task.conformer_samplers) == 1
         assert to_numpy(task.per_block_conformer_sampler_allowed).all()
 
