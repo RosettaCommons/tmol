@@ -299,3 +299,137 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
     np.testing.assert_array_equal(near_blocks[..., 1], slab_min, strict=True)
     near = dense.min(axis=(3, 4)) < CAP
     assert ibb.n_slots == int(near.sum(axis=2).max()) + 1
+
+
+def _check_device(pose, device):
+    assert pose.device == device
+    for field in (
+        "packed_block_types",
+        "coords",
+        "block_coord_offset",
+        "block_coord_offset64",
+        "inter_residue_connections",
+        "inter_residue_connections64",
+        "inter_block_bondsep",
+        "block_type_ind",
+        "block_type_ind64",
+    ):
+        assert getattr(pose, field).device == device, field
+
+
+def test_build_pose_stack_from_canonical_form_ubq(backend, device, ubq_pdb):
+    fields, context = backend.canonical_pdb_input(ubq_pdb)
+    pose = backend.canonical_pose(fields, context)
+    _check_device(pose, device)
+    info = pose.pdb_info
+    assert info.chain_labels.dtype.type is np.object_
+    assert (
+        info.residue_labels.dtype
+        == fields.get("res_labels", fields.get("res_num")).dtype
+    )
+    assert info.residue_insertion_codes.dtype.type is np.object_
+    for table in (info.atom_occupancy, info.atom_b_factor):
+        assert table.shape == pose.coords.shape[:2]
+        assert table.dtype.type is np.float32
+    np.testing.assert_array_equal(info.chain_labels, [["A"] * 76])
+
+
+def test_build_pose_stack_from_canonical_form_pert(backend, device, pertuzumab_pdb):
+    _check_device(backend.canonical_pdb_pose(pertuzumab_pdb), device)
+
+
+def test_build_pose_stack_from_canonical_form_1r21(backend, device, pdb_1r21):
+    _check_device(backend.canonical_pdb_pose(pdb_1r21), device)
+
+
+def _pertuzumab(backend, pdb, gaps=None, *, insert=False):
+    fields, context = backend.canonical_pdb_input(pdb)
+    bonds = np.array(
+        [[0, 22, 87], [0, 213, 435], [0, 133, 193], [0, 235, 309], [0, 359, 415]]
+    )
+    if gaps is not None:
+        fields["res_not_connected"] = backend.array(gaps)
+    if insert:
+        # Insert two absent residues before block 50 and shift all later bonds.
+        bonds[bonds >= 50] += 2
+        for key, fill in (
+            ("chain_id", -1),
+            ("res_types", -1),
+            ("coords", -1),
+            ("res_labels", -1),
+            ("res_num", -1),
+            ("res_ins_codes", ""),
+            ("chain_labels", ""),
+            ("atom_occupancy", 1.0),
+            ("atom_b_factor", 0.0),
+            ("res_not_connected", False),
+            ("res_gap", False),
+            ("res_name", ""),
+            ("atom_is_present", False),
+            ("residue_annotations", False),
+        ):
+            if key in fields and fields[key] is not None:
+                old = fields[key]
+                padded = np.insert(to_numpy(old), [50, 50], fill, axis=1)
+                fields[key] = (
+                    padded if isinstance(old, np.ndarray) else backend.array(padded)
+                )
+    fields["disulfides"] = backend.array(bonds)
+    result = backend.canonical_pose(fields, context, return_chain_ind=insert)
+    if insert:
+        result, details = result
+        chain = details["chain_ind"]
+        assert chain.shape == result.block_type_ind.shape
+        assert chain.device == result.block_type_ind.device
+        source = to_numpy(fields["chain_id"])
+        real = to_numpy(result.block_type_ind) >= 0
+        np.testing.assert_array_equal(to_numpy(chain)[real], source[source >= 0])
+        assert (to_numpy(chain)[~real] == -1).all()
+    _check_device(result, backend.device)
+
+
+def test_build_pose_stack_from_canonical_form_pert_w_dslf(backend, pertuzumab_pdb):
+    _pertuzumab(backend, pertuzumab_pdb)
+
+
+def test_build_pose_stack_w_disconn_segs(
+    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
+):
+    _pertuzumab(backend, *pertuzumab_and_nearby_erbb2_pdb_and_segments)
+
+
+def test_build_pose_stack_w_disconn_segs_and_insertions(
+    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
+):
+    _pertuzumab(backend, *pertuzumab_and_nearby_erbb2_pdb_and_segments, insert=True)
+
+
+def test_build_pose_stack_from_canonical_form_ubq_w_atom_mapping(backend, ubq_pdb):
+    fields, context = backend.canonical_pdb_input(ubq_pdb)
+    pose, mapping = backend.canonical_pose(fields, context, return_atom_mapping=True)
+    coords = to_numpy(fields["coords"])
+    recovered = np.full_like(coords, np.nan)
+    src = tuple(to_numpy(mapping["ps_atom_mapping"]).T)
+    dest = tuple(to_numpy(mapping["can_atom_mapping"]).T)
+    recovered[dest] = to_numpy(pose.coords)[src]
+    np.testing.assert_equal(coords, recovered)
+
+
+def test_build_pose_stack_with_masked_residues(backend, device, ubq_pdb):
+    fields, context = backend.canonical_pdb_input(ubq_pdb)
+    for name, value in (
+        ("chain_id", -1),
+        ("res_types", -1),
+        ("coords", np.nan),
+        ("atom_is_present", False),
+        ("res_name", ""),
+    ):
+        if name in fields:
+            old = fields[name]
+            arr = to_numpy(old).copy()
+            arr[0, ::10] = value
+            fields[name] = arr if isinstance(old, np.ndarray) else backend.array(arr)
+    gaps = np.zeros((1, 76, 2), bool)
+    gaps[0, 1::10, 0] = gaps[0, 9::10, 1] = True
+    fields["res_not_connected"] = backend.array(gaps)
+    _check_device(backend.canonical_pose(fields, context), device)
