@@ -204,18 +204,25 @@ def _pose_with(code: str, backend):
     pytest.fail(f"{code} is not in the built pose")
 
 
-def _rotamers(code, backend, *, include_current=False):
-    poses, db, location = _pose_with(code, backend)
+def _task(poses, db, *, include_current, nucleic):
     runtime = get_runtime()
     samplers = [runtime.dunbrack_sampler(db, device=poses.device), FixedAAChiSampler()]
     if include_current:
         samplers.append(IncludeCurrentSampler())
-    if code in _NUCLEOTIDES:
+    if nucleic:
         samplers.append(runtime.na_sampler(db, device=poses.device))
     task = PackerTask(poses, PackerPalette())
     task.restrict_to_repacking()
     for sampler in samplers:
         task.add_conformer_sampler(sampler)
+    return task
+
+
+def _rotamers(code, backend, *, include_current=False):
+    poses, db, location = _pose_with(code, backend)
+    task = _task(
+        poses, db, include_current=include_current, nucleic=code in _NUCLEOTIDES
+    )
     poses, rotamer_set = backend.api().pack.build_rotamers(
         poses,
         SetPackerTask.from_packer_task(task),
@@ -314,3 +321,24 @@ def test_hyp_count_contains_two_library_states_and_nine_hydroxyl_angles(backend)
         (mean + offset) % 360 for mean in (60, 180, 300) for offset in (-20, 0, 20)
     )
     assert hydroxyl == pytest.approx(expected, abs=1e-3)
+
+
+@pytest.mark.parametrize("stem", ["capped_peptide_ace_nme", "capped_peptide_ace_nh2"])
+def test_pack_a_capped_structure(stem, api, backend, default_database):
+    """Caps stay fixed as single-rotamer background while the peptide repacks."""
+    pose, context = api.pose_stack_from_atom_array(
+        api.atom_array_from_file(FIXTURE_DIR / f"{stem}.cif"),
+        device=backend.device,
+        prepare_ligands=True,
+        param_db=default_database,
+        return_context=True,
+        optimize_hydrogens=False,
+    )
+    db = context.parameter_database
+    score = api.beta2016_score_function(device=pose.device, param_db=db)
+    task = _task(pose, db, include_current=True, nucleic=False)
+    packed = api.pack_rotamers(pose, score, task, seed=11)
+    numpy.testing.assert_array_equal(
+        backend.numpy(pose.block_type_ind), backend.numpy(packed.block_type_ind)
+    )
+    assert numpy.isfinite(backend.numpy(packed.coords)).all()

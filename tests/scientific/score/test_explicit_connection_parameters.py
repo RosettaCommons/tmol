@@ -354,3 +354,25 @@ def test_public_injection_retains_connection_records_when_residue_rows_change(
         expected = _reference(backend, peptide, coords, record)
         for module in (before, after):
             assert_close(module(coords)[:2, 0, 0, 1], expected)
+
+
+def test_packing_uses_explicit_connection_parameters(
+    peptide, backend, default_database
+):
+    from tests.scientific.pack import pack_and_check_score
+    from tmol_core.pack.task import PackerTask
+    from tmol_core.runtime import get_runtime
+
+    database = _with_connections(
+        default_database, (peptide_record(peptide),), retain_legacy=True
+    )
+    task = PackerTask(peptide)
+    task.restrict_to_repacking()
+    task.set_chi_sample_budget(128, 64)
+    task.add_conformer_sampler(
+        get_runtime().dunbrack_sampler(default_database, device=peptide.device)
+    )
+    score = backend.api().beta2016_score_function(
+        device=peptide.device, param_db=database
+    )
+    pack_and_check_score(backend, peptide, score, task)

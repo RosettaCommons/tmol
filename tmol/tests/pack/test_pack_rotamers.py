@@ -1,5 +1,4 @@
 import attrs
-import ctypes
 import pytest
 import torch
 import math
@@ -7,16 +6,10 @@ from types import SimpleNamespace
 
 from tmol import (
     ConstraintSet,
-    PoseStackBuilder,
     ScoreFunction,
     ScoreType,
-    PackerTask,
-    PackerPalette,
     pack_rotamers,
-    atom_array_from_file,
-    pose_stack_from_atom_array,
     pose_stack_from_file,
-    ParameterDatabase,
     beta2016_score_function,
 )
 from tmol.pack.compiled._compiled import _build_interaction_graph
@@ -24,14 +17,11 @@ from tmol_core.pack.correlation import interaction_graph_inputs
 from tmol.pack import (
     SetPackerTask,
     build_rotamers,
-    FixedAAChiSampler,
-    IncludeCurrentSampler,
-    create_dunbrack_sampler_from_database,
 )
 from tmol.pack._datatypes import PackerEnergyTables
 from tmol.pack._simulated_annealing import _run_simulated_annealing
 from tmol.pack._impose_rotamers import _impose_top_rotamer_assignments
-from tmol.tests.data import data_path
+from tests.scientific.pack import get_packer_sfxn, setup_pose_stack_and_task
 from tests.scientific.pack.opth import checked_ubiquitin_rotamers
 
 from tmol.score import ConstraintEnergyTerm
@@ -39,24 +29,11 @@ from tmol.pack._pack_rotamers import (
     _interaction_graph_chunk_size,
     _max_poses_per_packing_chunk,
 )
-from tmol_core.pack.streaming import PACKER_TASK_POSE_TENSORS, packing_chunks
 
 
 def test_interaction_graph_chunk_size_is_backend_specific(torch_device):
     expected = 32 if torch_device.type == "cuda" else 16
     assert _interaction_graph_chunk_size(torch_device) == expected
-
-
-def setup_pose_stack_and_task(poses, torch_device, dun_sampler):
-    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(pose_stack, palette)
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    return pose_stack, task
 
 
 def build_packer_energy_tables(
@@ -153,34 +130,6 @@ def run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn, chunk_size=16):
     return new_pose_stack, scores
 
 
-def get_packer_sfxn(default_database, torch_device):
-    sfxn = ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
-    sfxn.set_weight(ScoreType.fa_ljrep, 0.55)
-    sfxn.set_weight(ScoreType.fa_lk, 1.0)
-    sfxn.set_weight(ScoreType.fa_elec, 1.0)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
-    sfxn.set_weight(ScoreType.lk_ball_iso, -0.38)
-    sfxn.set_weight(ScoreType.lk_ball, 0.92)
-    sfxn.set_weight(ScoreType.lk_bridge, -0.33)
-    sfxn.set_weight(ScoreType.lk_bridge_uncpl, -0.33)
-    sfxn.set_weight(ScoreType.dunbrack_rot, 0.76)
-    sfxn.set_weight(ScoreType.dunbrack_rotdev, 0.69)
-    sfxn.set_weight(ScoreType.dunbrack_semirot, 0.78)
-    sfxn.set_weight(ScoreType.cart_lengths, 0.5)
-    sfxn.set_weight(ScoreType.cart_angles, 0.5)
-    sfxn.set_weight(ScoreType.cart_torsions, 0.5)
-    sfxn.set_weight(ScoreType.cart_impropers, 0.5)
-    sfxn.set_weight(ScoreType.cart_hxltorsions, 0.5)
-    sfxn.set_weight(ScoreType.omega, 0.48)
-    sfxn.set_weight(ScoreType.rama, 1.0)
-    sfxn.set_weight(ScoreType.ref, 1.0)
-    sfxn.set_weight(ScoreType.disulfide, 1.0)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-
-    return sfxn
-
-
 def get_constraints_only_sfxn(default_database, torch_device):
     sfxn = ScoreFunction(param_db=default_database, device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
@@ -268,78 +217,6 @@ def test_raw_rotamer_entries_match_coalesced_interaction_graph(
             atol=1e-3,
             rtol=1e-5,
         )
-
-
-def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
-    default_database, ubq_pdb, dun_sampler, torch_device, monkeypatch
-):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=20,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose] * 4, torch_device, dun_sampler)
-    first, (sliced_pose_stack, sliced_task) = packing_chunks(pose_stack, task, 2)
-    assert first[0].n_poses == 2
-    sliced_task._validate_pose(sliced_pose_stack)
-    assert sliced_pose_stack.n_poses == 2
-    assert torch.equal(sliced_pose_stack.coords, pose_stack.coords[2:])
-    assert (
-        sliced_pose_stack.coords.untyped_storage().data_ptr()
-        == pose_stack.coords.untyped_storage().data_ptr()
-    )
-    for attribute in PACKER_TASK_POSE_TENSORS:
-        assert torch.equal(
-            getattr(sliced_task, attribute), getattr(task, attribute)[2:]
-        )
-    sfxn = get_packer_sfxn(default_database, torch_device)
-
-    torch.manual_seed(11723)
-    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "100")
-    unchunked = pack_rotamers(pose_stack, sfxn, task)
-
-    torch.manual_seed(11723)
-    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "2")
-    chunked = pack_rotamers(pose_stack, sfxn, task)
-
-    # Annealing intentionally consumes a different RNG stream when the batch
-    # shape changes, so exact rotamer coordinates need not match. Residue
-    # identities, pose order, shapes, and validity must be preserved.
-    assert torch.equal(unchunked.block_type_ind, chunked.block_type_ind)
-    assert unchunked.coords.shape == chunked.coords.shape
-    assert torch.isfinite(chunked.coords).all()
-
-
-def test_seeded_packing_is_reproducible(
-    default_database, ubq_pdb, biotite_1ubq, dun_sampler, torch_device
-):
-    # Seeded packs agree whatever the C rand() state and the global torch state.
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=40,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    packed = []
-    for c_seed in (1, 2):
-        ctypes.CDLL(None).srand(c_seed)
-        packed.append(pack_rotamers(pose_stack, sfxn, task, seed=11).coords)
-        pack_rotamers(pose_stack, sfxn, task)
-    torch.testing.assert_close(*packed, equal_nan=True)
-
-    state = torch.random.get_rng_state()
-    ubq = biotite_1ubq[~biotite_1ubq.hetero]
-    pose_stack_from_atom_array(
-        ubq, device=torch_device, optimize_hydrogens=True, packer_seed=0
-    )
-    assert torch.equal(torch.random.get_rng_state(), state)
 
 
 @pytest.mark.parametrize("n_blocks,expected", [(256, 25), (257, 10), (1025, 10)])
@@ -1051,84 +928,3 @@ def test_pack_rotamers_w_dslf(
         pose_stack, task, pose_stack.packed_block_types.chem_db
     )
     run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn)
-
-
-def test_pack_rotamers2(default_database, ubq_pdb, dun_sampler, torch_device):
-    if torch_device == torch.device("cpu"):
-        return
-    n_poses = 10
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [p] * n_poses, torch_device, dun_sampler
-    )
-    task.or_expand_chi(1)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pack_rotamers(pose_stack, sfxn, task)
-
-
-def test_pack_rotamers_irregular_sized_poses(
-    default_database, ubq_pdb, dun_sampler, torch_device
-):
-    if torch_device == torch.device("cpu"):
-        return
-    n_poses = 20
-    poses = [
-        pose_stack_from_file(
-            ubq_pdb,
-            device=torch_device,
-            residue_start=0,
-            residue_end=20 + i,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-        for i in range(n_poses)
-    ]
-    pose_stack, task = setup_pose_stack_and_task(poses, torch_device, dun_sampler)
-    task.or_expand_chi(1)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pack_rotamers(pose_stack, sfxn, task)
-
-
-CAP_FIXTURES = ("capped_peptide_ace_nme", "capped_peptide_ace_nh2")
-
-
-@pytest.mark.parametrize("stem", CAP_FIXTURES)
-def test_pack_a_capped_structure(stem, torch_device):
-    """A cap has no chi of its own but still has to survive a packing run.
-
-    Its block carries a single rotamer, so it is classified as background while
-    the residues between the caps are packed.
-    """
-    structure = atom_array_from_file(data_path("ncaa_fixtures") / f"{stem}.cif")
-    pose_stack, context = pose_stack_from_atom_array(
-        structure,
-        device=torch_device,
-        prepare_ligands=True,
-        param_db=ParameterDatabase.get_default(),
-        return_context=True,
-        optimize_hydrogens=False,
-    )
-    prepared = context.parameter_database
-    sfxn = beta2016_score_function(device=torch_device, param_db=prepared)
-
-    task = PackerTask(pose_stack, PackerPalette())
-    task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(prepared, device=torch_device)
-    )
-    task.add_conformer_sampler(FixedAAChiSampler())
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    task.restrict_to_repacking()
-
-    packed = pack_rotamers(pose_stack, sfxn, task)
-
-    before = pose_stack.block_type_ind64.cpu()
-    after = packed.block_type_ind64.cpu()
-    assert torch.equal(before, after), "repacking must not change the cap types"
-    assert torch.all(torch.isfinite(packed.coords))

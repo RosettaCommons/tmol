@@ -1,10 +1,13 @@
+import ctypes
+
 import numpy as np
 import pytest
 
 from tests.data import DATA
-from tmol_core.pack.streaming import packing_chunks
+from tmol_core.pack.streaming import PACKER_TASK_POSE_TENSORS, packing_chunks
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
+from . import get_packer_sfxn, setup_pose_stack_and_task
 
 # An AIB position offers all 21 canonical choices plus AIB itself.
 PADDED = 22
@@ -334,3 +337,95 @@ def test_combined_task_limit_is_checked_before_merging(
     _, rotamers = build()
     assert np.isfinite(to_numpy(rotamers.coords)).all()
     assert 1 < int(rotamers.n_rots_for_block.max()) <= 6
+
+
+@pytest.fixture
+def repack(api, default_database, device):
+    sampler = get_runtime().dunbrack_sampler(default_database, device=device)
+    score = get_packer_sfxn(default_database, device)
+
+    def prepare(poses):
+        stack, task = setup_pose_stack_and_task(poses, device, sampler)
+        return stack, score, task
+
+    return prepare
+
+
+def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
+    backend, api, ubiquitin, repack, monkeypatch
+):
+    # Distinct translations make a swapped pair of otherwise identical poses visible.
+    pose = ubiquitin(20)
+    stack, score, task = repack(
+        [pose.replace(coords=pose.coords + i) for i in range(4)]
+    )
+    task.disable_packing_by_block_mask(_mask(task, 2, 1))
+    first, (second, sliced) = packing_chunks(stack, task, 2)
+    assert first[0].n_poses == second.n_poses == 2
+    sliced._validate_pose(second)
+    np.testing.assert_array_equal(to_numpy(second.coords), to_numpy(stack.coords)[2:])
+    if backend.framework == "torch":
+        assert (
+            second.coords.untyped_storage().data_ptr()
+            == stack.coords.untyped_storage().data_ptr()
+        )
+    for name in PACKER_TASK_POSE_TENSORS:
+        np.testing.assert_array_equal(
+            to_numpy(getattr(sliced, name)), to_numpy(getattr(task, name))[2:]
+        )
+
+    def pack(limit):
+        monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", str(limit))
+        return api.pack_rotamers(stack, score, task, seed=11723)
+
+    whole, chunked = pack(100), pack(2)
+    # Different chunk shapes consume different random streams. Compare the
+    # fixed backbone positions and residue identities, not the sampled chis.
+    np.testing.assert_array_equal(
+        to_numpy(whole.block_type_ind), to_numpy(chunked.block_type_ind)
+    )
+    assert whole.coords.shape == chunked.coords.shape
+    ca = pose.block_type(0, 0).atom_to_idx["CA"]
+    np.testing.assert_allclose(
+        to_numpy(chunked.coords[:, ca]), to_numpy(stack.coords[:, ca]), atol=1e-4
+    )
+    assert np.isfinite(to_numpy(chunked.coords)).all()
+
+
+def test_seeded_packing_is_reproducible(backend, api, ubiquitin, repack, biotite_1ubq):
+    args = repack([ubiquitin(40)])
+    packed = []
+    for c_seed in (1, 2):
+        ctypes.CDLL(None).srand(c_seed)
+        packed.append(to_numpy(api.pack_rotamers(*args, seed=11).coords))
+        api.pack_rotamers(*args)
+    np.testing.assert_allclose(*packed, rtol=1.3e-6, atol=1e-5, equal_nan=True)
+
+    if backend.framework == "torch":
+        rng = backend.module.random
+        state = rng.get_rng_state()
+        api.pose_stack_from_atom_array(
+            biotite_1ubq[~biotite_1ubq.hetero],
+            device=backend.device,
+            optimize_hydrogens=True,
+            packer_seed=0,
+        )
+        assert backend.module.equal(rng.get_rng_state(), state)
+
+
+def _check_expanded_pack(api, repack, poses):
+    stack, score, task = repack(poses)
+    task.or_expand_chi(1)
+    packed = api.pack_rotamers(stack, score, task, seed=11)
+    np.testing.assert_array_equal(
+        to_numpy(packed.block_type_ind), to_numpy(stack.block_type_ind)
+    )
+    assert np.isfinite(to_numpy(packed.coords)[to_numpy(packed.real_atoms)]).all()
+
+
+def test_pack_rotamers2(api, ubiquitin, repack):
+    _check_expanded_pack(api, repack, [ubiquitin(76)] * 10)
+
+
+def test_pack_rotamers_irregular_sized_poses(api, ubiquitin, repack):
+    _check_expanded_pack(api, repack, [ubiquitin(i) for i in range(20, 40)])
