@@ -380,6 +380,8 @@ def test_flexible_grid_search_moves_sidechain_and_restores_full_complex(
             maxiter=10,
         ),
         seed=20260825,
+        # Keep the reference in the initial pool for the comparison to native_score.
+        initialization="jitter",
     )
     torch.cuda.synchronize()
     wall_seconds = time.perf_counter() - started
