@@ -11,6 +11,7 @@ from .dunbrack import (
     changed_database,
     fresh_scoring_pose,
     mirror_operations,
+    private_database,
     select_libraries,
     ubiquitin,
     with_library,
@@ -370,11 +371,15 @@ def test_missing_well_scores_and_gradients_mirror(
     )
 
 
+def _fields(view):
+    return view if isinstance(view, dict) else attr.asdict(view, recurse=False)
+
+
 def test_no_libraries_still_supports_explicit_chi_sampling(default_database, backend):
     empty = select_libraries(default_database.scoring.dun, "empty")
     resolver = backend.dunbrack_tables(with_library(default_database, empty))
     for view in (resolver.scoring_db, resolver.scoring_db_aux, resolver.sampling_db):
-        fields = view if isinstance(view, dict) else attr.asdict(view, recurse=False)
+        fields = _fields(view)
         assert fields
         for name, array in fields.items():
             assert np.prod(array.shape) == 0, name
@@ -559,3 +564,75 @@ def test_rendered_scorer_survives_parameter_owner_expiry(
     if backend.framework == "torch":
         assert resolver_ref() is None
     _assert_same(_evaluate(backend, module, pose, False), expected, atol=0)
+
+
+def test_released_database_and_resolver_are_not_retained(default_database, backend):
+    import gc
+    import weakref
+
+    library = private_database(default_database.scoring.dun, "cache_lifetime")
+    owner_ref = weakref.ref(library)
+    database = with_library(default_database, library)
+    resolver = backend.dunbrack_tables(database)
+    assert backend.dunbrack_tables(database) is resolver
+    resolver_ref = weakref.ref(resolver)
+    del database, library
+    gc.collect()
+    assert owner_ref() is None
+    # Consumers can still use the compiled tables after owner expiry.
+    means = _fields(resolver.sampling_db)["rotameric_mean_tables"]
+    assert np.isfinite(to_numpy(means)).all()
+    del resolver
+    gc.collect()
+    assert resolver_ref() is None
+
+
+@pytest.mark.parametrize("kind", ["rotameric", "semirotameric", "empty"])
+def test_lazy_sampler_matches_eager_tables(default_database, backend, kind):
+    from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
+
+    library = select_libraries(default_database.scoring.dun, kind)
+    if kind == "rotameric":
+        row = library.rotameric_libraries[0]
+        data = row.rotameric_data
+        probs = to_numpy(data.rotamer_probabilities).copy()
+        probs[0, 0, 0] = 0
+        values = (
+            backend.module.from_numpy(probs) if backend.framework == "torch" else probs
+        )
+        changed = attr.evolve(data, rotamer_probabilities=values)
+        library = attr.evolve(
+            library, rotameric_libraries=(attr.evolve(row, rotameric_data=changed),)
+        )
+
+    if backend.framework == "torch":
+        from tmol.score.dunbrack._params import _fit_coefficients as fit, _host_record
+
+        host = _host_record(library)
+    else:
+        from tmol_jax.score._native import fit_bspline_coefficients
+
+        host = library
+
+        def fit(tables):
+            return [fit_bspline_coefficients(v) for v in tables]
+
+    eager = prepare_dunbrack_tables(host, fit)
+    resolver = backend.dunbrack_tables(with_library(default_database, library))
+    scoring = _fields(resolver.scoring_db)
+    sampling = _fields(resolver.sampling_db)
+    if kind == "rotameric":
+        # Applying a floor for log scores must not affect sampling probabilities.
+        np.testing.assert_array_equal(
+            to_numpy(sampling["rotameric_prob_tables"][0]),
+            fit([probs[0]])[0],
+            strict=True,
+        )
+    assert tuple(scoring) == tuple(eager.scoring_db)
+    assert sampling.keys() == eager.sampling_db.keys()
+    for name, expected in eager.sampling_db.items():
+        if name in scoring:
+            assert sampling[name] is scoring[name]
+        np.testing.assert_array_equal(
+            to_numpy(sampling[name]), expected, strict=True, err_msg=name
+        )

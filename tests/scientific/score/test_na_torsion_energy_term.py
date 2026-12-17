@@ -201,3 +201,36 @@ def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, backend, api,
 def test_wrap_degrees_range(backend, delta):
     angle = _wrap_degrees(backend.array(delta, np.float32))
     assert -180.0 <= float(angle) < 180.0
+
+
+def test_interaction_only_omits_diagonal_na_torsions(
+    dna_pdb, backend, default_database, score
+):
+    pose = pdb_pose(backend, dna_pdb)
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+        from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
+
+        term = setup_torch_term("NaTorsionEnergyTerm", default_database, pose)
+        module = term.render_block_pair_scoring_module(pose, interaction_only=True)
+        assert isinstance(module, ZeroTermPoseScoringModule)
+        values = module(pose.coords)
+    else:
+        module = score.render_block_pair_scoring_module(pose, interaction_only=True)
+        values = module.unweighted_scores(pose.coords)
+    assert values.shape == (2, pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
+    assert not np.count_nonzero(to_numpy(values))
+
+
+@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
+def test_gradcheck(fixture, request, backend, default_database):
+    pose = pdb_pose(backend, request.getfixturevalue(fixture))
+    module = backend.term_renderer("na_torsion", default_database, pose)()
+    with backend.double_precision():
+        coords = backend.array(to_numpy(pose.coords), np.float64)
+
+        def score_head(head):
+            return module(backend.xp.concatenate((head, coords[:, 40:]), axis=1)).sum()
+
+        # High curvature requires a small step. Check all 120 components.
+        backend.gradcheck(score_head, coords[:, :40], eps=1e-6, atol=1e-4, rtol=1e-3)

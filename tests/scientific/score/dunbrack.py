@@ -159,3 +159,13 @@ def sample_missing_backbone(backend, resolver, names, nchi, *, expanded=False):
         xp.full((n,), 0.98, dtype=xp.float32),
         backend.array(nchi, np.int32),
     )
+
+
+def private_database(database, label):
+    return attr.evolve(
+        database,
+        dun_lookup=(
+            *database.dun_lookup,
+            attr.evolve(database.dun_lookup[0], residue_name=label),
+        ),
+    )
