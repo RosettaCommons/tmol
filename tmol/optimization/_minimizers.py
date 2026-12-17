@@ -812,6 +812,8 @@ class _ReusableMinimizer:
         selected = (
             self._lbfgs_factory if optimizer_cls is LBFGS_Armijo else optimizer_cls
         )
+        if verbose and optimizer_cls is LBFGS_Armijo:
+            optimizer_kwargs = {"verbose": True, **(optimizer_kwargs or {})}
         result = _run_min(
             self.network,
             optimizer_cls=selected,

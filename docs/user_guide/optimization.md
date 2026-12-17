@@ -22,6 +22,27 @@ coord_mask[:, ligand_atom_indices] = True
 minimized_pose_stack = run_cart_min(pose_stack, sfxn, coord_mask=coord_mask)
 ```
 
+### Check convergence
+
+For the default L-BFGS/Armijo optimizer, `verbose=True` reports the largest
+absolute gradient component over movable variables across the batch
+(`max_grad`), the requested `gradtol`, and counts of converged and stalled
+segments. The default `gradtol=None` allows stopping on energy changes alone.
+To require a small gradient, set `gradtol` in `optimizer_kwargs`.
+
+```python
+result = run_cart_min(
+    pose_stack, sfxn, coord_mask=coord_mask, verbose=True,
+    optimizer_kwargs={"gradtol": 1e-3, "max_iter": 500},
+)
+```
+
+A run can still stall or reach its iteration limit. For an external optimizer
+such as SciPy L-BFGS-B, check the stopping reason and the maximum absolute
+mobile gradient separately. If a large gradient persists near a ligand
+torsion, inspect the atoms defining its planes for near-collinearity and
+check the [reference geometry](ligands.md#choose-a-reference-for-minimization).
+
 ## Constraints
 
 Constraints affect optimization only when they are attached to the pose and the
