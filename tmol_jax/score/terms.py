@@ -66,6 +66,7 @@ from tmol_jax.score._native import (
     bonded_pose_arguments,
     coordinate_energy,
     fit_bspline_coefficients,
+    fit_bspline_tables,
     hbond_neighbor_reach,
     pose_arguments,
     precise_coordinate_energy,
@@ -674,7 +675,7 @@ def _prepare_dunbrack_snapshot(
     def prepare():
         return prepare_dunbrack_tables(
             library,
-            lambda vals: [fit_bspline_coefficients(v) for v in vals],
+            fit_bspline_tables,
             include_sampling=include_sampling,
             table_indices=table_indices,
         ).freeze_arrays()

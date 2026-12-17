@@ -8,6 +8,7 @@ from tests.scientific.score.dunbrack import (
     changed_database,
     fresh_sampler_pose,
     sampler_ubiquitin,
+    table_indices,
 )
 from . import residue_types
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
@@ -17,6 +18,24 @@ from tmol_core.runtime import get_runtime, to_numpy
 @pytest.fixture
 def sampler(default_database, device):
     return get_runtime().dunbrack_sampler(default_database, device=device)
+
+
+def test_library_metadata_stays_on_host(
+    sampler, backend, default_database, monkeypatch
+):
+    resolver = backend.dunbrack_tables(default_database)
+    names = ("ILE", "LEU", "DAL", "not-a-library")
+
+    def device_lookup(*args, **kwargs):
+        raise AssertionError("Host library lookup must not create a device tensor")
+
+    if backend.framework == "torch":
+        expected = table_indices(resolver, names, backend.device)
+        monkeypatch.setattr(type(resolver), "_indices_from_names", device_lookup)
+    else:
+        expected = [resolver.all_table_indices.get(name, -1) for name in names]
+        monkeypatch.setattr(backend.module, "device_put", device_lookup)
+    assert [sampler.metadata.library_index(name) for name in names] == expected
 
 
 def test_annotate_residue_type(sampler, api, default_database, backend):

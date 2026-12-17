@@ -278,6 +278,62 @@ def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):
     backend.canonical_form(biotite_1r21)
 
 
+def test_canonical_form_multipose_metadata_propagation(
+    biotite_1r21, backend, canonical_defaults
+):
+    from tmol_core.io.structure_export import atom_array_from_canonical_fields
+
+    co = canonical_defaults[0]()
+    fields = backend.canonical_form(biotite_1r21)
+    depth = biotite_1r21.stack_depth()
+    for name in ("atom_b_factor", "atom_occupancy"):
+        values = fields[name]
+        assert values is not None
+        assert values.shape[0] == depth
+        assert float(values[1].sum()) > 0.0
+
+    fields["res_ins_codes"][:, 0] = "A"
+    fields["chain_labels"][:] = "long_author_chain"
+    first_type = co.restype_io_equiv_classes[int(fields["res_types"][0, 0])]
+    missing = co.restypes_atom_index_mapping[first_type]["CB"]
+    fields["coords"][0, 0, missing] = np.nan
+    if backend.framework == "torch":
+        fields["coords"].requires_grad_()
+    else:
+        fields["coords"] = backend.array(fields["coords"])
+    restored = atom_array_from_canonical_fields(fields, co)
+    assert restored.stack_depth() == depth
+    assert set(restored.chain_id) == {"long_author_chain"}
+    assert restored.ins_code[0] == "A"
+    missing_row = np.flatnonzero(
+        (restored.res_id == restored.res_id[0]) & (restored.atom_name == "CB")
+    )[0]
+    assert np.isnan(restored.coord[0, missing_row]).all()
+    coords = to_numpy(fields["coords"])
+    np.testing.assert_array_equal(restored.coord[1, missing_row], coords[1, 0, missing])
+    canonical = backend.canonical_form(restored, canonical_ordering=co)
+    for name in ("res_ins_codes", "chain_labels"):
+        np.testing.assert_array_equal(canonical[name], fields[name])
+    if backend.framework == "torch":
+        backend.module.testing.assert_close(
+            canonical["coords"], fields["coords"], equal_nan=True
+        )
+    else:
+        np.testing.assert_array_equal(canonical["coords"], coords, strict=True)
+
+    # AtomArrayStack shares annotations across all models.
+    for name in ("atom_b_factor", "atom_occupancy"):
+        changed = fields[name].copy()
+        changed[1, 0, 0] += 1
+        with pytest.raises(ValueError, match="different metadata"):
+            atom_array_from_canonical_fields({**fields, name: changed}, co)
+    empty = dict(fields, coords=backend.array(np.full_like(coords, np.nan)))
+    empty_array = atom_array_from_canonical_fields(empty, co)
+    assert empty_array.array_length() == 0
+    empty_canonical = backend.canonical_form(empty_array, canonical_ordering=co)
+    assert empty_canonical["res_types"].shape == (depth, 0)
+
+
 @pytest.mark.parametrize("n_models", [1, 3, 23])
 def test_pose_stack_from_and_to_biotite_multiple_poses(
     biotite_1r21, api, backend, build_pose, n_models

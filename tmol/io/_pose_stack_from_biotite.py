@@ -78,7 +78,7 @@ from tmol_core.io.optimize_hydrogens import (
 )
 from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 from tmol_core.io.structure_export import (
-    _biotite_from_canonical_form_impl,
+    atom_array_from_canonical_fields,
     atom_array_from_pose_stack as _core_atom_array_from_pose_stack,
 )
 from tmol_core.io.structure_io import (  # noqa: F401
@@ -1121,32 +1121,11 @@ def _biotite_from_canonical_form(
     co: CanonicalOrdering | None = None,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    from types import SimpleNamespace
-
-    names = (
-        "coords",
-        "res_types",
-        "chain_id",
-        "res_labels",
-        "chain_labels",
-        "residue_insertion_codes",
-        "atom_occupancy",
-        "atom_b_factor",
-        "metal_origins",
-        "residue_annotations",
-    )
-    host = SimpleNamespace(
-        **{
-            n: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v
-            for n in names
-            for v in (getattr(cf, n),)
-        }
-    )
-    return _biotite_from_canonical_form_impl(
-        host,
+    return atom_array_from_canonical_fields(
+        cf.as_dict(),
         co if co is not None else _canonical_ordering_for_biotite(),
-        include_virtual_atoms,
-    )[0]
+        include_virtual_atoms=include_virtual_atoms,
+    )
 
 
 @_validate_args

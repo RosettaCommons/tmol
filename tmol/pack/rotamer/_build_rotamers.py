@@ -433,14 +433,6 @@ def _pbt_cached(pbt, attr_name, build):
     return getattr(pbt, attr_name)
 
 
-def _build_chi4_by_defining_atom(pbt):
-    return _pbt_cached(
-        pbt,
-        "_chi4_by_defining_atom",
-        lambda: chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
-    )
-
-
 def _build_ring_chi_phi_c_corrections(pbt):
     return _pbt_cached(
         pbt,
@@ -467,9 +459,10 @@ def _chi4_and_kfo_device_tables(pbt, device):
         pbt,
         "_chi4_kfo_device_tables",
         lambda: (
-            torch.as_tensor(_build_chi4_by_defining_atom(pbt), device=device).to(
-                torch.int64
-            ),
+            torch.as_tensor(
+                chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
+                device=device,
+            ).to(torch.int64),
             _kinforest_device_indices(pbt, device),
         ),
     )

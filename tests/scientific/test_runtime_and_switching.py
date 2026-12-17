@@ -37,6 +37,24 @@ def test_default_frontend_and_device(request):
     )
 
 
+def test_cache_preserves_hit_and_none_semantics(backend):
+    from tests.scientific.database import Owner, cached_resolver
+
+    if backend.framework == "torch":
+        from tmol.utility.weak_identity_cache import WeakIdentityLRU
+    else:
+        from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+    cache = WeakIdentityLRU()
+    owner = Owner(backend.framework)
+    value = cached_resolver(backend.array([1.0], dtype=np.float32))
+
+    assert cache.get_or_create(owner, "value", lambda: value) is value
+    assert cache.get_or_create(owner, "value", pytest.fail) is value
+    assert cache.get_or_create(owner, "none", lambda: None) is None
+    assert cache.get_or_create(owner, "none", pytest.fail) is None
+
+
 def _require_tmol_frontend():
     tmol = pytest.importorskip("tmol")
     if not hasattr(tmol, "active_backend"):

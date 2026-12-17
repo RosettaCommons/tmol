@@ -1,4 +1,4 @@
-"""Torch-specific coordination editing, autograd and sparse rotamer scoring."""
+"""Torch-specific coordination editing and sparse rotamer scoring."""
 
 import pytest
 import torch
@@ -102,26 +102,6 @@ def test_bridge_is_zero_beyond_its_floor(default_database, torch_device):
     b = coords[0, global_index(pose_stack, 0, b2, m2)]
     assert (
         float(metal_oracle.bridge_energies(torch, a, b, torch.tensor(row).to(a))) == 0.0
-    )
-
-
-def test_oracle_gradcheck():
-    torch.manual_seed(0)
-    n = 5
-    metal = torch.randn(n, 3, dtype=torch.float64, requires_grad=True)
-    donor = torch.randn(n, 3, dtype=torch.float64, requires_grad=True)
-    virt = torch.randn(n, 3, dtype=torch.float64, requires_grad=True)
-    has_virt = torch.tensor([True, True, False, True, False])
-    site_params = torch.tensor([[2.1, -1.0, 0.1, 0.25]] * n, dtype=torch.float64)
-    fan_params = torch.tensor([[2.1, 0.05]] * n, dtype=torch.float64)
-    torch.autograd.gradcheck(
-        lambda m, d, v: metal_oracle.site_energies(
-            torch, m, d, v, has_virt, site_params
-        ),
-        (metal, donor, virt),
-    )
-    torch.autograd.gradcheck(
-        lambda a, b: metal_oracle.fan_energies(a, b, fan_params), (metal, donor)
     )
 
 

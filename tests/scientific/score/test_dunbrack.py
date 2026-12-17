@@ -610,12 +610,9 @@ def test_lazy_sampler_matches_eager_tables(default_database, backend, kind):
 
         host = _host_record(library)
     else:
-        from tmol_jax.score._native import fit_bspline_coefficients
+        from tmol_jax.score._native import fit_bspline_tables as fit
 
         host = library
-
-        def fit(tables):
-            return [fit_bspline_coefficients(v) for v in tables]
 
     eager = prepare_dunbrack_tables(host, fit)
     resolver = backend.dunbrack_tables(with_library(default_database, library))
@@ -635,4 +632,77 @@ def test_lazy_sampler_matches_eager_tables(default_database, backend, kind):
             assert sampling[name] is scoring[name]
         np.testing.assert_array_equal(
             to_numpy(sampling[name]), expected, strict=True, err_msg=name
+        )
+
+
+def _periodic_coefficients(source):
+    # At grid points the cardinal cubic spline convolves with (1, 4, 1)/6.
+    # Invert that linear system independently along every periodic axis.
+    expected = source.astype(np.float64)
+    for axis, width in enumerate(source.shape):
+        identity = np.eye(width)
+        system = (4 * identity + np.roll(identity, 1, 0) + np.roll(identity, -1, 0)) / 6
+        rows = np.moveaxis(expected, axis, 0)
+        solved = np.linalg.solve(system, rows.reshape(width, -1)).reshape(rows.shape)
+        expected = np.moveaxis(solved, 0, axis)
+    return expected
+
+
+@pytest.mark.parametrize(
+    "shape", [(1, 2), (2, 3), (5, 8), (12, 18), (1, 2, 3), (3, 4, 5, 6)]
+)
+def test_periodic_coefficients_match_independent_linear_solve(backend, shape):
+    # Both frontends fit their parameter tables on the host.
+    if backend.framework == "torch":
+        from tmol.numeric._bspline import BSplineInterpolation
+
+        torch = backend.module
+        source = torch.cos(
+            torch.arange(int(np.prod(shape)), device="cpu", dtype=torch.float32)
+        ).reshape(shape)
+        actual = BSplineInterpolation.from_coordinates(source).coeffs
+        assert actual.device == source.device
+    else:
+        from tmol_jax.score._native import fit_bspline_coefficients
+
+        source = np.cos(np.arange(np.prod(shape), dtype=np.float32)).reshape(shape)
+        actual = fit_bspline_coefficients(source)
+    np.testing.assert_allclose(
+        to_numpy(actual).astype(np.float64),
+        _periodic_coefficients(to_numpy(source)),
+        atol=2e-5,
+        rtol=2e-6,
+        strict=True,
+        equal_nan=False,
+    )
+
+
+@pytest.mark.parametrize("shape", [(5, 7), (3, 5, 7), (2, 3, 5, 7)])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64], ids=["float32", "float64"])
+def test_batched_bspline_coefficients(backend, shape, dtype):
+    rng = np.random.default_rng(42)
+    tables = [
+        rng.random(shape, dtype=dtype),
+        rng.random(tuple(n + 1 for n in shape), dtype=dtype),
+    ]
+    if backend.framework == "torch":
+        from tmol.numeric._bspline import BSplineInterpolation
+        from tmol.score.dunbrack._params import _fit_coefficients as fit
+
+        def single(table):
+            return BSplineInterpolation._coefficients_from_coordinates(
+                backend.module.from_numpy(table)
+            ).numpy()
+
+    else:
+        from tmol_jax.score._native import (
+            fit_bspline_coefficients as single,
+            fit_bspline_tables as fit,
+        )
+
+    expected = [single(table) for table in tables]
+    for table, actual, reference in zip(tables, fit(tables), expected, strict=True):
+        np.testing.assert_array_equal(actual, reference, strict=True)
+        np.testing.assert_allclose(
+            actual, _periodic_coefficients(table), atol=2e-5, rtol=2e-6, equal_nan=False
         )

@@ -428,17 +428,10 @@ class DunbrackChiSampler(ChiSampler):
         if getattr(self, "_annotation_resolver", None) is not resolver:
             if not resolver.all_table_indices.index.is_unique:
                 raise ValueError("Dunbrack residue-to-library names must be unique")
-            self._library_indices = resolver.all_table_indices[
-                "dun_table_name"
-            ].to_dict()
-            self._nchi_for_table = tuple(
-                resolver.scoring_db_aux.nchi_for_table_set.cpu().tolist()
-            )
-            self._library_sizes = tuple(
-                resolver.sampling_db.n_rotamers_for_tableset.cpu().tolist()
-            )
             self._sampling_metadata = DunbrackSamplingMetadata(
-                self._library_indices, self._nchi_for_table, self._library_sizes
+                resolver.all_table_indices["dun_table_name"].to_dict(),
+                resolver.scoring_db_aux.nchi_for_table_set.cpu().tolist(),
+                resolver.sampling_db.n_rotamers_for_tableset.cpu().tolist(),
             )
             self._annotation_resolver, self._annotation_settings = resolver, None
         settings = (self.chi_sample_expanded_limit, self.chi_sample_limit)
@@ -460,9 +453,11 @@ class DunbrackChiSampler(ChiSampler):
     def sampler_name(cls) -> str:
         return "DunbrackChiSampler"
 
-    def _library_index(self, lib_name: str) -> int:
+    @property
+    def metadata(self) -> DunbrackSamplingMetadata:
+        """Host library names and sampling counts for the active resolver."""
         self._annotation_key()
-        return int(self._library_indices.get(lib_name, -1))
+        return self._sampling_metadata
 
     def annotate_residue_type(self, restype: RefinedResidueType) -> DunSamplerRTCache:
         return _get_or_store_annotation(
@@ -517,8 +512,7 @@ class DunbrackChiSampler(ChiSampler):
     def defines_rotamers_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> bool:
-        self._annotation_key()
-        return self._sampling_metadata.defines_rotamers(residue_type)
+        return self.metadata.defines_rotamers(residue_type)
 
     def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
@@ -529,8 +523,7 @@ class DunbrackChiSampler(ChiSampler):
     def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> tuple[str, ...]:
-        self._annotation_key()
-        return self._sampling_metadata.sidechain_roots(residue_type)
+        return self.metadata.sidechain_roots(residue_type)
 
     def sample_chi_for_poses(
         self, pose_stack: PoseStack, task: SetPackerTask

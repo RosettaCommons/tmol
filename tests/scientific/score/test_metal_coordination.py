@@ -19,6 +19,36 @@ def double_precision(backend):
         yield
 
 
+def test_oracle_gradcheck(backend):
+    xp = backend.xp
+    has_virt = backend.array([True, True, False, True, False])
+    site_params = backend.array([[2.1, -1.0, 0.1, 0.25]] * 5)
+    fan_params = backend.array([[2.1, 0.05]] * 5)
+
+    def site(metal, donor, virt):
+        return metal_oracle.site_energies(xp, metal, donor, virt, has_virt, site_params)
+
+    def fan(a, b):
+        return metal_oracle.fan_energies(a, b, fan_params)
+
+    if backend.framework == "torch":
+        generator = xp.Generator().manual_seed(0)
+        coords = tuple(
+            xp.randn(5, 3, generator=generator, dtype=xp.float64, device="cpu")
+            .to(backend.device)
+            .requires_grad_()
+            for _ in range(3)
+        )
+        xp.autograd.gradcheck(site, coords)
+        xp.autograd.gradcheck(fan, coords[:2])
+    else:
+        # Check each output separately to catch cross-site derivative errors.
+        coords = np.random.default_rng(0).normal(size=(3, 5, 3))
+        for i in range(5):
+            backend.gradcheck(lambda x: site(*x)[i], coords)
+            backend.gradcheck(lambda x: fan(*x)[i], coords[:2])
+
+
 def metal_score(api, pose, database):
     score = api.ScoreFunction(database, device=pose.device)
     score.set_weight(api.ScoreType.metal_coordination, 1.0)

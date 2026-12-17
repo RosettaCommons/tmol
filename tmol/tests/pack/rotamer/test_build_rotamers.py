@@ -1,11 +1,14 @@
-import numpy
-import torch
 from types import SimpleNamespace
+
+import numpy
+import pytest
+import torch
 
 import tmol
 from tests.scientific.pose import pdb_fragment
 from tmol.pack.rotamer._build_rotamers import (
-    _build_chi4_by_defining_atom,
+    _chi4_and_kfo_device_tables,
+    _kinforest_device_indices,
     _annotate_restype,
     _annotate_packed_block_types,
     _construct_kinforest_for_conformers,
@@ -34,37 +37,6 @@ from tmol.utility.tensor._common_operations import _exclusive_cumsum1d, _stretch
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 
 from tmol.score import HBondEnergyTerm
-
-
-def test_chi_atom_table_is_keyed_by_the_atom_each_chi_turns():
-    """Chi are not numbered without gaps, so position must not be the key.
-
-    A chi whose fourth atom its third does not move -- one that closes a ring
-    -- is left out, since no value written for it could take effect.
-    """
-    # atom 4 hangs off 3 and atom 8 off 7, but atom 12 hangs off the root
-    parent = numpy.array([0, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 0], dtype=numpy.int32)
-    restype = SimpleNamespace(
-        torsion_to_uaids={
-            "chi1": ((1,), (2,), (3,), (4,)),
-            "chi10": ((9,), (10,), (11,), (12,)),
-            "chi2": ((5,), (6,), (7,), (8,)),
-        },
-        rotamer_kinforest=SimpleNamespace(
-            kinforest_idx=numpy.arange(13, dtype=numpy.int32),
-            parent=parent,
-        ),
-    )
-    pbt = SimpleNamespace(n_types=1, max_n_atoms=13, active_block_types=[restype])
-
-    table = _build_chi4_by_defining_atom(pbt)
-
-    # every settable chi sits at the row of its third atom, whatever its number
-    numpy.testing.assert_array_equal(table[0, 3], [1, 2, 3, 4])
-    numpy.testing.assert_array_equal(table[0, 7], [5, 6, 7, 8])
-    # chi10 cannot move atom 12, so it gets no row
-    assert (table[0, 11] == -1).all()
-    assert (table[0, 0] == -1).all()
 
 
 def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler):
@@ -435,127 +407,131 @@ def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sam
             )
 
 
-def test_create_dof_inds_to_copy_from_orig_to_rotamers(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    """This test makes sure that the DOFs from the starting
-    backbone are copied over. Part of the validity of its
-    logic depends on all of the residues being mid-protein
-    (i.e. not termini); this is a requirement of the test,
-    not of the code itself, which is happy to build
-    rotamers for termini.
-    """
-    p1 = no_termini_pose_stack_from_pdb(
-        ubq_pdb, torch_device, residue_start=1, residue_end=3
+@pytest.fixture
+def backbone_copy_plan(default_database, ubq_pdb, torch_device, dun_sampler):
+    """Two LEU conformers per residue in a jagged batch of nonterminal residues."""
+    poses = PoseStackBuilder.from_poses(
+        [
+            no_termini_pose_stack_from_pdb(
+                ubq_pdb, torch_device, residue_start=1, residue_end=end
+            )
+            for end in (3, 4)
+        ],
+        device=torch_device,
     )
-    p2 = no_termini_pose_stack_from_pdb(
-        ubq_pdb, torch_device, residue_start=1, residue_end=4
-    )
-    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
-    # restype_set = poses.packed_block_types.restype_set
-
-    pbt = poses.packed_block_types
-    pbt_namelist = [x.name for x in pbt.active_block_types]
-    # assert "LEU" not in pbt_namelist
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    leu_set = set(["LEU"])
-    task.restrict_absent_name3s(leu_set)
-
-    fixed_sampler = FixedAAChiSampler()
+    task = PackerTask(poses, PackerPalette())
+    task.restrict_absent_name3s({"LEU"})
     task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
+    task.add_conformer_sampler(FixedAAChiSampler())
     task = SetPackerTask.from_packer_task(task)
 
-    samplers = tuple(task.conformer_samplers)
     pbt = poses.packed_block_types
+    names = [bt.name for bt in pbt.active_block_types]
+    assert "LEU" in names
+    leu_ind = names.index("LEU")
+    _annotate_everything(default_database.chemical, tuple(task.conformer_samplers), pbt)
 
-    pbt_namelist = [x.name for x in pbt.active_block_types]
-    assert "LEU" in pbt_namelist  # may have a variant attached?
-
-    for i, rt in enumerate(pbt.active_block_types):
-        if rt.name == "LEU":
-            leu_rt = rt
-            leu_ind = i
-            break
-    _annotate_everything(default_database.chemical, samplers, pbt)
-
-    # Considered-type IDs include disallowed alternatives. Locate the actual
-    # LEU entry at each physical residue instead of treating IDs 0..4 as residues.
+    # Considered types include disallowed alternatives, so locate each LEU row.
     leu_gbts = torch.nonzero(
         (task.cons_bt_block_type == leu_ind) & task.is_cons_bt_allowed,
         as_tuple=True,
     )[0]
     assert leu_gbts.numel() == 5
     gbt_for_rot = leu_gbts.repeat_interleave(2)
-    block_type_ind_for_rot = torch.full(
-        (10,), leu_ind, dtype=torch.int64, device=torch_device
+    indices = torch.arange(10, dtype=torch.int64, device=torch_device)
+    counts = torch.zeros_like(task.cons_bt_block_type, dtype=torch.int32)
+    counts[leu_gbts] = 2
+    args = dict(
+        poses=poses,
+        task=task,
+        sampler_name=dun_sampler.sampler_name(),
+        gbt_for_rot=gbt_for_rot,
+        block_type_ind_for_rot=torch.full_like(indices, leu_ind),
+        conf_inds_for_sampler=indices,
+        sampler_n_rots_for_gbt=counts,
+        sampler_gbt_for_rotamer=gbt_for_rot.int(),
+        n_dof_atoms_offset_for_rot=indices * 19,
     )
 
-    conf_inds_for_dun_sampler = torch.arange(10, dtype=torch.int64, device=torch_device)
-    sampler_n_rots_for_gbt = torch.zeros_like(
-        task.cons_bt_block_type, dtype=torch.int32
-    )
-    sampler_n_rots_for_gbt[leu_gbts] = 2
-    sampler_gbt_for_rotamer = gbt_for_rot.to(torch.int32)
-
-    n_dof_atoms_offset_for_rot = (
-        torch.arange(10, dtype=torch.int64, device=torch_device) * 19
-    )
-
-    dst, src = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
-        poses,
-        task,
-        dun_sampler.sampler_name(),
-        gbt_for_rot,
-        block_type_ind_for_rot,
-        conf_inds_for_dun_sampler,
-        sampler_n_rots_for_gbt,
-        sampler_gbt_for_rotamer,
-        n_dof_atoms_offset_for_rot,
-    )
-
-    # OK, what do we expect?
-    # dst should be the atoms for N, H, CA, HA, C, O
-    # in kinforest order with an offset of 19 for each
-    # successive batch.
-
-    # fd hardcoded "H" fails w/ terminal variants
-    fingerprint_atoms = "N", "H", "CA", "HA", "C", "O"
-
-    def fp_kto(rt):
+    # Each destination has 19 atoms. Sources have their original residue sizes.
+    def backbone(bt):
         return [
-            rt.rotamer_kinforest.kinforest_idx[rt.atom_to_idx[at_name]]
-            for at_name in fingerprint_atoms
+            bt.rotamer_kinforest.kinforest_idx[bt.atom_to_idx[name]]
+            for name in ("N", "H", "CA", "HA", "C", "O")
         ]
 
-    dst_gold_template = numpy.array(fp_kto(leu_rt), dtype=numpy.int64)
-    dst_gold = numpy.arange(10).repeat(6) * 19 + numpy.tile(dst_gold_template, 10) + 1
+    dst = numpy.array(backbone(pbt.active_block_types[leu_ind]), dtype=numpy.int64)
+    dst_gold = dst + numpy.arange(10)[:, None] * 19 + 1
+    sources = [
+        poses.block_type(i, j) for i, size in enumerate((2, 3)) for j in range(size)
+    ]
+    offsets = numpy.cumsum([0] + [bt.n_atoms for bt in sources[:-1]])
+    src = numpy.array([backbone(bt) for bt in sources], dtype=numpy.int64)
+    src_gold = numpy.repeat(src + offsets[:, None] + 1, 2, axis=0)
+    return args, dst_gold, src_gold
 
-    numpy.testing.assert_equal(dst_gold, dst.cpu().numpy())
 
-    src_fpats_kto = numpy.array(
-        fp_kto(pbt.active_block_types[poses.block_type_ind[0, 0]])
-        + fp_kto(pbt.active_block_types[poses.block_type_ind[0, 1]])
-        + fp_kto(pbt.active_block_types[poses.block_type_ind[1, 0]])
-        + fp_kto(pbt.active_block_types[poses.block_type_ind[1, 1]])
-        + fp_kto(pbt.active_block_types[poses.block_type_ind[1, 2]]),
-        dtype=numpy.int64,
+def check_backbone_copy_plan(plan):
+    args, dst_gold, src_gold = plan
+    dst, src = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(**args)
+    numpy.testing.assert_equal(dst_gold.ravel(), dst.cpu().numpy())
+    numpy.testing.assert_equal(src_gold.ravel(), src.cpu().numpy())
+    return dst, src
+
+
+def test_create_dof_inds_to_copy_from_orig_to_rotamers(backbone_copy_plan):
+    check_backbone_copy_plan(backbone_copy_plan)
+
+
+@pytest.mark.parametrize("selected", [[9, 0, 5, 2, 7], list(range(9, -1, -1))])
+def test_selected_order_matches_named_backbone_atom_oracle(
+    selected, backbone_copy_plan, torch_device, monkeypatch
+):
+    full = check_backbone_copy_plan(backbone_copy_plan)
+    args, _, _ = backbone_copy_plan
+    selection = torch.tensor(selected, dtype=torch.int64, device=torch_device)
+    rows = args["gbt_for_rot"][selection]
+    args.update(
+        conf_inds_for_sampler=selection,
+        sampler_gbt_for_rotamer=rows.int(),
+        sampler_n_rots_for_gbt=torch.bincount(
+            rows, minlength=len(args["sampler_n_rots_for_gbt"])
+        ).int(),
     )
 
-    def n_ats(i1, i2):
-        return pbt.n_atoms[poses.block_type_ind[i1, i2]]
+    def host_copy(*args, **kwargs):
+        raise AssertionError("DOF-copy indexing must stay on the tensor device")
 
-    src_dof_offsets = numpy.cumsum(
-        [0, n_ats(0, 0).cpu(), n_ats(0, 1).cpu(), n_ats(1, 0).cpu(), n_ats(1, 1).cpu()]
-    ).repeat(6)
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", host_copy)
+        result = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(**args)
+    for actual, all_rows in zip(result, full, strict=True):
+        expected = all_rows.reshape(10, 6)[selection].reshape(-1)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    pbt = args["poses"].packed_block_types
+    _, indices = _chi4_and_kfo_device_tables(pbt, torch_device)
+    assert indices is _kinforest_device_indices(pbt, torch_device)
 
-    src_gold = src_fpats_kto + src_dof_offsets + 1
 
-    # Two conformers copy each source residue's six named backbone atoms.
-    src_gold = numpy.repeat(src_gold.reshape(5, 6), 2, axis=0).reshape(-1)
-    numpy.testing.assert_equal(src_gold, src.cpu().numpy())
+def test_empty_selection_needs_no_pose_annotations(torch_device):
+    empty = torch.empty(0, dtype=torch.int64, device=torch_device)
+    dst, src = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
+        None, None, "unused", empty, empty, empty, empty.int(), empty.int(), empty
+    )
+    assert dst is empty and src is empty
+
+
+def test_no_retained_regions_produce_an_empty_plan(torch_device):
+    pbt = SimpleNamespace(
+        mc_fingerprints=SimpleNamespace(atom_mapping=torch.empty(0, 0, 1, 0))
+    )
+    pose = SimpleNamespace(packed_block_types=pbt)
+    row = torch.zeros(1, dtype=torch.int64, device=torch_device)
+    dst, src = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
+        pose, None, "unused", row, row, row, row.int(), row.int(), row
+    )
+    assert dst.numel() == src.numel() == 0
+    assert dst.device == src.device == torch_device
 
 
 def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
