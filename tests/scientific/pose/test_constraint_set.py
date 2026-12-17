@@ -1,10 +1,13 @@
 """Constraint topology, function remapping and scoring after pose splits."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from tmol_core.runtime import get_runtime, to_numpy
-from tests.scientific.score import single_term
+from tests.data import data_path
+from tests.scientific.score import pdb_pose, single_term
 from . import pdb_fragment
 
 
@@ -190,3 +193,90 @@ def test_split_constraint_set(api, backend, fragments, score, device):
         np.testing.assert_allclose(
             energies(batch.split(i)), original, rtol=1.3e-6, atol=1e-5
         )
+
+
+def test_get_torsion_angle(backend, score):
+    (term,) = score.all_terms()
+    atoms = np.zeros((2, 4, 3), np.float32)
+    atoms[:, :, 1] = [1, 1, -1, -1]
+    atoms[:, 0, 2] = 1
+    atoms[:, 3, 2] = [-1, 1]
+    angles = term.get_torsion_angle_test(backend.array(atoms))
+    np.testing.assert_allclose(to_numpy(angles), [-np.pi, 0], atol=1e-5, rtol=1e-5)
+
+
+def _check_periodic(backend, score, monkeypatch, angles, x0, energy, derivative):
+    # Inject angles outside the torsion function's principal interval.
+    (term,) = score.all_terms()
+    ops = replace(term._constraint_ops, torsion=lambda atoms: atoms[:, 0, 0])
+    monkeypatch.setattr(type(term), "_constraint_ops", ops)
+    atoms = np.zeros((len(angles), 4, 3))
+    atoms[:, 0, 0] = angles
+    with backend.double_precision():
+        params = backend.array(np.tile([x0, 0.5, 1.25], (len(angles), 1)))
+        values, grad = backend.scorer_value_and_grad(
+            lambda x: term.circularharmonic(x, params), backend.array(atoms)
+        )
+    np.testing.assert_allclose(values, energy)
+    np.testing.assert_allclose(grad[:, 0, 0], derivative)
+
+
+def test_circularharmonic_periodic_values_and_derivatives(backend, score, monkeypatch):
+    x = 0.7
+    _check_periodic(
+        backend, score, monkeypatch, [x - 2 * np.pi, x, x + 2 * np.pi], 0.2, 2.25, 4.0
+    )
+
+
+def test_circularharmonic_minus_pi_plus_pi_branch_equivalence(
+    backend, score, monkeypatch
+):
+    _check_periodic(
+        backend, score, monkeypatch, [-np.pi, np.pi], np.pi - 0.4, 1.89, 3.2
+    )
+
+
+def test_bounded_matches_piecewise_definition(backend, score):
+    (term,) = score.all_terms()
+    # Below, inside, quadratic above, and linear tail.
+    atoms = np.zeros((4, 2, 3))
+    atoms[:, 1, 0] = [1, 2.5, 3.1, 4]
+    with backend.double_precision():
+        params = backend.array(np.tile([2.0, 3.0, 0.5, 1.5], (4, 1)))
+        values, grad = backend.scorer_value_and_grad(
+            lambda x: term.bounded(x, params), backend.array(atoms)
+        )
+    np.testing.assert_allclose(values, [4, 0, 0.04, 3.75])
+    np.testing.assert_allclose(grad[:, 1, 0], [-8, 0, 0.8, 6])
+    np.testing.assert_array_equal(grad[:, 0, 0], -grad[:, 1, 0])
+
+
+def test_create_coordinate_constraints(api, backend, device, score, ubq_pdb):
+    pose = pdb_pose(backend, ubq_pdb)
+    pbt = pose.packed_block_types
+    types = to_numpy(pose.block_type_ind)
+    heavy = to_numpy(pbt.atom_is_real).astype(bool) & ~to_numpy(
+        pbt.atom_is_hydrogen
+    ).astype(bool)
+    mask = (types >= 0)[..., None] & heavy[types]
+    targets = to_numpy(pose.expand_coords()[0])[mask]
+    params = np.zeros((len(targets), 5), np.float32)
+    params[:, 1:4] = targets
+    params[:, 4] = 1
+    (term,) = score.all_terms()
+    cs = api.ConstraintSet.create_empty(device=device, n_poses=pose.n_poses)
+    cs = cs.add_constraints(
+        term.harmonic_coordinate,
+        backend.array(np.argwhere(mask)[:, None]),
+        backend.array(params),
+    )
+
+    def energy(stack):
+        scorer = score.render_whole_pose_scoring_module(
+            stack.replace(constraint_set=cs)
+        )
+        return to_numpy(scorer(stack.coords))
+
+    np.testing.assert_allclose(energy(pose), [0], atol=1e-5)
+    minimized = pdb_pose(backend, data_path("pdb", "kin_minimized_1ubq.pdb"))
+    np.testing.assert_allclose(energy(minimized), [4554.6299], atol=1e-3, rtol=1e-3)
