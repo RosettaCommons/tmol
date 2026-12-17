@@ -224,13 +224,12 @@ def build_methyl_branch_plan(  # noqa: C901
     native: Any, pose: Any, *, source: Any = None, diagnostics: dict | None = None
 ) -> tuple[MethylBranch, ...]:
     """Qualify actual native VAL/LEU methyl chemistry and take convention from ideal coords."""
-    from tmol_core.runtime import backend_for_pose
+    from tmol_core.runtime import to_numpy
 
-    be = backend_for_pose(pose)
     raw_types = getattr(pose, "block_type_ind64", None)
     if raw_types is None:
         raw_types = pose.block_type_ind
-    types_arr = be.to_numpy(raw_types)
+    types_arr = to_numpy(raw_types)
     if types_arr.ndim != 2 or types_arr.shape[0] != 1:
         raise ValueError("MethylBranch plan requires a single packed pose")
     adjacency, edge_order = _graph_from_biotite(native)
@@ -258,8 +257,8 @@ def build_methyl_branch_plan(  # noqa: C901
         raise ValueError("Duplicate physical-to-packed atom mapping")
     physical_for_packed = {int(p): i for i, p in enumerate(packed_indices)}
     types = types_arr[0].tolist()
-    offsets = be.to_numpy(pose.block_coord_offset)[0].tolist()
-    candidates, result = [], []
+    offsets = to_numpy(pose.block_coord_offset)[0].tolist()
+    candidates, result = 0, []
     for block, type_id in enumerate(types):
         if type_id < 0:
             continue
@@ -267,7 +266,7 @@ def build_methyl_branch_plan(  # noqa: C901
         base = bt.base_name
         if base not in _DEFINITIONS:
             continue
-        candidates.append(block)
+        candidates += 1
         names = _DEFINITIONS[base]
         if any(name not in bt.atom_to_idx for name in names):
             continue
@@ -409,9 +408,9 @@ def build_methyl_branch_plan(  # noqa: C901
         )
     if diagnostics is not None:
         diagnostics.update(
-            candidate_residues=len(candidates),
+            candidate_residues=candidates,
             qualified_residues=len(result),
-            skipped_residues=len(candidates) - len(result),
+            skipped_residues=candidates - len(result),
             protocol=METHYL_NAMING_PROTOCOL,
         )
     return tuple(result)

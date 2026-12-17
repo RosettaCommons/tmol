@@ -1,5 +1,6 @@
 """Ligand detection and atom typing without either numerical frontend."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from tmol_core.chemical.default import (
     default_canonical_ordering,
     default_patched_chemical_database,
 )
-from tmol_core.io import atom_array_from_file
+from tmol_core.io import atom_array_from_file, file_from_atom_array
 from tmol_core.ligand._detect import (
     _chem_comp_types_from_cif,
     _dimorphite_protonate_smiles,
@@ -180,36 +181,41 @@ class TestCovalentDetection:
         assert _residue_names_with_cross_residue_bonds(atoms) == frozenset({"NAG"})
 
 
-_YANJING_BTN_DIR = Path(
-    "/home/yanjing/beta_barrels/codebase/foundry-dev/structures/default_dgpo/all_samples"
-)
+def _btn_contact_cif(path, distance):
+    """Recreate a tight, unlinked B;N contact using the bundled 1BDO coordinates."""
+    structure = atom_array_from_file(
+        data_path("covalent_fixtures", "lys_biotin_1bdo.cif")
+    )
+    # Split the components to remove the deposited Lys122–biotin bond.
+    protein = structure[structure.res_name != "BTN"]
+    ligand = structure[structure.res_name == "BTN"]
+    ligand.res_name[:] = "B;N"
+    ligand.chain_id[:] = "B"
+    nz = protein.coord[(protein.res_id == 122) & (protein.atom_name == "NZ")][0]
+    delta = ligand.coord[ligand.atom_name == "C11"][0] - nz
+    ligand.coord += delta * (distance / np.linalg.norm(delta) - 1)
+    return file_from_atom_array(protein + ligand, path)
 
 
-@pytest.mark.parametrize(
-    "filename",
-    [
-        "9c9e8b02__BTN_10_generated.cif",
-        "9c9e8b02__BTN_12_generated.cif",
-        "9c9e8b02__BTN_26_generated.cif",
-    ],
-)
-def test_btn_close_contact_ligand_not_dropped_as_covalent(filename) -> None:
-    """Real Yanjing complexes with tight B;N-protein contacts stay as ligands.
+@pytest.mark.parametrize("sample,distance", [(10, 1.0), (12, 1.3), (26, 1.6)])
+def test_btn_close_contact_ligand_not_dropped_as_covalent(
+    sample, distance, tmp_path
+) -> None:
+    """Clashes in unminimized models must not turn a ligand into a covalent adduct.
 
-    These files have the ligand heavy atoms within ~1.0-1.6 A of a protein atom
-    (clashes in unminimized generated models). They used to be discarded as
-    covalently linked, leaving the ligand out of the pose and ddG meaningless.
+    Set TMOL_BTN_DIR to replay the original generated complexes instead of
+    the controlled 1BDO contacts spanning the same 1.0–1.6 Å range.
     """
-
-    cif_path = _YANJING_BTN_DIR / filename
-    try:
-        available = cif_path.exists()
-    except OSError:  # directory exists but belongs to another user
-        available = False
-    if not available:
-        pytest.skip(f"Yanjing dataset not available: {cif_path}")
-
-    arr = atom_array_from_file(cif_path)
+    directory = os.getenv("TMOL_BTN_DIR")
+    if directory:
+        path = Path(directory) / f"9c9e8b02__BTN_{sample}_generated.cif"
+    else:
+        path = _btn_contact_cif(tmp_path / "contact.cif", distance)
+    arr = atom_array_from_file(path)
+    if not directory:
+        nz = arr.coord[(arr.res_id == 122) & (arr.atom_name == "NZ")][0]
+        c11 = arr.coord[arr.atom_name == "C11"][0]
+        assert np.linalg.norm(c11 - nz) == pytest.approx(distance, abs=1e-3)
 
     ligands = _detect_nonstandard_residues(arr, default_canonical_ordering())
     btn = next((lig for lig in ligands if lig.res_name == "B;N"), None)

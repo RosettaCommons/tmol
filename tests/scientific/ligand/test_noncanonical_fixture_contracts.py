@@ -163,16 +163,14 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
 def test_renamed_components_process_identically(
     fixture, api, backend, default_database
 ):
-    """A component renamed beyond any dictionary keeps its chemistry."""
+    """Unknown names preserve chemistry and known inputs need no ligand setup."""
     cif = data_path(*fixture.split("/"))
     array = atom_array_from_file(cif)
     noncanonical = _noncanonical_names(array, default_database)
-    if not noncanonical:
-        pytest.skip(f"{fixture} carries no noncanonical component to rename")
 
-    def build(atoms):
+    def build(atoms, *, prepare=True):
         return api.pose_stack_from_atom_array(
-            atoms, prepare_ligands=True, ligand_seed=SEED, optimize_hydrogens=False
+            atoms, prepare_ligands=prepare, ligand_seed=SEED, optimize_hydrogens=False
         )
 
     named = build(array)
@@ -189,7 +187,9 @@ def test_renamed_components_process_identically(
         with pytest.raises(LigandPreparationError, match="declared but unresolved"):
             build(renamed_array)
         return
-    renamed = build(renamed_array)
+    # The mirror controls and AIB use only built-in residue types. For those
+    # structures, turning ligand preparation off must give the same pose.
+    renamed = build(renamed_array) if aliases else build(array, prepare=False)
     assert np.isfinite(
         backend.numpy(renamed.coords)[backend.numpy(renamed.real_atoms)]
     ).all()
