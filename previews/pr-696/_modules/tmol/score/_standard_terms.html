@@ -483,7 +483,7 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.score._standard_terms</h1><div class="highlight"><pre>
-<span></span><span class="sd">"""All 12 standard native/Torch energy terms over shared ``tmol_core.scoring``."""</span>
+<span></span><span class="sd">"""Standard native/Torch energy terms over shared ``tmol_core.scoring``."""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
@@ -511,7 +511,8 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._atom_type_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeDependentTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._bond_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">BondDependentTerm</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_ExactScoreOps</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">bind_native_terms</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.backbone_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">BackboneTorsionParamResolver</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._convert_float64</span><span class="w"> </span><span class="kn">import</span> <span class="n">_convert_float64</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._scoring_module</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -548,7 +549,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.count_pair</span><span class="w"> </span><span class="kn">import</span> <span class="n">packed_ljlk_distances</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.disulfide</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">disulfide_parameter_columns</span><span class="p">,</span>
-    <span class="n">has_disulfide</span><span class="p">,</span>
+    <span class="n">DisulfidePreparation</span><span class="p">,</span>
     <span class="n">disulfide_connections</span><span class="p">,</span>
     <span class="n">disulfide_parameter_signs</span><span class="p">,</span>
     <span class="n">pack_disulfide_connections</span><span class="p">,</span>
@@ -1411,7 +1412,6 @@
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.CartBondedEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">CartBondedEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">CartBondedPreparation</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"cartbonded"</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">lockstep</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1532,7 +1532,6 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">GenBondedEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">GenBondedPreparation</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"genbonded"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">lockstep</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1625,7 +1624,6 @@
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.BackboneTorsionEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">BackboneTorsionEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"backbone_torsion"</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">lockstep</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
     <span class="n">param_resolver</span><span class="p">:</span> <span class="n">BackboneTorsionParamResolver</span>
 
@@ -1705,9 +1703,8 @@
 
 <div class="viewcode-block" id="DisulfideEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.DisulfideEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">DisulfideEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">DisulfideEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">DisulfidePreparation</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"disulfide"</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1771,10 +1768,10 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_term_is_invariant_zero</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="ow">not</span> <span class="n">has_disulfide</span><span class="p">(</span>
+        <span class="k">return</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">active</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">,</span>
+            <span class="p">{</span><span class="s2">"disulfide_conns"</span><span class="p">:</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">},</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
@@ -1788,9 +1785,14 @@
         <span class="k">return</span> <span class="p">[</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
-            <span class="n">values</span> <span class="o">*</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_disulfide_parameter_signs</span><span class="p">,</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">native_inputs</span><span class="p">(</span>
+                <span class="p">{</span>
+                    <span class="s2">"disulfide_conns"</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">,</span>
+                    <span class="s2">"disulfide_parameters"</span><span class="p">:</span> <span class="n">values</span> <span class="o">*</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_disulfide_parameter_signs</span><span class="p">,</span>
+                <span class="p">},</span>
+                <span class="n">connection_atoms</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span>
+                <span class="n">downstream</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
+            <span class="p">),</span>
         <span class="p">]</span></div>
 
 
@@ -1800,7 +1802,6 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">DunbrackEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"dunbrack"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1881,69 +1882,89 @@
 
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">MetalCoordinationEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">MetalCoordinationPreparation</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"metal"</span>
-    <span class="n">_exact_ops</span> <span class="o">=</span> <span class="n">_ExactScoreOps</span><span class="p">(</span><span class="mi">5</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_PaletteEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Bind shared palette tables with device-aware Torch annotation lifetimes."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">):</span>
-        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">device</span>
-        <span class="n">MetalCoordinationPreparation</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">metal_coordination</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_preparations</span><span class="p">(</span><span class="n">param_db</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">setup_native</span><span class="p">(</span><span class="n">param_db</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,)</span>
+            <span class="n">param_db</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,)</span>
         <span class="p">)</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">pose_name</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_key</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"_</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">_annotation"</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_host</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">_host"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
-        <span class="n">cached</span> <span class="o">=</span> <span class="n">_cached_annotation</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span> <span class="s2">"_metal_coordination_annotation"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span>
-        <span class="p">)</span>
+        <span class="n">cached</span> <span class="o">=</span> <span class="n">_cached_annotation</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">cached</span>
-        <span class="n">host</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepare_packed</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">chem_db</span><span class="o">.</span><span class="n">atom_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span>
-        <span class="p">)</span>
-        <span class="n">fields</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">k</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">v</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">host</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="p">}</span>
-        <span class="n">fields</span><span class="p">[</span><span class="s2">"metal_coordination_host"</span><span class="p">]</span> <span class="o">=</span> <span class="n">host</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepare_native</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">family</span> <span class="o">==</span> <span class="s2">"bonded"</span><span class="p">:</span>
+            <span class="n">arrays</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_dev_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">host</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">_store_annotation</span><span class="p">(</span>
+                <span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span> <span class="n">arrays</span>
+            <span class="p">)</span>
+        <span class="n">fields</span> <span class="o">=</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">host</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
         <span class="n">_set_attrs</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+        <span class="nb">setattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">,</span> <span class="n">host</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_store_annotation</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
-            <span class="s2">"_metal_coordination_annotation"</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span>
-            <span class="nb">tuple</span><span class="p">(</span><span class="n">fields</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">host</span><span class="p">),</span>
-            <span class="n">fields</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">fields</span><span class="p">),</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="n">fields</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span>
+            <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">fields</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">),</span>
         <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_term_is_invariant_zero</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="n">bti</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
-        <span class="n">is_metal</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">metal_coordination_conn_metal</span><span class="p">[</span>
-                <span class="n">bti</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-            <span class="p">]</span>
-            <span class="o">&gt;=</span> <span class="mi">0</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="k">return</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">((</span><span class="n">is_metal</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">bti</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">))</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">):</span>
+        <span class="n">arrays</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">),</span> <span class="n">arrays</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">check_donors</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">host</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">metal_coordination_host</span>
-        <span class="n">validate_donors</span><span class="p">(</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_term_is_invariant_zero</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">family</span> <span class="o">==</span> <span class="s2">"bonded"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">return</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">active</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_tables</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_pose</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">validate</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-            <span class="n">host</span><span class="p">[</span><span class="s2">"metal_coordination_conn_virt"</span><span class="p">],</span>
-            <span class="n">host</span><span class="p">[</span><span class="s2">"metal_coordination_conn_key"</span><span class="p">],</span>
+            <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">),</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="n">arrays</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">check_donors</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="k">return</span> <span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span> <span class="o">*</span><span class="n">arrays</span><span class="p">]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">family</span> <span class="o">==</span> <span class="s2">"bonded"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">[</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+                <span class="n">pbt</span><span class="o">.</span><span class="n">atom_paths_from_conn</span><span class="p">,</span>
+                <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
+            <span class="p">]</span>
+        <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tables</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">validate</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">inputs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">native_inputs</span><span class="p">(</span>
+            <span class="n">tables</span><span class="p">,</span>
+            <span class="n">connection_atoms</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span>
+            <span class="n">downstream</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span> <span class="o">*</span><span class="n">inputs</span><span class="p">]</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">MetalCoordinationEnergyTerm</span><span class="p">(</span><span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">MetalCoordinationPreparation</span><span class="p">):</span>
+    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"metal"</span>
+    <span class="n">check_donors</span> <span class="o">=</span> <span class="n">_PaletteEnergyTerm</span><span class="o">.</span><span class="n">_validate_pose</span>
+
+
+<span class="n">bind_native_terms</span><span class="p">(</span><span class="nb">globals</span><span class="p">(),</span> <span class="n">_PaletteEnergyTerm</span><span class="p">)</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_RefAnnotationSource</span><span class="p">:</span>

@@ -1739,6 +1739,12 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">native score registration</span></a>,
+declare the execution family in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the
+native type in the corresponding list in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
+Reuse the family dispatch for both frontends. Keep numeric operation IDs
+and exported symbol names stable. Put a new term’s validation, topology
+and table order in shared code.</p>
 <p>For bonded terms, bind the table shapes once in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
 Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
 generic bonded terms use <code class="docutils literal notranslate"><span class="pre">tmol/score/common/bonded.hh</span></code> for dispatch, masks,

@@ -566,13 +566,45 @@ before <code class="docutils literal notranslate"><span class="pre">omega</span>
 to load weights, apply options and manage active terms. A single channel
 index determines term order and body-count groups. Setting the last
 nonzero weight of a term to zero removes it from the scorer.</p></li>
-<li><p>For a changed kernel signature, update the shared argument layout and the
-bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
-and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
-For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
+<li><p>For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
 <code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
 in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
 </ul>
+<section id="registering-a-native-score">
+<h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
+<p>A term that uses an existing bonded or single-channel connection layout
+needs two shared declarations. Both frontends get whole-pose, block-pair
+and rotamer scoring, including coordinate derivatives.</p>
+<ol class="arabic simple">
+<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>, append the new public channels and
+add one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Its <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> names a family and a
+host preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example,
+generic bonded scoring uses <code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>.</p></li>
+<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>, add the same key, the native type
+and a fresh numeric ID to <code class="docutils literal notranslate"><span class="pre">TMOL_BONDED_SCORES</span></code> or <code class="docutils literal notranslate"><span class="pre">TMOL_CONNECTION_SCORES</span></code>.
+Connection rows also name the pose symbol stem. Use the key for new
+terms. Keep existing IDs and symbols stable.</p></li>
+</ol>
+<p>For bonded terms, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns a tuple of host arrays.
+The adapters supply the connection paths. The native type declares the
+table and channel counts, accumulation policy and table binder. See
+<code class="docutils literal notranslate"><span class="pre">GenBonded</span></code> for the native side.</p>
+<p>For connections, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns named arrays. Use
+<code class="docutils literal notranslate"><span class="pre">native_inputs</span></code> to place shared topology arrays in kernel order and
+<code class="docutils literal notranslate"><span class="pre">validate</span></code> for chemistry checks. Match the identity row count, mobility
+mask and gradient requirements to the native type. For example, disulfide
+uses two identity rows and a forward gradient buffer. Metal coordination
+uses three rows and accepts a mobility mask.</p>
+<p><code class="docutils literal notranslate"><span class="pre">bind_native_terms</span></code> supplies the public classes. Existing Torch overrides
+preserve annotation identity and mutable parameters. The C++ lists emit
+the Torch operators and JAX FFI targets. A new execution family still
+needs an adapter for its calling convention. Fused whole-pose plans have
+a separate, fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>.</p>
+<p>Rebuild both native extensions and run the stock term contract in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
+new term against independent energies and gradients, including empty
+inputs and asymmetric block-pair weights.</p>
+</section>
 <section id="which-scoring-paths-share-the-math">
 <h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
 <p>The two frontends use the same CPU/CUDA energies and first coordinate
@@ -816,6 +848,7 @@ source-tree probes.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
 </ul>
 </li>
