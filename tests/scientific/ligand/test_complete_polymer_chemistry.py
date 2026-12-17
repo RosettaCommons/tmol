@@ -157,6 +157,22 @@ def test_substituted_phosphate_does_not_receive_a_fifth_neighbor(
     assert sorted(capped.element[neighbors]) == sorted(["O", "O", "O", element])
 
 
+@pytest.mark.parametrize("code, sulfur, order", [("SRA", "S2P", 2), ("OKT", "S01", 1)])
+def test_missing_oxygen_beside_a_phosphate_substitution(
+    default_database, code, sulfur, order
+):
+    array = nucleotide(code, drop=("OP1",))
+    profile = _profile_for_atom_array(array, {"P", "O3'"}, default_database.chemical)
+    completed = _complete_backbone_from_reference(array, profile, default_database)
+    capped, _ = _cap_residue(completed, profile)
+    p = int(np.flatnonzero(capped.atom_name == "P")[0])
+    neighbors, orders = capped.bonds.get_bonds(p)
+    assert sorted(orders) == [1, 1, 1, 2]
+    assert dict(zip(capped.atom_name[neighbors], orders))[sulfur] == order
+    oxygen = int(np.flatnonzero(capped.atom_name == "OP1")[0])
+    assert 1.3 < np.linalg.norm(capped.coord[oxygen] - capped.coord[p]) < 1.8
+
+
 @pytest.mark.parametrize("code, sulfur", [("SRA", "S2P"), ("OKT", "S01")])
 def test_terminal_phosphorothioate_releases_its_leaving_oxygen(
     default_database, conformer_execution, code, sulfur

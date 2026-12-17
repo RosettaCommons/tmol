@@ -1995,6 +1995,28 @@ def _generic_na_profile(path, chemdb) -> PolymerProfile:
     )
 
 
+def _backbone_substitutions(atom_array, profile, donor, wanted):
+    """Match extra neighbours to missing reference leaves after alias resolution."""
+    if profile.polymer_type != "nucleic_acid" or atom_array.bonds is None:
+        return {}, set()
+    reference = _backbone_neighbors(profile, donor)
+    observed, _, _ = _heavy_adjacency(atom_array)
+    optional = wanted - profile.required_atoms()
+    substitutions = {}
+    frame = set()
+    for parent, attached in reference.items():
+        leaves = {a for a in attached & optional if len(reference[a]) == 1}
+        if not leaves:
+            continue
+        extra = observed.get(parent, set()) - reference.keys()
+        # Retain the first canonical name when equivalent sites are missing.
+        substitutions.update(zip(sorted(extra), sorted(leaves, reverse=True)))
+        if 0 < len(extra) < len(leaves):
+            # The substituent sets the orientation of its missing neighbour.
+            frame = {parent} | attached
+    return substitutions, frame
+
+
 def _complete_backbone_from_reference(atom_array, profile, param_db):
     """Backbone atoms the residue is missing, donated by a canonical one.
 
@@ -2022,36 +2044,37 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
     if donor_type is None:
         return atom_array
 
-    # Aliases are resolved by now. A substituent (e.g. sulfur in a
-    # phosphorothioate) can already occupy a missing terminal atom's site.
-    if profile.polymer_type == "nucleic_acid" and atom_array.bonds is not None:
-        reference = _backbone_neighbors(profile, donor_type)
-        neighbors, _, _ = _heavy_adjacency(atom_array)
-        for atom in wanted - profile.required_atoms():
-            if len(reference[atom]) != 1:
-                continue
-            (parent,) = reference[atom]
-            if len(neighbors.get(parent, ())) >= len(reference[parent]):
-                wanted.remove(atom)
-        if not wanted:
-            return atom_array
+    substitutions, frame = _backbone_substitutions(
+        atom_array, profile, donor_type, wanted
+    )
+    wanted.difference_update(substitutions.values())
+    if not wanted:
+        return atom_array
     from tmol_core.ligand._preparation import _ideal_coords_by_name
 
+    # Keep source names on the residue. Match the donor only for fitting
+    # and localizing bond orders (e.g. P=S already supplies the double bond).
     coords = _ideal_coords_by_name(donor_type)
-    shared = sorted(present & set(coords))
+    names = [substitutions.get(n, n) for n in atom_array.atom_name]
+    observed = dict(zip(names, atom_array.coord))
+    shared = observed.keys() & coords.keys()
+    if len(wanted) == 1 and len(frame & shared) >= 3:
+        shared &= frame
+    shared = sorted(shared)
     if len(shared) < 3 or not wanted <= set(coords):
         return atom_array
 
-    observed = {str(n): c for n, c in zip(atom_array.atom_name, atom_array.coord)}
     rotation, offset = _superposition(
         numpy.array([coords[n] for n in shared]),
         numpy.array([observed[n] for n in shared]),
     )
     added = struc.AtomArray(len(wanted))
+    elements = {a.name: a.element for a in param_db.chemical.atom_types}
+    types = {a.name: a.atom_type for a in donor_type.atoms}
     for i, name in enumerate(sorted(wanted)):
         added.coord[i] = coords[name] @ rotation.T + offset
         added.atom_name[i] = name
-        added.element[i] = _element_of(donor_type, name)
+        added.element[i] = elements.get(types.get(name), name[0])
     for field in _RESIDUE_IDENTITY:
         if field in atom_array.get_annotation_categories():
             source = atom_array.get_annotation(field)
@@ -2064,19 +2087,11 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
     )
     index = {str(n): i for i, n in enumerate(combined.atom_name)}
     bonds = struc.BondList(combined.array_length())
+    existing_orders = {}
     if atom_array.bonds is not None:
         for i, j, order in atom_array.bonds.as_array():
             bonds.add_bond(int(i), int(j), int(order))
-    existing_orders = (
-        {
-            frozenset(
-                (str(atom_array.atom_name[i]), str(atom_array.atom_name[j]))
-            ): int(order)
-            for i, j, order in atom_array.bonds.as_array()
-        }
-        if atom_array.bonds is not None
-        else {}
-    )
+            existing_orders[frozenset((names[i], names[j]))] = int(order)
     for a, b, bond_order, *_ in _localized_bonds(donor_type, existing_orders):
         if a in index and b in index and (a in wanted or b in wanted):
             bonds.add_bond(index[a], index[b], bond_order)
@@ -2121,15 +2136,6 @@ def _localized_bonds(residue_type, existing_orders=None):
             seen.add(bond)
             localized.append((bond[0], bond[1], 2 if bond in doubled else 1))
     return localized
-
-
-def _element_of(residue_type, name):
-    """The element of one of a canonical residue's atoms, from its type."""
-    types = {a.name: a.atom_type for a in residue_type.atoms}
-    elements = {
-        a.name: a.element for a in default_patched_chemical_database().atom_types
-    }
-    return elements.get(types.get(name, ""), name[0])
 
 
 def _superposition(source, target):
