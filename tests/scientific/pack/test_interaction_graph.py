@@ -1,6 +1,7 @@
 """Native complete and streaming interaction graphs on identical sparse inputs."""
 
 import itertools
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -14,6 +15,8 @@ from . import (
     graph_metadata,
     packing_driver,
     score_entries,
+    sparse_annealer_cases,
+    sparse_annealer_graph,
     staged_graph,
 )
 
@@ -346,22 +349,55 @@ def test_recorded_interaction_graph(backend, api, ubiquitin, device, batch):
         np.testing.assert_array_equal(energies[position[present]], expected[present])
 
 
+@contextmanager
+def _torch_rng(backend, seed):
+    torch = backend.module
+    cuda = backend.requested_device == "cuda"
+    with torch.random.fork_rng(devices=[backend.device] if cuda else []):
+        if cuda:
+            torch.cuda.manual_seed(seed)
+        else:
+            torch.random.default_generator.manual_seed(seed)
+        yield
+
+
+def _anneal_graph(backend, graph, width, seed):
+    """Run the native schedule using the graph's retained rotamers."""
+    tables = (*graph[1:7], *graph[11:15], graph[10], graph[15])
+    if backend.framework == "torch":
+        driver = packing_driver(backend)
+        prepared = driver.PackerEnergyTables(
+            graph[0].item(), *tables[:6], width, *tables[6:]
+        )
+        with _torch_rng(backend, seed):
+            return driver._run_simulated_annealing(prepared)
+    maximum = int(_host(graph[2]).max()) if backend.requested_device == "cuda" else 0
+    run = _jax_annealer(backend, tables, width, maximum, seed, 128)
+    return run()
+
+
+@pytest.mark.parametrize("chunk_size", [7, 16, 32])
+@sparse_annealer_cases
+def test_sparse_annealing_minimum(backend, device, chunk_size, counts, edges):
+    graph, expected = sparse_annealer_graph(counts, edges, device, chunk_size)
+    scores, assignments = _anneal_graph(backend, graph, chunk_size, 20261006)
+    assert scores.shape == (len(counts), _finalists(backend))
+    assert assignments.shape == (*scores.shape, graph[4].shape[1])
+    assert assignments.device == scores.device == device
+    assert not np.count_nonzero(to_numpy(assignments))
+    target = np.repeat(
+        np.asarray(expected, np.float32)[:, None], scores.shape[1], axis=1
+    )
+    backend.assert_close(scores, backend.array(target))
+
+
 @pytest.mark.parametrize("batch", [1, 2])
 def test_recorded_annealing(backend, api, ubiquitin, device, batch):
     rots, indices, values = _ubiquitin_entries(backend, api, ubiquitin(), batch)
     width = 16
     graph = _complete(backend, interaction_graph_inputs(rots), indices, values, width)
     remaining = _remaining_blocks(graph)
-    driver = packing_driver(backend)
-    tables = (*graph[1:7], *graph[11:15], graph[10], graph[15])
-    if backend.framework == "torch":
-        prepared = driver.PackerEnergyTables(
-            graph[0].item(), *tables[:6], width, *tables[6:]
-        )
-        scores, assignments = driver._run_simulated_annealing(prepared)
-    else:
-        run = _jax_annealer(backend, tables, width, rots.max_n_rots_per_pose, 42, 128)
-        scores, assignments = run()
+    scores, assignments = _anneal_graph(backend, graph, width, 42)
     assert scores.device == assignments.device == device
     assert scores.shape == (batch, _finalists(backend))
     assert assignments.shape == (*scores.shape, remaining)
@@ -448,11 +484,7 @@ def _annealer(backend, counts, width, seed, *, independent=False):
         rng = torch.cuda if cuda else torch
 
         def run():
-            with torch.random.fork_rng(devices=[backend.device] if cuda else []):
-                if cuda:
-                    torch.cuda.manual_seed(seed)
-                else:
-                    torch.random.default_generator.manual_seed(seed)
+            with _torch_rng(backend, seed):
                 scores, assignments = _pack_anneal(
                     sum(counts), *args[:6], width, *args[6:], trials
                 )

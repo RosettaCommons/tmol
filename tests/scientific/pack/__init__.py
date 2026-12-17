@@ -207,3 +207,35 @@ def staged_graph(metadata, term_entries, chunk_size):
             execution,
         )
         return execution._finalize_wide(graph) if runtime.name == "jax" else graph
+
+
+# Unequal row lengths and partial chunks exercise both annealer order tables.
+sparse_annealer_cases = pytest.mark.parametrize(
+    "counts,edges",
+    [
+        (
+            [[35, 17, 3, 2], [2, 33, 5, 0]],
+            [(0, 0, 1), (0, 0, 3), (0, 1, 3), (0, 2, 3), (1, 0, 2), (1, 1, 2)],
+        ),
+        ([[2] * 8, [0] * 8], [(0, 0, 7), (0, 3, 5)]),
+    ],
+    ids=["full_order_larger", "lite_order_larger"],
+)
+
+
+def sparse_annealer_graph(counts, edges, device, chunk_size):
+    """The energy increases with either local index, so rotamer zero is optimal."""
+    metadata = graph_metadata(counts, device)
+    graph = staged_graph(metadata, [score_entries(metadata, edges)], chunk_size)
+    expected = []
+    for pose, pose_counts in enumerate(counts):
+        energy = sum(
+            0.5 + pose + block * 0.0625 for block, n in enumerate(pose_counts) if n
+        )
+        energy += sum(
+            1.0 + pose + first * 0.25 + second * 0.125
+            for edge_pose, first, second in edges
+            if edge_pose == pose
+        )
+        expected.append(energy)
+    return graph, expected
