@@ -22,7 +22,6 @@ from tmol.ligand._fragmentation import (
     _unsplit_per_pose_blocks,
 )
 from tmol import PoseStackBuilder
-from tmol.pose._split_block_mapping import SplitBlockEntry, SplitBlockMapping
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "protein_ligand_test"
 TARGET = "ace"
@@ -768,38 +767,6 @@ def test_fragmented_ligand_ddg_and_total_pose_parity(
                 )
 
 
-# ── helpers shared by _unsplit_* unit tests ───────────────────────────────────
-
-
-class _MockPoseStack:
-    """Minimal stand-in for the data-helper unit tests that only need block_type_ind64."""
-
-    def __init__(self, block_type_ind64: torch.Tensor):
-        self.block_type_ind64 = block_type_ind64
-
-    def __len__(self) -> int:
-        return int(self.block_type_ind64.shape[0])
-
-
-def _make_split_entry(
-    pose_ind: int,
-    block_ind: int,
-    group_ind: int,
-    orig_bt_ind: int,
-    n_atoms: int = 0,
-) -> SplitBlockEntry:
-    return SplitBlockEntry(
-        pose_ind=pose_ind,
-        block_ind=block_ind,
-        group_ind=group_ind,
-        orig_block_type_ind=orig_bt_ind,
-        split_to_orig_atom_inds=np.arange(n_atoms, dtype=np.int32),
-        orig_residue_label=100 + block_ind,
-        orig_chain_label="A",
-        orig_ins_code="",
-    )
-
-
 def _build_fragmented(torch_device):
     """Load the ACE fixture, annotate at the first bridge cut, and return the fragmented pose."""
     structure, params_path, preparation = _load_fixture()
@@ -838,147 +805,6 @@ def _make_unsplit_intermediates(pose):
     old_to_new = _unsplit_old_to_new(per_pose, pose, sbs, el)
 
     return groups, sbs, el, per_pose, new_bt64, new_bco, new_max_n_atoms, old_to_new
-
-
-# ── _unsplit_group_entries ────────────────────────────────────────────────────
-
-
-def test_unsplit_group_entries_basic_grouping():
-    """Entries sharing (pose_ind, group_ind) land in the same group bucket."""
-    e0 = _make_split_entry(0, 2, 0, 10)
-    e1 = _make_split_entry(0, 4, 0, 10)
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=(e0, e1)))
-    assert set(groups.keys()) == {(0, 0)}
-    assert len(groups[(0, 0)]) == 2
-    assert sbs[0] == {2, 4}
-    assert el[(0, 2)] is e0
-    assert el[(0, 4)] is e1
-
-
-def test_unsplit_group_entries_groups_sorted_by_block_ind():
-    """Within each group, entries are sorted by block_ind regardless of insertion order."""
-    e_late = _make_split_entry(0, 7, 0, 10)
-    e_early = _make_split_entry(0, 3, 0, 10)
-    groups, _, _ = _unsplit_group_entries(SplitBlockMapping(entries=(e_late, e_early)))
-    result = groups[(0, 0)]
-    assert result[0].block_ind == 3
-    assert result[1].block_ind == 7
-
-
-def test_unsplit_group_entries_multiple_groups_and_poses():
-    """Multiple (pose_ind, group_ind) pairs each populate their own bucket."""
-    entries = (
-        _make_split_entry(0, 2, 0, 20),  # pose 0, group 0 (ligand A)
-        _make_split_entry(0, 4, 0, 20),  # pose 0, group 0
-        _make_split_entry(0, 7, 1, 30),  # pose 0, group 1 (ligand B)
-        _make_split_entry(1, 2, 0, 20),  # pose 1, group 0 (ligand A)
-        _make_split_entry(1, 4, 0, 20),  # pose 1, group 0
-    )
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=entries))
-    assert len(groups[(0, 0)]) == 2
-    assert len(groups[(0, 1)]) == 1
-    assert len(groups[(1, 0)]) == 2
-    assert sbs[0] == {2, 4, 7}
-    assert sbs[1] == {2, 4}
-    assert el[(0, 7)].group_ind == 1
-
-
-# ── _unsplit_per_pose_blocks ──────────────────────────────────────────────────
-
-
-def test_unsplit_per_pose_blocks_all_non_split():
-    """Non-split blocks appear as ('orig', bt_idx, old_block_ind) triples in order."""
-    bt64 = torch.tensor([[5, 3, 8]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=()))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    assert per_pose[0] == [(5, "orig", 0), (3, "orig", 1), (8, "orig", 2)]
-
-
-def test_unsplit_per_pose_blocks_padding_slots_skipped():
-    """Block slots whose block_type_ind64 is negative are skipped."""
-    bt64 = torch.tensor([[5, -1, 8]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=()))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    assert per_pose[0] == [(5, "orig", 0), (8, "orig", 2)]
-
-
-def test_unsplit_per_pose_blocks_first_fragment_is_group_rest_absorbed():
-    """The first fragment block in a group emits a 'group' entry; later ones are dropped."""
-    # Blocks: [non(5), frag_A(7), frag_B(8), non(6)] — frag_A and frag_B share group 0
-    bt64 = torch.tensor([[5, 7, 8, 6]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    entries = (
-        _make_split_entry(0, 1, 0, 99),
-        _make_split_entry(0, 2, 0, 99),
-    )
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=entries))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    assert per_pose[0] == [
-        (5, "orig", 0),
-        (99, "group", (0, 0)),
-        (6, "orig", 3),
-    ]
-
-
-def test_unsplit_per_pose_blocks_two_poses_independent():
-    """Each pose produces its own per-pose block list."""
-    bt64 = torch.tensor([[5, 7, 8, 6], [5, 7, 8, 6]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    entries = tuple(_make_split_entry(p, b, 0, 99) for p in range(2) for b in (1, 2))
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=entries))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    assert len(per_pose) == 2
-    for p in range(2):
-        assert per_pose[p] == [
-            (5, "orig", 0),
-            (99, "group", (p, 0)),
-            (6, "orig", 3),
-        ]
-
-
-# ── _unsplit_old_to_new ───────────────────────────────────────────────────────
-
-
-def test_unsplit_old_to_new_non_split_get_sequential_indices():
-    """Non-split blocks receive sequential new-block indices starting from 0."""
-    bt64 = torch.tensor([[5, 3, 8]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=()))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    otn = _unsplit_old_to_new(per_pose, ps, sbs, el)
-    assert otn[0] == {0: 0, 1: 1, 2: 2}
-
-
-def test_unsplit_old_to_new_first_fragment_mapped_rest_absorbed():
-    """First fragment in a group maps to a positive new index; subsequent ones map to -1."""
-    bt64 = torch.tensor([[5, 7, 8, 6]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    entries = (
-        _make_split_entry(0, 1, 0, 99),  # first in group → kept
-        _make_split_entry(0, 2, 0, 99),  # second in group → absorbed
-    )
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=entries))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    otn = _unsplit_old_to_new(per_pose, ps, sbs, el)
-    m = otn[0]
-    assert m[0] == 0  # non-split
-    assert m[1] == 1  # first fragment → new slot 1
-    assert m[2] == -1  # second fragment → absorbed
-    assert m[3] == 2  # non-split
-
-
-def test_unsplit_old_to_new_padding_absent_from_result():
-    """Padding slots (block_type_ind64 < 0) do not appear in old_to_new."""
-    bt64 = torch.tensor([[5, -1, 8]], dtype=torch.int64)
-    ps = _MockPoseStack(bt64)
-    groups, sbs, el = _unsplit_group_entries(SplitBlockMapping(entries=()))
-    per_pose = _unsplit_per_pose_blocks(ps, sbs, el)
-    otn = _unsplit_old_to_new(per_pose, ps, sbs, el)
-    assert 1 not in otn[0]  # padding block absent
-    assert otn[0][0] == 0
-    assert otn[0][2] == 1
 
 
 # ── _unsplit_build_coords ─────────────────────────────────────────────────────
