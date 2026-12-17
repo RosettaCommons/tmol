@@ -92,6 +92,19 @@ def _backbone_dims(data):
     )
 
 
+def _mirror_record(source, **changes):
+    """Preserve read-only library storage when reflection allocates new arrays."""
+    for name, value in changes.items():
+        original = getattr(source, name)
+        if (
+            isinstance(original, np.ndarray)
+            and not original.flags.writeable
+            and value is not None
+        ):
+            value.setflags(write=False)
+    return attr.evolve(source, **changes)
+
+
 def _mirror_rotameric_data(data):
     dims, start, step = _backbone_dims(data)
     target_start = [_reflected_grid_start(s, d) for s, d in zip(start, step)]
@@ -107,7 +120,7 @@ def _mirror_rotameric_data(data):
     counts = _wells_per_chi(data)
     n_chi = data.rotamers.shape[1]
     alias = data.rotamer_alias
-    return attr.evolve(
+    return _mirror_record(
         data,
         backbone_is_mirrored=not was_mirrored,
         backbone_dihedral_start=target_start,
@@ -158,7 +171,7 @@ def _mirror_semi_rotameric_library(
         [*step, library.non_rot_chi_step],
     )
     chi_rotamers = library.rotameric_chi_rotamers
-    return attr.evolve(
+    return _mirror_record(
         library,
         table_name=_d_table_name(library.table_name),
         rotameric_data=_mirror_rotameric_data(data),
