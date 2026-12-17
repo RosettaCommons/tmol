@@ -355,7 +355,6 @@ def _prepare_minimization(
     *,
     movable_blocks=None,
     rendered_scorer=None,
-    kinematic=False,
 ):
     if cuda_graph is not None and not isinstance(cuda_graph, bool):
         raise TypeError("cuda_graph must be True, False or None")
@@ -378,25 +377,32 @@ def _prepare_minimization(
     if rendered_scorer is not None:
         scorer = rendered_scorer
     else:
+        from tmol_jax.score.score_function import ScoreFunction
+
         try:
-            kw = dict(constraint_set=constraint_set)
-            if kinematic:
-                # Match Torch's wider force accumulation before the DOF pullback.
-                kw["_precise_gradient"] = True
-            if movable_blocks is not None:
-                kw["movable_blocks"] = movable_blocks
-            try:
-                scorer = score_function.render_whole_pose_scoring_module(
-                    pose_stack, _check_finite=False, **kw
-                )
-            except TypeError:
-                scorer = score_function.render_whole_pose_scoring_module(
-                    pose_stack, constraint_set=constraint_set
-                )
+            render = score_function.render_whole_pose_scoring_module
         except AttributeError as error:
             raise TypeError(
                 "score_function must provide the TMol JAX render API"
             ) from error
+        kw = dict(constraint_set=constraint_set)
+        if movable_blocks is not None:
+            kw["movable_blocks"] = movable_blocks
+        if (
+            getattr(render, "__func__", None)
+            is ScoreFunction.render_whole_pose_scoring_module
+        ):
+            kw.update(_check_finite=False, _precise_gradient=True)
+        elif movable_blocks is not None:
+            # Older custom scorers take only the pose and constraints. The
+            # optimizer still applies the coordinate mask to their gradients.
+            from inspect import signature
+
+            try:
+                signature(render).bind_partial(**kw)
+            except TypeError:
+                del kw["movable_blocks"]
+        scorer = render(pose_stack, **kw)
     if cuda_graph is not None and coords.device.platform == "gpu":
         if not hasattr(scorer, "_with_cuda_graph"):
             raise TypeError("explicit CUDA graph mode requires a rendered TMol scorer")
@@ -598,7 +604,6 @@ def run_kin_min(
         cuda_graph,
         optimizer,
         movable_blocks=movable_blocks,
-        kinematic=True,
     )
     kin = PoseStackKinematics(pose_stack, fold_forest)
     mapping = kin.bind(coords, kin_dtype=kin_dtype)
@@ -692,8 +697,8 @@ def run_cart_relax(
         if move_mask is not None
         else None
     )
-    full_scorer = working.clone().render_whole_pose_scoring_module(
-        pose_stack, constraint_set=constraint_set, movable_blocks=movable
+    _, full_scorer = _prepare_minimization(
+        pose_stack, working.clone(), constraint_set, movable_blocks=movable
     )
 
     def full_energy(pose):

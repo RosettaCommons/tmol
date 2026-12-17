@@ -132,10 +132,4 @@ def test_stack_of_sweep_regressions_matches_individual(api, backend, device):
         np.testing.assert_allclose(
             actual, grad[0], rtol=1e-4, atol=1e-3, equal_nan=False, err_msg=f"pose {i}"
         )
-    if backend.requested_device == "cuda":
-        # CUDA reductions can lead to minima up to 7 REU apart for 1MBO alone.
-        minimized = _energies(api.run_cart_min(stack, sfxn), sfxn)
-        assert np.isfinite(minimized).all()
-        assert np.all(minimized < energies)
-    else:
-        _compare(backend, poses, stack, sfxn)
+    _compare(backend, poses, stack, sfxn)

@@ -32,7 +32,7 @@ class _ReusableSfxnNetwork(torch.nn.Module):
 
     def _init_score_tracking(
         self, score_function: ScoreFunction, pose_stack: PoseStack, wpsm
-    ) -> None:
+    ):
         self.whole_pose_scoring_module = wpsm
         self._score_function = score_function
         self._score_function_versions = (
@@ -40,6 +40,14 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             score_function._options_version,
         )
         self.pose_stack = pose_stack
+
+        # Line searches amplify rounding in the sum of atomic forces.
+        # Configure this minimizer's plan before either CUDA graph is captured.
+        get_plan = getattr(wpsm, "_get_whole_pose_plan", None)
+        plan = get_plan(pose_stack.coords) if get_plan is not None else None
+        if plan is not None:
+            plan.precise_gradient = pose_stack.coords.dtype == torch.float32
+        return plan
 
     def _has_compatible_topology(
         self, score_function: ScoreFunction, pose_stack: PoseStack
@@ -115,12 +123,12 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, cuda_graph=False, movable_blocks=coord_mask
         )
+        self._init_score_tracking(score_function, pose_stack, wpsm)
         if cuda_graph and pose_stack.device.type == "cuda":
             enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
             if not (enable_plan is not None and enable_plan(pose_stack.coords)):
                 mode = cuda_graph if isinstance(cuda_graph, str) else "forward_backward"
                 wpsm.enable_cuda_graphs(pose_stack.coords, mode=mode)
-        self._init_score_tracking(score_function, pose_stack, wpsm)
         self.full_coords = pose_stack.coords.clone().detach()
         self._frozen_indices = _frozen_atom_indices(pose_stack, coord_mask)
         self._uses_default_coord_mask = coord_mask is None
@@ -320,7 +328,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, movable_blocks=movable_blocks
         )
-        self._init_score_tracking(score_function, pose_stack, wpsm)
+        plan = self._init_score_tracking(score_function, pose_stack, wpsm)
         kmd = kin_module.kmd
         self._movable_blocks = (
             None
@@ -379,12 +387,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             | None
         ) = None
         self._cuda_graphs: dict[str, object] = {}
-        get_plan = getattr(wpsm, "_get_whole_pose_plan", None)
-        plan = get_plan(base_coords) if get_plan is not None else None
-        if plan is not None:
-            # Torsion gradients amplify rounding in the sum of atomic forces.
-            # Widen only that accumulation, before capturing the graph.
-            plan.precise_gradient = base_coords.dtype == torch.float32
         if cuda_graph:
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if not (
