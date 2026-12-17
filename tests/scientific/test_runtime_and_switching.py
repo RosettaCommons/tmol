@@ -319,9 +319,13 @@ def test_eager_row_and_channel_operations(backend):
             dl.dlpack_scatter_rows(src, invalid, 3)
     empty = dl.dlpack_gather_rows(src, array([], np.int32))
     assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
-    assert dl.dlpack_all_finite(src)
-    for value in (np.inf, -np.inf, np.nan):
-        assert not dl.dlpack_all_finite(array([[0, value]]))
+    with backend.module.enable_x64():
+        mixed = (src, empty) * 17 + (array([[1]], np.float64), src)
+        assert dl.dlpack_all_finite(*mixed)
+        for value in (np.inf, -np.inf, np.nan):
+            bad = array([[0, value]])
+            assert not dl.dlpack_all_finite(bad, src)
+            assert not dl.dlpack_all_finite(*mixed, bad)
     weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
     np.testing.assert_array_equal(weighted, [-3, -2])
     result = dl.dlpack_combine_channels(src, [1], [1], weighted)

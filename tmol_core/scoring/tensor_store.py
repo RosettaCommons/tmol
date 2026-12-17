@@ -2322,8 +2322,6 @@ class BaseEnergyTensorStore:
         keys: Sequence[str],
         heavy_coords: Any,
         seed: int | Sequence[int],
-        *,
-        is_padded_array: bool,
     ) -> tuple[list[str], list[Any], list[Any], list[int]]:
         if isinstance(keys, str):
             raise TypeError(
@@ -2331,6 +2329,7 @@ class BaseEnergyTensorStore:
             )
         if not (key_list := [str(k) for k in keys]):
             raise ValueError("keys must be non-empty")
+        is_padded_array = hasattr(heavy_coords, "ndim")
         if is_padded_array:
             if heavy_coords.ndim != 3 or heavy_coords.shape[::2] != (len(key_list), 3):
                 raise ValueError(

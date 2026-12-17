@@ -752,7 +752,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             return energy, None
         # WholePosePlan already computes all-atom gradients. Let the leaf
         # backward accumulate each hydrogen's contribution on its frame.
-        (grad,) = torch.autograd.grad(energy.sum(), heavy, materialize_grads=True)
+        (grad,) = torch.autograd.grad(energy, heavy, materialize_grads=True)
         return energy.detach(), grad.detach()
 
     def score(

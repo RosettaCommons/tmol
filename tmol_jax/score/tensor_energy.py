@@ -1511,12 +1511,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
         of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
         """
-        _, bounds, coords, seeds = self._prepare_batch(
-            keys,
-            heavy_coords,
-            seed,
-            is_padded_array=isinstance(heavy_coords, (jax.Array, jax.core.Tracer)),
-        )
+        _, bounds, coords, seeds = self._prepare_batch(keys, heavy_coords, seed)
         return _score_heavies(
             bounds, tuple(coords), seeds, sum_terms, apply_weights, self._pack_batch
         )

@@ -219,12 +219,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
         of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
         """
-        key_list, bounds, heavies, seeds = self._prepare_batch(
-            keys,
-            heavy_coords,
-            seed,
-            is_padded_array=isinstance(heavy_coords, torch.Tensor),
-        )
+        key_list, bounds, heavies, seeds = self._prepare_batch(keys, heavy_coords, seed)
         if methyl_branches:
             heavies = _normalize_methyl(key_list, bounds, heavies, methyl_branches)
         results = self._score_batch(
