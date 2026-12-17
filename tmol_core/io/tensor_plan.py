@@ -56,9 +56,7 @@ def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None
     _, samples = run_conformer_samplers(
         task.conformer_samplers, pose_stack, task, copy_counts=copy_counts
     )
-    merge = prepare_conformer_merge(
-        [(to_numpy(n), to_numpy(idx)) for n, idx, _ in samples]
-    )
+    merge = prepare_conformer_merge(samples)
     types = to_numpy(rotamers.block_type_ind_for_rot, np.int64)
     if not np.array_equal(to_numpy(task.cons_bt_block_type)[merge.considered], types):
         raise ValueError("OptH sample layout changed during preparation")
@@ -168,13 +166,8 @@ def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None
             "n_rots_for_block": to_numpy(rotamers.n_rots_for_block, np.int64),
             "rot_offset_for_block": to_numpy(rotamers.rot_offset_for_block, np.int64),
             "pose_for_rot": pose_for_rot,
-            "block_type_ind_for_rot": types,
             "block_ind_for_rot": blk_for_rot.astype(np.int32),
             "coord_offset_for_rot": offsets.astype(np.int32),
-            "group_for_block": to_numpy(rotamers.group_for_block, np.int32),
-            "first_rot_block_type": to_numpy(rotamers.first_rot_block_type),
-            "max_n_rots_per_pose": int(rotamers.max_n_rots_per_pose),
-            "pose_ind_for_atom": to_numpy(rotamers.pose_ind_for_atom, np.int64),
         },
         "coordinate_shape": tuple(int(d) for d in pose_stack.coords.shape),
     }

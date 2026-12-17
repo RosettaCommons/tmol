@@ -1,15 +1,17 @@
-"""Shared vectorized constraint physics with five execution primitives.
+"""Shared differentiable constraint formulas and their public callbacks.
 
 These formulas remain in the frontend's differentiation graph. ``norm`` takes
 vectors along the last dimension and uses the zero derivative at zero length;
-``torsion`` evaluates TMol's canonical four-atom angle. The other primitives
-are elementwise where, truncation, and sign. No framework is imported here.
+``torsion`` evaluates TMol's canonical four-atom angle. The adapter supplies
+array primitives without importing a framework here.
 """
 
 from dataclasses import dataclass
 from collections.abc import Callable
 import math
 import numpy
+
+from tmol_core.runtime import backend_for_array, to_numpy
 
 
 @dataclass(frozen=True)
@@ -19,12 +21,24 @@ class ConstraintOps:
     trunc: Callable
     sign: Callable
     torsion: Callable
+    cross: Callable
+    atan2: Callable
 
 
 def harmonic(atoms, params, ops):
     """Distance restraint; parameters are target distance and standard deviation."""
     dist = ops.norm(atoms[:, 0] - atoms[:, 1])
     return ((dist - params[:, 0]) / params[:, 1]) ** 2
+
+
+def harmonic_angle(atoms, params, ops):
+    """Three-atom angle at the middle atom, with target and deviation in radians."""
+    u, v = atoms[:, 0] - atoms[:, 1], atoms[:, 2] - atoms[:, 1]
+    y = ops.norm(ops.cross(u, v))
+    x = (u * v).sum(-1)
+    # A collapsed arm has no direction. Use zero angle and a finite subgradient.
+    angle = ops.atan2(y, ops.where((x == 0) & (y == 0), 1, x))
+    return ((angle - params[:, 0]) / params[:, 1]) ** 2
 
 
 def harmonic_coordinate(atoms, params, ops):
@@ -74,6 +88,96 @@ def coordinate_flatbottom(atoms, params, ops):
     return 0.5 * params[:, 3] * delta**2
 
 
+def _callback(formula, atoms, parameters):
+    """Bind the frontend primitives and declare the unpadded input widths."""
+
+    def score(cls, atoms=None, params=None, *, xyz=None):
+        # Preserve the original Torch (atoms) and JAX (xyz) keyword names.
+        if xyz is not None:
+            if atoms is not None:
+                raise TypeError("supply only one of atoms and xyz")
+            atoms = xyz
+        return formula(atoms, params, cls._constraint_ops)
+
+    score.__name__ = formula.__name__
+    score.__doc__ = formula.__doc__
+    score._tmol_constraint_atoms = atoms
+    score._tmol_constraint_parameters = parameters
+    return classmethod(score)
+
+
+class ConstraintFunctions:
+    """Built-in constraints available on either frontend's energy term."""
+
+    _constraint_ops: ConstraintOps
+    harmonic = _callback(harmonic, 2, 2)
+    harmonic_angle = _callback(harmonic_angle, 3, 2)
+    harmonic_coordinate = _callback(harmonic_coordinate, 1, 5)
+    bounded = _callback(bounded, 2, 4)
+    circularharmonic = _callback(circularharmonic, 4, 3)
+    circular_harmonic = circularharmonic
+    coordinate_flatbottom = _callback(coordinate_flatbottom, 1, 5)
+
+    @classmethod
+    def _append_constraints(cls, pose_stack, fn, atoms, params):
+        constraints = pose_stack.constraint_set
+        if constraints is None:
+            constraints = cls._constraint_set_type.create_empty(
+                n_poses=pose_stack.n_poses, device=pose_stack.device
+            )
+        return pose_stack.replace(
+            constraint_set=constraints.add_constraints(fn, atoms, params)
+        )
+
+    @classmethod
+    def constrain_closest_interchain_ca_pair(
+        cls, pose_stack, chain_a: str, chain_b: str, *, std_dev: float = 0.5
+    ):
+        """Restrain the closest CA-CA pair between two chains to its current distance."""
+        labels = pose_stack.pdb_info.chain_labels
+        atoms, params = closest_interchain_ca_pairs(
+            pose_stack.packed_block_types.active_block_types,
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.coords,
+            labels == chain_a,
+            labels == chain_b,
+            chain_a,
+            chain_b,
+            std_dev=std_dev,
+        )
+        be = backend_for_array(pose_stack.coords)
+        return cls._append_constraints(
+            pose_stack,
+            cls.harmonic,
+            be.from_numpy(atoms, device=pose_stack.device),
+            be.from_numpy(params, device=pose_stack.device),
+        )
+
+    @classmethod
+    def _add_coordinate_constraints(cls, pose_stack, atom_names=None, *, std_dev=0.5):
+        atoms, target = coordinate_constraint_targets(pose_stack, atom_names)
+        be = backend_for_array(target)
+        zero = be.zeros((len(atoms), 1), dtype=target.dtype, device=pose_stack.device)
+        params = be.concatenate((zero, target, zero + std_dev), axis=1)
+        return cls._append_constraints(
+            pose_stack, cls.harmonic_coordinate, atoms, params
+        )
+
+    @classmethod
+    def constrain_all_ca(cls, pose_stack):
+        """Add coordinate constraints at every available protein CA atom."""
+        return cls._add_coordinate_constraints(pose_stack, atom_names=("CA",))
+
+
+def constraint_scores(constraint_function, atoms, params):
+    """Evaluate one group of rows, preserving the frontend's gradient graph."""
+    penalties = constraint_function(atoms, params)
+    if penalties.shape != (atoms.shape[0],):
+        raise ValueError("constraint callback must return one energy per constraint")
+    return penalties
+
+
 def mainchain_atom_indices(
     active_block_types,
     block_type_ind,
@@ -86,8 +190,6 @@ def mainchain_atom_indices(
     ``properties.polymer.mainchain_atoms``; otherwise selects the listed atom
     names present on each block type in the given order.
     """
-    from tmol_core.runtime import to_numpy
-
     bti = to_numpy(block_type_ind, dtype=numpy.int64)
     offsets = to_numpy(block_coord_offset, dtype=numpy.int64)
     per_type = []
@@ -131,6 +233,24 @@ def mainchain_atom_indices(
     return pose_inds, block_inds, local_atoms, flat_atoms
 
 
+def coordinate_constraint_targets(pose_stack, atom_names):
+    """Gather target coordinates on the pose device in constraint row order."""
+    pbt = pose_stack.packed_block_types
+    poses, blocks, local, flat = mainchain_atom_indices(
+        getattr(pbt, "active_block_types", None) or pbt.atom_names,
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        atom_names=atom_names,
+    )
+    coords = pose_stack.coords
+    be = backend_for_array(coords)
+    atoms = numpy.stack((poses, blocks, local), axis=-1).astype(numpy.int32)
+    atoms = be.from_numpy(atoms[:, None], device=coords.device)
+    indices = be.from_numpy(flat, device=coords.device, dtype=be.idx_dtype)
+    target = coords[atoms[:, 0, 0], indices]
+    return atoms, be.cast(target, be.dtype("float32"))
+
+
 def closest_interchain_ca_pairs(
     active_block_types,
     block_type_ind,
@@ -144,8 +264,6 @@ def closest_interchain_ca_pairs(
     std_dev: float = 0.5,
 ):
     """Find the closest inter-chain CA pair per pose as constraint atoms and params."""
-    from tmol_core.runtime import to_numpy
-
     bti = to_numpy(block_type_ind, dtype=numpy.int64)
     offsets = to_numpy(block_coord_offset, dtype=numpy.int64)
     coords_np = to_numpy(coords, dtype=numpy.float64)

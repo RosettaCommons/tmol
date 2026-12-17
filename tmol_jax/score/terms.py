@@ -1,50 +1,46 @@
-"""All 12 native/stock JAX energy terms over shared ``tmol_core.scoring``."""
+"""Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
-from functools import partial
 from typing import NamedTuple
 
-import attr
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
-from tmol_core.chemical.bonds import pack_bond_topology
+from tmol_core.chemical.bonds import native_bond_inputs, pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
+from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
 )
-from tmol_core.scoring.cartbonded import CartBondedPreparation
+from tmol_core.scoring.channels import bind_native_terms
 from tmol_core.scoring.count_pair import packed_ljlk_distances
-from tmol_core.scoring.disulfide import (
-    native_disulfide_parameters,
-    pack_disulfide_connections,
-)
-from tmol_core.scoring.dunbrack import prepare_dunbrack_lookup, prepare_dunbrack_tables
+from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
-    dunbrack_scoring_table_indices,
+    active_scoring_libraries,
+    scoring_library_indices,
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
 )
 from tmol_core.scoring.elec import prepare_electrostatic_parameters
-from tmol_core.chemical.constants import CONJUGATION_PREFIX
-from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
     LK_BALL_TILE_FIELDS,
+    hbond_base_tiles,
     native_hbond_parameters,
     prepare_hbond_palette,
 )
 from tmol_core.scoring.ljlk import ljlk_type_parameters, native_ljlk_global_parameters
 from tmol_core.scoring.lk_ball import (
+    LK_BALL_SCORING_FIELDS,
+    WATER_TORSION_FIELDS,
     native_lk_ball_global_parameters,
     native_water_gen_global_parameters,
     prepare_lk_ball_palette,
 )
-from tmol_core.scoring.metal import MetalCoordinationPreparation, validate_donors
 from tmol_core.scoring.na_torsion import _block_type_params
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
@@ -55,7 +51,7 @@ from tmol_core.scoring.na_torsion_params import (
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from tmol_core.scoring.ref import reference_energies, reference_weight
 from tmol_core.weak_identity_cache import WeakIdentityLRU
-from tmol_jax._compilation import jit_without_autotuning
+from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
 from tmol_jax.score._native import (
     PreciseTermState,
@@ -63,6 +59,7 @@ from tmol_jax.score._native import (
     bonded_pose_arguments,
     coordinate_energy,
     fit_bspline_coefficients,
+    fit_bspline_tables,
     hbond_neighbor_reach,
     pose_arguments,
     precise_coordinate_energy,
@@ -107,25 +104,9 @@ jax.tree_util.register_pytree_node(
 )
 
 
-def _pbt_bond_arrays(pbt, bonds):
-    return (
-        pbt.n_atoms,
-        pbt.n_conn,
-        pbt.conn_atoms,
-        bonds["n_all_bonds"],
-        bonds["all_bonds"],
-        bonds["atom_all_bond_ranges"],
-    )
-
-
 # ---------------------------------------------------------------------------
 # Nonbonded (LJLK + Elec) & shared block neighbors
 # ---------------------------------------------------------------------------
-
-
-def _validate_atom_type_order(pbt, names):
-    if tuple(names[:-1]) != tuple(at.name for at in pbt.chem_db.atom_types):
-        raise ValueError("scoring database atom-type order differs from pose chemistry")
 
 
 def _validate_native_connections(pbt):
@@ -139,8 +120,9 @@ def _ljlk_parameters(pose, database, *, soft_repulsive=False):
     pbt = pose.packed_block_types
 
     def prepare():
-        names, flags = atom_type_parameters(database.chemical.atom_types)
-        _validate_atom_type_order(pbt, names)
+        names, flags = atom_type_parameters(
+            database.chemical.atom_types, ordered_like=pbt.chem_db.atom_types
+        )
         lj = ljlk_type_parameters(names, database.scoring.ljlk)
         invalid = (
             frozenset(
@@ -248,7 +230,7 @@ def pose_block_neighbors(coords, topology, reach, movable_blocks=None):
     """Compute compact block neighbors once as a non-differentiated index buffer."""
     offsets, block_ind, pose_ind, block_types, n_atoms = topology
     poses, blocks = block_types.shape
-    capacity = 1 + poses * blocks * (blocks + 1) // 2
+    capacity = 1 + block_pair_count(poses, blocks)
 
     @jax.custom_jvp
     def compute(x):
@@ -383,7 +365,7 @@ def independent_nonbonded_energy(coords, state, *, neighbors=None):
 
 
 class _IndependentNonbondedTerm(EnergyTerm):
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: state.reach)
 
 
@@ -456,46 +438,38 @@ def prepare_bond_metadata(pbt):
     )
 
 
-@partial(jit_without_autotuning, static_argnames=("op", "n_coords"))
 def _hbond_base_indices(operands, *, op, n_coords):
-    register("tmol_hbond_base_indices")
-    return jax.ffi.ffi_call(
+    return dlpack_call_ffi(
         "tmol_hbond_base_indices",
-        (jax.ShapeDtypeStruct((n_coords, 3), np.int32),),
-        vmap_method="sequential",
-    )(*operands, operation=np.int64(op), extent=np.int64(n_coords), width=np.int64(0))[
-        0
-    ]
+        operands,
+        jax.ShapeDtypeStruct((n_coords, 3), np.int32),
+        attrs={"operation": op, "extent": n_coords, "width": 0},
+    )
 
 
 def prepare_hbond(pose, database, *, rotamers=None):
     pbt, device = pose.packed_block_types, pose.coords.device
     topo = _pose_topology(pose)
-    _, hb = prepare_hbond_metadata(pbt, database)
-    bonds = prepare_bond_metadata(pbt)
-    params = prepared_palette(
-        pbt,
-        database,
-        "hbond_parameters",
-        lambda: native_hbond_parameters(database.chemical, database.scoring.hbond),
-    )
-    chem = prepared_palette(
-        pbt,
-        database,
-        "hbond",
-        lambda: jax.device_put(
+
+    def build_chem():
+        _, hb = prepare_hbond_metadata(pbt, database)
+        bonds = prepare_bond_metadata(pbt)
+        params = native_hbond_parameters(database.chemical, database.scoring.hbond)
+        return jax.device_put(
             (
-                *_pbt_bond_arrays(pbt, bonds),
+                native_bond_inputs(pbt, bonds),
                 hb["is_hydrogen"],
                 bonds["bond_separation"],
-                *(hb[n] for n in HBOND_TILE_FIELDS),
+                tuple(hb[n] for n in HBOND_TILE_FIELDS),
                 params["pair_param_table"],
                 np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
                 params["global_param_table"],
             ),
             device=device,
-        ),
-        device=device,
+        )
+
+    bonds, hydrogen, separation, tiles, *params = prepared_palette(
+        pbt, database, "hbond", build_chem, device=device
     )
     if rotamers is None:
         t = (
@@ -523,12 +497,12 @@ def prepare_hbond(pose, database, *, rotamers=None):
         extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
         n_coords = rotamers.coords.shape[0]
     inds = _hbond_base_indices(
-        (*t[:6], *(chem[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14)), *extra),
+        (*t[:6], *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
         op=0 if rotamers is None else 1,
         n_coords=n_coords,
     )
     register("tmol_hbond" if rotamers is None else "tmol_rotamer_hbond")
-    return (*t, *chem, inds, *extra)
+    return (*t, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
 
 
 def hbond_energy(coords, params, *, precise=False, neighbors=None):
@@ -546,7 +520,7 @@ def hbond_energy(coords, params, *, precise=False, neighbors=None):
 
 class HBondEnergyTerm(EnergyTerm):
     _term_key = "hbond"
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
@@ -580,27 +554,25 @@ def prepare_lk_ball(pose, database):
                 pbt.atom_types,
                 database.chemical,
                 database.scoring.ljlk,
-                validate_atom_types=lambda names: _validate_atom_type_order(pbt, names),
+                ordered_like=pbt.chem_db.atom_types,
             )
             return hb_p, lk
 
         hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
         bonds = prepare_bond_metadata(pbt)
         prefix = (
-            *_pbt_bond_arrays(pbt, bonds),
+            *native_bond_inputs(pbt, bonds),
             hb["is_hydrogen"],
             *(hb[n] for n in LK_BALL_TILE_FIELDS),
             native_water_gen_global_parameters(gp),
-            np.asarray(gp.lkb_water_tors_sp2, np.float32),
-            np.asarray(gp.lkb_water_tors_sp3, np.float32),
-            np.asarray(gp.lkb_water_tors_ring, np.float32),
+            *(
+                np.asarray(getattr(gp, name), np.float32)
+                for name in WATER_TORSION_FIELDS
+            ),
         )
         suffix = (
             bonds["bond_separation"],
-            lk["tile_n_polar_atoms"],
-            lk["tile_n_occluder_atoms"],
-            lk["tile_pol_occ_inds"],
-            lk["tile_lk_ball_params"],
+            *(lk[name] for name in LK_BALL_SCORING_FIELDS),
             native_lk_ball_global_parameters(gp),
         )
         return jax.device_put((prefix, suffix), device=device)
@@ -649,7 +621,7 @@ def lk_ball_energy(coords, state, weights=None, *, neighbors=None):
 
 class LKBallEnergyTerm(EnergyTerm):
     _term_key = "lk_ball"
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: state[1])
 
     @classmethod
@@ -694,36 +666,12 @@ def _prepare_dunbrack_snapshot(
         table_indices = tuple(sorted(set(table_indices)))
 
     def prepare():
-        selected = library
-        if table_indices is not None:
-            prepare_dunbrack_lookup(library)
-            libs = library.rotameric_libraries + library.semi_rotameric_libraries
-            if any(i < 0 or i >= len(libs) for i in table_indices):
-                raise ValueError("Dunbrack library selection is out of range")
-            names = {libs[i].table_name for i in table_indices}
-            selected = attr.evolve(
-                library,
-                rotameric_libraries=tuple(
-                    x for x in library.rotameric_libraries if x.table_name in names
-                ),
-                semi_rotameric_libraries=tuple(
-                    x for x in library.semi_rotameric_libraries if x.table_name in names
-                ),
-                dun_lookup=tuple(
-                    r for r in library.dun_lookup if r.dun_table_name in names
-                ),
-            )
-        tables = prepare_dunbrack_tables(
-            selected,
-            lambda vals: [fit_bspline_coefficients(v) for v in vals],
+        return prepare_dunbrack_tables(
+            library,
+            fit_bspline_tables,
             include_sampling=include_sampling,
-        )
-        for m in (tables.scoring_db, tables.scoring_db_aux, tables.sampling_db):
-            if m is not None:
-                for v in m.values():
-                    if isinstance(v, np.ndarray):
-                        v.setflags(write=False)
-        return tables
+            table_indices=table_indices,
+        ).freeze_arrays()
 
     return _DUN_TABLES.get_or_create(
         owner, (content_id, table_indices, bool(include_sampling)), prepare
@@ -751,9 +699,8 @@ def device_dunbrack_tables(tables, dtype, device):
 
 
 class DunbrackEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "dunbrack", "tmol_dunbrack"
+    _term_key = "dunbrack"
     _workspace_target = "tmol_dunbrack_energy"
-    _supports_movable_blocks = True
     _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
     _precise_dimensions = classmethod(
         lambda cls, p, c: (
@@ -770,24 +717,14 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
         def prepare():
             lookup_ids = self._prepared(
                 "scoring_libraries",
-                lambda: np.array(
-                    [
-                        dunbrack_scoring_table_indices(
-                            bt, prepare_dunbrack_lookup(self.param_db.scoring.dunbrack)
-                        )[0]
-                        for bt in pbt.active_block_types
-                    ],
-                    dtype=np.int32,
+                lambda: scoring_library_indices(
+                    pbt.active_block_types, self.param_db.scoring.dunbrack
                 ),
                 *pbt.scoring_sources,
             )
-            sel = {
-                int(x)
-                for ts in (pose_stack.block_type_ind, *additional_block_types)
-                for x in lookup_ids[np.unique(np.asarray(ts)[np.asarray(ts) >= 0])]
-            }
-            sel.discard(-1)
-            table_inds = tuple(sorted(sel))
+            table_inds = active_scoring_libraries(
+                lookup_ids, pose_stack.block_type_ind, *additional_block_types
+            )
             if not table_inds:
                 return DunbrackTermState(())
             params = self._prepared(
@@ -821,14 +758,9 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
         tables = prepare_dunbrack_parameters(
             self.param_db, table_indices=table_indices, include_sampling=False
         )
-        lookup = (
-            tables.all_table_indices,
-            tables.rotameric_table_indices,
-            tables.semirotameric_table_indices,
-        )
         blocks = pack_dunbrack_blocks(
             [
-                prepare_dunbrack_block(bt, lookup, tables.scoring_db_aux)
+                prepare_dunbrack_block(bt, *tables.block_parameters)
                 for bt in pbt.active_block_types
             ]
         )
@@ -848,117 +780,67 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
 # ---------------------------------------------------------------------------
 
 
-class CartBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "cartbonded", "tmol_cartbonded"
-    _supports_movable_blocks = True
-    _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
+class _PaletteEnergyTerm(_NativeEnergyTerm):
+    """Transfer shared host tables once per palette, database and device."""
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-        register(self._target)
-        dev = pose_stack.coords.device
+    def __init__(self, param_db):
+        super().__init__(param_db)
+        self.setup_native(param_db)
 
-        def prepare():
-            prep = self._prepared(
-                "resolver",
-                lambda: CartBondedPreparation(
-                    self.param_db.scoring.cartbonded,
-                    self.param_db.scoring.genbonded.rosetta_typed,
-                ),
-            )
-            types = pbt.active_block_types
-            h = self._prepared(
-                "packed", lambda: prep.prepare_packed(types), *pbt.scoring_sources
-            )
-            return jax.device_put(
-                (
-                    h.atom_unique_ids,
-                    h.atom_wildcard_ids,
-                    h.atom_is_rosetta,
-                    np.asarray([bt.is_ligand_fragment for bt in types], np.int32),
-                    h.atom_cross_ids,
-                    h.connection_hash_keys,
-                    h.connection_spans,
-                    h.connection_paths,
-                    h.cartbonded_params_hash_keys,
-                    h.cartbonded_params_hash_values,
-                    h.cartbonded_subgraphs,
-                    h.cartbonded_subgraph_offsets,
-                    h.cartbonded_subgraph_type_counts,
-                    h.cartbonded_subgraph_type_offsets,
-                    h.cartbonded_subgraph_param_indices,
-                ),
-                device=dev,
-            )
-
-        chem = prepared_palette(pbt, self.param_db, "cartbonded", prepare, device=dev)
-        return PreciseTermState(
-            bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
-        )
-
-
-class GenBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "genbonded", "tmol_genbonded"
-    _supports_movable_blocks = True
-    _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
+    @classmethod
+    def _precise_dimensions(cls, parameters, coords):
+        return coords.shape[:2] if cls._native.family == "bonded" else None
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
-        types = pbt.active_block_types
-        rosetta = self.param_db.scoring.genbonded.rosetta_typed
-        if not include_empty:
-            bti = np.asarray(pose_stack.block_type_ind)
-            if all(
-                all(a.atom_type in rosetta for a in block.atoms)
-                and not any(
-                    c.name.startswith(CONJUGATION_PREFIX) for c in block.connections
-                )
-                for block in (types[int(idx)] for idx in np.unique(bti[bti >= 0]))
-            ):
-                return ()
-        register(self._target)
         dev = pose_stack.coords.device
+        bonded = self._native.family == "bonded"
 
         def prepare():
-            prep = self._prepared(
-                "resolver",
-                lambda: GenBondedPreparation(
-                    self.param_db.chemical,
-                    self.param_db.scoring.genbonded,
-                    self.param_db.scoring.dun,
-                ),
+            tables = self.prepare_native(pbt)
+            if bonded:
+                return None, jax.device_put(tables, device=dev)
+            inputs = self.native_inputs(
+                tables,
+                connection_atoms=pbt.conn_atoms,
+                downstream=lambda: atom_downstream_of_conn(pbt),
             )
-            blocks = self._prepared(
-                "blocks",
-                lambda: [prep.prepare_block(bt) for bt in types],
-                *pbt.scoring_sources,
-            )
-            packed = list(
-                self._prepared(
-                    "packed",
-                    lambda: prep.prepare_packed(types, blocks),
-                    *pbt.scoring_sources,
-                )
-            )
-            for i in (5, 6):
-                if packed[i].shape[1] < pbt.max_n_conn:
-                    pad = [(0, 0)] * packed[i].ndim
-                    pad[1] = (0, pbt.max_n_conn - packed[i].shape[1])
-                    packed[i] = np.pad(packed[i], pad)
-            return jax.device_put(
-                (*packed, *self._prepared("inter_tables", prep.inter_tables)),
-                device=dev,
-            )
+            return tables, jax.device_put(inputs, device=dev)
 
-        chem = prepared_palette(pbt, self.param_db, "genbonded", prepare, device=dev)
-        return PreciseTermState(
-            bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
-        )
+        def prepare_pose():
+            indices = None
+            if not include_empty and self.applies is not None:
+                indices = np.asarray(pose_stack.block_type_ind)
+                if not self.applies(pbt.active_block_types, indices):
+                    return ()
+            host, chem = prepared_palette(
+                pbt, self.param_db, self._term_key, prepare, device=dev
+            )
+            if not bonded and (not include_empty or self.validate is not None):
+                if indices is None:
+                    indices = np.asarray(pose_stack.block_type_ind)
+                connections = np.asarray(pose_stack.inter_residue_connections)
+                if not include_empty and not self.active(indices, connections, host):
+                    return ()
+                if self.validate is not None:
+                    self.validate(indices, connections, host)
+            register(self._target)
+            if bonded:
+                return PreciseTermState(
+                    bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
+                )
+            return pose_arguments(pose_stack) + chem
+
+        if not include_empty and pbt is pose_stack.packed_block_types:
+            return self._prepared_pose(pose_stack, prepare_pose)
+        return prepare_pose()
+
+
+bind_native_terms(globals(), _PaletteEnergyTerm)
 
 
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "backbone_torsion", "tmol_backbone_torsion"
-    _supports_movable_blocks = True
+    _term_key = "backbone_torsion"
     _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
     _precise_dimensions = classmethod(
         lambda cls, p, c: (c.shape[0], c.shape[0] * c.shape[1])
@@ -973,12 +855,7 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
             rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
             prep = self._prepared(
                 "resolver",
-                lambda: BackboneTorsionPreparation(
-                    rama.rama_lookup,
-                    omega.bbdep_omega_lookup,
-                    [r.table_id for r in rama.rama_tables],
-                    [r.table_id for r in omega.bbdep_omega_tables],
-                ),
+                lambda: BackboneTorsionPreparation.from_database(rama, omega),
             )
             host = self._prepared(
                 "packed",
@@ -994,18 +871,10 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
                 ),
                 settings=(fit_bspline_coefficients,),
             )
-            fields = (
-                "bt_rama_table",
-                "bt_omega_table",
-                "bt_lower_conn_ind",
-                "bt_upper_conn_ind",
-                "bt_is_pro",
-                "bt_backbone_torsion_atoms",
-            )
             return jax.device_put(
                 (
                     atom_downstream_of_conn(pbt),
-                    *(host[n] for n in fields),
+                    *host,
                     rt.tables,
                     np.concatenate((rt.bbstarts, rt.bbsteps), axis=1),
                     ot.tables,
@@ -1020,126 +889,14 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
         )
 
 
-class DisulfideEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "disulfide", "tmol_disulfide"
-    _always_gradient = True
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-
-        def prepare_pose():
-            dev = pose_stack.coords.device
-
-            def prepare():
-                conns, mirrored = pack_disulfide_connections(
-                    pbt.active_block_types, max_n_conn=pbt.max_n_conn
-                )
-                return conns, jax.device_put(
-                    (
-                        conns,
-                        atom_downstream_of_conn(pbt),
-                        native_disulfide_parameters(
-                            self.param_db.scoring.disulfide.global_parameters, mirrored
-                        ),
-                    ),
-                    device=dev,
-                )
-
-            host_conns, chem = prepared_palette(
-                pbt, self.param_db, "disulfide", prepare, device=dev
-            )
-            if not include_empty:
-                bti = np.asarray(pose_stack.block_type_ind)
-                real = bti >= 0
-                if not host_conns.size or not real.any():
-                    return ()
-                conn = np.asarray(pose_stack.inter_residue_connections)[..., 0] >= 0
-                if not bool(
-                    (host_conns[np.maximum(bti, 0)] & conn & real[..., None]).any()
-                ):
-                    return ()
-            register(self._target)
-            return pose_arguments(pose_stack) + chem
-
-        if not include_empty and pbt is pose_stack.packed_block_types:
-            return self._prepared_pose(pose_stack, prepare_pose)
-        return prepare_pose()
-
-
-class MetalCoordinationEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "metal", "tmol_metal_coordination"
-    _supports_movable_blocks = True
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-
-        def prepare_pose():
-            types, indices = pbt.active_block_types, np.asarray(
-                pose_stack.block_type_ind
-            )
-            if not include_empty and all(
-                not types[i].metal_sites for i in np.unique(indices[indices >= 0])
-            ):
-                return ()
-            dev = pose_stack.coords.device
-
-            def prepare():
-                host = MetalCoordinationPreparation(
-                    self.param_db.scoring.metal_coordination
-                ).prepare_packed(
-                    types, pbt.chem_db.atom_types, max_n_conn=pbt.max_n_conn
-                )
-                fields = (
-                    "conn_metal",
-                    "conn_virt",
-                    "conn_key",
-                    "site_params",
-                    "fan_atoms",
-                    "fan_params",
-                    "bridge_internal_metal",
-                    "bridge_internal_d0",
-                    "bridge_params",
-                )
-                return (
-                    host["metal_coordination_conn_virt"],
-                    host["metal_coordination_conn_key"],
-                    jax.device_put(
-                        (
-                            pbt.conn_atoms,
-                            *(host["metal_coordination_" + n] for n in fields),
-                        ),
-                        device=dev,
-                    ),
-                )
-
-            virts, keys, chem = prepared_palette(
-                pbt, self.param_db, "metal", prepare, device=dev
-            )
-            validate_donors(
-                indices, np.asarray(pose_stack.inter_residue_connections), virts, keys
-            )
-            register(self._target)
-            return pose_arguments(pose_stack) + chem
-
-        if not include_empty and pbt is pose_stack.packed_block_types:
-            return self._prepared_pose(pose_stack, prepare_pose)
-        return prepare_pose()
-
-
 def na_block_parameters(pbt):
-    return prepared_palette(
-        pbt,
-        pbt.chem_db,
-        "na_blocks",
-        lambda: pack_na_block_parameters(
-            [
-                _block_type_params(
-                    bt, {at.name: at.element for at in pbt.chem_db.atom_types}
-                )
-                for bt in pbt.active_block_types
-            ]
-        ),
-    )
+    def prepare():
+        elements = {at.name: at.element for at in pbt.chem_db.atom_types}
+        return pack_na_block_parameters(
+            [_block_type_params(bt, elements) for bt in pbt.active_block_types]
+        )
+
+    return prepared_palette(pbt, pbt.chem_db, "na_blocks", prepare)
 
 
 def na_parameter_state(database, device=None):
@@ -1158,7 +915,7 @@ def na_packed_state(pbt, database, device):
         meta = jax.device_put(
             (
                 np.asarray(atom_downstream_of_conn(pbt), np.int32),
-                *(packed[n] for n in ("base", "uaids", "ring", "down")),
+                *packed.values(),
             ),
             device=device,
         )
@@ -1186,10 +943,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
                 raise ValueError("native NA topology exceeds int32 indexing")
             topo = prepare_na_torsion_topology(
                 bti,
-                base,
-                packed["uaids"],
-                packed["ring"],
-                packed["down"],
+                *packed.values(),
                 atom_downstream_of_conn(pbt),
                 np.asarray(pose_stack.block_coord_offset),
                 np.asarray(pose_stack.inter_residue_connections),

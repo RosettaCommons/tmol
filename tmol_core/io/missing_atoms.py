@@ -15,6 +15,11 @@ class BlockTypeLeafAtomsAnnotation:
     # position fixes that torsion (NE2, OD2), else -1.
     terminal_chi_sibling: numpy.ndarray
 
+    def buildable(self, present):
+        """A terminal chi atom needs an observed sibling to fix its torsion."""
+        sibling = self.terminal_chi_sibling
+        return self.is_leaf | ((sibling >= 0) & present[sibling])
+
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class BlockTypeLeafAtomICoorAnnotation:

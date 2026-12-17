@@ -177,13 +177,20 @@ def representative_mapping_for_block(block_type, cp_reps: CountPairTable) -> np.
     return mapping
 
 
+def elec_global_columns(parameters):
+    """Shared dielectric and distance inputs for grid and whole-pose scoring."""
+    return (
+        parameters.elec_sigmoidal_die_D,
+        parameters.elec_sigmoidal_die_D0,
+        parameters.elec_sigmoidal_die_S,
+        parameters.elec_min_dis,
+        parameters.elec_max_dis,
+    )
+
+
 def native_elec_global_parameters(parameters):
     """Pack dielectric and cutoff-spline constants in native field order."""
-    D = float(parameters.elec_sigmoidal_die_D)
-    D0 = float(parameters.elec_sigmoidal_die_D0)
-    S = float(parameters.elec_sigmoidal_die_S)
-    min_dis = float(parameters.elec_min_dis)
-    max_dis = float(parameters.elec_max_dis)
+    D, D0, S, min_dis, max_dis = map(float, elec_global_columns(parameters))
 
     def eps(dist):
         return D - 0.5 * (D - D0) * (2 + 2 * dist * S + dist * dist * S * S) * math.exp(

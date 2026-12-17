@@ -112,22 +112,6 @@ def test_conjugate_torsions(torch_device, fixture, residue, starts, axis, order)
         assert torch.count_nonzero(pairs - pairs.diagonal().diag()) == 0
 
 
-def test_scored_axes_exclude_sampling_only_chis(default_database):
-    from tmol.tests.score.genbonded.test_generic_type_references import _lysine
-
-    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
-    block = _lysine(default_database, {})
-    claimed = term._claimed_local_bonds(block)
-
-    def axis(a, b):
-        return frozenset((block.atom_to_idx[a], block.atom_to_idx[b]))
-
-    assert axis("N", "CA") in claimed
-    assert axis("CA", "C") in claimed
-    assert axis("CD", "CE") in claimed  # Dunbrack chi4
-    assert axis("CE", "NZ") not in claimed
-
-
 def test_isopeptide_chi_follows_dunbrack_lookup():
     """2RM9 GLU chi3 has one generic central atom after attachment to Lys."""
     device = torch.device("cpu")

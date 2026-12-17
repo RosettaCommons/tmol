@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ABI_VERSION = 7
+ABI_VERSION = 8
 
 
 @lru_cache(maxsize=1)
@@ -430,3 +430,8 @@ def fit_bspline_coefficients(values):
     if status:
         raise ValueError(_BSPLINE_TLS.error.value.decode("utf-8", errors="replace"))
     return output
+
+
+def fit_bspline_tables(tables):
+    """Fit the independent periodic tables used by the Dunbrack library."""
+    return [fit_bspline_coefficients(table) for table in tables]

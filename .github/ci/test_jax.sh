@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Test installed wheels outside the checkout with no Torch runtime.
+set -euo pipefail
+
+device=${1:?usage: test_jax.sh cpu|cuda}
+root=$PWD
+dist=${JAX_DIST:-jax-dist}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+py="$work/env/bin/python"
+native="$work/native-dist"
+case "$device" in
+  cpu)
+    python -m venv "$work/env"
+    set --
+    builder=$py
+    jax_spec=${JAX_SPEC:-jax>=0.11.2}
+    export JAX_PLATFORMS=cpu
+    ;;
+  cuda)
+    : "${GPU_ALLOC_SENTINEL:?}"
+    # shellcheck source=/dev/null
+    source .github/ci/gpu_env.sh
+    touch_gpu_sentinel
+    strip_cuda_compat_from_ld_path
+    builder=${JAX_BUILD_PYTHON:-.venv/bin/python}
+    native=${JAX_CUDA_DIST:-jax-cuda-dist}
+    "$builder" -m venv "$work/env"
+    "$builder" -m pip install 'jax>=0.11.2'
+    set -- --cuda --cuda-architectures native
+    major=$(nvcc --version | sed -n 's/.*release \([0-9][0-9]*\)\..*/\1/p' | head -1)
+    case "$major" in
+      12|13) jax_spec="jax[cuda$major]>=0.11.2" ;;
+      *) echo "CUDA 12 or 13 is required" >&2; exit 1 ;;
+    esac
+    ;;
+  *) echo "Expected cpu or cuda" >&2; exit 1 ;;
+esac
+
+"$py" -m pip install --upgrade pip
+"$py" -m pip install pytest 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
+"$builder" -m pip install build 'setuptools>=77' wheel
+"$builder" scripts/build_packages.py jax-native --outdir "$native" "$@"
+"$builder" scripts/check_native_abi.py "$native"/tmol_jax_native-*.whl
+"$py" -m pip install "$dist"/tmol_core-*.whl "$dist"/tmol_jax-*.whl "$native"/tmol_jax_native-*.whl
+"$builder" scripts/jax_release_manifest.py --revision "$(git rev-parse HEAD)" \
+  --core-wheel "$dist"/tmol_core-*.whl --wheel "$dist"/tmol_jax-*.whl \
+  --native-wheel "$native"/tmol_jax_native-*.whl --output "$work/release.json"
+
+# Only expose test modules, data and reference tables.
+destination="$work/source"
+mkdir -p "${destination}/tests" "${destination}/tmol/tests" \
+  "${destination}/tmol/database/default"
+cp conftest.py "${destination}/"
+cp -R tests/*.py tests/core tests/scientific "${destination}/tests/"
+cp -R tmol/tests/data "${destination}/tmol/tests/"
+cp -R tmol/database/default/scoring "${destination}/tmol/database/default/"
+cp -R tmol/database/score_functions "${destination}/tmol/database/"
+
+export JAX_ENABLE_X64=true
+version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
+(
+  cd "$destination"
+  "$py" -I -m pytest --benchmark-disable --backend "jax-$device" -ra tests
+  "$py" -I "$root/scripts/smoke_installed_jax.py" \
+    --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
+    --device "$device" --expect-no-torch --manifest "$work/release.json"
+)
+
+if [[ $device == cuda ]]; then
+  "$builder" -I scripts/benchmark_scoring.py torch-cuda --save-reference "$work/scoring.npz"
+  "$py" -I scripts/benchmark_scoring.py jax-cuda --reference "$work/scoring.npz"
+fi

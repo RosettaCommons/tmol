@@ -13,6 +13,8 @@ from tmol_core.chemical import ChemicalDatabase
 from tmol.kinematics._kinematics import KinForest
 from tmol.pack.rotamer._samplers import (
     ChiSampler,
+    DunbrackChiSampler,
+    NaChiRotamerSampler,
     _annotate_residue_type_with_sampler_fingerprints,
     _check_task_sample_budget,
     _coalesce_single_residue_kinforests,
@@ -20,6 +22,7 @@ from tmol.pack.rotamer._samplers import (
     _find_unique_fingerprints,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
+from tmol_core.pack.fingerprint import prepare_sampler_fingerprints
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
@@ -31,11 +34,7 @@ from tmol_core.pack.chi import (  # noqa: F401
 )
 from tmol_core.pack.conformer_layout import (  # noqa: F401
     KINFOREST_FIELDS,
-    _load_from_rotamers,
-    _load_from_rotamers_w_offsets,
     _load_rotamer_parents,
-    _update_nodes,
-    _update_scan_starts,
     compact_conformer_forest,
     construct_conformer_scans,
     prepare_conformer_layout,
@@ -434,14 +433,6 @@ def _pbt_cached(pbt, attr_name, build):
     return getattr(pbt, attr_name)
 
 
-def _build_chi4_by_defining_atom(pbt):
-    return _pbt_cached(
-        pbt,
-        "_chi4_by_defining_atom",
-        lambda: chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
-    )
-
-
 def _build_ring_chi_phi_c_corrections(pbt):
     return _pbt_cached(
         pbt,
@@ -468,9 +459,10 @@ def _chi4_and_kfo_device_tables(pbt, device):
         pbt,
         "_chi4_kfo_device_tables",
         lambda: (
-            torch.as_tensor(_build_chi4_by_defining_atom(pbt), device=device).to(
-                torch.int64
-            ),
+            torch.as_tensor(
+                chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
+                device=device,
+            ).to(torch.int64),
             _kinforest_device_indices(pbt, device),
         ),
     )
@@ -544,13 +536,13 @@ def _annotate_packed_block_types(pbt: PackedBlockTypes) -> None:
 def _annotate_everything(
     chem_db: ChemicalDatabase, samplers: tuple[ChiSampler, ...], pbt: PackedBlockTypes
 ) -> None:
-    for sampler in samplers:
-        for rt in pbt.active_block_types:
-            sampler.annotate_residue_type(rt)
-        sampler.annotate_packed_block_types(pbt)
-    for rt in pbt.active_block_types:
-        _annotate_restype(rt, samplers, chem_db)
-    _annotate_packed_block_types(pbt)
+    prepare_sampler_fingerprints(
+        pbt,
+        samplers,
+        chem_db,
+        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        annotate_samplers=True,
+    )
 
 
 def _construct_scans_for_conformers(
@@ -585,18 +577,9 @@ def _construct_kinforest_for_conformers(
 def _measure_dofs_from_orig_coords(
     coords: Tensor[torch.float32][:, :, :], kinforest: KinForest
 ) -> Tensor[torch.float32][:, 9]:
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
     kf_coords = coords.view(-1, 3)[kinforest.id.to(torch.int64)]
     kf_coords[0, :] = 0
-    return _inverse_kin(
-        kf_coords,
-        kinforest.parent,
-        kinforest.frame_x,
-        kinforest.frame_y,
-        kinforest.frame_z,
-        kinforest.doftype,
-    )
+    return kinforest.inverse(kf_coords)
 
 
 def _measure_pose_dofs(
@@ -638,9 +621,7 @@ def _merge_conformer_samples(
 ]:
     device = validate_conformer_samples(conformer_samples, (torch.int32, torch.int64))
     if device.type == "cpu":
-        plan = prepare_conformer_merge(
-            [(c.numpy(), i.numpy()) for c, i, *_ in conformer_samples]
-        )
+        plan = prepare_conformer_merge(conformer_samples)
         counts, samplers, considered = map(
             torch.from_numpy, (plan.counts, plan.sampler, plan.considered)
         )

@@ -14,10 +14,12 @@ from tmol import (
     beta2016_score_function,
     extended_pose_stack_from_sequences,
     pack_rotamers,
-    pose_stack_from_atom_array,
     pose_stack_from_file,
 )
-from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
+from tmol.io.details._missing_atoms import (
+    _build_missing_leaf_atoms,
+    _optimize_hydrogens,
+)
 from tmol.pack import PreparedOptHTask
 from tmol.pack._pack_rotamers import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol.pack._tensor_opth import (
@@ -40,7 +42,7 @@ from tmol.score._energy_tensor_plan import (
 )
 from tmol.tests import requires_cuda
 from tmol.tests.data import data_path
-from tmol.tests.ligand.test_protein_ligand_ddg import PLI_DATA_DIR, _load_complex_cif
+from tmol.tests.ligand.complexes import load_target_pose
 
 
 def _assert_energy_and_grad(actual, expected, coords, reference_coords=None):
@@ -76,7 +78,6 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
     pbt, types = pose.packed_block_types, pose.block_type_ind64
     _, real = pose.expand_coords()
     missing = pbt.atom_is_hydrogen[types].bool() & real
-    hydrogen = torch.where(missing[real])[0]
     source = torch.where(~missing[real])[0].flip(0)
     scorer = beta2016_score_function(
         device=torch_device
@@ -103,9 +104,9 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
     ).bind(params)
     assert bound.n_heavy == int(source.numel())
     other_head = bound.fork()
-    task = PreparedOptHTask(pose, flip_NHQ=False)
     for displacement in (0.0, 0.031):
         heavy = pose.coords[0, source] + displacement * pose.coords[0, source].sin()
+        heavy.requires_grad_()
         packed = torch.full_like(pose.coords, float("nan"))
         packed[0, source] = heavy
         block = packed.new_zeros((*real.shape, 3))
@@ -115,11 +116,7 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
         )[0]
         changed = copy.copy(pose)
         changed.coords = fresh
-        selected = pack_rotamers(
-            changed, orientation, task, seed=73, anneal_device=torch_device
-        )
-        expected = fresh.clone()
-        expected[0, hydrogen] = selected.coords[0, hydrogen]
+        expected, _ = _optimize_hydrogens(changed, orientation, seed=73)
         with monkeypatch.context() as patch:
 
             def forbidden(*args, **kwargs):
@@ -128,11 +125,29 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             patch.setattr(ScoreFunction, "render_whole_pose_scoring_module", forbidden)
             patch.setattr(ScoreFunction, "render_rotamer_scoring_module", forbidden)
             patch.setattr(torch, "load", forbidden)
+            rotamers = bound._opth.scorer
+            sparse = rotamers.forward_sparse_entries
+
+            def search(coords):
+                assert not torch.is_grad_enabled()
+                return sparse(coords)
+
+            patch.setattr(rotamers, "forward_sparse_entries", search)
             actual_fresh = bound.complete(heavy)
             actual = bound.optimize_hydrogens(actual_fresh, seed=73)
             torch.testing.assert_close(actual_fresh, fresh, rtol=0, atol=0)
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-            live = actual.double().requires_grad_()
+            torch.testing.assert_close(actual[0, source], heavy, rtol=0, atol=0)
+            # The loader measures selected angles in float64 on the host.
+            torch.testing.assert_close(actual, expected.coords, rtol=0, atol=1e-5)
+            # Probe the complete Jacobian path independently of the scorer.
+            probe = actual.detach().sin()
+            torch.testing.assert_close(
+                torch.autograd.grad(actual, heavy, probe)[0],
+                torch.autograd.grad(expected.coords, heavy, probe)[0],
+                rtol=1e-5,
+                atol=1e-5,
+            )
+            live = actual.detach().double().requires_grad_()
             want, got = scorer(live), bound.scorer(live)
             other_live = (actual + 0.01 * actual.sin()).double().requires_grad_()
             torch.autograd.grad(other_head.scorer(other_live).sum(), other_live)
@@ -369,15 +384,15 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         single = store["ubq_a"]
         h1 = (heavy_by_key["ubq_a"] + 0.01).detach().requires_grad_()
         h2 = (heavy_by_key["ubq_a"] - 0.02).detach().requires_grad_()
-        g1, g2 = torch.autograd.grad(
-            (0.7 * single(h1, seed=19) + 1.3 * single(h2, seed=19)).sum(), (h1, h2)
-        )
-        for h, weight, grad in ((h1, 0.7, g1), (h2, 1.3, g2)):
-            other = h.detach().clone().requires_grad_()
-            reference = torch.autograd.grad(
-                (weight * single(other, seed=19)).sum(), other
-            )[0]
-            torch.testing.assert_close(grad, reference, rtol=0, atol=0)
+        # Snapshot each gradient before the next call can reuse scorer storage.
+        # Independent CUDA reductions can round differently.
+        losses, expected = [], []
+        for h, weight in ((h1, 0.7), (h2, 1.3)):
+            loss = weight * single(h, seed=19).sum()
+            expected.append(torch.autograd.grad(loss, h, retain_graph=True)[0].clone())
+            losses.append(loss)
+        actual = torch.autograd.grad(losses, (h1, h2))
+        torch.testing.assert_close(actual, tuple(expected), rtol=0, atol=0)
 
     poses_dir = EnergyTensorStore.from_poses(
         tmp_path / "from_poses_store", {"ubq_a": pose_0, "rna_a": pose_2}
@@ -411,6 +426,24 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             [bound(normalize_methyl_branches(x, packed, plan)[0]) for x in xs]
         )
         _assert_energy_and_grad(actual, expected, xs)
+
+        # A resident plan can have multiple keys with different naming conventions.
+        opposite = (MethylBranch("VAL", ids, -1),)
+        with EnergyTensorStore.from_bound(
+            {"a": {}, "b": {}}, {"a": bound, "b": bound}
+        ) as hot:
+            branches = {"a": plan, "b": opposite}
+            with torch.inference_mode():
+                hot.score_batch(["b"], [b], methyl_branches=branches)
+            for x in (xs, xs.flip(0)):
+                actual = hot.score_batch(["a", "b"], x, methyl_branches=branches)
+                expected = torch.cat(
+                    [
+                        bound(normalize_methyl_branches(h, packed, p)[0])
+                        for h, p in zip(x, (plan, opposite), strict=True)
+                    ]
+                )
+                _assert_energy_and_grad(actual, expected, x)
 
     pdb_dir = tmp_path / "raw_pdbs"
     pdb_dir.mkdir()
@@ -459,14 +492,7 @@ def test_shared_bundle_disjoint_chemistries(
     plans, expected = {}, []
     for name in ("dna", "disulfide", "ligand", "metal"):
         if name == "ligand":
-            pose, context = pose_stack_from_atom_array(
-                _load_complex_cif("cdk2"),
-                ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-                prepare_ligands=True,
-                optimize_hydrogens=False,
-                return_context=True,
-                device=torch_device,
-            )
+            pose, database = load_target_pose("cdk2", device=torch_device)
         else:
             path = {
                 "dna": dna_pdb,
@@ -481,8 +507,9 @@ def test_shared_bundle_disjoint_chemistries(
                 missing_density_distance_threshold=0.0,
                 device=torch_device,
             )
+            database = context.parameter_database
         scorer = beta2016_score_function(
-            param_db=context.parameter_database, device=torch_device
+            param_db=database, device=torch_device
         ).render_whole_pose_scoring_module(pose)
         plans[name] = _export_scorer(scorer, tuple(pose.coords.shape), parameters)
         coords = (

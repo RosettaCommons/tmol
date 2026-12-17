@@ -16,6 +16,107 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 | Optimization | Native segmented Armijo transitions, L-BFGS / strong-Wolfe policies, `tmol_core.relax` FastRelax protocol | Array storage and framework objectives |
 | Structure I/O | Biotite/AtomWorks readers & writers, protonation, ligand prep/fragmentation, Atom37 routing, optH planning, `py3Dmol` view | Tensor assembly and differentiable replay |
 
+## Changing a score term
+
+Start in `tmol_core/scoring/<term>.py` for parameter lookup, validation,
+topology and native argument order. For example, change the LJ/LK coefficient
+calculation in `ljlk.py` once. PyTorch, JAX and grid scoring use the same
+formula and keep the precision of their input arrays.
+
+- For an energy or derivative, edit the shared kernel in
+  `tmol/score/<term>/potentials/`. Check both whole-pose and rotamer scoring
+  when the term supports both. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture).
+- For a new output, append its public index before the sentinel in
+  `tmol_core/scoring/channels.py`. Declare the term's outputs in kernel order.
+  These orders can differ. For example, the backbone kernel returns `rama`
+  before `omega`.
+- For changes to term metadata, update `ScoreTerm` and the registry in
+  `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
+  to load weights, apply options and manage active terms. A single channel
+  index determines term order and body-count groups. Setting the last
+  nonzero weight of a term to zero removes it from the scorer.
+- For hydrogen bonds and water generation, `native_bond_inputs` in
+  `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
+  in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
+
+### Registering a native score
+
+A term that uses an existing bonded or single-channel connection layout
+needs two shared declarations. Both frontends get whole-pose, block-pair
+and rotamer scoring, including coordinate derivatives.
+
+1. In `tmol_core/scoring/channels.py`, append the new public channels and
+   add one `TermSpec` to `_TERMS`. Its `NativeScore` names a family and a
+   host preparation class relative to `tmol_core.scoring`. For example,
+   generic bonded scoring uses `NativeScore("bonded", "genbonded.GenBondedPalette")`.
+2. In `tmol/kernels/score_bonded.hh`, add the same key, the native type
+   and a fresh numeric ID to `TMOL_BONDED_SCORES` or `TMOL_CONNECTION_SCORES`.
+   Connection rows also name the pose symbol stem. Use the key for new
+   terms. Keep existing IDs and symbols stable.
+
+For bonded terms, `prepare_native(pbt)` returns a tuple of host arrays.
+The adapters supply the connection paths. The native type declares the
+table and channel counts, accumulation policy and table binder. See
+`GenBonded` for the native side.
+
+For connections, `prepare_native(pbt)` returns named arrays. Use
+`native_inputs` to place shared topology arrays in kernel order and
+`validate` for chemistry checks. Match the identity row count, mobility
+mask and gradient requirements to the native type. For example, disulfide
+uses two identity rows and a forward gradient buffer. Metal coordination
+uses three rows and accepts a mobility mask.
+
+`bind_native_terms` supplies the public classes. Existing Torch overrides
+preserve annotation identity and mutable parameters. The C++ lists emit
+the Torch operators and JAX FFI targets. A new execution family still
+needs an adapter for its calling convention. Fused whole-pose plans have
+a separate, fixed layout in `tmol_core/scoring/plan.py`.
+
+Rebuild both native extensions and run the stock term contract in
+`tests/scientific/test_scoring_and_ad.py` on both frontends. Check the
+new term against independent energies and gradients, including empty
+inputs and asymmetric block-pair weights.
+
+### Which scoring paths share the math?
+
+The two frontends use the same CPU/CUDA energies and first coordinate
+derivatives for the 25 channels in `beta2016.sfxn`. Reference energies come
+from `tmol_core/scoring/ref.py`.
+
+For nucleic-acid torsions, both frontends use the native kernel for
+whole-pose energies and first coordinate derivatives. Torch also uses it
+with one row per block or rotamer. Scoring, packing, minimization and
+FastRelax need at most first derivatives.
+
+Keep the array reference in `tmol_core/scoring/na_torsion_reference.py`
+and the native potential in sync. The reference takes the same topology
+and tables. Both samplers use its sugar-pucker weights. Torch uses it for
+trainable tables, devices without a native kernel, and higher derivatives
+when differentiating block-pair or rotamer scores with `create_graph=True`.
+The native whole-pose path is first-order on both frontends. JAX treats the
+tables as constants there. Tests compare the reference with native energies
+and gradients, and check a Torch Hessian-vector product against finite
+differences of native gradients.
+
+For a built-in constraint, define the formula and declare its atom and
+parameter counts in `tmol_core/scoring/constraints.py`. Both frontends inherit
+`ConstraintFunctions`. For example, `harmonic_angle` takes three atoms, with
+the second at the vertex, and a target and standard deviation in radians.
+A collapsed arm gives zero angle and zero coordinate derivative.
+
+Add a [shared scientific test](#writing-a-shared-test) for a new term. Run
+`pytest tests/scientific/test_scoring_and_ad.py` to check the stock terms,
+energies and gradients on the available backends.
+
+## Changing FastRelax
+
+Edit the default samplers, weight schedule, minimizer settings and per-pose
+acceptance in `tmol_core/relax.py`. The pose selects the backend even inside
+a different `tmol.use_backend(...)` scope. The frontend adapters supply
+packing random streams, synchronization and optimizer execution. Test
+changes with `tests/scientific/test_kinematics_and_optimization.py` and
+`tests/scientific/test_runtime_and_switching.py`.
+
 ## Core invariants
 
 - Shared C++/CUDA kernels accept typed views (`TView`) and caller-owned
@@ -39,16 +140,67 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 
 ## Building and testing
 
-Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.
+The [PyTorch installation guide](installation.md#build-from-source) covers the core
+and root package. The [JAX guide](jax.md#install) covers both JAX-only and
+combined environments. Both builds use `scripts/build_packages.py` to stage
+the same core package.
 
-```bash
-python -m pip install build
-python scripts/build_jax.py --outdir dist/jax
-python scripts/build_jax_native.py --outdir dist/jax
+## Writing a shared test
+
+Put scientific checks under `tests/scientific/`. Each pytest case runs on
+every selected frontend and device. Request `api` for the active frontend and
+`default_database` for its parameter database. For example, this check runs
+unchanged on PyTorch and JAX.
+
+```python
+def test_rama_weight(api, default_database, device):
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.rama, 0.5)
+    assert float(score.get_weight(api.ScoreType.rama)) == 0.5
 ```
 
-Run `pytest tests/core` for framework-neutral core contracts, `pytest tests/release`
-for packaging/metadata invariants, and `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu pytest tests/scientific`
-for cross-frontend scientific parity.
+Tests without fixture arguments also run on each backend. Resolve
+`tmol_core.backend.get_backend()` inside helpers so they follow the active
+frontend. Put shared setup in fixtures or helper modules instead of importing
+one test file from another. For direct calls into core conformer generation,
+request the `conformer_execution` fixture. Under `tests/scientific/io/`,
+`build_context(atoms, **options)` prepares a reusable context on the selected
+device. Use `build_pose(atoms, context=context)` to build a pose on that
+device with hydrogen optimization off by default.
+
+For array or gradient checks, request `backend`. Use `backend.array(values)`
+to place inputs on the selected device, `backend.numpy(value)` to compare
+results and `backend.score_and_grad(pose, score)` to get NumPy energies and
+coordinate gradients. Pass renderer options such as `movable_blocks=mask`
+to the same helper. The term regression tests in
+`tests/scientific/test_term_baselines.py` use the same reference files for
+both frontends. Keep framework imports and autodiff details in
+`tests/scientific/execution.py`.
+
+```bash
+pytest tests/core tests/scientific --backend torch
+pytest tests/core tests/scientific --backend jax
+pytest tests/core tests/scientific --backend torch-cpu,jax-cpu -v
+```
+
+The default matrix includes `torch-cpu`, `torch-cuda`, `torch-mps`, `jax-cpu`
+and `jax-cuda`. Unavailable runtimes and devices skip. Metal uses CPU tensors
+with offload enabled. The command-line option overrides `TMOL_TEST_BACKENDS`.
+Use `--collect-only -q` to inspect case IDs and `-rs` to see skipped cases.
+
+Use `@pytest.mark.jax_only` for JAX internals such as JIT tracing and
+`@pytest.mark.cross_backend` for comparisons that load both frameworks in
+one test. Comparisons run once when both frameworks are selected. Keep
+PyTorch internals in `tmol/tests/`, host-only tests in `tests/core/` and
+packaging checks in `tests/release/`. A JAX-only selection excludes the
+Torch suite from repository-wide discovery.
+
+In a source checkout, `pytest tests/native` checks shared kernel headers,
+dispatch limits and scalar interpolation without either frontend. Building
+the native probes uses a C++17 compiler and the `pybind11` headers from the
+development dependencies.
+Keep probes that need Torch headers in
+`tmol/tests/utility/test_cpp_extension.py`. Installed wheels omit the
+source-tree probes.
 
 Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.

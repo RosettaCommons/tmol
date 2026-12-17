@@ -1,10 +1,11 @@
 #pragma once
 
 // Mature preliminary graph and rotamer/block lower bounds for bump pruning.
-// Pack owns allocation; Ops and Context own execution and scans. Inputs must
-// have canonical upper-triangle inter-block entries and diagonal one-body
-// entries. A unique prefix can execute independently; its duplicate tail is
-// accumulated serially on CPU. Bounds group alternatives by BLOCK, not type.
+// Block adjacency is upper triangular. Energy entries can use either
+// direction because each writes both transposes. A parallel prefix must
+// contain distinct unordered pairs. Its duplicate tail runs serially on CPU.
+#include <tmol/pack/compiled/interaction_graph_topology.hh>
+#include <tmol/pack/compiled/streaming_interaction_graph_kernels.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/counting.hh>
@@ -64,6 +65,13 @@ struct BumpGraphContext {
   TView<Real, 1, D> energy1b, energy2b, best_energy_for_rot;
   TView<Real, 2, D> best_energy_per_block;
 
+  TMOL_HOST_DEVICE_FUNC IgChunk chunk(int pose, int block, int rot) const {
+    return ig_chunk(
+        rot - int(rot_offset_for_block[pose][block]),
+        int(n_rots_for_block[pose][block]),
+        chunk_size);
+  }
+
   BumpGraphSizes sizes() const {
     return ig_bump_workspace_sizes(
         n_rots_for_block.size(0),
@@ -106,22 +114,10 @@ void launch_ig_bump_block_counts(
     if (block1 == block2) {
       return;
     }
-    // Assert: block1 < block2
-    // All terms must report scores in the upper triangle of the
-    // (hypothetical) n-rotamers x n-rotamers matrix of energies;
-    // Code below relies on this.
-    if (block1 > block2) {
-      printf(
-          "Assumption violated! block1 %d < block2 %d for index %lld (pose "
-          "%d)\n",
-          block1,
-          block2,
-          static_cast<long long>(index),
-          pose);
-    } else {
-      DeviceDispatch<D>::store_idempotent(
-          data.respair_is_adjacent[pose][block1][block2], int32_t(1));
-    }
+    int const lo = block1 < block2 ? block1 : block2;
+    int const hi = block1 < block2 ? block2 : block1;
+    DeviceDispatch<D>::store_idempotent(
+        data.respair_is_adjacent[pose][lo][hi], int32_t(1));
   });
   DeviceDispatch<D>::template forall_independent<launch_t>(
       mgr, sizes.entries, note_adjacent_respairs);
@@ -132,9 +128,6 @@ void launch_ig_bump_block_counts(
     int const block1 = index / sizes.blocks;
     int const block2 = index % sizes.blocks;
 
-    // We don't have to worry about block1 > block2 as those will not
-    // have entries in the data.sparse_inds input tensors, but we do
-    // have to worry about block1 == block2 for one-body energies
     if (data.respair_is_adjacent[pose][block1][block2]) {
       int const n_chunks1 = data.n_chunks_for_block[pose][block1];
       int const n_chunks2 = data.n_chunks_for_block[pose][block2];
@@ -167,40 +160,14 @@ void launch_ig_bump_chunk_sizes(
       return;
     }
 
-    int const block1_rot_offset = data.rot_offset_for_block[pose][block1];
-    int const block2_rot_offset = data.rot_offset_for_block[pose][block2];
-    int const local_rot1 = rot1 - block1_rot_offset;
-    int const local_rot2 = rot2 - block2_rot_offset;
-    int const chunk1 = local_rot1 / data.chunk_size;
-    int const chunk2 = local_rot2 / data.chunk_size;
-    int const n_rots_block1 = data.n_rots_for_block[pose][block1];
-    int const n_rots_block2 = data.n_rots_for_block[pose][block2];
-    int const n_chunks1 = (n_rots_block1 - 1) / data.chunk_size + 1;
-    int const n_chunks2 = (n_rots_block2 - 1) / data.chunk_size + 1;
-
-    int const overhang1 = n_rots_block1 - chunk1 * data.chunk_size;
-    int const overhang2 = n_rots_block2 - chunk2 * data.chunk_size;
-    int const chunk1_size =
-        (overhang1 > data.chunk_size ? data.chunk_size : overhang1);
-    int const chunk2_size =
-        (overhang2 > data.chunk_size ? data.chunk_size : overhang2);
-
-    int64_t const block_pair_chunk_offset_ij =
-        data.chunk_pair_offset_for_block_pair[pose][block1][block2];
-    int64_t const block_pair_chunk_offset_ji =
-        data.chunk_pair_offset_for_block_pair[pose][block2][block1];
-
-    // multiple threads will write exactly these values to these entries in
-    // the data.chunk_pair_adjacency table
-    int64_t const n_pairs = int64_t(chunk1_size) * chunk2_size;
+    auto const a = data.chunk(pose, block1, rot1);
+    auto const b = data.chunk(pose, block2, rot2);
+    auto const offsets = data.chunk_pair_offset_for_block_pair[pose];
+    int64_t const size = int64_t(a.size) * b.size;
     DeviceDispatch<D>::store_idempotent(
-        data.chunk_pair_adjacency
-            [block_pair_chunk_offset_ij + chunk1 * n_chunks2 + chunk2],
-        n_pairs);
+        data.chunk_pair_adjacency[offsets[block1][block2] + a.pair(b)], size);
     DeviceDispatch<D>::store_idempotent(
-        data.chunk_pair_adjacency
-            [block_pair_chunk_offset_ji + chunk2 * n_chunks1 + chunk1],
-        n_pairs);
+        data.chunk_pair_adjacency[offsets[block2][block1] + b.pair(a)], size);
   });
   DeviceDispatch<D>::template forall_independent<launch_t>(
       mgr, sizes.entries, note_adjacent_chunk_pairs);
@@ -216,8 +183,6 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   auto const sizes = data.sizes();
   LAUNCH_BOX_32;
   constexpr int nt = launch_t::sm_ptx::nt;
-  int const n_adjacent_chunk_pairs_total = score::common::checked_dispatch_size(
-      data.chunk_pair_adjacency.size(0), "bump chunk pairs");
   auto record_energies_in_energy1b_and_energy2b =
       ([=] TMOL_DEVICE_FUNC(int64_t index) {
         int const pose = data.sparse_inds[0][index];
@@ -229,49 +194,17 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
         if (block1 == block2) {
           score::common::accumulate<D, Real>::add(data.energy1b[rot1], energy);
         } else {
-          int const block1_rot_offset = data.rot_offset_for_block[pose][block1];
-          int const block2_rot_offset = data.rot_offset_for_block[pose][block2];
-          int const local_rot1 = rot1 - block1_rot_offset;
-          int const local_rot2 = rot2 - block2_rot_offset;
-          int const chunk1 = local_rot1 / data.chunk_size;
-          int const chunk2 = local_rot2 / data.chunk_size;
-          int const n_rots_block1 = data.n_rots_for_block[pose][block1];
-          int const n_rots_block2 = data.n_rots_for_block[pose][block2];
-          int const n_chunks1 = (n_rots_block1 - 1) / data.chunk_size + 1;
-          int const n_chunks2 = (n_rots_block2 - 1) / data.chunk_size + 1;
-
-          int const overhang1 = n_rots_block1 - chunk1 * data.chunk_size;
-          int const overhang2 = n_rots_block2 - chunk2 * data.chunk_size;
-          int const chunk1_size =
-              (overhang1 > data.chunk_size ? data.chunk_size : overhang1);
-          int const chunk2_size =
-              (overhang2 > data.chunk_size ? data.chunk_size : overhang2);
-
-          int const rot_ind_wi_chunk1 = local_rot1 - chunk1 * data.chunk_size;
-          int const rot_ind_wi_chunk2 = local_rot2 - chunk2 * data.chunk_size;
-
-          int64_t const block_pair_chunk_offset_ij =
-              data.chunk_pair_offset_for_block_pair[pose][block1][block2];
-          int64_t const block_pair_chunk_offset_ji =
-              data.chunk_pair_offset_for_block_pair[pose][block2][block1];
-
-          int64_t const chunk_offset_ij =
-              data.chunk_pair_offsets
-                  [block_pair_chunk_offset_ij + chunk1 * n_chunks2 + chunk2];
-          int64_t const chunk_offset_ji =
-              data.chunk_pair_offsets
-                  [block_pair_chunk_offset_ji + chunk2 * n_chunks1 + chunk1];
-
+          auto const a = data.chunk(pose, block1, rot1);
+          auto const b = data.chunk(pose, block2, rot2);
+          auto const offsets = data.chunk_pair_offset_for_block_pair[pose];
+          int64_t const ij =
+              data.chunk_pair_offsets[offsets[block1][block2] + a.pair(b)];
+          int64_t const ji =
+              data.chunk_pair_offsets[offsets[block2][block1] + b.pair(a)];
           score::common::accumulate<D, Real>::add(
-              data.energy2b
-                  [chunk_offset_ij + rot_ind_wi_chunk1 * chunk2_size
-                   + rot_ind_wi_chunk2],
-              energy);
+              data.energy2b[ij + a.entry(b)], energy);
           score::common::accumulate<D, Real>::add(
-              data.energy2b
-                  [chunk_offset_ji + rot_ind_wi_chunk2 * chunk1_size
-                   + rot_ind_wi_chunk1],
-              energy);
+              data.energy2b[ji + b.entry(a)], energy);
         }
       });
   // Same split as the main accumulation below: this lambda's writes are
@@ -285,9 +218,6 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, sizes.entries - sizes.unique_entries, record_duplicate_energies);
 
-  // Mark the data.chunk_pair_offset_for_block_pair that are not adjacent w/ -1s
-  // Mark the data.chunk_pair_offsets that are not adjacent w/ -1s
-
   auto sentinel_out_non_adjacent_block_pairs = ([=] TMOL_DEVICE_FUNC(
                                                     int index) {
     int const pose = index / sizes.pair_cells_per_pose;
@@ -295,8 +225,6 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
     int const block1 = index / sizes.blocks;
     int const block2 = index % sizes.blocks;
 
-    // We don't have to worry about block1 >= block2 as those will not
-    // have entries in the data.sparse_inds input tensors
     if (block1 <= block2 && !data.respair_is_adjacent[pose][block1][block2]) {
       data.chunk_pair_offset_for_block_pair[pose][block1][block2] = -1;
       data.chunk_pair_offset_for_block_pair[pose][block2][block1] = -1;
@@ -305,34 +233,15 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, sizes.pair_cells, sentinel_out_non_adjacent_block_pairs);
 
-  auto sentinel_out_non_adjacent_chunk_pairs =
-      ([=] TMOL_DEVICE_FUNC(int index) {
-        int const n_pairs_for_chunk = data.chunk_pair_adjacency.data()[index];
-        if (n_pairs_for_chunk == 0) {
-          data.chunk_pair_offsets[index] = -1;
-        }
-      });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_adjacent_chunk_pairs_total, sentinel_out_non_adjacent_chunk_pairs);
-
-  // Okay, from here we want to compute the best energy
-  // for each rotamer, akin to (original, weakest) DEE criterion:
-  // What's the best energy a rotamer can get in any assignment
-  // of rotamers.
-  // Then we will eliminate any rotamer iff:
-  // 1. a rotamer's best energy is worse than +5 kcal/mol, and
-  // 2. there is at least one rotamer of that block with a best energy
-  // better +5
+  launch_ig_sentinel_empty_chunks<DeviceDispatch, D>(
+      mgr, data.chunk_pair_adjacency, data.chunk_pair_offsets);
 
   // One workgroup (warp) per rotamer: scans only adjacent blocks in a tight
   // loop and writes best_energy_for_rot[rot1] once with zero atomics.
   auto compute_best_energy_for_rotamers = ([=] TMOL_DEVICE_FUNC(int rot1) {
     int const block1 = data.block_ind_for_rot[rot1];
     int const pose = data.pose_for_rot[rot1];
-    int const rot_in_block1 = rot1 - data.rot_offset_for_block[pose][block1];
-    int const chunk1 = rot_in_block1 / data.chunk_size;
-    int const rot_ind_wi_chunk1 = rot_in_block1 - chunk1 * data.chunk_size;
-
+    auto const a = data.chunk(pose, block1, rot1);
     auto find_min_for_rot1 = ([&] TMOL_DEVICE_FUNC(int tid) {
       Real rot_best_total = tid == 0 ? data.energy1b[rot1] : Real(0);
       for (int block2 = 0; block2 < sizes.blocks; ++block2) {
@@ -344,24 +253,13 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
         bool first_rotamer = true;
         Real best_energy_for_rot1_w_block2 = 1234;
         int const n_rots_block2 = data.n_rots_for_block[pose][block2];
-        int const n_chunks2 = (n_rots_block2 - 1) / data.chunk_size + 1;
         for (int local_rot2 = tid; local_rot2 < n_rots_block2;
              local_rot2 += nt) {
-          int const chunk2 = local_rot2 / data.chunk_size;
-          int const rot_ind_wi_chunk2 = local_rot2 - chunk2 * data.chunk_size;
-
-          int const overhang2 = n_rots_block2 - chunk2 * data.chunk_size;
-          int const chunk2_size =
-              (overhang2 > data.chunk_size ? data.chunk_size : overhang2);
-
-          int64_t const chunk_pair_offset =
-              data.chunk_pair_offsets
-                  [block_pair_chunk_offset + chunk1 * n_chunks2 + chunk2];
-          if (chunk_pair_offset == -1) continue;
-
-          Real e2b = data.energy2b
-                         [chunk_pair_offset + rot_ind_wi_chunk1 * chunk2_size
-                          + rot_ind_wi_chunk2];
+          auto const b = ig_chunk(local_rot2, n_rots_block2, data.chunk_size);
+          int64_t const offset =
+              data.chunk_pair_offsets[block_pair_chunk_offset + a.pair(b)];
+          if (offset == -1) continue;
+          Real const e2b = data.energy2b[offset + a.entry(b)];
           if (first_rotamer || e2b < best_energy_for_rot1_w_block2) {
             best_energy_for_rot1_w_block2 = e2b;
             first_rotamer = false;

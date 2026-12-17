@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 
 import attrs
 import biotite.structure.io.pdbx as pdbx
@@ -10,6 +9,7 @@ import cattr
 import numpy as np
 from scipy.sparse.csgraph import connected_components
 
+from tests.data import DATA
 from tmol_core._yaml import _load_yaml
 from tmol_core.chemical import (
     RawResidueType,
@@ -22,7 +22,6 @@ from tmol_core.database.cartbonded import CartBondedDatabase, CartRes
 from tmol_core.database.elec import PartialCharges
 from tmol_core.ligand import FRAGMENT_ID_ANNOTATION, load_params_file
 
-DATA = Path(__file__).parents[2] / "tmol/tests/data"
 LIGAND = "protein_ligand_test/hsp90.xtal-lig.mmff94.tmol"
 HYP_TMOL = "ligand_params/noncanonical_alpha_aa.tmol"
 BETA_TMOL = "ligand_params/noncanonical_nonstandard_aa.tmol"

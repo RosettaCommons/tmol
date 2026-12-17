@@ -11,8 +11,15 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import _hbond_tiles, _lk_ball_tiles, _pbt_bond_args
+from tmol.score._standard_terms import (
+    _hbond_tiles,
+    _lk_ball_tiles,
+    _lk_ball_scoring_tiles,
+    _water_torsions,
+)
+from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
     PLAN_BONDED_SPECS,
@@ -34,20 +41,11 @@ def _hbond_arguments(term):
     pbt, bs = pose.packed_block_types, pose.inter_block_bondsep
     owner = term.term_score_poses.__self__
     tables = owner._param_tables(torch.float32)
-    if base_inds is None:
-        from tmol.score.hbond.potentials._compiled import _gen_hbond_base_indices
-
-        cp = term.common_parameters
-        dummy = cp[0].new_empty((cp[1].shape[0], 3), dtype=torch.float32)
-        with torch.no_grad():
-            base_inds = _gen_hbond_base_indices(
-                *owner._base_arguments((dummy, *cp), pose, hb)
-            )[1]
     return (
         pose.inter_residue_connections,
         bs.near_blocks,
         bs.bondsep,
-        *_pbt_bond_args(pbt),
+        *native_bond_inputs(pbt),
         pbt.bond_separation,
         *_hbond_tiles(hb),
         hb.is_hydrogen,
@@ -64,19 +62,14 @@ def _lk_ball_arguments(term):
     gp = owner.ljlk_param_resolver.global_params
     return (
         pose.inter_residue_connections,
-        *_pbt_bond_args(pbt),
+        *native_bond_inputs(pbt),
         *_lk_ball_tiles(hb),
         hb.is_hydrogen,
         owner._lk_ball_water_gen_global_params,
-        gp.lkb_water_tors_sp2,
-        gp.lkb_water_tors_sp3,
-        gp.lkb_water_tors_ring,
+        *_water_torsions(gp),
         bs.near_blocks,
         bs.bondsep,
-        lk.tile_n_polar_atoms,
-        lk.tile_n_occluder_atoms,
-        lk.tile_pol_occ_inds,
-        lk.tile_lk_ball_params,
+        *_lk_ball_scoring_tiles(lk),
         pbt.bond_separation,
         owner._lk_ball_global_params,
         owner._max_dis,
@@ -210,6 +203,7 @@ class WholePosePlan:
         self._head_f64: tuple[torch.Tensor, ...] | None = None
         self._tail_f64: tuple[torch.Tensor, ...] | None = None
         self._extra_terms, self._device = extra_terms, device
+        self.precise_gradient = False
         self._vg_graphs: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
@@ -278,7 +272,7 @@ class WholePosePlan:
             and (frozen_offset is None or not frozen_offset.is_inference())
         ):
             has_off = frozen_offset is not None
-            key = (coords.shape, dtype, has_off)
+            key = (coords.shape, dtype, has_off, self.precise_gradient)
             entry = self._vg_graphs.get(key)
             if entry is not None:
                 self._vg_graphs.move_to_end(key)
@@ -301,7 +295,7 @@ class WholePosePlan:
                         flags,
                         self._shared_reach,
                         True,
-                        False,
+                        self.precise_gradient,
                     )
 
                 stream = torch.cuda.Stream(device=coords.device)
@@ -349,7 +343,7 @@ class WholePosePlan:
             flags,
             self._shared_reach,
             True,
-            False,
+            self.precise_gradient,
         )
 
     @classmethod
@@ -385,8 +379,8 @@ class WholePosePlan:
                 extra_terms.append((m, row, row + n_st))
             row += n_st
 
-        if not ("ljlk" in by_key and "elec" in by_key):
-            for solo in ("ljlk", "elec"):
+        if not all(key in by_key for key in FUSED_PAIR_TERMS):
+            for solo in FUSED_PAIR_TERMS:
                 if solo in by_key:
                     m, r = by_key.pop(solo)
                     extra_terms.append((m, r, r + m.n_score_types))
@@ -523,7 +517,7 @@ class WholePosePlan:
                 self._term_mask,
                 flags,
                 self._shared_reach,
-                False,
+                self.precise_gradient,
             )
         else:
             total = self._plan_op(

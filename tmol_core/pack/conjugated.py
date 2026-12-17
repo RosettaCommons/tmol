@@ -8,8 +8,9 @@ import itertools
 import math
 import networkx
 import numpy
+from tmol_core.chemical.atom_resolution import is_inter_block_atom
 from tmol_core.kinematics.chemical import _block_group_kinforest_data
-from tmol_core.pack.chi import budgeted_chi_samples, chi_depths
+from tmol_core.pack.chi import budgeted_chi_samples, chi_depths, expanded_chi_samples
 
 
 def conjugation_connections(block_types, kinematic_connections):
@@ -143,7 +144,7 @@ def group_atom_context(group, types):
 def resolve_group_atom(uaid, owner, block_types, offsets, partners):
     """Resolve a torsion atom into the group's concatenated atom numbering."""
     atom, conn, sep = (int(v) for v in uaid)
-    if conn != -1:
+    if is_inter_block_atom(atom, conn):
         partner = partners.get((owner, conn))
         if partner is None:
             return -1
@@ -368,12 +369,7 @@ def group_conformer_grid(
             raise ValueError(f"Cannot resolve group torsion {cs.chi_dihedral}")
         # Central atoms use group-wide numbering, including connections.
         columns.append((owner, cs.chi_dihedral, *axis))
-        values = []
-        for value in cs.samples:
-            values.append(value)
-            for expansion in cs.expansions:
-                values.extend((value - expansion, value + expansion))
-        per_chi.append([math.radians(v) for v in values])
+        per_chi.append(expanded_chi_samples(cs))
     # The empty product is one state, not an absent group: the anchor
     # can still move while all child chi are frozen.
     tree = numpy.array(list(itertools.product(*per_chi)), dtype=numpy.float32)
@@ -558,9 +554,7 @@ def has_conjugation_connection(restype) -> bool:
     )
 
 
-def cached_group_sampling_topology(
-    pbt, group, type_indices, fixed_owners=(), *, build_topology=None
-):
+def cached_group_sampling_topology(pbt, group, type_indices, fixed_owners=()):
     """LRU-cached ``group_sampling_topology`` keyed on group types and links."""
     indices = tuple(int(i) for i in type_indices)
     key = (
@@ -574,12 +568,8 @@ def cached_group_sampling_topology(
         cache = OrderedDict()
         pbt.conjugated_sampling_topology_cache = cache
     if key not in cache:
-        cache[key] = (
-            build_topology()
-            if build_topology is not None
-            else group_sampling_topology(
-                group, pbt.active_block_types, indices, fixed_owners
-            )
+        cache[key] = group_sampling_topology(
+            group, pbt.active_block_types, indices, fixed_owners
         )
         if len(cache) > 32:
             cache.popitem(last=False)

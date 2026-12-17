@@ -16,7 +16,7 @@ from tmol_core.io.tensor_plan import (
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.scoring.atom_types import atom_type_parameters
-from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS, term_name
 from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
@@ -25,16 +25,11 @@ from tmol_core.scoring.lk_ball import (
     native_lk_ball_global_parameters,
     native_water_gen_global_parameters,
 )
-from tmol_core.scoring.na_torsion_params import (
-    NA_NATIVE_PARAMETER_FIELDS,
-    prepare_na_torsion_parameters,
-)
-from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
+from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tiling import tile_subset_indices
-from tmol_core.runtime import backend_for_pose
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
-from tmol_core.scoring.tensor_store import ScoreRecord, TAKES_MOVABLE
+from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.terms import (
@@ -71,7 +66,6 @@ def _ljlk_tiles_numpy(pbt: Any) -> tuple[np.ndarray, np.ndarray]:
 def _export_term_numpy(  # noqa: C901
     term: Any,
     pose_stack: Any,
-    sfxn: Any,
     *,
     rotamers: RotamerSet | None,
     record: ScoreRecord,
@@ -79,10 +73,11 @@ def _export_term_numpy(  # noqa: C901
     topology,
 ) -> dict[str, Any]:
     key = getattr(term, "_term_key", None)
-    if key not in TERM_CLASSES:
+    if key not in TERM_CHANNELS:
         raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
-    cname = TERM_CLASSES[key].removesuffix("EnergyTerm")
-    db = sfxn.param_db
+    cname = term_name(key)
+    native = NATIVE_SCORES.get(key)
+    db = term.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
     is_rot = rotamers is not None
@@ -101,8 +96,9 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if cname == "LJLK":
-        soft_rep = bool(sfxn._options.get("soft_rep", False))
-        type_p, glob_p = _ljlk_parameters(pose_stack, db, soft_repulsive=soft_rep)
+        type_p, glob_p = _ljlk_parameters(
+            pose_stack, db, soft_repulsive=term.soft_repulsive
+        )
         n_hvy, hvy = _ljlk_tiles_numpy(pbt)
         dists, all_lig = _ljlk_distances(pose_stack, db)
         max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
@@ -181,26 +177,20 @@ def _export_term_numpy(  # noqa: C901
             False,
             False,
         )
-    elif cname in {
-        "CartBonded",
-        "GenBonded",
-        "BackboneTorsion",
-        "Disulfide",
-        "MetalCoordination",
-    }:
-        pack_iter = cname in {"CartBonded", "GenBonded", "BackboneTorsion"}
+    elif native and native.family != "dunbrack":
+        pack_iter = native.lockstep
         no_grad = cname == "GenBonded" or (
             cname == "Disulfide" and dev.platform == "gpu"
         )
         # The native states start with four pose arguments. Replace them with
         # the common record layout, keeping the backend's own term parameters.
-        if cname in {"GenBonded", "Disulfide", "MetalCoordination"}:
+        if native.preparation:
             state = term.setup_for_pose_stack(pose_stack, include_empty=is_rot)
             if not state:
                 return zero
         else:
             state = term.setup_for_pose_stack(pose_stack)
-        head = (bti, conns) if cname in {"BackboneTorsion", "Disulfide"} else (conns,)
+        head = (bti, conns) if CONNECTION_INDEX[cname] else (conns,)
         params = state.parameters if pack_iter else state
         args = (*head, *map(np.ascontiguousarray, params[4:]))
     elif cname == "Dunbrack":
@@ -228,66 +218,41 @@ def _export_term_numpy(  # noqa: C901
             *(_as_host_i32(v) for v in blocks.values()),
         )
     elif cname == "NaTorsion":
-        packed = na_block_parameters(pbt)
-        has_na = bool(np.any(packed["base"][bti[bti >= 0]] >= 0))
-        if not is_rot and not has_na:
-            return zero
-        downstream = _as_host_i32(atom_downstream_of_conn(pbt))
-        bco = _as_host_i32(pose_stack.block_coord_offset)
-        blocks = tuple(
-            np.ascontiguousarray(packed[k]) for k in ("base", "uaids", "ring", "down")
-        )
-        topo_na = prepare_na_torsion_topology(
-            _as_host_i32(pose_stack.block_type_ind_for_rot),
-            *blocks,
-            downstream,
-            bco,
-            conns,
-            int(pose_stack.coords.shape[1]),
-        )
-        na_p = prepare_na_torsion_parameters(db.scoring.na_torsion)
+        if rotamers is None:
+            params, attrs = term.setup_for_pose_stack(pose_stack)
+            if not params:
+                return zero
+            has_na = True
+        else:
+            from tmol_jax.pack.scoring import _prepare_na_torsion
+
+            base = na_block_parameters(pbt)["base"]
+            has_na = bool(np.any(base[bti[bti >= 0]] >= 0))
+            with jax.default_device(dev):
+                params, attributes, _ = _prepare_na_torsion(pose_stack, rotamers, term)
+            attrs = dict(attributes)
+
+        # The archive stores int64 indices even with JAX x64 disabled. Pose
+        # kernels use int32, while rotamer kernels carry int64 as eight bytes.
+        def index(value):
+            if is_rot:
+                return np.ascontiguousarray(value).view(np.int64).squeeze(-1)
+            return np.ascontiguousarray(value, dtype=np.int64)
+
+        base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *tables = params
         args = (
             has_na,
-            *map(np.ascontiguousarray, topo_na),
-            *blocks,
-            downstream,
-            bco,
-            conns,
-            *(np.ascontiguousarray(na_p[k]) for k in NA_NATIVE_PARAMETER_FIELDS[:-3]),
-            float(na_p["pucker_temperature"]),
-            float(na_p["bin_blend_sdev"]),
-            *(np.ascontiguousarray(na_p[k]) for k in NA_NATIVE_PARAMETER_FIELDS[-3:]),
+            index(base),
+            np.asarray(is_na),
+            index(torsions),
+            np.asarray(torsion_ok),
+            index(rings),
+            np.asarray(ring_ok),
+            index(prev),
+            *map(np.ascontiguousarray, tables),
+            *(float(attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS),
         )
-        if rotamers is not None:
-            from tmol_jax.pack.scoring import _na_topology, _rot_head
-
-            with jax.default_device(dev):
-                base, prev, is_na, tors, atom_ok, tors_ok, ring, ring_ok = _na_topology(
-                    (
-                        rotamers.block_type_ind_for_rot,
-                        rotamers.pose_for_rot,
-                        rotamers.block_ind_for_rot,
-                        *_rot_head(rotamers),
-                        pose_stack.inter_residue_connections,
-                        *jax.device_put((downstream, *blocks), dev),
-                    )
-                )
-
-            def i64(arr):
-                return np.ascontiguousarray(arr).view(np.int64).squeeze(-1)
-
-            args += (
-                i64(base),
-                np.asarray(is_na),
-                i64(tors),
-                np.asarray(atom_ok),
-                np.asarray(tors_ok),
-                i64(ring),
-                np.asarray(ring_ok),
-                i64(prev),
-            )
     elif cname == "Ref":
-        term.set_options(sfxn._options)
         ref_w = term.block_type_values(pbt)
         block_ref, pose_ref = reference_energies(bti, ref_w)
         args = (
@@ -299,7 +264,7 @@ def _export_term_numpy(  # noqa: C901
         raise ValueError(f"Unsupported score term: {cname}")
 
     n_parameters = len(args)
-    if not is_rot and cname in TAKES_MOVABLE:
+    if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if is_rot:
@@ -340,14 +305,13 @@ def _export_sfxn_numpy(
         _as_host_i32(pbt.conn_atoms),
     )
     terms, weights = [], []
-    for term in sfxn.terms:
-        w = [float(sfxn.get_weight(st)) for st in term.score_types_provided()]
+    for term in sfxn.configured_terms():
+        w = [float(sfxn.get_weight(st)) for st in term.score_types()]
         if any(w):
             terms.append(
                 _export_term_numpy(
                     term,
                     pose_stack,
-                    sfxn,
                     rotamers=rotamers,
                     record=record,
                     common=common,
@@ -411,30 +375,17 @@ def export_jax_pose_plan(
     source,
     scorer,
     orientation_score,
-    optimize_hydrogens,
     share_blocks,
 ):
-    from tmol_jax.score import ScoreFunction, beta2016_score_function
+    from tmol_jax.score import ScoreFunction
 
     src_np = np.asarray(source)
     if src_np.dtype.kind not in "iu":
         raise ValueError("Invalid heavy-atom mapping")
     src_np = src_np.astype(np.int64, copy=False)
     dev = pose_stack.coords.device
-    if scorer is None:
-        db = orientation_score.param_db if orientation_score is not None else None
-        base_sfxn = beta2016_score_function(db, device=dev)
-    elif isinstance(scorer, ScoreFunction):
-        base_sfxn = scorer
-    else:
-        raise TypeError(
-            "JAX EnergyTensorPlan.from_pose accepts a ScoreFunction (or None for beta2016)"
-        )
-
-    if orientation_score is None and optimize_hydrogens:
-        orientation_score = backend_for_pose(pose_stack).opth_score_function(
-            base_sfxn.param_db, device=dev
-        )
+    if not isinstance(scorer, ScoreFunction):
+        raise TypeError("Expected a JAX ScoreFunction for tensor export")
 
     def run_probe(coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]) -> np.ndarray:
         c_d = jax.device_put(np.ascontiguousarray(coords_np, np.float32), dev)
@@ -453,11 +404,11 @@ def export_jax_pose_plan(
 
     leaf = prepare_tensor_leaf_plan_numpy(pose_stack, src_np, run_leaf_probe=run_probe)
     packing = None
-    if optimize_hydrogens:
+    if orientation_score is not None:
         packing = _export_opth_packing_numpy(
             pose_stack, orientation_score, active, share_block_types=share_blocks
         )
     scoring = _export_sfxn_numpy(
-        base_sfxn, pose_stack, active, share_block_types=share_blocks
+        scorer, pose_stack, active, share_block_types=share_blocks
     )
     return leaf, packing, scoring

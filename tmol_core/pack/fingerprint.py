@@ -382,23 +382,78 @@ def pack_fingerprint_rows(rows, sampler_mapping):
     )
 
 
-def prepare_pbt_atom_copy_plan(
-    pbt, samplers=None, *, inverse_kinematics=None, idx_dtype_name=None
+def _packing_annotation_key(chem_db, samplers, keyed_types):
+    from tmol_core.pack.samplers import (
+        FallbackSampler,
+        FixedAAChiSampler,
+        IncludeCurrentSampler,
+    )
+
+    # Only the built-ins below have a complete key. Custom sampler ownership
+    # can change between calls, even when the sampler object is unchanged.
+    settings = []
+    for sampler in samplers:
+        if type(sampler) in keyed_types:
+            settings.append(sampler._annotation_key())
+        elif type(sampler) not in (
+            FallbackSampler,
+            FixedAAChiSampler,
+            IncludeCurrentSampler,
+        ):
+            return None
+    return AnnotationKey.from_sources(chem_db, *samplers, settings=settings)
+
+
+def prepare_sampler_fingerprints(
+    pbt, samplers, chem_db, *, keyed_types, annotate_samplers=False
 ):
-    """Prepare and cache device-resident mainchain atom-copy tables on ``pbt``."""
+    """Reuse retained-atom tables while the palette and residue owners agree."""
+    from tmol_core.pack.kinematics import prepare_pbt_rotamer_kinematics
+
+    samplers = tuple(samplers)
+    key = _packing_annotation_key(chem_db, samplers, keyed_types)
+    previous = getattr(pbt, "_rotamer_annotations", None)
+    reuse = (
+        key is not None
+        and previous is not None
+        and previous[0].matches(key)
+        and getattr(pbt, "mc_fingerprints", None) is previous[1]
+        and len(pbt.active_block_types) == len(previous[2])
+        and all(
+            getattr(rt, "mc_fingerprints", None) is fp
+            for rt, fp in zip(pbt.active_block_types, previous[2])
+        )
+    )
+    if annotate_samplers:
+        for sampler in samplers:
+            if not reuse:
+                for rt in pbt.active_block_types:
+                    sampler.annotate_residue_type(rt)
+            sampler.annotate_packed_block_types(pbt)
+    if reuse:
+        return pbt.mc_fingerprints
+
+    prepare_pbt_rotamer_kinematics(pbt)
+    for rt in pbt.active_block_types:
+        annotate_residue_type_with_sampler_fingerprints(rt, samplers, chem_db)
+    mapping = prepare_pbt_atom_copy_plan(pbt)
+    pbt._rotamer_annotations = (
+        None
+        if key is None
+        else (key, mapping, tuple(rt.mc_fingerprints for rt in pbt.active_block_types))
+    )
+    return mapping
+
+
+def prepare_pbt_atom_copy_plan(pbt):
+    """Pack the currently annotated residue fingerprints on the palette device."""
     from dataclasses import replace as dc_replace
     from tmol_core.cache import PreparationCache
-    from tmol_core.pack.kinematics import prepare_pbt_rotamer_kinematics
     from tmol_core.runtime import backend_for_device
 
     b = backend_for_device(pbt.device)
-    if samplers is not None:
-        prepare_pbt_rotamer_kinematics(pbt, inverse_kinematics=inverse_kinematics)
-        samplers = tuple(samplers)
-        for bt in pbt.active_block_types:
-            annotate_residue_type_with_sampler_fingerprints(bt, samplers, pbt.chem_db)
     rows, sampler_mapping, key = fingerprint_mapping_layout(pbt.active_block_types)
-    dtype = b.idx_dtype if idx_dtype_name is None else b.dtype(idx_dtype_name)
+    dtype = b.idx_dtype
     key = dc_replace(key, settings=(*key.settings, pbt.device, dtype))
     if not hasattr(pbt, "_atom_copy_cache"):
         pbt._atom_copy_cache = PreparationCache()

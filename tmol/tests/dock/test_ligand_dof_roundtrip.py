@@ -7,54 +7,11 @@ import numpy
 import pytest
 import torch
 
-from tmol.database import ParameterDatabase
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs, repeat_docking_dofs
 from tmol.pose import repeat_pose_stack
-from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 from tmol.optimization._minimizers import _build_kinforest_network
 from tmol.score import ScoreFunction
-from tmol.tests.data import data_path
-from tmol.tests.ligand.test_protein_ligand_ddg import (
-    LIGAND_RES_NAME,
-    _load_complex_cif,
-)
-
-PLI_DATA_DIR = data_path("protein_ligand_test")
-
-
-def _load_cdk2_pose():
-    """Use exactly the cdk2 construction path from the gridscore oracle."""
-
-    param_db = ParameterDatabase.get_default()
-    pose_stack, context = pose_stack_from_atom_array(
-        _load_complex_cif("cdk2"),
-        device=torch.device("cpu"),
-        prepare_ligands=True,
-        ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        optimize_hydrogens=False,
-        param_db=param_db,
-        return_context=True,
-    )
-    pose_stack.coords = pose_stack.coords.to(dtype=torch.float64)
-    return pose_stack, context.parameter_database
-
-
-@pytest.fixture(scope="module")
-def cdk2_pose_and_db():
-    return _load_cdk2_pose()
-
-
-def _ligand_block(pose_stack) -> int:
-    found = []
-    for block in range(pose_stack.max_n_blocks):
-        block_type_index = int(pose_stack.block_type_ind64[0, block])
-        if block_type_index < 0:
-            continue
-        block_type = pose_stack.packed_block_types.active_block_types[block_type_index]
-        if block_type.name3 == LIGAND_RES_NAME:
-            found.append(block)
-    assert len(found) == 1
-    return found[0]
+from tmol.tests.ligand.complexes import find_ligand_block
 
 
 def _empty_score_function(param_db, device):
@@ -88,7 +45,7 @@ def test_cdk2_coords_dofs_coords_roundtrip(
     original, param_db = cdk2_pose_and_db
     pose_stack = original.clone()
     pose_stack.coords = pose_stack.coords.to(coord_dtype)
-    ligand_block = _ligand_block(pose_stack)
+    ligand_block = find_ligand_block(pose_stack)
     docking_dofs = build_ligand_docking_dofs(pose_stack, ligand_block)
     network = _network(pose_stack, param_db, docking_dofs, kin_dtype=kin_dtype)
     rebuilt = network.pose_stack_from_dofs()
@@ -98,28 +55,9 @@ def test_cdk2_coords_dofs_coords_roundtrip(
     assert error < bound
 
 
-def _load_cdk2_pose_on_device(device: torch.device):
-    if device.type == "cpu":
-        return _load_cdk2_pose()
-
-    # The Phase-1 helper is CPU/fp64-only. Repeat its exact construction on the
-    # requested device for the GPU/fp32 batched lane.
-    pose_stack, context = pose_stack_from_atom_array(
-        _load_complex_cif("cdk2"),
-        device=device,
-        prepare_ligands=True,
-        ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        optimize_hydrogens=False,
-        param_db=ParameterDatabase.get_default(),
-        return_context=True,
-    )
-    pose_stack.coords = pose_stack.coords.to(dtype=torch.float32)
-    return pose_stack, context.parameter_database
-
-
 def test_repeated_single_pose_dofs_match_dofs_built_on_copies(cdk2_pose_and_db):
     pose_stack, _ = cdk2_pose_and_db
-    ligand_block = _ligand_block(pose_stack)
+    ligand_block = find_ligand_block(pose_stack)
     single = build_ligand_docking_dofs(pose_stack, ligand_block)
     tiled = repeat_docking_dofs(single, 3)
     built = build_ligand_docking_dofs(repeat_pose_stack(pose_stack, 3), ligand_block)

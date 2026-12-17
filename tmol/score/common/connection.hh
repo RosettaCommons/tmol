@@ -12,6 +12,44 @@ namespace common {
 
 using portable::Vec;
 
+// A term spanning connections may depend on any direct neighbor.
+template <typename Int, Device D>
+TMOL_DEVICE_FUNC bool region_is_frozen(
+    TView<Int, 2, D> movable,
+    TView<Vec<Int, 2>, 3, D> connections,
+    int pose,
+    int block) {
+  if (movable.size(0) == 0 || movable[pose][block] != 0) return false;
+  for (int c = 0; c < connections.size(2); ++c) {
+    int const neighbor = connections[pose][block][c][0];
+    if (neighbor >= 0 && movable[pose][neighbor] != 0) return false;
+  }
+  return true;
+}
+
+template <typename Real>
+struct ConnectionOutput {
+  Real weight;
+  Real* energy;
+};
+
+// Forward accumulates one term per pose or upper-triangle block pair.
+// Backward reads the corresponding weight and writes only gradients.
+template <bool Backward, typename Real, Device D>
+TMOL_DEVICE_FUNC ConnectionOutput<Real> connection_output(
+    TView<Real, 4, D> values,
+    bool block_pair,
+    int pose,
+    int first,
+    int second) {
+  if (!Backward && !block_pair) return {Real(1), &values[0][pose][0][0]};
+  int const lo = first < second ? first : second;
+  int const hi = first < second ? second : first;
+  auto& slot = values[0][pose][lo][hi];
+  if constexpr (Backward) return {slot, nullptr};
+  return {Real(1), &slot};
+}
+
 template <typename Int, int N>
 TMOL_DEVICE_FUNC Int count_real_atoms(Vec<Int, N> const& v) {
   Int n = 0;

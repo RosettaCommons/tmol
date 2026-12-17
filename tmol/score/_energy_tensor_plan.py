@@ -23,6 +23,7 @@ from tmol.score._score_function import (
 )
 from tmol.score._whole_pose_plan import _hbond_arguments, _lk_ball_arguments
 from tmol.score.common._scoring_module import (
+    _iter_rotamer_dispatches,
     _PoseInputs,
     _RotamerInputs,
     TermRotamerScoringModule,
@@ -30,15 +31,14 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
-from tmol_core.runtime import backend_for_pose
+from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, term_name
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     ScoreRecord,
+    native_term_classes,
     score_topology,
-    TAKES_MOVABLE,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
     encode_tensor_record,
@@ -47,6 +47,7 @@ from tmol_core.scoring.tensor_store import (
     write_tensor_record,
 )
 
+_MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
 _Scalar = int | float | bool | None
 _DTYPE_NAMES = "bool uint8 int8 int16 int32 int64 float16 bfloat16 float32 float64"
 _dtypes = {name: getattr(torch, name) for name in _DTYPE_NAMES.split()}
@@ -135,21 +136,11 @@ def _tensor_hbond_rotamers(*args: Any):
 
 def _iter_tensor_hbond_rotamers(*args: Any):
     from tmol.score._standard_terms import _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW as win
-    from tmol.score.hbond.potentials._compiled import (
-        _hbond_rotamer_dispatch_page,
-        _hbond_rotamer_scores_shared,
-        _hbond_rotamer_spheres,
-    )
+    from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
 
     c, p, (bp, topo_only) = args[:14], args[14:-2], args[-2:]
-    sph, blk = _hbond_rotamer_spheres(c[0], c[1], c[4], c[7], c[10], c[11], p[3])
-    n_poses, n_blocks = c[4].shape
-    n_cand = n_poses * n_blocks * (n_blocks + 1) // 2
     prep = None if topo_only else _hbond_score_args(c, p, bp)
-    for begin in range(0, n_cand, win):
-        idx = _hbond_rotamer_dispatch_page(
-            c[4], blk, c[10], c[11], sph, c[12], 5.5, begin, min(begin + win, n_cand)
-        )
+    for idx in _iter_rotamer_dispatches(c, p[3], 5.5, win):
         yield (None, idx) if topo_only else _hbond_rotamer_scores_shared(*prep, idx)
 
 
@@ -160,7 +151,10 @@ def _tensor_lk_ball(*args: Any):
     )
 
     c, p, (bp, nb) = args[:13], args[13:-2], args[-2:]
-    w = _gen_pose_waters(*c[:12], p[29], c[12], *p[:20])
+    # JAX records encode the absence of lockstep groups as False. Only
+    # per-term water placement needs the explicit per-block tensor.
+    groups = torch.full_like(c[4], -1) if p[29] is False else p[29]
+    w = _gen_pose_waters(*c[:12], groups, c[12], *p[:20])
     return _lk_ball_pose_score(
         *c, p[0], *p[20:22], *p[1:4], *p[22:29], w, bp, nb, p[30]
     )
@@ -191,7 +185,6 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
         _ljlk_rotamer_scores,
     )
     from tmol.score.na_torsion import _na_torsion_energy_term as na
-    from tmol_core.scoring.channels import TERM_CLASSES
     from tmol.score._standard_terms import (
         _eval_ref_energy_for_pose,
         _eval_ref_energy_for_rotamers,
@@ -209,14 +202,9 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
         ),
         "Ref": (_eval_ref_energy_for_pose, _eval_ref_energy_for_rotamers, None),
     }
-    for cls_name in TERM_CLASSES.values():
-        cls = getattr(_standard_terms, cls_name, None)
-        if (ops := getattr(cls, "_exact_ops", None)) is not None:
-            specs[cls.class_name()] = (
-                ops.pose,
-                ops.rotamer,
-                ops.packing if ops.lockstep else None,
-            )
+    for name, cls in native_term_classes(_standard_terms).items():
+        ops = cls._exact_ops
+        specs[name] = (ops.pose, ops.rotamer, ops.packing if ops.lockstep else None)
     return specs
 
 
@@ -391,11 +379,10 @@ def _offloaded_host_terms(scorer):
         ):
             raise ValueError("Unsupported or trainable scorer for tensor export")
 
-    twin = scorer._host_twin or scorer._render_host_twin()
     ordered = []
     for part, lanes in (
         (scorer.host, scorer.plan.host_lanes),
-        (twin, scorer.plan.gpu_lanes),
+        (scorer._get_host_twin(), scorer.plan.gpu_lanes),
     ):
         if part is None:
             continue
@@ -488,7 +475,7 @@ def _bind_one_term(
             term["cutoff"],
             term["score_only_in_no_grad"],
         )
-        if name in TAKES_MOVABLE:
+        if name in _MOVABLE_NAMES:
             mod._movable_blocks_slot = len(args) - 1
         if dtype == torch.float64:
             mod._static_tail_for_coords(
@@ -583,15 +570,6 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     _param_cls = ScoringTensorParameters
 
     @staticmethod
-    @torch.no_grad()
-    def _pose_from_file(path, device):
-        from tmol.io._pose_stack_from_biotite import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
-
-    @staticmethod
     def _host_state(state):
         return _move_tensor_state(state, torch.device("cpu"))
 
@@ -603,36 +581,21 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         source,
         scorer,
         orientation_score,
-        optimize_hydrogens,
         share_blocks,
     ):
         from tmol.pack._tensor_opth import _export_opth
-        from tmol.score import beta2016_score_function
 
-        base_sfxn: ScoreFunction | None = None
-        if scorer is None:
-            db = orientation_score._param_db if orientation_score is not None else None
-            base_sfxn = beta2016_score_function(db, device=pose_stack.device)
-            # Export requires all terms in one module, including on Apple Silicon.
-            scorer = base_sfxn.render_whole_pose_scoring_module(
+        if isinstance(scorer, ScoreFunction):
+            # Keep all terms in one module, including on Apple Silicon.
+            scorer = scorer.render_whole_pose_scoring_module(
                 pose_stack, _allow_mps_offload=False
             )
         leaf = _TensorLeafPlan.from_pose(pose_stack, source)
         packing = None
         if (
-            optimize_hydrogens
+            orientation_score is not None
             and (prepared := PreparedOptHTask(pose_stack, flip_NHQ=False)).enabled
         ):
-            if orientation_score is None:
-                backend = backend_for_pose(pose_stack)
-                db = (
-                    base_sfxn._param_db
-                    if base_sfxn is not None
-                    else backend.default_param_db()
-                )
-                orientation_score = backend.opth_score_function(
-                    db, device=pose_stack.device
-                )
             packing = _export_opth(
                 pose_stack, orientation_score, active, prepared=prepared
             )
@@ -732,8 +695,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             st["hydrogen"].to(target),
             coordinate_shape=(int(cshape[0]), int(cshape[1]), int(cshape[2])),
             score_dtype=score_dtype,
-            _buffer_gpu_bytes=buf_b,
-            _f64_gpu_bytes=f64_b,
+            _gpu_bytes=(buf_b or 0) + f64_b if target.type == "cuda" else None,
         )
 
 
@@ -744,7 +706,8 @@ class _AttachHeavyGrad(torch.autograd.Function):
     ) -> torch.Tensor:
         ctx.save_for_backward(grad)
         ctx.input_dtype = heavy.dtype
-        return energy.clone()
+        # Batch stacking already copies the result into independent storage.
+        return energy
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -760,38 +723,12 @@ class _AttachHeavyGrad(torch.autograd.Function):
 class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable scorer."""
 
-    def __init__(
-        self,
-        leaf: _TensorLeafPlan,
-        opth: Any,
-        scorer: WholePoseScoringModule,
-        hydrogen: torch.Tensor,
-        *,
-        coordinate_shape: tuple[int, int, int] = (1, 0, 3),
-        score_dtype: torch.dtype = torch.float64,
-        _buffer_gpu_bytes: int | None = None,
-        _f64_gpu_bytes: int = 0,
-    ) -> None:
-        self._leaf = leaf
-        self._opth = opth
-        self.scorer = scorer
-        self._hydrogen = hydrogen
-        self._score_dtype = score_dtype
-        self._buffer_gpu_bytes = _buffer_gpu_bytes
-        self._f64_gpu_bytes = _f64_gpu_bytes
-        self.source_heavy_to_packed = leaf.source
-        self.coordinate_shape = coordinate_shape
-
     _float_dtypes = (torch.float32, torch.float64)
 
-    def _owned_gpu_bytes(self) -> int:
-        if self.source_heavy_to_packed.device.type != "cuda":
-            return 0
-        return (
-            (self._buffer_gpu_bytes or 0)
-            + self._f64_gpu_bytes
-            + (self._opth._owned_static_gpu_bytes if self._opth is not None else 0)
-        )
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = torch.zeros_like(self._leaf.leaf_args[1])
+        mask[0, hydrogen] = True
+        return mask
 
     def fork(self) -> BoundEnergyTensors:
         res = copy.copy(self)
@@ -800,68 +737,34 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         )
         return res
 
-    @torch.no_grad()
     def complete(self, heavy_coords: torch.Tensor) -> torch.Tensor:
         return self._leaf(self.heavy_coords(heavy_coords).to(torch.float32))
 
-    @torch.no_grad()
     def optimize_hydrogens(self, coords: torch.Tensor, seed: int = 0) -> torch.Tensor:
         self._check_opth_layout(coords)
-        if self._opth is None:
+        if self._hydrogen_mask is None:
             if not bool(torch.isfinite(coords).all()):
                 raise ValueError("OptH coordinates differ from the prepared layout")
             return coords.clone()
-        res = coords.clone()
-        self._apply_opth(res, seed)
+        res = self._apply_opth(coords, seed)
         if not bool(torch.isfinite(coords).all() & torch.isfinite(res).all()):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
-    def _apply_opth(self, coords, seed):
-        packed = self._opth(
-            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-        )
-        coords[0, self._hydrogen] = packed[0, self._hydrogen]
+    def _rebuild_selected(self, coords, packed, pullbacks=None):
+        from tmol._construction_ops import _gen_pose_leaf_atoms
 
-    def _eval_whole_pose(
-        self,
-        live: torch.Tensor,
-        *,
-        needs_grad: bool,
-        sum_terms: bool,
-        apply_weights: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if sum_terms and apply_weights:
-            plan = self.scorer._get_whole_pose_plan(live)
-            if plan is not None and not plan._extra_terms:
-                with torch.no_grad():
-                    if needs_grad:
-                        vg = plan.value_and_grad(
-                            live, self.scorer.weights, copy_grad=False
-                        )
-                        assert vg is not None
-                        e, g_full = vg
-                        return (
-                            e.detach(),
-                            g_full[0]
-                            .index_select(0, self.source_heavy_to_packed)
-                            .detach(),
-                        )
-                    return plan(live, self.scorer.weights).detach(), None
-        if needs_grad and sum_terms:
-            with torch.enable_grad():
-                leaf_in = live.requires_grad_(True)
-                e = self.scorer(leaf_in, sum_terms=True, apply_weights=apply_weights)
-                # Reference-only and absent terms have no coordinate dependence.
-                (g,) = torch.autograd.grad(e.sum(), leaf_in, materialize_grads=True)
-            return (
-                e.detach(),
-                g[0].index_select(0, self.source_heavy_to_packed).detach(),
-            )
-        return (
-            self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights),
-            None,
+        args = self._leaf.leaf_args
+        return _gen_pose_leaf_atoms(
+            coords, args[0], self._hydrogen_mask, *args[2:], packed
         )
+
+    @staticmethod
+    def _score_input(heavy, sum_terms):
+        # Differentiate only the local reconstruction. The caller gets a
+        # compact first-order gradient, independent of the scorer's workspaces.
+        track = sum_terms and torch.is_grad_enabled() and heavy.requires_grad
+        return heavy.detach().requires_grad_(track)
 
     def _score_pose_unchecked(
         self,
@@ -872,20 +775,21 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         apply_weights: bool = True,
         completed: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        needs_grad = torch.is_grad_enabled() and heavy.requires_grad
-        with torch.no_grad():
-            if completed is None:
-                completed = self._leaf(heavy.detach().float(), _check_finite=False)
-                if self._opth is not None:
-                    self._apply_opth(completed, seed)
-            live = completed.to(self._score_dtype)
-            live[0, self.source_heavy_to_packed] = heavy.detach().to(self._score_dtype)
-        return self._eval_whole_pose(
-            live,
-            needs_grad=needs_grad,
-            sum_terms=sum_terms,
-            apply_weights=apply_weights,
-        )
+        if completed is None:
+            heavy = self._score_input(heavy, sum_terms)
+            completed = self._leaf(heavy.float(), _check_finite=False)
+            completed = self._apply_opth(completed, seed)
+
+        live = completed.to(self._score_dtype)
+        if live.dtype == heavy.dtype == torch.float64:
+            live[0, self.source_heavy_to_packed] = heavy
+        energy = self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights)
+        if not heavy.requires_grad:
+            return energy, None
+        # WholePosePlan already computes all-atom gradients. Let the leaf
+        # backward accumulate each hydrogen's contribution on its frame.
+        (grad,) = torch.autograd.grad(energy, heavy, materialize_grads=True)
+        return energy.detach(), grad.detach()
 
     def score(
         self,
@@ -915,6 +819,6 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError(
                 "Nonfinite coordinates, energy, or gradient in tensor score"
             )
-        return _AttachHeavyGrad.apply(h, e, g) if g is not None else e
+        return _AttachHeavyGrad.apply(h, e, g).clone() if g is not None else e
 
     __call__ = score

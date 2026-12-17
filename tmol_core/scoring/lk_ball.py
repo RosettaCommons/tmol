@@ -1,9 +1,14 @@
 """LK-ball type, residue and padded topology preparation for native execution."""
 
-from dataclasses import dataclass
-from collections.abc import Mapping
+from dataclasses import dataclass, fields
 import numpy
-from .ljlk import lk_isotropic_coefficients
+from .ljlk import (
+    LJ_HBOND_FIELDS,
+    LJLK_TYPE_FLAGS,
+    global_columns,
+    lk_isotropic_coefficients,
+    native_global_parameters,
+)
 from .tiling import tile_subset_indices
 
 LK_BALL_TYPE_FIELDS = (
@@ -11,18 +16,13 @@ LK_BALL_TYPE_FIELDS = (
     "lk_dgfree",
     "lk_lambda",
     "lk_volume",
-    "is_donor",
-    "is_hydroxyl",
-    "is_polarh",
-    "is_acceptor",
-    "is_carbon_lk",
+    *LJLK_TYPE_FLAGS,
 )
-LK_BALL_GLOBAL_FIELDS = (
-    "lj_hbond_dis",
-    "lj_hbond_OH_donor_dis",
-    "lj_hbond_hdis",
-    "lkb_water_dist",
-    "max_dis",
+LK_BALL_GLOBAL_FIELDS = (*LJ_HBOND_FIELDS, "lkb_water_dist", "max_dis")
+WATER_TORSION_FIELDS = (
+    "lkb_water_tors_sp2",
+    "lkb_water_tors_sp3",
+    "lkb_water_tors_ring",
 )
 WATER_GEN_GLOBAL_FIELDS = (
     "lkb_water_dist",
@@ -32,50 +32,31 @@ WATER_GEN_GLOBAL_FIELDS = (
 )
 
 
+def lk_ball_type_columns(p):
+    """Native LK-ball fields for both the force field and the live grid."""
+    return (
+        p["lj_radius"],
+        *lk_isotropic_coefficients(p["lk_dgfree"], p["lk_lambda"]),
+        *(p[name] for name in LK_BALL_TYPE_FIELDS[3:]),
+    )
+
+
 def native_lk_ball_type_parameters(parameters):
     p = {
         name: numpy.asarray(parameters[name], dtype=numpy.float32)
         for name in LK_BALL_TYPE_FIELDS
     }
-    coeff, inv_lambda2 = lk_isotropic_coefficients(p["lk_dgfree"], p["lk_lambda"])
-    return numpy.stack(
-        (
-            p["lj_radius"],
-            coeff,
-            inv_lambda2,
-            p["lk_volume"],
-            p["is_donor"],
-            p["is_hydroxyl"],
-            p["is_polarh"],
-            p["is_acceptor"],
-            p["is_carbon_lk"],
-        ),
-        axis=1,
-    )
-
-
-def _globals(parameters, fields):
-    get = (
-        parameters.__getitem__
-        if isinstance(parameters, Mapping)
-        else lambda name: getattr(parameters, name)
-    )
-    return numpy.stack(
-        [
-            numpy.atleast_1d(numpy.asarray(get(name), dtype=numpy.float32))
-            for name in fields
-        ],
-        axis=1,
-    )
+    with numpy.errstate(invalid="ignore", divide="ignore"):
+        return numpy.stack(lk_ball_type_columns(p), axis=1)
 
 
 def native_lk_ball_global_parameters(parameters):
-    return _globals(parameters, LK_BALL_GLOBAL_FIELDS)
+    return native_global_parameters(global_columns(parameters, LK_BALL_GLOBAL_FIELDS))
 
 
 def native_water_gen_global_parameters(parameters):
     """Water geometry fields; raw shared database angles are already radians."""
-    return _globals(parameters, WATER_GEN_GLOBAL_FIELDS)
+    return native_global_parameters(global_columns(parameters, WATER_GEN_GLOBAL_FIELDS))
 
 
 @dataclass(frozen=True)
@@ -84,6 +65,9 @@ class LKBallBlockData:
     tile_n_occluder_atoms: numpy.ndarray
     tile_pol_occ_inds: numpy.ndarray
     tile_lk_ball_params: numpy.ndarray
+
+
+LK_BALL_SCORING_FIELDS = tuple(f.name for f in fields(LKBallBlockData))
 
 
 def prepare_lk_ball_block(
@@ -202,22 +186,22 @@ def prepare_lk_ball_palette(
     ljlk_database,
     *,
     tile_size=32,
+    ordered_like=None,
     validate_atom_types=None,
 ):
     """Validate and pack LK-ball parameters for every block type in a palette."""
     from .atom_types import atom_type_parameters
-    from .ljlk import LJLK_FIELDS, ljlk_type_parameters
+    from .ljlk import ljlk_type_parameters
 
-    names, flags = atom_type_parameters(chemical_database.atom_types)
+    names, flags = atom_type_parameters(
+        chemical_database.atom_types, ordered_like=ordered_like
+    )
     if validate_atom_types is not None:
         validate_atom_types(names)
     lj = ljlk_type_parameters(names, ljlk_database)
     for block in active_block_types:
         lj.validate_block_type(block)
-    parameters = dict(zip(LJLK_FIELDS, lj.values.T))
-    parameters.update(flags)
-    parameters["is_carbon_lk"] = lj.is_carbon_lk
-    native_types = native_lk_ball_type_parameters(parameters)
+    native_types = native_lk_ball_type_parameters(lj.fields(flags))
     indices = numpy.asarray(atom_type_indices)
     return names, pack_lk_ball_blocks(
         [

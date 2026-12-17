@@ -132,16 +132,13 @@ class PoseStack:
             return self._chain_id
 
         def build() -> Array:
-            from tmol_core.io.chain_deduction import chain_indices, connection_masks
+            from tmol_core.io.chain_deduction import chain_indices_for_pose
 
-            b, pbt = self._backend(), self.packed_block_types
-            chains = chain_indices(
-                b.to_numpy(self.block_type_ind),
-                b.to_numpy(self.inter_residue_connections),
-                connection_masks(pbt.active_block_types, pbt.max_n_conn),
-            )
+            b = self._backend()
             return b.from_numpy(
-                chains.astype(np.int32), device=pbt.device, dtype=b.dtype("int32")
+                chain_indices_for_pose(self).astype(np.int32),
+                device=self.device,
+                dtype=b.dtype("int32"),
             )
 
         return self._cached("_derived_chain_id", build)

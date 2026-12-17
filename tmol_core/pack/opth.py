@@ -5,7 +5,12 @@ import math
 import numpy
 from typing import Generic, TypeVar
 from tmol_core.chemical import _l_base_name
-from tmol_core.pack.chi import apply_chi_sample_budget, chi_depths
+from tmol_core.pack.chi import (
+    apply_chi_sample_budget,
+    chi_depths,
+    expanded_chi_samples,
+    sample_rows,
+)
 
 Array = TypeVar("Array")
 _HIS_FLIP_BASES = frozenset(("HIS", "HIS_D"))
@@ -182,44 +187,20 @@ def annotate_opth_residue(rt, expanded_limit, limit, prepare_kinforest):
         setattr(rt, "_opth_sampler_key", key)
         return rt.opth_sampler_cache
 
-    deg_to_rad = math.pi / 180
-
     chi_inds = [int(cs.chi_dihedral[3:]) - 1 for cs in proton_chi]
     n_chi_total = max(chi_inds) + 1
-
     chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
     n_samples_per_chi = numpy.zeros(n_chi_total, dtype=numpy.int32)
-
-    max_n_expanded = max(
-        len(cs.samples) * (1 + 2 * len(cs.expansions)) for cs in proton_chi
+    expanded = [expanded_chi_samples(cs) for cs in proton_chi]
+    expanded_samples = numpy.zeros(
+        (n_chi_total, max(map(len, expanded))), dtype=numpy.float32
     )
-    expanded_samples = numpy.zeros((n_chi_total, max_n_expanded), dtype=numpy.float32)
-
-    for cs in proton_chi:
-        ci = int(cs.chi_dihedral[3:]) - 1
+    for ci, cs, values in zip(chi_inds, proton_chi, expanded, strict=True):
         chi_defining_atom[ci] = rt.torsion_to_uaids[cs.chi_dihedral][2][0]
+        n_samples_per_chi[ci] = len(values)
+        expanded_samples[ci, : len(values)] = values
 
-        n_samp = len(cs.samples)
-        n_exp_per_samp = 1 + 2 * len(cs.expansions)
-        n_samples_per_chi[ci] = n_samp * n_exp_per_samp
-
-        for i in range(n_samp):
-            for j in range(n_exp_per_samp):
-                if j == 0:
-                    expanded_samples[ci, n_exp_per_samp * i] = (
-                        deg_to_rad * cs.samples[i]
-                    )
-                else:
-                    exp_idx = (j - 1) // 2
-                    factor = -1 if (j - 1) % 2 == 0 else 1
-                    expanded_samples[ci, n_exp_per_samp * i + j] = deg_to_rad * (
-                        cs.samples[i] + factor * cs.expansions[exp_idx]
-                    )
-
-    n_proton_samples_total = 1
-    for n in n_samples_per_chi:
-        if n > 0:
-            n_proton_samples_total *= int(n)
+    n_proton_samples_total = math.prod(int(n) for n in n_samples_per_chi if n > 0)
     setattr(
         rt,
         "opth_sampler_cache",
@@ -282,7 +263,7 @@ def pack_opth_metadata(caches, max_n_atoms, flip_NHQ):
 
     for i, c in enumerate(caches):
         if c.has_proton_chi:
-            # use n_proton_samples wether or not we're in flip_NHQ mode
+            # use n_proton_samples whether or not we're in flip_NHQ mode
             n_samples_for_bt_by_orig_bt[:, i, i] = c.n_proton_samples
             n_chi_needed_for_bt[:, i] = c.n_chi_total
         elif c.nhq_chi_col >= 0:
@@ -329,151 +310,55 @@ def pack_opth_metadata(caches, max_n_atoms, flip_NHQ):
 
 
 def opth_sampling_counts(
-    types,
-    poses,
-    blocks,
-    original_types,
-    allowed,
-    sampler_allowed,
-    type_counts,
-    nhq_col,
-    flip,
+    types, poses, blocks, original_types, allowed, sampler_allowed, type_counts
 ):
-    """Count OptH samples per considered block type and mark blocks needing flip measurement."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    poses = numpy.asarray(poses, dtype=numpy.int64)
-    blocks = numpy.asarray(blocks, dtype=numpy.int64)
-    original_types = numpy.asarray(original_types, dtype=numpy.int64)
-    allowed = numpy.asarray(allowed, dtype=bool)
-    sampler_allowed = numpy.asarray(sampler_allowed, dtype=bool)
-    type_counts = numpy.asarray(type_counts, dtype=numpy.int32)
-    nhq_col = numpy.asarray(nhq_col, dtype=numpy.int32)
-
-    active = allowed & sampler_allowed[poses, blocks]
-    flip_idx = 1 if flip else 0
-    counts = numpy.where(
-        active, type_counts[flip_idx, original_types[poses, blocks], types], 0
+    """Count allowed OptH samples per considered block type."""
+    return numpy.where(
+        allowed & sampler_allowed[poses, blocks],
+        type_counts[original_types[poses, blocks], types],
+        0,
     ).astype(numpy.int64)
-    measure = bool(flip) & active & (counts > 0) & (nhq_col[types] >= 0)
-    return counts, measure
 
 
-def opth_sampling_proton(
-    types,
-    offsets,
-    owners,
-    has_proton,
-    proton_atoms,
-    sample_counts,
-    samples,
-    width,
-):
-    """Expand proton-chi atom indices, radian values, and linear source indices."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    offsets = numpy.asarray(offsets, dtype=numpy.int64)
-    owners = numpy.asarray(owners, dtype=numpy.int32)
-    has_proton = numpy.asarray(has_proton, dtype=bool)
-    proton_atoms = numpy.asarray(proton_atoms, dtype=numpy.int32)
-    sample_counts = numpy.asarray(sample_counts, dtype=numpy.int32)
-    samples = numpy.asarray(samples, dtype=numpy.float32)
-
-    total = owners.shape[0]
+def opth_sampling_proton(row_types, local, cache, width):
+    """Expand a proton-chi product, with the first chi varying fastest."""
+    total = len(row_types)
     atoms = numpy.full((total, width), -1, dtype=numpy.int32)
-    values = numpy.zeros((total, width), dtype=numpy.float32)
     sources = numpy.full((total, width), -1, dtype=numpy.int64)
-    if total == 0 or width == 0:
-        return atoms, values, sources
-
-    row_types = types[owners]
-    remaining = numpy.arange(total, dtype=numpy.int64) - offsets[owners]
-    hp = has_proton[row_types]
-    s1, s2 = samples.shape[1], samples.shape[2]
-    max_col = min(width, sample_counts.shape[1])
-    for col in range(max_col):
-        n = sample_counts[row_types, col]
-        active = hp & (n > 0)
-        if not numpy.any(active):
+    remaining = local.copy()
+    has_proton = cache.has_proton_chi[row_types]
+    _, n_chi, n_samples = cache.expanded_samples.shape
+    for col in range(min(width, cache.n_samples_per_chi.shape[1])):
+        n = cache.n_samples_per_chi[row_types, col]
+        idx = numpy.flatnonzero(has_proton & (n > 0))
+        if not len(idx):
             continue
-        idx = numpy.nonzero(active)[0]
         rt = row_types[idx]
-        n_act = n[idx].astype(numpy.int64)
-        slot = remaining[idx] % n_act
-        remaining[idx] //= n_act
-        atoms[idx, col] = proton_atoms[rt, col]
-        values[idx, col] = samples[rt, col, slot]
-        sources[idx, col] = (rt * s1 + col) * s2 + slot
-    return atoms, values, sources
+        remaining[idx], slot = numpy.divmod(remaining[idx], n[idx])
+        atoms[idx, col] = cache.chi_defining_atom[rt, col]
+        sources[idx, col] = (rt * n_chi + col) * n_samples + slot
+    return atoms, sources
 
 
-def opth_sampling_fill(
-    types,
-    poses,
-    blocks,
-    original_types,
-    nhq_col,
-    nhq_atom,
-    is_his,
-    has_proton,
-    proton_atoms,
-    sample_counts,
-    samples,
-    flip_values,
-    counts,
-):
-    """Expand OptH proton-chi and NHQ-flip samples with linear source indices."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    poses = numpy.asarray(poses, dtype=numpy.int64)
-    blocks = numpy.asarray(blocks, dtype=numpy.int64)
-    original_types = numpy.asarray(original_types, dtype=numpy.int64)
-    nhq_col = numpy.asarray(nhq_col, dtype=numpy.int32)
-    nhq_atom = numpy.asarray(nhq_atom, dtype=numpy.int32)
-    is_his = numpy.asarray(is_his, dtype=bool)
-    samples = numpy.asarray(samples, dtype=numpy.float32)
-    flip_values = numpy.asarray(flip_values, dtype=numpy.float32)
-    counts = numpy.asarray(counts, dtype=numpy.int64)
-
+def opth_sampling_fill(types, poses, blocks, original_types, cache, counts):
+    """Index the concatenated proton and measured flip tables. -1 means padding."""
+    samples = cache.expanded_samples
     width = samples.shape[1]
-    offsets = numpy.cumsum(counts, dtype=numpy.int64) - counts
-    total = int(counts.sum())
-    if total == 0:
-        return (
-            numpy.empty(0, dtype=numpy.int32),
-            numpy.empty((0, width), dtype=numpy.int32),
-            numpy.empty((0, width), dtype=numpy.float32),
-            numpy.empty((0, width), dtype=numpy.int64),
-        )
-
-    owners = numpy.repeat(numpy.arange(len(counts), dtype=numpy.int32), counts)
-    atoms, values, sources = opth_sampling_proton(
-        types,
-        offsets,
-        owners,
-        has_proton,
-        proton_atoms,
-        sample_counts,
-        samples,
-        width,
+    owners, row_types, local = sample_rows(types, counts)
+    atoms, sources = opth_sampling_proton(row_types, local, cache, width)
+    p, b = poses[owners], blocks[owners]
+    col = cache.nhq_chi_col[row_types]
+    # Alternate original and flipped orientations across the NHQ rows.
+    flipped = numpy.cumsum(col >= 0) % 2 == 0
+    tautomer = cache.is_his[row_types] & (row_types != original_types[p, b])
+    idx = numpy.flatnonzero((col >= 0) & (col < width) & (flipped | tautomer))
+    atoms[idx, col[idx]] = cache.nhq_chi_atom[row_types[idx]]
+    # Several rotamers can use one angle. Index just those measurements,
+    # avoiding a scatter to every block followed by another gather.
+    physical, inverse = numpy.unique(
+        p[idx] * original_types.shape[1] + b[idx], return_inverse=True
     )
-
-    flip_counts = numpy.where(nhq_col[types] >= 0, counts, 0)
-    flip_prefix = numpy.cumsum(flip_counts, dtype=numpy.int64) - flip_counts
-    local = numpy.arange(total, dtype=numpy.int64) - offsets[owners]
-    row_types = types[owners]
-    row_p = poses[owners]
-    row_b = blocks[owners]
-    flipped = ((flip_prefix[owners] + local) % 2) != 0
-    tautomer = is_his[row_types] & (row_types != original_types[row_p, row_b])
-    col = nhq_col[row_types]
-    apply_nhq = (col >= 0) & (col < width) & (flipped | tautomer)
-    if numpy.any(apply_nhq):
-        idx = numpy.nonzero(apply_nhq)[0]
-        c_idx = col[idx]
-        p_idx = row_p[idx]
-        b_idx = row_b[idx]
-        proton_size = int(samples.size)
-        val = flip_values[p_idx, b_idx].astype(numpy.float32, copy=True)
-        val = numpy.where(flipped[idx], val + numpy.float32(math.pi), val)
-        atoms[idx, c_idx] = nhq_atom[row_types[idx]]
-        values[idx, c_idx] = val
-        sources[idx, c_idx] = proton_size + p_idx * flip_values.shape[1] + b_idx
-    return owners, atoms, values, sources
+    sources[idx, col[idx]] = samples.size + inverse
+    shifts = numpy.zeros(atoms.shape, dtype=numpy.float32)
+    shifts[idx, col[idx]] = numpy.where(flipped[idx], numpy.float32(math.pi), 0)
+    return owners, atoms, sources, shifts, physical

@@ -56,12 +56,23 @@ class TorchBackend(Backend):
     broadcast_to = staticmethod(torch.broadcast_to)
     clip_min = staticmethod(lambda arr, minimum: arr.clamp_min(minimum))
     where = staticmethod(torch.where)
+    amin = staticmethod(torch.amin)
+    cross = staticmethod(torch.linalg.cross)
+    vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
+    double_precision = staticmethod(nullcontext)
+    array_version = staticmethod(lambda x: None if x.is_inference() else x._version)
+    atan2 = staticmethod(torch.atan2)
+    sin = staticmethod(torch.sin)
+    sqrt = staticmethod(torch.sqrt)
+    sigmoid = staticmethod(torch.sigmoid)
+    softmax = staticmethod(torch.softmax)
     sum = staticmethod(
         lambda arr, axis=None: arr.sum() if axis is None else arr.sum(dim=axis)
     )
     any = staticmethod(
         lambda arr, axis=None: arr.any() if axis is None else arr.any(dim=axis)
     )
+    isnan = staticmethod(torch.isnan)
     isfinite = staticmethod(torch.isfinite)
     argsort = staticmethod(
         lambda arr, axis=-1, *, stable=True: torch.argsort(arr, dim=axis, stable=stable)
@@ -79,6 +90,17 @@ class TorchBackend(Backend):
 
     def device_kind(self, device: Any) -> str:
         return self.resolve_device(device).type
+
+    def tracks_gradients(self, *arrays: torch.Tensor) -> bool:
+        return torch.is_grad_enabled() and any(a.requires_grad for a in arrays)
+
+    def available_cuda_memory(self, device: torch.device) -> int:
+        """Include reusable blocks already held by the caching allocator."""
+        free, _ = torch.cuda.mem_get_info(device)
+        cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(
+            device
+        )
+        return free + cached
 
     def synchronize(self, device: Any = None) -> None:
         from tmol.utility._device import _synchronize_device
@@ -155,7 +177,8 @@ class TorchBackend(Backend):
         from tmol.numeric import coord_dihedrals
 
         return coord_dihedrals(
-            *(p.to(torch.float64) for p in (p0, p1, p2, p3)), output_dtype=output_dtype
+            *(p.to(torch.float64) for p in (p0, p1, p2, p3)),
+            output_dtype=torch.float64 if output_dtype is None else output_dtype,
         )
 
     def inverse_kinematics_cpu(self, *arrays: np.ndarray) -> np.ndarray:
@@ -215,56 +238,31 @@ class TorchBackend(Backend):
         "tmol.optimization._minimizers", "KinematicMinimizer"
     )
 
-    def run_relax_cartesian_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
+    def move_map_from_pose(self, pose):
+        from tmol.kinematics._kinematics import MoveMap
+
+        return MoveMap.from_pose_stack(pose)
+
+    def run_relax_min(
+        self,
+        minimizer,
+        pose_stack,
+        sfxn,
+        *args,
+        verbose,
+        optimizer_kwargs=None,
+        max_iter=None,
+        **options,
     ):
         from tmol_core.relax import _resolve_graph_mode
 
-        opts: dict[str, object] = {"verbose": verbose}
-        if rtol is not None:
-            opts["rtol"] = rtol
-        if minimizer.max_iter is not None:
-            opts["max_iter"] = minimizer.max_iter
-        runner = minimizer.minimizer
+        runner = minimizer._minimizer_for(self)
         runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
+        settings = {"verbose": verbose, **(optimizer_kwargs or {})}
+        if max_iter is not None:
+            settings.setdefault("max_iter", max_iter)
         return runner(
-            pose_stack,
-            sfxn,
-            coord_mask=minimizer.move_map.coord_mask,
-            verbose=verbose,
-            optimizer_kwargs=opts,
-        )
-
-    def run_relax_kinematic_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
-    ):
-        from tmol.kinematics._kinematics import MoveMap as TorchMoveMap
-        from tmol_core.kinematics.fold_forest import FoldForest
-        from tmol_core.relax import (
-            KINEMATIC_RELAX_LBFGS_OPTIONS,
-            _resolve_graph_mode,
-            default_kinematic_relax_args,
-        )
-
-        move_map, fold_forest = default_kinematic_relax_args(
-            pose_stack,
-            minimizer.move_map,
-            minimizer.fold_forest,
-            TorchMoveMap,
-            FoldForest,
-        )
-        runner = minimizer.minimizer
-        runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
-        opts = dict(KINEMATIC_RELAX_LBFGS_OPTIONS, verbose=verbose)
-        if rtol is not None:
-            opts["rtol"] = rtol
-        return runner(
-            pose_stack,
-            sfxn,
-            fold_forest,
-            move_map,
-            verbose=verbose,
-            optimizer_kwargs=opts,
+            pose_stack, sfxn, *args, verbose=verbose, optimizer_kwargs=settings
         )
 
 

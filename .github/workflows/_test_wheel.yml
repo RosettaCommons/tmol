@@ -85,7 +85,7 @@ jobs:
         if: inputs.portability
         shell: bash
         run: |
-          python scripts/build_core.py --no-isolation --outdir core-wheel
+          python scripts/build_packages.py core --no-isolation --outdir core-wheel
           docker run --rm -v "$PWD/wheels:/wheels:ro" \
             -v "$PWD/base-wheel:/base-wheel:ro" \
             -v "$PWD/core-wheel:/core-wheel:ro" \

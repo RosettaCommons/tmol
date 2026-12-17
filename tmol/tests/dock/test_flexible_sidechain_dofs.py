@@ -17,14 +17,12 @@ from tmol.dock.ga import (
     crossover,
     mutate,
 )
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
-)
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._movable import (
     movable_block_mapping,
     movable_pose_stack,
 )
+from tmol.tests.ligand.complexes import find_ligand_block
 
 
 def _minimum_heavy_distance(pose_stack, receptor_block, ligand_block):
@@ -62,7 +60,7 @@ def _connected_chi_blocks(pose_stack, ligand_block, selected):
 
 
 def _one_sidechain_movable_pose(full_pose, same_chain):
-    ligand_block = _ligand_block(full_pose)
+    ligand_block = find_ligand_block(full_pose)
     selected = select_pocket_residues(full_pose, ligand_block, cutoff=6.0)
     selected_block = _connected_chi_blocks(full_pose, ligand_block, selected)[0]
     source = full_pose

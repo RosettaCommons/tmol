@@ -167,7 +167,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.gpu
     runs-on: [self-hosted, gpu]
     timeout-minutes: 720
-    needs: [lint, jax-pure]
+    needs: [lint, python-packages]
     env:
       SIF: /home/bench/git_ci_apptainer/tmol.sif
       SLURM_PARTITION: gpu-train
@@ -188,7 +188,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: tmol-jax-pure
+          name: tmol-python-packages
           path: jax-dist
       - run: .github/ci/restore_source_timestamps.sh
       - run: .github/ci/setup_ci_venv.sh
@@ -200,7 +200,7 @@ jobs:
           rm -f "$GPU_ALLOC_SENTINEL"
           .github/ci/srun_gpu_retry.sh <<SCRIPT
           .github/ci/exec_gpu_apptainer.sh .github/ci/run_ci_gpu_work.sh
-          .github/ci/exec_gpu_apptainer.sh .github/ci/run_jax_gpu_work.sh
+          .github/ci/exec_gpu_apptainer.sh .github/ci/test_jax.sh cuda
           SCRIPT
 
       - uses: actions/upload-artifact@v4
@@ -217,16 +217,63 @@ jobs:
         with:
           paths: testing.cuda.junit.xml
 
-  jax-pure:
+  python-packages:
+    name: Build tmol-core and tmol-jax Python packages
     if: github.event.action != 'closed'
-    uses: ./.github/workflows/_build_jax_pure.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Export canonical data and build wheel and sdist
+        run: |
+          python -m venv .jax-export
+          .jax-export/bin/python -m pip install --upgrade pip
+          .jax-export/bin/python -m pip install \
+            --index-url https://download.pytorch.org/whl/cpu torch
+          .jax-export/bin/python -m pip install \
+            astor attrs biotite==2.0.0 cattrs decorator networkx numpy packaging \
+            'pandas>=2.2' 'pint>=0.23' pyyaml scipy 'toolz>=0.12' \
+            typing_inspect build
+          PYTHONPATH="$PWD" .jax-export/bin/python scripts/build_packages.py jax-python \
+            --outdir jax-dist
+          .jax-export/bin/python scripts/check_pure_artifacts.py \
+            jax-dist/tmol_core-*.whl jax-dist/tmol_core-*.tar.gz
+          .jax-export/bin/python scripts/check_pure_artifacts.py \
+            jax-dist/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz
+      - name: Rebuild standalone sdist without Torch
+        run: |
+          python -m venv .jax-sdist
+          .jax-sdist/bin/python -m pip install --upgrade pip
+          .jax-sdist/bin/python -m pip wheel --no-deps \
+            --wheel-dir jax-rebuilt jax-dist/tmol_core-*.tar.gz jax-dist/tmol_jax-*.tar.gz
+          .jax-sdist/bin/python -m pip install jax-rebuilt/tmol_core-*.whl
+          .jax-sdist/bin/python -I - <<'PY'
+          from importlib.util import find_spec
+
+          assert find_spec("torch") is None
+          assert find_spec("jax") is None
+          from tmol_core.chemical import ChemicalDatabase
+          from tmol_core.chemical.patching import PatchedChemicalDatabase
+          assert PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default()).residues
+          PY
+          .jax-export/bin/python scripts/check_pure_artifacts.py \
+            jax-rebuilt/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmol-python-packages
+          path: jax-dist/*
 
   jax-cpu:
     name: pytest (jax-cpu)
     if: github.event.action != 'closed'
-    needs: jax-pure
+    needs: python-packages
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
         with:
@@ -236,10 +283,10 @@ jobs:
           python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
-          name: tmol-jax-pure
+          name: tmol-python-packages
           path: jax-dist
       - name: Build native CPU plugin and test Torch-free JAX wheel
-        run: .github/ci/test_jax_cpu.sh
+        run: .github/ci/test_jax.sh cpu
 
   coverage:
     name: Upload coverage reports

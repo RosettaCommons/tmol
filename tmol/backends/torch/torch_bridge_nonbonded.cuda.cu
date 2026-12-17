@@ -6,4 +6,5 @@
 
 namespace tmol::torch_bridge {
 template struct NonbondedDispatch<Device::CUDA>;
+template struct NeighborDispatch<Device::CUDA>;
 }  // namespace tmol::torch_bridge

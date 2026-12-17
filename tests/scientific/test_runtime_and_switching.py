@@ -13,8 +13,46 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.data import DATA
+
 ROOT = Path(__file__).resolve().parents[2]
-UBIQUITIN = ROOT / "tmol/tests/data/pdb/1ubq.pdb"
+UBIQUITIN = DATA / "pdb/1ubq.pdb"
+
+
+def test_default_frontend_and_device(request):
+    """An ordinary test without a backend argument still runs in each scope."""
+    from tmol_core.backend import active_backend, get_backend
+    from tmol_core.runtime import get_runtime
+
+    lane = request.node.callspec.params["backend"]
+    framework, device = lane.split("-")
+    assert active_backend() == get_runtime().name == framework
+    assert get_backend() is get_backend(framework)
+    pose = get_backend().pose_stack_from_file(
+        UBIQUITIN, residue_end=2, optimize_hydrogens=False
+    )
+    # Metal offload uses CPU tensors.
+    assert get_runtime().device_kind(pose.device) == (
+        "cpu" if device == "mps" else device
+    )
+
+
+def test_cache_preserves_hit_and_none_semantics(backend):
+    from tests.scientific.database import Owner, cached_resolver
+
+    if backend.framework == "torch":
+        from tmol.utility.weak_identity_cache import WeakIdentityLRU
+    else:
+        from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+    cache = WeakIdentityLRU()
+    owner = Owner(backend.framework)
+    value = cached_resolver(backend.array([1.0], dtype=np.float32))
+
+    assert cache.get_or_create(owner, "value", lambda: value) is value
+    assert cache.get_or_create(owner, "value", pytest.fail) is value
+    assert cache.get_or_create(owner, "none", lambda: None) is None
+    assert cache.get_or_create(owner, "none", pytest.fail) is None
 
 
 def _require_tmol_frontend():
@@ -45,6 +83,7 @@ def _run_unified_workflow(mod):
     return score, kin, cart, rel
 
 
+@pytest.mark.cross_backend
 def test_explicit_frontends_survive_switches():
     from contextvars import copy_context
 
@@ -74,6 +113,29 @@ def test_explicit_frontends_survive_switches():
                 assert isinstance(sampler.samplers[0], frontend.pack.DunbrackChiSampler)
 
 
+@pytest.mark.cross_backend
+def test_relax_minimizers_follow_pose_across_backend_switches():
+    tmol = _require_tmol_frontend()
+    pytest.importorskip("jax")
+    minimizers = (
+        tmol.CartesianRelaxMinimizer(max_iter=1),
+        tmol.KinematicRelaxMinimizer(max_iter=1),
+    )
+    for name, other in (("torch", "jax"), ("jax", "torch")):
+        frontend = tmol.get_backend(name)
+        pose = frontend.pose_stack_from_file(
+            UBIQUITIN, residue_end=4, optimize_hydrogens=False
+        )
+        sfxn = frontend.beta2016_score_function()
+        with tmol.use_backend(other):
+            for minimize in minimizers:
+                result = minimize(pose, sfxn)
+                assert type(result.coords) is type(pose.coords)
+                assert result.coords.shape == pose.coords.shape
+                assert np.isfinite(np.asarray(result.coords)).all()
+
+
+@pytest.mark.cross_backend
 def test_runtime_backend_switching_and_parity():
     tmol = _require_tmol_frontend()
     pytest.importorskip("torch")
@@ -128,15 +190,14 @@ def test_runtime_backend_switching_and_parity():
 
 
 @pytest.fixture
-def native_runtime(backend):
-    if backend.framework != "jax":
-        pytest.skip("JAX plugin initialization and FFI ABI contract")
+def native_runtime():
     from tmol_jax.score import _native
 
     return _native
 
 
-def test_jax_device_resolution(native_runtime):
+@pytest.mark.jax_only
+def test_jax_device_resolution():
     import jax
     from tmol_jax._ffi import resolve_device
 
@@ -154,6 +215,7 @@ def test_jax_device_resolution(native_runtime):
 
 
 @pytest.mark.parametrize("mode", ("env_jax", "lazy_import", "after_jax"))
+@pytest.mark.jax_only
 def test_fresh_interpreter_import_isolation(native_runtime, mode):
     env = os.environ.copy()
     pkg_root = str(Path(native_runtime.__file__).parents[2])
@@ -204,6 +266,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
 
 
 @pytest.mark.parametrize("failure", ("missing", "abi"))
+@pytest.mark.jax_only
 def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
     lib = SimpleNamespace(
         tmol_jax_native_abi_version=lambda: native_runtime.ABI_VERSION + 1
@@ -234,7 +297,8 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
         native_runtime.libraries.cache_clear()
 
 
-def test_eager_output_layouts_and_channel_weights(native_runtime):
+@pytest.mark.jax_only
+def test_eager_output_layouts_and_channel_weights():
     import jax
     from tmol_jax._dlpack import _output_metadata, dlpack_combine_channels
 
@@ -250,7 +314,8 @@ def test_eager_output_layouts_and_channel_weights(native_runtime):
         dlpack_combine_channels(np.ones((3, 5), np.float32), (0, 2), (1.0,))
 
 
-def test_eager_row_and_channel_operations(backend, native_runtime):
+@pytest.mark.jax_only
+def test_eager_row_and_channel_operations(backend):
     from tmol_jax import _dlpack as dl
 
     def array(values, dtype=np.float32):
@@ -272,9 +337,13 @@ def test_eager_row_and_channel_operations(backend, native_runtime):
             dl.dlpack_scatter_rows(src, invalid, 3)
     empty = dl.dlpack_gather_rows(src, array([], np.int32))
     assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
-    assert dl.dlpack_all_finite(src)
-    for value in (np.inf, -np.inf, np.nan):
-        assert not dl.dlpack_all_finite(array([[0, value]]))
+    with backend.module.enable_x64():
+        mixed = (src, empty) * 17 + (array([[1]], np.float64), src)
+        assert dl.dlpack_all_finite(*mixed)
+        for value in (np.inf, -np.inf, np.nan):
+            bad = array([[0, value]])
+            assert not dl.dlpack_all_finite(bad, src)
+            assert not dl.dlpack_all_finite(*mixed, bad)
     weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
     np.testing.assert_array_equal(weighted, [-3, -2])
     result = dl.dlpack_combine_channels(src, [1], [1], weighted)
@@ -282,7 +351,8 @@ def test_eager_row_and_channel_operations(backend, native_runtime):
 
 
 @pytest.mark.parametrize("failure", ["native", "before", "after"])
-def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failure):
+@pytest.mark.jax_only
+def test_eager_error_releases_partial_outputs(monkeypatch, failure):
     from tmol_jax import _dlpack as dl
 
     released = []
@@ -313,7 +383,8 @@ def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failu
     assert released == {"native": [0], "before": [0, 1], "after": [1]}[failure]
 
 
-def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):
+@pytest.mark.jax_only
+def test_fused_scorer_targets_cpu_in_gpu_process(backend):
     if backend.requested_device != "cuda":
         pytest.skip("CUDA process placement contract")
     jax = backend.module
@@ -330,6 +401,7 @@ def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):
         assert v.device.platform == "cpu" and np.isfinite(v).all()
 
 
+@pytest.mark.jax_only
 def test_cuda_memory_query_and_failure_restore_device(backend, native_runtime):
     from tmol_jax.pack.packing import cuda_memory_info
     from .molecules import DOMAIN_CASES
@@ -396,6 +468,7 @@ WORKSPACE_CASES = (
 
 
 @pytest.mark.parametrize("target,dims", WORKSPACE_CASES)
+@pytest.mark.jax_only
 def test_workspace_query_precision_and_invalid_extents(native_runtime, target, dims):
     query, name, invalid = (
         native_runtime._workspace_query(),
@@ -427,6 +500,7 @@ def test_workspace_query_precision_and_invalid_extents(native_runtime, target, d
     assert call(dims, 64, 0) >= call(dims, 32, 0)
 
 
+@pytest.mark.jax_only
 def test_workspace_sizes_precision_and_overflow(native_runtime):
     ws = native_runtime.workspace_sizes
     for target, dims in (
@@ -461,3 +535,87 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
     ):
         with pytest.raises(ValueError, match="workspace layout"):
             ws(target, bad, 32)
+
+
+def _stretch(backend, values, count):
+    if backend.framework == "torch":
+        from tmol.utility.tensor import _common_operations as ops
+
+        repeat = ops._stretch if values.ndim == 1 else ops._stretch2
+        return repeat(values, count)
+    from tmol_core.runtime import get_runtime
+
+    return get_runtime().repeat_interleave(values, count, axis=-1)
+
+
+def test_stretch_i32(backend):
+    values = backend.array([0, 1, 2, 3], np.int32)
+    expected = backend.array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], np.int32)
+    backend.assert_close(_stretch(backend, values, 3), expected)
+
+
+def test_stretch2_i32(backend):
+    values = np.arange(8, dtype=np.int32).reshape(2, 4)
+    expected = np.array(
+        [[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], [4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7]],
+        np.int32,
+    )
+    backend.assert_close(
+        _stretch(backend, backend.array(values), 3), backend.array(expected)
+    )
+
+
+def test_stretch_accepts_scalar_tensor_count(backend):
+    count = backend.array(2, np.int32)
+    values = backend.array([1, 2], np.int32)
+    expected = backend.array([1, 1, 2, 2], np.int32)
+    backend.assert_close(_stretch(backend, values, count), expected)
+    backend.assert_close(_stretch(backend, values[None], count), expected[None])
+
+
+def _prefix(backend, values, *, totals=False):
+    if backend.framework == "torch":
+        from tmol.utility.tensor import _common_operations as ops
+
+        if totals:
+            return ops._exclusive_cumsum2d_and_totals(values)
+        prefix = (
+            ops._exclusive_cumsum1d if values.ndim == 1 else ops._exclusive_cumsum2d
+        )
+        return prefix(values)
+    from tmol_core.array import exclusive_cumsum
+
+    return exclusive_cumsum(values, return_totals=totals)
+
+
+def test_exclusive_cumsum(backend):
+    with backend.double_precision():
+        values = backend.array(np.ones(50, np.int64))
+        backend.assert_close(
+            _prefix(backend, values), backend.array(np.arange(50, dtype=np.int64))
+        )
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_exclusive_cumsums_preserve_empty_shapes(backend, dtype):
+    with backend.double_precision():
+        vector = backend.array(np.empty(0, dtype))
+        rows = backend.array(np.empty((3, 0), dtype))
+        assert _prefix(backend, vector).shape == vector.shape
+        assert _prefix(backend, rows).shape == rows.shape
+        offsets, totals = _prefix(backend, rows, totals=True)
+        assert offsets.shape == rows.shape
+        backend.assert_close(totals, backend.array(np.zeros(3, dtype)))
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_exclusive_cumsums_preserve_values_and_dtype(backend, dtype):
+    with backend.double_precision():
+        values = backend.array([[3, -1, 4], [0, 2, 5]], dtype)
+        expected = backend.array([[0, 3, 2], [0, 0, 2]], dtype)
+        backend.assert_close(_prefix(backend, values[0]), expected[0])
+        backend.assert_close(_prefix(backend, values), expected)
+        offsets, totals = _prefix(backend, values, totals=True)
+        backend.assert_close(offsets, expected)
+        backend.assert_close(totals, backend.array([6, 7], dtype))
+        assert offsets.dtype == totals.dtype == values.dtype

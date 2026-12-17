@@ -4,7 +4,7 @@ import numpy as np
 
 
 def prepare_residue_block_coordinates(
-    blocks, active_block_types, *, leaves=None, build_missing_context=False
+    blocks, active_block_types, *, complete_missing=False, build_missing_context=False
 ):
     """Return type indices, ordered coordinates and optional atom-presence masks.
 
@@ -12,7 +12,6 @@ def prepare_residue_block_coordinates(
     named atom identity and reject missing atoms unless a completion plan allows
     them; this function does not construct a frontend pose or execute that plan.
     """
-    complete_missing = leaves is not None
     type_indices = {rt.name: i for i, rt in enumerate(active_block_types)}
     rows, coordinates, availability = [], [], []
     for pose in blocks:
@@ -23,7 +22,8 @@ def prepare_residue_block_coordinates(
                     f"residue type absent from context: {block.residue_type}"
                 )
             kind = type_indices[block.residue_type]
-            expected = [atom.name for atom in active_block_types[kind].atoms]
+            block_type = active_block_types[kind]
+            expected = [atom.name for atom in block_type.atoms]
             names = list(block.atom_names)
             missing_names, extra_names = set(expected) - set(names), set(names) - set(
                 expected
@@ -47,7 +47,7 @@ def prepare_residue_block_coordinates(
             indices = {name: i for i, name in enumerate(names)}
             if complete_missing:
                 present = np.array([name in indices for name in expected], bool)
-                nonleaf = ~present & ~leaves[kind, : len(expected)]
+                nonleaf = ~present & ~block_type.leaf_atom_ann.buildable(present)
                 if nonleaf.any() and not build_missing_context:
                     raise ValueError(
                         f"missing non-leaf atoms on {block.residue_type}: "

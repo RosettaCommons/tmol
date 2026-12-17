@@ -20,8 +20,9 @@ C++ compiler. CUDA development additionally requires `nvcc` and a supported GPU.
 
 ## Build for the task
 
-Use an editable source build and include test-only native extensions when the
-affected tests need them:
+Follow the [source setup](../../docs/installation.md#build-from-source) to install the
+matching core wheel. Include test-only native extensions when the affected
+tests need them.
 
 ```bash
 TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install --no-build-isolation -e ".[dev]" \

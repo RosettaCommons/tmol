@@ -11,4 +11,4 @@ modules. The `metal/` directory holds MPS dispatch and shaders.
 
 For a new operation, follow the [native kernel guide](https://rosettacommons.github.io/tmol/style_guide.html#native-kernels-and-backend-architecture).
 Keep framework includes in the adapters and check that
-`scripts/build_jax_native.py` stages all headers needed by the standalone build.
+`scripts/build_packages.py jax-native` stages all headers needed by the standalone build.

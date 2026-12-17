@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import math
 from typing import Any
 
 import numpy as np
 
 from tmol_core.chemical import _metal_table
-from tmol_core.io.context import _BlockBuild, _geometry
+from tmol_core.io.context import _BlockBuild, _geometry, context_frame_xyz
 from tmol_core.io.metal_geometry import _best_rotation, _unit
 from tmol_core.io.missing_atoms import (
     prepare_h_completion_metadata,
@@ -228,64 +227,39 @@ def _hydrogen_frames_numpy(
     )
 
 
-def _hydrogen_positions(coords, frames, xp, *, sqrt=None):
-    """Use the same float32 XYZ reduction order in both tensor frontends.
+def place_context_frames(coords, frames, xp, *, in_place=True):
+    """Replay the same frames in the host probe, Torch and JAX."""
+    for atom, refs, dist, theta, phi in frames:
+        xyz = context_frame_xyz(coords[0], refs, dist, theta, phi, xp)
+        if in_place:
+            coords[0, atom] = xyz
+        else:
+            coords = coords.at[0, atom].set(xyz)
+    return coords
 
-    Library norms can differ by one ULP. Rounding a placed H at a large
-    coordinate can then measurably change the gradient on its neighbors.
-    """
+
+def hydrogen_positions(coords, frames, xp, *, sqrt=None):
+    """Place lone hydrogens opposite their parents' bonded neighbors."""
     pose, target, parent_idx, distance, neighbors = frames
     parent = coords[pose, parent_idx]
 
+    # Match the XYZ reduction order across backends. Even one ULP in the norm
+    # can change a distant hydrogen's rounded position and its neighbors' forces.
     sqrt = xp.sqrt if sqrt is None else sqrt
 
-    def length(v):
+    def norm(v):
         squares = v * v
         return sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
 
     def directions(indices, valid):
         vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = xp.where(valid[..., None], vec, xp.ones_like(vec))
-        unit = vec / length(vec)
-        return xp.where(valid[..., None], unit, 0.0).sum(axis=1)
+        vec = xp.where(valid[..., None], vec, 1.0)
+        return xp.where(valid[..., None], vec / norm(vec), 0.0).sum(1)
 
     acc = directions(*neighbors[0])
     if len(neighbors) == 2:
         acc = acc + directions(*neighbors[1])
-    return parent - distance * acc / length(acc)
-
-
-def place_context_frames_numpy(coords: np.ndarray, frames: tuple[Any, ...]) -> None:
-    if not frames:
-        return
-
-    def ref_xyz(ref: Any) -> np.ndarray:
-        if not isinstance(ref, tuple):
-            return coords[0, ref]
-        kind, origin, through = ref
-        o = coords[0, origin]
-        if kind == "perp" and through is not None:
-            diff = coords[0, through] - o
-            axis = diff / max(float(np.linalg.norm(diff)), 1e-12)
-            other = np.zeros(3, dtype=o.dtype)
-            other[int(np.argmin(np.abs(axis)))] = 1.0
-            return o + np.cross(axis, other)
-        return o + np.asarray(
-            [1.0, 0.0, 0.0] if kind == "perp" else [0.0, 1.0, 0.0], dtype=o.dtype
-        )
-
-    for atom, (a, b, c), dist, theta, phi in frames:
-        pa, pb, pc = ref_xyz(a), ref_xyz(b), ref_xyz(c)
-        bc = pc - pb
-        bc = bc / max(float(np.linalg.norm(bc)), 1e-12)
-        n = np.cross(pb - pa, bc)
-        n = n / max(float(np.linalg.norm(n)), 1e-12)
-        m = np.cross(n, bc)
-        coords[0, atom] = pc + dist * (
-            -math.cos(theta) * bc
-            + math.sin(theta) * math.cos(phi) * m
-            + math.sin(theta) * math.sin(phi) * n
-        )
+    return pose, target, parent - distance * acc / norm(acc)
 
 
 def compute_free_ion_displacements_numpy(
@@ -406,7 +380,7 @@ def prepare_tensor_leaf_plan_numpy(
             sample = np.sin(np.arange(src.size * 3, dtype=np.float32).reshape(-1, 3))
         probe = np.full((*mask.shape, 3), np.nan, dtype=np.float32)
         probe[0, src] = sample
-        place_context_frames_numpy(probe, terminal)
+        place_context_frames(probe, terminal, np)
         probe = run_leaf_probe(probe, args)
         conf_mask = (
             ((types >= 0) & meta.conformer_types[bt])[..., None]
@@ -431,7 +405,7 @@ def prepare_tensor_leaf_plan_numpy(
                 pose, missing_pose, rem_targets, allow_hydrogen_axes=True
             )
             probe = nxt.copy()
-            place_context_frames_numpy(probe, ctx)
+            place_context_frames(probe, ctx, np)
             if not ctx or np.array_equal(
                 np.isnan(probe).any(axis=-1) & ~virtual, missing_pose
             ):

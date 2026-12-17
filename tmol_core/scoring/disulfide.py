@@ -4,6 +4,8 @@ from enum import Enum
 from collections.abc import Mapping
 import numpy
 
+from tmol_core.scoring.channels import PalettePreparation
+
 
 class DisulfideParameter(Enum):
     """Describe the C++ parameter struct layout and D-residue transformation."""
@@ -84,6 +86,31 @@ def disulfide_parameter_signs(is_mirrored):
     return signs
 
 
+def has_disulfide(block_types, connections, disulfide_conns):
+    """Check connected disulfide ports, excluding padded blocks on either device."""
+    if not len(disulfide_conns):
+        return False
+    return bool(
+        (
+            disulfide_conns[block_types.clip(0, None)]
+            & (connections[..., 0] >= 0)
+            & (block_types >= 0)[..., None]
+        ).any()
+    )
+
+
+def disulfide_parameter_columns(parameters, chirality):
+    get = (
+        parameters.__getitem__
+        if isinstance(parameters, Mapping)
+        else lambda name: getattr(parameters, name)
+    )
+    return tuple(
+        get(p.attribute) if p.attribute is not None else chirality
+        for p in DisulfideParameter
+    )
+
+
 def native_disulfide_parameters(parameters, is_mirrored):
     """Return one canonical 33-field float32 row per residue type.
 
@@ -91,19 +118,36 @@ def native_disulfide_parameters(parameters, is_mirrored):
     parameter values in DisulfideParameter order (chirality is derived here).
     Every disulfide half keeps its own stereochemistry, including mixed L/D.
     """
-    fields = tuple(p for p in DisulfideParameter if p.attribute is not None)
     if isinstance(parameters, numpy.ndarray):
         values = numpy.asarray(parameters, dtype=numpy.float32).reshape(-1)
-        if values.size != len(fields):
+        if values.size != len(DisulfideParameter) - 1:
             raise ValueError("Disulfide requires 32 global parameter values")
+        row = numpy.concatenate((values, numpy.ones(1, dtype=numpy.float32)))
     else:
-        get = (
-            parameters.__getitem__
-            if isinstance(parameters, Mapping)
-            else lambda name: getattr(parameters, name)
+        row = numpy.concatenate(
+            [numpy.atleast_1d(v) for v in disulfide_parameter_columns(parameters, 1.0)],
+            dtype=numpy.float32,
         )
-        values = numpy.asarray(
-            [get(p.attribute) for p in fields], dtype=numpy.float32
-        ).reshape(-1)
-    row = numpy.concatenate((values, numpy.ones(1, dtype=numpy.float32)))
     return row * disulfide_parameter_signs(is_mirrored)
+
+
+class DisulfidePreparation(PalettePreparation):
+    def setup_native(self, database):
+        self.parameters = database.scoring.disulfide.global_parameters
+
+    def prepare_native(self, pbt):
+        conns, mirrored = pack_disulfide_connections(
+            pbt.active_block_types, pbt.max_n_conn
+        )
+        return {
+            "disulfide_conns": conns,
+            "disulfide_parameters": native_disulfide_parameters(
+                self.parameters, mirrored
+            ),
+        }
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return (tables["disulfide_conns"], downstream(), tables["disulfide_parameters"])
+
+    def active(self, types, connections, tables):
+        return has_disulfide(types, connections, tables["disulfide_conns"])

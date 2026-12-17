@@ -18,7 +18,6 @@ from tmol.kinematics._kinematics import (
     NodeType,
     PoseStackKinematicsModule,
 )
-from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
@@ -32,7 +31,7 @@ class _ReusableSfxnNetwork(torch.nn.Module):
 
     def _init_score_tracking(
         self, score_function: ScoreFunction, pose_stack: PoseStack, wpsm
-    ) -> None:
+    ):
         self.whole_pose_scoring_module = wpsm
         self._score_function = score_function
         self._score_function_versions = (
@@ -40,6 +39,14 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             score_function._options_version,
         )
         self.pose_stack = pose_stack
+
+        # Line searches amplify rounding in the sum of atomic forces.
+        # Configure this minimizer's plan before either CUDA graph is captured.
+        get_plan = getattr(wpsm, "_get_whole_pose_plan", None)
+        plan = get_plan(pose_stack.coords) if get_plan is not None else None
+        if plan is not None:
+            plan.precise_gradient = pose_stack.coords.dtype == torch.float32
+        return plan
 
     def _has_compatible_topology(
         self, score_function: ScoreFunction, pose_stack: PoseStack
@@ -115,12 +122,12 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, cuda_graph=False, movable_blocks=coord_mask
         )
+        self._init_score_tracking(score_function, pose_stack, wpsm)
         if cuda_graph and pose_stack.device.type == "cuda":
             enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
             if not (enable_plan is not None and enable_plan(pose_stack.coords)):
                 mode = cuda_graph if isinstance(cuda_graph, str) else "forward_backward"
                 wpsm.enable_cuda_graphs(pose_stack.coords, mode=mode)
-        self._init_score_tracking(score_function, pose_stack, wpsm)
         self.full_coords = pose_stack.coords.clone().detach()
         self._frozen_indices = _frozen_atom_indices(pose_stack, coord_mask)
         self._uses_default_coord_mask = coord_mask is None
@@ -320,7 +327,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, movable_blocks=movable_blocks
         )
-        self._init_score_tracking(score_function, pose_stack, wpsm)
+        plan = self._init_score_tracking(score_function, pose_stack, wpsm)
         kmd = kin_module.kmd
         self._movable_blocks = (
             None
@@ -382,24 +389,17 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         if cuda_graph:
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if not (
-                mode == "forward_backward" and self._enable_direct_plan_cuda_graph()
+                mode == "forward_backward" and self._enable_direct_plan_cuda_graph(plan)
             ):
                 self.enable_cuda_graphs(mode)
 
     def _dofs_from_coords(self, coords: torch.Tensor) -> torch.Tensor:
-        kmd = self.kin_module.kmd
+        forest = self.kin_module.kmd.forest
         kincoords = torch.zeros(
-            (kmd.forest.id.shape[0], 3), dtype=self.kin_dtype, device=coords.device
+            (forest.id.shape[0], 3), dtype=self.kin_dtype, device=coords.device
         )
         kincoords[1:] = coords.view(-1, 3)[self._atom_idx].to(self.kin_dtype)
-        return _inverse_kin(
-            kincoords,
-            kmd.forest.parent,
-            kmd.forest.frame_x,
-            kmd.forest.frame_y,
-            kmd.forest.frame_z,
-            kmd.forest.doftype,
-        )
+        return forest.inverse(kincoords)
 
     def _direct_eval_body(
         self, masked_dofs: torch.Tensor, *, for_graph_capture: bool = False
@@ -445,11 +445,9 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         )
         return energy, dof_grad.view(-1)[self._dof_flat_idx]
 
-    def _enable_direct_plan_cuda_graph(self) -> bool:
+    def _enable_direct_plan_cuda_graph(self, plan) -> bool:
         if not self.masked_dofs.is_cuda or self.masked_dofs.numel() == 0:
             return False
-        get_plan = getattr(self.whole_pose_scoring_module, "_get_whole_pose_plan", None)
-        plan = get_plan(self._work_coords) if get_plan is not None else None
         if plan is None or plan._extra_terms:
             return False
         if self._direct_cg is not None:

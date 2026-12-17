@@ -586,7 +586,7 @@ TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 extern "C" {
-int tmol_jax_native_abi_version() { return 7; }
+int tmol_jax_native_abi_version() { return 8; }
 uint64_t tmol_whole_pose_plan_workspace_bytes(
     uint64_t term_mask,
     int64_t poses,
@@ -635,13 +635,27 @@ TMOL_JAX_ENERGY(
     tmol::jax::run_kinematic_scan<true>,
     .Attr<tmol::jax::Generations>("generations"));
 
-TMOL_JAX_KERNEL(tmol_genbonded, GenBondedKernel);
-TMOL_JAX_KERNEL(tmol_genbonded_precise, GenBondedPreciseKernel);
-TMOL_JAX_KERNEL(tmol_cartbonded, CartBondedKernel);
-TMOL_JAX_KERNEL(tmol_cartbonded_precise, CartBondedPreciseKernel);
+#define TMOL_JAX_BONDED(name, type, id)                                 \
+  TMOL_JAX_KERNEL(tmol_##name, BondedKernelT<tmol::kernels::type>);     \
+  TMOL_JAX_KERNEL(                                                      \
+      tmol_##name##_precise, PreciseBondedKernel<tmol::kernels::type>); \
+  TMOL_JAX_REACH_STAGE(                                                 \
+      tmol_rotamer_##name, RotamerBondedStage<tmol::kernels::type>);
+TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
+#undef TMOL_JAX_BONDED
+
+#define TMOL_JAX_CONNECTION(name, type, id, pose)                      \
+  TMOL_JAX_KERNEL(tmol_##pose, ConnectionKernel<tmol::kernels::type>); \
+  TMOL_JAX_SIMPLE_STAGE(                                               \
+      tmol_##name##_rotamer_topology,                                  \
+      ConnectionTopologyStage<tmol::kernels::type>);                   \
+  TMOL_JAX_REACH_STAGE(                                                \
+      tmol_rotamer_##name, RotamerConnectionStage<tmol::kernels::type>);
+TMOL_CONNECTION_SCORES(TMOL_JAX_CONNECTION)
+#undef TMOL_JAX_CONNECTION
+
 TMOL_JAX_KERNEL(tmol_backbone_torsion, BackboneTorsionKernel);
 TMOL_JAX_KERNEL(tmol_backbone_torsion_precise, BackboneTorsionPreciseKernel);
-TMOL_JAX_KERNEL(tmol_metal_coordination, MetalCoordinationKernel);
 TMOL_JAX_ENERGY(
     tmol_na_torsion,
     (tmol::jax::run_kernel<tmol::kernels::NaTorsionKernel, double, double>),
@@ -658,7 +672,6 @@ TMOL_JAX_ENERGY(
         .Attr<int64_t>("flags")
         .Attr<double>("shared_reach")
         .Attr<bool>("precise"));
-TMOL_JAX_KERNEL(tmol_disulfide, DisulfideKernel);
 TMOL_JAX_ENERGY(
     tmol_copy_conformer_dofs,
     (tmol::jax::run_kernel<tmol::kernels::CopyConformerDofsKernel, int64_t>),
@@ -673,8 +686,6 @@ TMOL_JAX_KERNEL(tmol_correct_conformer_chi, CorrectConformerChiKernel);
 TMOL_JAX_SIMPLE_STAGE(tmol_rotamer_dunbrack, RotamerDunbrackStage);
 TMOL_JAX_SIMPLE_STAGE(
     tmol_rotamer_dunbrack_precise, RotamerDunbrackPreciseStage);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_genbonded, RotamerGenBondedStage);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_cartbonded, RotamerCartBondedStage);
 TMOL_JAX_STAGE(
     tmol_rotamer_na_torsion,
     (tmol::jax::
@@ -684,12 +695,6 @@ TMOL_JAX_SIMPLE_STAGE(tmol_na_rotamer_topology, NaRotamerTopologyStage);
 TMOL_JAX_REACH_STAGE(tmol_rotamer_backbone, RotamerBackboneStage);
 TMOL_JAX_REACH_STAGE(
     tmol_rotamer_backbone_precise, RotamerBackbonePreciseStage);
-TMOL_JAX_SIMPLE_STAGE(
-    tmol_disulfide_rotamer_topology, ConnectionTopologyStage<false>);
-TMOL_JAX_SIMPLE_STAGE(
-    tmol_metal_rotamer_topology, ConnectionTopologyStage<true>);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_disulfide, RotamerConnectionStage<false>);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_metal, RotamerConnectionStage<true>);
 TMOL_JAX_SIMPLE_STAGE(tmol_leaf_atoms, LeafAtomStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_histidine, HistidineStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_hydrogen_completion, HydrogenStage);

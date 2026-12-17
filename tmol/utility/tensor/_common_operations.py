@@ -3,6 +3,7 @@ from collections.abc import Sequence
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from tmol_core.array import exclusive_cumsum
 from tmol.types._torch import Tensor
 from tmol.types._functional import _validate_args
 
@@ -56,7 +57,7 @@ def _exclusive_cumsum1d(inds: IntTensor1D) -> IntTensor1D:
         Same-shaped prefix sums where each value is the sum of preceding
         elements. An empty input remains empty.
     """
-    return torch.cumsum(inds, dim=0, dtype=inds.dtype) - inds
+    return exclusive_cumsum(inds)
 
 
 @_validate_args
@@ -70,7 +71,7 @@ def _exclusive_cumsum2d(inds: IntTensor2D) -> IntTensor2D:
         Same-shaped row-wise prefix sums where each value is the sum of
         preceding columns. Zero-width inputs remain zero-width.
     """
-    return torch.cumsum(inds, dim=1, dtype=inds.dtype) - inds
+    return exclusive_cumsum(inds)
 
 
 @_validate_args
@@ -89,13 +90,7 @@ def _exclusive_cumsum2d_and_totals(
         The same-shaped exclusive prefix sums and the sum of each row. A
         zero-width row has a total of zero.
     """
-    cs = torch.cumsum(inds, dim=1, dtype=inds.dtype)
-    totals = (
-        cs[:, -1]
-        if inds.shape[1]
-        else torch.zeros(inds.shape[0], dtype=inds.dtype, device=inds.device)
-    )
-    return cs - inds, totals
+    return exclusive_cumsum(inds, return_totals=True)
 
 
 def _print_row_numbered_tensor(tensor: torch.Tensor) -> None:

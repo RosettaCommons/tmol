@@ -164,6 +164,22 @@ class OffloadedWholePoseScoringModule:
         )
         self._synced_weights_key = None
 
+    @property
+    def offset(self):
+        """Return the frozen energy in the full score function's weight order."""
+        gpu = getattr(self.gpu, "_term_offsets", None)
+        if gpu is None:
+            return None
+        host = self.host._term_offsets if self.host is not None else None
+        return (self.weights * self.plan.unsplit_lanes(host, gpu.cpu())).sum(dim=0)
+
+    def _get_host_twin(self):
+        """Share the CPU rendering of offloaded terms across scoring and export."""
+        if self._host_twin is None:
+            self._host_twin = self._render_host_twin()
+            self._synced_weights_key = None
+        return self._host_twin
+
     def _sync_weights(self):
         weights = self.weights
         version = weights._version
@@ -182,9 +198,7 @@ class OffloadedWholePoseScoringModule:
         if coords.dtype != torch.float32 or (
             torch.is_grad_enabled() and self.weights.requires_grad
         ):
-            if self._host_twin is None:
-                self._host_twin = self._render_host_twin()
-                self._synced_weights_key = None
+            twin = self._get_host_twin()
             if torch.is_grad_enabled() and self.weights.requires_grad:
                 # Propagate weight gradients cleanly on host by multiplying
                 # unweighted host/twin scores with live self.weights lanes.
@@ -193,11 +207,11 @@ class OffloadedWholePoseScoringModule:
                     if self.host is not None
                     else None
                 )
-                gpu = self._host_twin.unweighted_scores(coords)
+                gpu = twin.unweighted_scores(coords)
                 return host, gpu
             self._sync_weights()
             host = call_host(self.host, coords) if self.host is not None else None
-            return host, call_host(self._host_twin, coords)
+            return host, call_host(twin, coords)
         self._sync_weights()
         gpu = call_gpu(self.gpu, coords.to(_MPS))
         _commit_mps()
@@ -235,11 +249,9 @@ class OffloadedWholePoseScoringModule:
         if self.weights.requires_grad:
             return None
         if coords.dtype != torch.float32:
-            if self._host_twin is None:
-                self._host_twin = self._render_host_twin()
-                self._synced_weights_key = None
+            twin = self._get_host_twin()
             self._sync_weights()
-            gpu_res = self._host_twin.value_and_grad(
+            gpu_res = twin.value_and_grad(
                 coords, copy_grad=copy_grad, use_graph=use_graph
             )
             if gpu_res is None:

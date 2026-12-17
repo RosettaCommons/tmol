@@ -175,6 +175,8 @@ struct LeafAtomStage : StageBase {
         (a12.size(0) == 0 && a12.size(1) == 0)
             || (a12.size(0) == poses && a12.size(1) == atoms),
         "leaf atom dihedrals require shape (0, 0) or (poses, atoms)");
+    // Optional selected coordinates precede the backward cotangent.
+    bool const has_selection = s.a.size() == 14 + Bwd;
     io::details::compiled::LeafAtomContext<Real, I, D> c{
         a0,
         a1,
@@ -188,8 +190,10 @@ struct LeafAtomStage : StageBase {
         in(9, {types, w, 3}),
         in(10, {types, w, 3}),
         in(11, {types, w, 3}),
-        a12};
-    auto src = Bwd ? in.template v<V, 2>(13, {poses, atoms}) : a0;
+        a12,
+        has_selection ? in.template v<V, 2>(13, {poses, atoms})
+                      : TView<V, 2, D>{}};
+    auto src = Bwd ? in.template v<V, 2>(s.a.size() - 1, {poses, atoms}) : a0;
     auto dst = out.template v<V, 2>(0, {poses, atoms});
     s.clear();
     ContextManager mgr;
@@ -199,7 +203,8 @@ struct LeafAtomStage : StageBase {
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s) {
     check(
-        (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 14 : 13)
+        (s.op == 0 || s.op == 1)
+            && (s.a.size() == 13 + s.op || s.a.size() == 14 + s.op)
             && s.out.size() == 1,
         "invalid leaf atom execution stage");
     dispatch_real_bool(
@@ -489,14 +494,11 @@ inline HostGenerations generation_view(const int32_t* data, size_t count) {
 
 template <Device D, typename Real, bool Derivative>
 struct KinematicWorkspace {
-  using SumReal =
-      std::conditional_t<(D == Device::CUDA && Derivative), double, Real>;
+  using SumReal = std::conditional_t<D == Device::CUDA, double, Real>;
   using Sum = Eigen::Matrix<SumReal, 6, 1>;
-  using ScanValue =
-      std::conditional_t<Derivative, Sum, kinematics::KinTransform<Real>>;
   PackedWorkspace storage;
   Sum* forces = nullptr;
-  ScanValue *carryout = nullptr, *scan = nullptr;
+  Sum *carryout = nullptr, *scan = nullptr;
   int32_t *codes = nullptr, *lbs = nullptr;
   int32_t scan_count = 0, carry_count = 0, lbs_count = 0;
   KinematicWorkspace(int64_t nodes, HostGenerations gens, void* data = nullptr)
@@ -505,16 +507,15 @@ struct KinematicWorkspace {
         nodes >= 0 && nodes <= INT32_MAX, "kinematic node count exceeds int32");
     if constexpr (Derivative) forces = storage.take<Sum>(nodes);
 #ifdef __CUDACC__
-    if constexpr (D == Device::CUDA) {
-      auto sizes = kinematics::getScanBufferSize<int32_t>(
-          gens, Derivative ? 256 : 128, Derivative ? 3 : 2);
+    if constexpr (D == Device::CUDA && Derivative) {
+      auto sizes = kinematics::getScanBufferSize<int32_t>(gens, 256, 3);
       scan_count = mgpu::get<0>(sizes);
       carry_count = mgpu::get<1>(sizes);
       lbs_count = mgpu::get<2>(sizes);
-      carryout = storage.take<ScanValue>(carry_count);
+      carryout = storage.take<Sum>(carry_count);
       codes = storage.take<int32_t>(carry_count);
       lbs = storage.take<int32_t>(lbs_count);
-      scan = storage.take<ScanValue>(scan_count);
+      scan = storage.take<Sum>(scan_count);
     }
 #else
     (void)gens;
@@ -557,7 +558,7 @@ void execute_kinematic_scan(
   check(
       !workspace.size_bytes()
           || reinterpret_cast<uintptr_t>(workspace.data)
-                     % alignof(typename Work::ScanValue)
+                     % alignof(typename Work::Sum)
                  == 0,
       "kinematic workspace is misaligned");
   auto transforms = Derivative ? args[1] : out[0];
@@ -580,13 +581,13 @@ void execute_kinematic_scan(
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
     detail::KernelMgpuContext stream(detail::tu_cuda_stream());
-    auto carryout = contiguous_view<typename Work::ScanValue, 1, D>(
-        work.carryout, {work.carry_count});
-    auto codes = contiguous_view<I, 1, D>(work.codes, {work.carry_count});
-    auto lbs = contiguous_view<I, 1, D>(work.lbs, {work.lbs_count});
-    auto scan = contiguous_view<typename Work::ScanValue, 1, D>(
-        work.scan, {work.scan_count});
     if constexpr (Derivative) {
+      auto carryout = contiguous_view<typename Work::Sum, 1, D>(
+          work.carryout, {work.carry_count});
+      auto codes = contiguous_view<I, 1, D>(work.codes, {work.carry_count});
+      auto lbs = contiguous_view<I, 1, D>(work.lbs, {work.lbs_count});
+      auto scan = contiguous_view<typename Work::Sum, 1, D>(
+          work.scan, {work.scan_count});
       auto forces =
           contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});
       auto dx = ref_view<Coord, 1, D>(args[0]);
@@ -609,18 +610,7 @@ void execute_kinematic_scan(
     } else {
       auto xyz = ref_view<Coord, 1, D>(result);
       kinematics::forward_kinematics_cuda_native<Real, I>(
-          stream,
-          dofs,
-          nodes,
-          scans,
-          gens,
-          tree,
-          hts,
-          xyz,
-          carryout,
-          codes,
-          lbs,
-          scan);
+          stream, dofs, nodes, scans, gens, tree, hts, xyz);
     }
     detail::check_cuda(cudaGetLastError());
 #else

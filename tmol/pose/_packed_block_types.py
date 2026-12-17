@@ -21,10 +21,6 @@ class PackedBlockTypes(_CorePackedBlockTypes):
 
     _default_backend: ClassVar[str | None] = "torch"
 
-    @classmethod
-    def _max_n_conn_limit(cls) -> int:
-        return MAX_N_CONN
-
 
 __all__ = [
     "MAX_N_CONN",

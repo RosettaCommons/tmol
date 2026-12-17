@@ -136,11 +136,11 @@ kernel void rot_pair_counts_f32(TMOL_ROT_PAIR_BUFFERS()) {
       RotPairCtx::n_views == 10,
       "buffer bindings here must cover every view visit_views enumerates");
   TMOL_ROT_PAIR_PREAMBLE();
-  rot_pair_counts_body<tmol::Device::MPS, float, int32_t>(ctx, int(index));
+  rot_pair_body<false, tmol::Device::MPS, float, int32_t>(ctx, int(index));
 }
 
 // One thread per candidate block pair, after the counts have been scanned.
 kernel void rot_pair_fill_f32(TMOL_ROT_PAIR_BUFFERS()) {
   TMOL_ROT_PAIR_PREAMBLE();
-  rot_pair_fill_body<tmol::Device::MPS, float, int32_t>(ctx, int(index));
+  rot_pair_body<true, tmol::Device::MPS, float, int32_t>(ctx, int(index));
 }

@@ -3,11 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import torch
 
 from tmol.chemical import RefinedResidueType
+from tmol_core.scoring.channels import ScoreTerm
+from tmol.score._score_types import ScoreType
 from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
@@ -23,71 +25,52 @@ if TYPE_CHECKING:
 
 
 @cache
-def _exact_bridge():
+def _exact_bridge(name):
     from tmol._load_ext import _load_bridge
 
-    return _load_bridge()
+    return getattr(_load_bridge(), name)
 
 
 @dataclass(frozen=True)
 class _ExactScoreOps:
-    """Arguments shared by the six ExactScoreOp entries in torch_exact_kernels.hh."""
+    """Adapt the public tensor layout to a registered native score."""
 
-    op_id: int
+    key: str
     lockstep: bool = False
 
     def pose(self, rot_coords, *rest):
         # The native interface takes tensors only. Drop max_n_rots_per_pose.
         args = [*rest[:11], *rest[12:-1]]
-        return _exact_bridge().exact_pose_score(
-            rot_coords, args, self.op_id, bool(rest[-1])
-        )
+        return _exact_bridge("pose_" + self.key)(rot_coords, args, bool(rest[-1]))
 
     def rotamer(self, rot_coords, *rest, topology_only=False):
         # Rotamer tails insert lockstep_group_for_block before max_n_rots_per_pose.
         common = 12 if self.lockstep else 11
         args = [*rest[:common], *rest[13:-1]]
-        return _exact_bridge().exact_rotamer_score(
-            rot_coords, args, self.op_id, bool(rest[-1]), bool(topology_only)
+        return _exact_bridge("rotamer_" + self.key)(
+            rot_coords, args, bool(rest[-1]), bool(topology_only)
         )
 
     def packing(self, rot_coords, *rest):
         yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
 
 
-class EnergyTerm:
+class EnergyTerm(ScoreTerm):
     """Base protocol for topology setup and rendering of one energy term."""
 
-    _class_name: str | None = None
-    _term_key: str | None = None
-    _n_bodies: int | None = None
-    _takes_movable_blocks: bool = False
+    _score_type = ScoreType
     _shared_rotamer_dispatch: bool = False
     _rotamer_dispatch_key: Hashable | None = None
     _exact_ops: _ExactScoreOps | None = None
     score_only_in_no_grad: bool = False
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls._native is not None:
+            cls._exact_ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
+
     def __init__(self, **kwargs):
         pass
-
-    @classmethod
-    def class_name(cls) -> str:
-        if cls._class_name is not None:
-            return cls._class_name
-        raise NotImplementedError()
-
-    @classmethod
-    def score_types(cls) -> list[Any]:
-        if cls._term_key is not None:
-            from tmol.score._score_types import _score_types_for_term
-
-            return _score_types_for_term(cls._term_key)
-        raise NotImplementedError()
-
-    def n_bodies(self) -> int:
-        if self._n_bodies is not None:
-            return self._n_bodies
-        raise NotImplementedError()
 
     def accepts_shared_rotamer_dispatch(self) -> bool:
         return self._shared_rotamer_dispatch
@@ -107,9 +90,6 @@ class EnergyTerm:
         pass
 
     def setup_poses(self, pose_stack: PoseStack) -> None:
-        pass
-
-    def set_options(self, options: dict) -> None:
         pass
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
@@ -140,9 +120,6 @@ class EnergyTerm:
         self, pose_stack: PoseStack
     ) -> bool:
         return self.n_bodies() == 1
-
-    def takes_movable_blocks(self) -> bool:
-        return self._takes_movable_blocks
 
     def _score_term_attributes_with_movable_blocks(self, pose_stack: PoseStack):
         attrs = list(self.get_score_term_attributes(pose_stack))

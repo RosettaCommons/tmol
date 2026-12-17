@@ -151,7 +151,10 @@ class PackerPalette:
     """
 
     def __init__(self, *, noncanonical_design: bool = False) -> None:
+        from tmol_core.pack.samplers import FallbackSampler
+
         self.noncanonical_design = bool(noncanonical_design)
+        self._fallback = FallbackSampler()
 
     def _prepare(
         self, pbt: PackedBlockTypes, orig: Array
@@ -224,9 +227,8 @@ class PackerPalette:
 
     def default_conformer_samplers(self) -> list[ConformerSampler]:
         """Return the default fallback sampler covering uncovered positions."""
-        from tmol_core.pack.samplers import FallbackSampler
-
-        return [FallbackSampler()]
+        # Tasks own the list. The stateless, frozen sampler belongs to the palette.
+        return [self._fallback]
 
 
 class PackerTask:

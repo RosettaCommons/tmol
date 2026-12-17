@@ -16,7 +16,7 @@ from tmol.score._energy_tensor_plan import (
     _AttachHeavyGrad,
     _resolve_torch_score_dtype,
 )
-from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
+from tmol_core.scoring.tensor_store import BaseEnergyTensorStore, run_batch_opth
 from tmol_core.io.methyl_branches import MethylBranch
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
@@ -59,6 +59,7 @@ def _get_prefetch_stream(
 class EnergyTensorStore(BaseEnergyTensorStore):
     """Dataset-scale precompiled energy store with GPU LRU and async prefetch."""
 
+    _split_heavy = staticmethod(torch.split)
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
@@ -126,8 +127,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool,
         apply_weights: bool,
     ) -> list[tuple[torch.Tensor, torch.Tensor | None]]:
-        from tmol.pack._tensor_opth import _run_batch_opth_inplace
-
         parallel = (
             self.device.type == "cuda"
             and sum_terms
@@ -146,13 +145,14 @@ class EnergyTensorStore(BaseEnergyTensorStore):
 
         comps = []
         if parallel and all(isinstance(b, BoundEnergyTensors) for b in bounds):
-            with torch.no_grad():
-                for b, h, stream in zip(bounds, heavies, streams, strict=True):
-                    with torch.cuda.stream(stream):
-                        comps.append(
-                            b._leaf(h.detach().to(torch.float32), _check_finite=False)
-                        )
-                _run_batch_opth_inplace(bounds, comps, seeds, streams, self._pack_batch)
+            heavies = [
+                b._score_input(h, sum_terms)
+                for b, h in zip(bounds, heavies, strict=True)
+            ]
+            for b, h, stream in zip(bounds, heavies, streams, strict=True):
+                with torch.cuda.stream(stream):
+                    comps.append(b._leaf(h.float(), _check_finite=False))
+            run_batch_opth(bounds, comps, seeds, self._pack_batch, streams=streams)
 
         results = []
         for i, (b, h, stream) in enumerate(zip(bounds, heavies, streams, strict=True)):
@@ -192,29 +192,8 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
         """
         key_list, bounds, heavies, seeds = self._prepare_batch(
-            keys,
-            heavy_coords,
-            seed,
-            is_padded_array=isinstance(heavy_coords, torch.Tensor),
+            keys, heavy_coords, seed, methyl_branches
         )
-        if methyl_branches:
-            from tmol.io import normalize_methyl_branches_batch
-
-            # Stage each distinct mapping once even with the device cache disabled.
-            maps = {
-                k: b.source_heavy_to_packed
-                for k, b in zip(key_list, bounds, strict=True)
-            }
-            if self.device.type == "cuda":
-                flat = torch.cat(tuple(maps.values())).cpu()
-                sizes = [len(m) for m in maps.values()]
-                maps = dict(zip(maps, flat.split(sizes), strict=True))
-            heavies, _ = normalize_methyl_branches_batch(
-                heavies,
-                [maps[k] for k in key_list],
-                [methyl_branches[k] for k in key_list],
-                return_permutations=False,
-            )
         results = self._score_batch(
             key_list,
             bounds,

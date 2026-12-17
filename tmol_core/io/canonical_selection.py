@@ -5,6 +5,18 @@ from __future__ import annotations
 import numpy as np
 
 
+def validate_canonical_coordinate_shape(shape):
+    """Distinguish empty residue selections from malformed pose coordinates."""
+    if len(shape) != 4 or shape[-1] != 3 or not shape[0] or not shape[2]:
+        raise ValueError("coords must have nonempty shape [poses, residues, atoms, 3]")
+    if not shape[1]:
+        raise ValueError(
+            "pose_stack_from_canonical_form: no recognized residues found in input. "
+            "Check residue names against the CanonicalOrdering. "
+            "For HETATM records, read the structure with Biotite."
+        )
+
+
 def select_canonical_candidates(
     present: np.ndarray,
     real: np.ndarray,
@@ -536,7 +548,6 @@ def resolve_canonical_variants_host(
     extra_bonds=None,
     grow_palette,
     resolve_histidine,
-    find_metal_geometries_fn=None,
     on_metal_swaps=None,
     skip_single_res_disulfide=False,
 ):
@@ -583,12 +594,7 @@ def resolve_canonical_variants_host(
     else:
         exp_arr = None
 
-    metal_fn = (
-        find_metal_geometries
-        if find_metal_geometries_fn is None
-        else find_metal_geometries_fn
-    )
-    metal_variants, assignments = metal_fn(
+    metal_variants, assignments = find_metal_geometries(
         co,
         pbt.chem_db,
         types,

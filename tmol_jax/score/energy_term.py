@@ -4,24 +4,34 @@ import jax
 import jax.numpy as jnp
 
 from tmol_core.cache import AnnotationKey, PreparationCache
-from tmol_core.scoring.channels import TERM_CHANNELS
+from tmol_core.scoring.channels import (
+    ScoreTerm,
+    TERM_CHANNELS,
+    TERM_FOR_CHANNEL,
+    TERM_N_BODIES,
+)
+from tmol_core.scoring.plan import SPATIAL_TERMS
+from .score_types import ScoreType
 
 
-class EnergyTerm:
+class EnergyTerm(ScoreTerm):
     """Terms return unweighted channels; ScoreFunction applies their weights."""
 
-    _term_key = None
+    _score_type = ScoreType
     _is_stock = False
-    _is_spatial = False
-    _supports_movable_blocks = False
+
+    @property
+    def _is_spatial(self):
+        return self._term_key in SPATIAL_TERMS
+
+    def n_bodies(self):
+        if self._term_key is None:
+            # Legacy custom terms only need to declare their score channels.
+            return TERM_N_BODIES[TERM_FOR_CHANNEL[self.score_types_provided()[0].name]]
+        return super().n_bodies()
 
     def __init__(self, param_db):
-        self.param_db = param_db
-        self._preparations = PreparationCache()
-
-    def _prepared(self, name, prepare, *sources, settings=()):
-        key = AnnotationKey.from_sources(self.param_db, *sources, settings=settings)
-        return self._preparations.get_or_create(name, key, prepare)
+        self._init_preparations(param_db)
 
     def _prepared_pose(self, pose, prepare):
         topology = (
@@ -42,16 +52,10 @@ class EnergyTerm:
             settings=(pose.coords.shape, pose.coords.dtype, pose.coords.device),
         )
 
-    def set_options(self, options):
-        """Configure supported term-specific rendering options."""
-
     @classmethod
     def score_types_provided(cls):
-        if cls._term_key is None:
-            raise NotImplementedError
-        from .score_types import ScoreType
-
-        return [ScoreType[name] for name in TERM_CHANNELS[cls._term_key]]
+        """Keep the original JAX spelling for callers and custom terms."""
+        return cls.score_types()
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         return {}
@@ -71,9 +75,15 @@ class _NativeEnergyTerm(EnergyTerm):
     """Declarative native scoring term supporting optional GPU wide gradients."""
 
     _is_stock = True
-    _target = None
-    _always_gradient = False
     _workspace_target = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls._native is not None:
+            cls._target = "tmol_" + (cls._native.pose_name or cls._term_key)
+            cls._rotamer_target = "tmol_rotamer_" + (
+                cls._native.rotamer_name or cls._term_key
+            )
 
     @classmethod
     def _dimensions(cls, parameters, coords):
@@ -110,7 +120,7 @@ class _NativeEnergyTerm(EnergyTerm):
                 workspace_target=cls._workspace_target,
                 dimensions=cls._dimensions(params, coords),
                 precise_dimensions=cls._precise_dimensions(params, coords),
-                always_gradient=cls._always_gradient,
+                always_gradient=cls._native.always_gradient,
             )
         return {provided[0]: values} if channels == 1 else dict(zip(provided, values))
 

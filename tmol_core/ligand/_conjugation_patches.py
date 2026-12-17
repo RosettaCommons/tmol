@@ -18,7 +18,7 @@ import networkx
 import numpy as np
 from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
-from tmol_core.ligand._icoor_tree import _signed_dihedral_angle
+from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
 from tmol_core.chemical.constants import CONJUGATION_PREFIX as CONNECTION_PREFIX
 from tmol_core.chemical import (
@@ -317,7 +317,6 @@ def _retained_atom_frames(residue_type, gone, chemdb):
     earlier atoms can become frame references, so no dependency cycle is added.
     """
     from tmol_core.ligand._fragmentation import _full_ideal_coords
-    from tmol_core.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
 
     element = _element_for_atom(residue_type, chemdb)
     xyz = None

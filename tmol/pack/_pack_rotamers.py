@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import os
 import time
 from typing import TYPE_CHECKING
 
@@ -14,10 +13,8 @@ from tmol.chemical import RefinedResidueType
 from tmol.pack.rotamer._build_rotamers import build_rotamers, copy_conformer_rows
 from tmol.pack.rotamer._samplers import (
     DunbrackChiSampler,
-    FixedAAChiSampler,
     NaChiRotamerSampler,
     OptHSampler,
-    _bfs_sidechain_atoms,
     _collapse_group_energies,
     _collapse_group_rotamers,
     _construct_single_residue_kinforest,
@@ -33,8 +30,11 @@ from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
 )
-from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
-from tmol_core.pack.input_completion import prepare_input_completion_task
+from tmol_core.pack.correlation import interaction_graph_inputs
+from tmol_core.pack.input_completion import (
+    packer_atom_mask,
+    prepare_input_completion_task,
+)
 from tmol_core.pack.pose_imposition import (
     build_imposition_pose,
     plan_pose_imposition,
@@ -42,14 +42,16 @@ from tmol_core.pack.pose_imposition import (
 )
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import (
+    block_pair_count,
     build_streaming_interaction_graph,
+    rotamer_pair_bound,
     complete_table_fits_window,
     interaction_graph_chunk_size,
     packing_chunks,
     packing_pose_chunk_size,
     should_stream_interaction_graph,
 )
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pack.task import PackerTask, SetPackerTask
 
 if TYPE_CHECKING:
     from tmol.pack._prepared_opth import PreparedOptHTask
@@ -164,15 +166,7 @@ def _impose_top_rotamer_assignments(
 
 
 def _atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
-    placed = numpy.zeros(rt.n_atoms, dtype=bool)
-    for sampler in samplers:
-        if sampler is not None and sampler.defines_rotamers_for_residue_type(rt):
-            _construct_single_residue_kinforest(rt)
-            roots = [
-                rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_residue_type(rt)
-            ]
-            placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
-    return placed
+    return packer_atom_mask(rt, samplers, _construct_single_residue_kinforest)
 
 
 def _build_missing_sidechains(
@@ -192,16 +186,10 @@ def _build_missing_sidechains(
     task = prepare_input_completion_task(
         pose_stack,
         block_has_missing_atoms,
-        task=PackerTask(pose_stack, PackerPalette()),
         dunbrack=dunbrack_sampler,
-        fixed=FixedAAChiSampler(),
         opth=None if not optimize_hydrogens else OptHSampler(flip_NHQ=flip_NHQ),
         nucleic_acid=na_sampler,
         has_missing_atoms=has_missing_atoms,
-        supported_blocks=lambda sampler, pose: sampler.defines_rotamers_for_block_types(
-            pose.packed_block_types, pose.block_type_ind64.clamp_min(0)
-        ),
-        any_block=torch.any,
     )
     if not torch.is_grad_enabled() or not pose_stack.coords.requires_grad:
         return pack_rotamers(pose_stack, sfxn, task, verbose=False, seed=seed)
@@ -261,7 +249,7 @@ def pack_rotamers(
 
     prepared_task = task if isinstance(task, PreparedOptHTask) else None
     bound_task = prepared_task.bind(pose_stack) if prepared_task is not None else None
-    max_poses_per_chunk = _max_poses_per_packing_chunk(pose_stack)
+    max_poses_per_chunk = packing_pose_chunk_size(pose_stack)
     if pose_stack.n_poses > max_poses_per_chunk:
         if prepared_task is not None:
             task = prepared_task._unprepared_task
@@ -298,6 +286,7 @@ def pack_rotamers(
     if verbose:
         _synchronize_device(pose_stack.device)
     t1 = time.perf_counter()
+    stream_ig = _should_stream_interaction_graph(pose_stack, rotamer_set, concrete)
     (
         energy_tables,
         rot_nonmolten,
@@ -309,7 +298,7 @@ def pack_rotamers(
         t2,
         t3,
     ) = _calculate_packer_energies(
-        pose_stack, sfxn, rotamer_set, concrete, verbose=verbose
+        pose_stack, sfxn, rotamer_set, concrete, verbose=verbose, stream_ig=stream_ig
     )
     if verbose:
         _synchronize_device(pose_stack.device)
@@ -320,12 +309,7 @@ def pack_rotamers(
     if verbose:
         _synchronize_device(pose_stack.device)
     t5 = time.perf_counter()
-    ctx = (
-        torch.no_grad()
-        if _should_stream_interaction_graph(pose_stack, rotamer_set, concrete)
-        else contextlib.nullcontext()
-    )
-    with ctx:
+    with torch.no_grad() if stream_ig else contextlib.nullcontext():
         new_pose = _impose_top_rotamer_assignments(
             pose_stack,
             rotamer_set,
@@ -352,21 +336,6 @@ def _in_caller_dtype(packed: PoseStack, original: PoseStack) -> PoseStack:
     if packed.coords.dtype == original.coords.dtype:
         return packed
     return attr.evolve(packed, coords=packed.coords.to(original.coords.dtype))
-
-
-def _interaction_graph_chunk_size(device: torch.device) -> int:
-    return interaction_graph_chunk_size(device.type)
-
-
-def _max_poses_per_packing_chunk(pose_stack: PoseStack) -> int:
-    configured = os.environ.get("TMOL_PACK_MAX_POSES_PER_CHUNK")
-    free_bytes = None
-    if configured is None and pose_stack.device.type == "cuda":
-        free_bytes, _ = torch.cuda.mem_get_info(pose_stack.device)
-        free_bytes += torch.cuda.memory_reserved(
-            pose_stack.device
-        ) - torch.cuda.memory_allocated(pose_stack.device)
-    return packing_pose_chunk_size(pose_stack.max_n_blocks, free_bytes, configured)
 
 
 def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
@@ -397,11 +366,8 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
         return False
     from tmol.score import _score_function
 
-    n_poses, max_n_blocks = rotamer_set.n_rots_for_block.shape
-    block_pairs = n_poses * max_n_blocks * (max_n_blocks + 1) // 2
-    pair_bound = sum(
-        int(n) * (int(n) + 1) // 2 for n in rotamer_set.n_rots_for_pose.cpu().tolist()
-    )
+    block_pairs = block_pair_count(*rotamer_set.n_rots_for_block.shape)
+    pair_bound = rotamer_pair_bound(rotamer_set.n_rots_for_pose.cpu().tolist())
     score_bound = pair_bound * 3
     return not complete_table_fits_window(
         block_pairs,
@@ -413,103 +379,80 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
     )
 
 
-def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=False):
+def _complete_graph_entries(pose_stack, rotamers, scorer, bump_check):
+    """Return indices, values, unique prefix length and optional group mapping."""
+    coords = rotamers.coords
+    groups = rotamers.correlated_groups
+    if not groups and pose_stack.device.type == "cuda":
+        with torch.no_grad() if not bump_check else contextlib.nullcontext():
+            indices, values = scorer.forward_sparse_entries(coords)
+        return indices, values, -1, None
+
+    # Use a known distinct prefix directly. Only the duplicate tail needs
+    # serial accumulation when the CPU builds an offloaded graph.
+    if not groups and hasattr(scorer, "unique_prefix_nnz"):
+        indices, values = scorer.forward_sparse_entries(coords)
+        if scorer.unique_prefix_nnz is not None:
+            return indices, values, scorer.unique_prefix_nnz, None
+        energies = torch.sparse_coo_tensor(
+            indices, values, scorer.shape, device=values.device
+        )
+    else:
+        energies = scorer(coords)
+    collapse = None
+    if groups:
+        grouped = _collapse_group_rotamers(pose_stack, rotamers, groups)
+        if grouped is not None:
+            collapse = grouped[0]
+            energies = _collapse_group_energies(energies, *grouped)
+    energies = energies.coalesce()
+    return energies.indices().to(torch.int32), energies.values(), -1, collapse
+
+
+def _calculate_packer_energies(
+    pose_stack, sfxn, rotamer_set, task, verbose=False, *, stream_ig=None
+):
     from tmol.pack.compiled._compiled import _build_interaction_graph
 
-    pbt = pose_stack.packed_block_types
     rsm = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
-    stream_ig = _should_stream_interaction_graph(pose_stack, rotamer_set, task)
-    n_unique, device_entries, energy_indices, energy_values = -1, None, None, None
-
-    if stream_ig:
-        pass
-    elif pose_stack.device.type == "cuda" and not rotamer_set.correlated_groups:
-        with torch.no_grad() if not task.bump_check else contextlib.nullcontext():
-            energy_indices, energy_values = rsm.forward_sparse_entries(
-                rotamer_set.coords
-            )
-    elif (
-        hasattr(rsm, "forward_device_entries")
-        and not rotamer_set.correlated_groups
-        and not task.bump_check
-    ):
-        device_entries = rsm.forward_device_entries(rotamer_set.coords)
-    elif hasattr(rsm, "unique_prefix_nnz") and not rotamer_set.correlated_groups:
-        energy_indices, energy_values = rsm.forward_sparse_entries(rotamer_set.coords)
-        n_unique = rsm.unique_prefix_nnz
-        if n_unique is None:
-            energies = torch.sparse_coo_tensor(
-                energy_indices, energy_values, rsm.shape, device=energy_values.device
-            ).coalesce()
-            energy_indices, energy_values, n_unique = (
-                energies.indices().to(torch.int32),
-                energies.values(),
-                -1,
-            )
-    else:
-        energies = rsm(rotamer_set.coords)
-        unique_prefix = getattr(rsm, "unique_prefix_nnz", None)
-        if unique_prefix is None:
-            energies = energies.coalesce()
+    if stream_ig is None:
+        stream_ig = _should_stream_interaction_graph(pose_stack, rotamer_set, task)
+    collapse = device_entries = None
+    if not stream_ig:
+        if (
+            hasattr(rsm, "forward_device_entries")
+            and not rotamer_set.correlated_groups
+            and not task.bump_check
+            and pose_stack.device.type != "cuda"
+        ):
+            device_entries = rsm.forward_device_entries(rotamer_set.coords)
         else:
-            n_unique = int(unique_prefix)
-        energy_indices, energy_values = (
-            energies._indices().to(torch.int32),
-            energies._values(),
-        )
-
-    collapsed = _collapse_group_rotamers(
-        pose_stack, rotamer_set, rotamer_set.correlated_groups
-    )
-    if collapsed is not None:
-        collapse, group_of_rot, conformer_of_rot = collapsed
-        energies = _collapse_group_energies(
-            energies, collapse, group_of_rot, conformer_of_rot
-        )
-        energy_indices, energy_values, n_unique = (
-            energies.indices().to(torch.int32),
-            energies.values(),
-            -1,
-        )
-        graph_src = tuple(
-            getattr(collapse, "compact_" + f) for f in _ROTAMER_LAYOUT_FIELDS
-        )
-    else:
-        collapse = None
-        graph_src = tuple(getattr(rotamer_set, f) for f in _ROTAMER_LAYOUT_FIELDS)
+            energy_indices, energy_values, n_unique, collapse = _complete_graph_entries(
+                pose_stack, rotamer_set, rsm, task.bump_check
+            )
 
     if verbose:
         _synchronize_device(pose_stack.device)
     t2 = time.perf_counter()
-    chunk_size = _interaction_graph_chunk_size(pose_stack.device)
-    graph_inputs = (pbt.n_types, *graph_src)
+    chunk_size = interaction_graph_chunk_size(pose_stack.device.type)
+    graph_inputs = interaction_graph_inputs(rotamer_set, collapse)
     if stream_ig:
         graph_result = _build_streaming_interaction_graph(
-            rsm, rotamer_set.coords, chunk_size, graph_inputs, verbose
+            rsm, rotamer_set.coords, chunk_size, graph_inputs
         )
     elif device_entries is not None:
         graph_result = _build_device_interaction_graph(
-            device_entries, chunk_size, graph_inputs, verbose
+            device_entries, chunk_size, graph_inputs
         )
     else:
-        wide_cuda = (
-            pose_stack.device.type == "cuda"
-            and energy_values.dtype == torch.float32
-            and not task.bump_check
-        )
         graph_result = _build_interaction_graph(
             task.bump_check,
             chunk_size,
-            *graph_inputs,
+            graph_inputs,
             energy_indices,
-            energy_values.to(torch.float64) if wide_cuda else energy_values,
+            energy_values,
             n_unique,
-            verbose,
         )
-        if wide_cuda:
-            graph_result = tuple(
-                v.float() if i in (9, 10, 15) else v for i, v in enumerate(graph_result)
-            )
     (
         max_n_bc_rots_t,
         n_molten,
@@ -605,7 +548,7 @@ class _DeviceSplitGraphExecution:
 
 
 @torch.no_grad()
-def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
+def _build_device_interaction_graph(entries, chunk_size, graph_inputs):
     from tmol.pack.compiled import _compiled as compiled
 
     device = entries[0][1].device if entries else torch.device("cpu")
@@ -617,7 +560,6 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
             torch.empty((3, 0), dtype=torch.int32),
             torch.empty(0, dtype=torch.float32),
             _DeviceSplitGraphExecution(compiled, device),
-            verbose=verbose,
         )
     )
     base[9] = base[9].cpu()
@@ -626,7 +568,7 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
 
 @torch.no_grad()
 def _build_streaming_interaction_graph(
-    rotamer_scoring_module, coords, chunk_size, graph_inputs, verbose
+    rotamer_scoring_module, coords, chunk_size, graph_inputs
 ):
     from tmol.pack.compiled import _compiled as compiled
 
@@ -649,5 +591,4 @@ def _build_streaming_interaction_graph(
         torch.empty((3, 0), dtype=torch.int32, device=coords.device),
         torch.empty(0, dtype=torch.float32, device=coords.device),
         execution,
-        verbose,
     )

@@ -5,7 +5,7 @@ suitable for registration in tmol's ChemicalDatabase. Handles atom tree
 construction, internal coordinate computation, rotatable bond detection,
 and non-polymer property assignment.
 
-The atom tree and internal coordinates come from :mod:`tmol_core.ligand._icoor_tree`.
+The atom tree and internal coordinates come from :mod:`tmol_core.chemical.icoor_tree`.
 """
 
 import logging
@@ -28,7 +28,7 @@ from tmol_core.ligand._atom_typing import (
 )
 from tmol_core.ligand._chemistry_tables import AMIDE_N_TYPES, PLANAR_N_TYPES
 from tmol_core.ligand._chi_topology import _build_chi_topology
-from tmol_core.ligand._icoor_tree import (
+from tmol_core.chemical.icoor_tree import (
     _build_atom_tree,
     _find_root_atom,
     _icoor_geometry_from_coords,

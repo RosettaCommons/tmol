@@ -332,11 +332,7 @@ class InterBlockBondsep:
     ) -> InterBlockBondsep:
         b = backend_for_array(pbt.n_atoms)
         dev = b.resolve_device(pbt.device if device is None else device)
-        host = bond_separation_for_pbt(
-            pbt,
-            numpy.asarray(b.to_numpy(block_types)),
-            numpy.asarray(b.to_numpy(connections)),
-        )
+        host = bond_separation_for_pbt(pbt, block_types, connections)
         return cls(
             near_blocks=b.from_numpy(host.near_blocks, device=dev),
             bondsep=b.from_numpy(host.bondsep, device=dev),

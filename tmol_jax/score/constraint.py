@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from functools import wraps
 from typing import Any, Optional, Sequence
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from tmol_core.scoring import constraints as common
-from tmol_core.scoring.constraints import mainchain_atom_indices
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._native import coordinate_energy, register
 from tmol_jax.score.energy_term import EnergyTerm
@@ -28,35 +25,21 @@ def torsion(atoms):
     return coordinate_energy("tmol_constraint_torsion", atoms[:, :4], ())
 
 
-_OPS = common.ConstraintOps(_norm, jnp.where, jnp.trunc, jnp.sign, torsion)
-
-
-def _callback(fn, atoms, parameters):
-    @wraps(fn)
-    def score(xyz, params):
-        return fn(xyz, params, _OPS)
-
-    score._tmol_constraint_atoms, score._tmol_constraint_parameters = atoms, parameters
-    return score
-
-
-harmonic = _callback(common.harmonic, 2, 2)
-harmonic_coordinate = _callback(common.harmonic_coordinate, 1, 5)
-bounded = _callback(common.bounded, 2, 4)
-circularharmonic = _callback(common.circularharmonic, 4, 3)
-coordinate_flatbottom = _callback(common.coordinate_flatbottom, 1, 5)
-
-
-class ConstraintEnergyTerm(EnergyTerm):
+class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
     """Score geometric constraint callbacks per pose."""
 
     _term_key = "constraint"
     _is_stock = True
-    harmonic = staticmethod(harmonic)
-    harmonic_coordinate = staticmethod(harmonic_coordinate)
-    bounded = staticmethod(bounded)
-    circularharmonic = staticmethod(circularharmonic)
-    coordinate_flatbottom = staticmethod(coordinate_flatbottom)
+    _constraint_set_type = ConstraintSet
+    _constraint_ops = common.ConstraintOps(
+        norm=_norm,
+        where=jnp.where,
+        trunc=jnp.trunc,
+        sign=jnp.sign,
+        torsion=torsion,
+        cross=jnp.cross,
+        atan2=jnp.arctan2,
+    )
     get_torsion_angle_test = staticmethod(torsion)
 
     def setup_for_pose_stack(
@@ -83,24 +66,26 @@ class ConstraintEnergyTerm(EnergyTerm):
     ) -> dict[ScoreType, jax.Array]:
         values, flat = jnp.zeros(coords.shape[0], coords.dtype), coords.reshape(-1, 3)
         for fn, atom_indices, params, pose_indices in term_state:
-            penalties = fn(flat[atom_indices], params.astype(coords.dtype))
-            if penalties.shape != pose_indices.shape:
-                raise ValueError(
-                    "constraint callback must return one energy per constraint"
-                )
+            penalties = common.constraint_scores(
+                fn, flat[atom_indices], params.astype(coords.dtype)
+            )
             values += jax.ops.segment_sum(
                 penalties, pose_indices, num_segments=coords.shape[0]
             )
         return {ScoreType.constraint: values}
 
-    def __call__(
-        self,
-        pose_stack: Any,
-        term_state: tuple,
-        coords_override: Optional[jax.Array] = None,
-    ) -> dict[ScoreType, jax.Array]:
-        coords = pose_stack.coords if coords_override is None else coords_override
-        return self.evaluate(term_state, coords)
+
+# Retain the module-level JAX API as aliases of the common term methods.
+constrain_all_ca = ConstraintEnergyTerm.constrain_all_ca
+constrain_closest_interchain_ca_pair = (
+    ConstraintEnergyTerm.constrain_closest_interchain_ca_pair
+)
+harmonic = ConstraintEnergyTerm.harmonic
+harmonic_angle = ConstraintEnergyTerm.harmonic_angle
+harmonic_coordinate = ConstraintEnergyTerm.harmonic_coordinate
+bounded = ConstraintEnergyTerm.bounded
+circularharmonic = ConstraintEnergyTerm.circularharmonic
+coordinate_flatbottom = ConstraintEnergyTerm.coordinate_flatbottom
 
 
 def _prepare_geometric_constraints(pose, constraints):
@@ -137,37 +122,25 @@ def create_mainchain_coordinate_constraints(
     tol: float = 0.0,
     atom_names: Sequence[str] = ("N", "CA", "C"),
 ) -> ConstraintSet:
-    pbt = ps.packed_block_types
-    pose_inds, block_inds, local_atoms, flat_atoms = mainchain_atom_indices(
-        getattr(pbt, "active_block_types", None) or pbt.atom_names,
-        np.asarray(ps.block_type_ind),
-        np.asarray(ps.block_coord_offset),
-        atom_names=atom_names,
-    )
+    atoms, target = common.coordinate_constraint_targets(ps, atom_names)
     cs = ConstraintSet.create_empty(ps.n_poses, device=ps.coords.device)
-    if not len(pose_inds):
+    if not len(atoms):
         return cs
-    atoms = np.stack((pose_inds, block_inds, local_atoms), axis=-1)[:, None, :]
-    target = np.asarray(ps.coords)[pose_inds, flat_atoms].astype(np.float32, copy=False)
-    params = np.column_stack(
-        (
-            target,
-            np.full(len(pose_inds), float(k), np.float32),
-            np.full(len(pose_inds), float(tol), np.float32),
-        )
+    options = jnp.broadcast_to(
+        jnp.asarray([k, tol], dtype=target.dtype, device=target.device), (len(atoms), 2)
     )
-    return cs.add_constraints(
-        coordinate_flatbottom,
-        jnp.asarray(atoms, jnp.int32),
-        jnp.asarray(params, jnp.float32),
-    )
+    params = jnp.concatenate((target, options), axis=1)
+    return cs.add_constraints(coordinate_flatbottom, atoms, params)
 
 
 __all__ = [
     "ConstraintSet",
     "ConstraintEnergyTerm",
+    "constrain_all_ca",
+    "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
     "harmonic",
+    "harmonic_angle",
     "harmonic_coordinate",
     "bounded",
     "circularharmonic",

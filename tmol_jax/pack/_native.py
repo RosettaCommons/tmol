@@ -168,15 +168,7 @@ def _sampling_inputs(tables, coordinates, request):
     if coordinates.dtype == np.float64 and not jax.config.x64_enabled:
         raise ValueError("float64 sampling requires JAX x64 to preserve output dtype")
     array = partial(_sampling_array, dtype=coordinates.dtype)
-    arguments = (
-        tables.host(coordinates.dtype)
-        if isinstance(tables, SamplingStorage)
-        else tuple(
-            array(tables.sampling_db[n], wide=n in _INT64_TABLES)
-            for n in _TABLE_ARGUMENTS
-        )
-    )
-    return coordinates, arguments, tuple(array(v) for v in request)
+    return coordinates, tables.host(coordinates.dtype), tuple(array(v) for v in request)
 
 
 @lru_cache(maxsize=1)
@@ -195,6 +187,8 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
     """Execute common sampling on the coordinates' device, without host fallback."""
     if isinstance(coordinates, jax.core.Tracer):
         raise TypeError("dynamic chi sampling requires eager coordinates")
+    if not isinstance(tables, SamplingStorage):
+        tables = SamplingStorage(tables)
     device = coordinates.device if isinstance(coordinates, jax.Array) else None
     if device is None or device.platform == "cpu":
         coords, arguments, req = _sampling_inputs(tables, coordinates, request)
@@ -220,13 +214,7 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
     possible, width = map(int, dimensions)
     ntypes, nblocks = len(counts), len(req[0])
     size = _cuda_sampling()
-    active = (
-        tables.device(coordinates.dtype, device)
-        if isinstance(tables, SamplingStorage)
-        else jax.device_put(
-            tuple(map(_sampling_buffer, all_tables[:13] + all_tables[23:27])), device
-        )
-    )
+    active = tables.device(coordinates.dtype, device)
     req_bufs = jax.device_put(
         tuple(map(_sampling_buffer, (*req, counts, offsets))), device
     )

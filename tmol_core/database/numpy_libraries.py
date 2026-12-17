@@ -76,7 +76,7 @@ class RamaDatabase:
         """Load rama energy tables from a numpy ``.npz`` archive.
 
         Uses the flat per-table layout written by
-        ``scripts/build_jax.py``.
+        ``scripts/build_packages.py export``.
         """
         return _load_backbone_tables(npz_path, RamaTables, ("table",))
 
@@ -185,7 +185,7 @@ class DunbrackRotamerLibrary:
         """Load the Dunbrack rotamer libraries from a numpy ``.npz``.
 
         The archive layout matches the one written by
-        ``scripts/build_jax.py`` -- flat arrays keyed by
+        ``scripts/build_packages.py export`` -- flat arrays keyed by
         ``rot{i}__...`` / ``semi{i}__...`` prefixes, plus ``__n_rot``
         and ``__n_semi`` counters.
         """

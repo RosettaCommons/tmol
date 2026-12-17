@@ -351,6 +351,22 @@ def build_new_for_old_atom_map(plan, old_coords_shape):
     return new_for_old
 
 
+def remap_atom_mapping(details, new_for_old):
+    """Retain mapped atoms that survive retyping and update their pose indices."""
+    from tmol_core.runtime import backend_for_array
+
+    if new_for_old is None or "ps_atom_mapping" not in details:
+        return
+    ps = details["ps_atom_mapping"]
+    runtime = backend_for_array(ps)
+    new = new_for_old[ps[:, 0], ps[:, 1]]
+    kept = new >= 0
+    details["can_atom_mapping"] = details["can_atom_mapping"][kept]
+    details["ps_atom_mapping"] = runtime.stack(
+        (ps[kept, 0], runtime.cast(new[kept], ps.dtype)), axis=1
+    )
+
+
 def run_optimize_hydrogens(
     pose_stack,
     *,
@@ -477,7 +493,7 @@ def minimize_proton_chis_pose(pose_stack, sfxn, *, move_map_cls, run_kin_min):
     )
 
 
-def input_packer_atoms_for_context(context):
+def input_packer_atoms_for_context(context, *, include_na=False):
     """Return the per-residue-type side-chain mask placed by packing samplers."""
     from functools import partial
     from tmol_core.pack.input_completion import packer_atom_mask
@@ -487,6 +503,10 @@ def input_packer_atoms_for_context(context):
     be = backend_for_pose(context.packed_block_types)
     return partial(
         packer_atom_mask,
-        samplers=(context._dunbrack_sampler, FixedAAChiSampler()),
+        samplers=(
+            context._dunbrack_sampler,
+            FixedAAChiSampler(),
+            context._na_sampler if include_na else None,
+        ),
         prepare_kinematics=partial(_annotate_residue_kinematics, backend=be),
     )

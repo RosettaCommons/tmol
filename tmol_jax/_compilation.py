@@ -12,8 +12,10 @@ except Exception:  # pragma: no cover
 
 def is_tracing(value=()):
     """Return True inside an active JAX trace (even with concrete operands)."""
-    if _trace_ctx is not None and not _trace_ctx.is_top_level():
-        return True
+    # A top-level call has no active transform. Avoid flattening all the
+    # scorer's parameter arrays on every invocation just to check for tracers.
+    if _trace_ctx is not None:
+        return not _trace_ctx.is_top_level()
     if isinstance(value, jax.core.Tracer):
         return True
     if isinstance(value, jax.Array):

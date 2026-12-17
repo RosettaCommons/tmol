@@ -9,23 +9,18 @@ import toolz.functoolz
 import torch
 
 from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
-from tmol_core.pose.builder import (  # noqa: F401
-    PoseStackBuilder,
-    _assert_connections_are_well_formed,
-    _wire_canonical_connections,
-)
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.pose._packed_block_types import (
     PackedBlockTypes,
     _annotate_packed_block_types_w_dslf_conn_inds,
 )
-from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.score.common._stack_condense import _condense_torch_inds
+from tmol_core.io.canonical_records import (  # noqa: F401
+    left_justify_canonical_form as _left_justify_canonical_form,
+)
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility._auto_number import AutoNumber
-from tmol_core.chemical import _metal_table
 from tmol_core.io import canonical as _canonical
 from tmol_core.io import canonical_selection as _sel
 from tmol_core.io import connections as _connections
@@ -44,7 +39,9 @@ from tmol_core.io.disulfides import (  # noqa: F401
 )
 from tmol_core.io.methyl_branches import (  # noqa: F401
     _DEFINITIONS,
+    _ORIENTATION_ROUNDOFF_BOUND,
     _SOURCE_EQUIVALENT,
+    _normalized_methyl_volume,
     annotate_methyl_source_equivalence as _annotate_methyl_source_equivalence,
     methyl_type_tables_np,
 )
@@ -53,7 +50,6 @@ from tmol_core.io.missing_atoms import (  # noqa: F401
     LIGAND_HYDROGEN_MODES,
     validate_ligand_hydrogens as _validate_ligand_hydrogens,
 )
-from tmol_core.io.protonation import select_protonation_variants_host
 
 logger = logging.getLogger(__name__)
 
@@ -75,93 +71,6 @@ class HisTautomerResolution(AutoNumber):
 
 def __getattr__(name):
     return getattr(_metal_common, name)
-
-
-def _to_host(value):
-    return value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else value
-
-
-# ---- Left justification ----
-
-
-def _left_justify_residue_indices(res_types, rows, res_columns):
-    """Rewrite a pose-indexed table's residue columns to left-justified indices."""
-    is_real = res_types != -1
-    old_2_new = torch.full(
-        res_types.shape, -1, dtype=torch.int64, device=res_types.device
-    )
-    old_2_new[is_real] = torch.cumsum(is_real, dim=1)[is_real] - 1
-    pose_ind = rows[:, 0]
-    rewritten = rows.clone()
-    for column in res_columns:
-        rewritten[:, column] = old_2_new[pose_ind, rows[:, column]]
-        if not bool((rewritten[:, column] >= 0).all()):
-            missing = rows[rewritten[:, column] < 0][:20].tolist()
-            raise ValueError(
-                "bond endpoints name residues that are not present "
-                f"(pose, ...): {missing}"
-            )
-    return rewritten
-
-
-def _left_justify_canonical_form(
-    chain_id: Tensor[torch.int32][:, :],
-    res_types: Tensor[torch.int32][:, :],
-    coords: Tensor[torch.float32][:, :, :, 3],
-    atom_is_present: Optional[Tensor[torch.bool][:, :, :]] = None,
-    disulfides: Optional[Tensor[torch.int64][:, 3]] = None,
-    cyclic_bonds: Optional[Tensor[torch.int64][:, 3]] = None,
-    covalent_bonds: Optional[Tensor[torch.int64][:, 5]] = None,
-    res_not_connected: Optional[Tensor[torch.bool][:, :, 2]] = None,
-    res_labels: Optional[NDArray[int][:, :]] = None,
-    res_ins_codes: Optional[NDArray[str][:, :]] = None,
-    chain_labels: Optional[NDArray[str][:, :]] = None,
-    atom_occupancy: Optional[NDArray[float][:, :, :]] = None,
-    atom_b_factor: Optional[NDArray[float][:, :, :]] = None,
-):
-    old_res_types = res_types
-    cinds = _condense_torch_inds(res_types != -1, res_types.device)
-    good_cinds = cinds[cinds >= 0].view(-1)
-    nz_cinds = torch.nonzero(cinds >= 0, as_tuple=False)
-    np_nz = nz_cinds.cpu().numpy()
-    np_good = good_cinds.cpu().numpy()
-
-    def lj(x, fill):
-        if x is None:
-            return None
-        out = torch.full_like(x, fill)
-        out[nz_cinds[:, 0], nz_cinds[:, 1]] = x[nz_cinds[:, 0], good_cinds]
-        return out
-
-    def lj_np(x, fill):
-        if x is None:
-            return None
-        out = numpy.full_like(x, fill)
-        out[np_nz[:, 0], np_nz[:, 1]] = x[np_nz[:, 0], np_good]
-        return out
-
-    def lj_rows(rows, cols):
-        return (
-            None
-            if rows is None
-            else _left_justify_residue_indices(old_res_types, rows, cols)
-        )
-
-    return (
-        lj(chain_id, -1),
-        lj(res_types, -1),
-        lj(coords, float("nan")),
-        lj(atom_is_present, 0),
-        lj_rows(disulfides, (1, 2)),
-        lj_rows(cyclic_bonds, (1, 2)),
-        lj_rows(covalent_bonds, (1, 3)),
-        lj(res_not_connected, False),
-        lj_np(res_labels, 0),
-        lj_np(res_ins_codes, ""),
-        lj_np(chain_labels, ""),
-        lj_np(atom_occupancy, DEFAULT_ATOM_OCCUPANCY),
-        lj_np(atom_b_factor, DEFAULT_ATOM_B_FACTOR),
-    )
 
 
 # ---- Disulfides, cycles, histidine tautomers, protonation ----
@@ -305,79 +214,6 @@ def _his_atom_inds_tensor(his_inds: HisSpecialCaseIndices, device: torch.device)
     )
 
 
-def _select_protonation_variants(
-    canonical_ordering,
-    chemical_db,
-    res_types,
-    variants,
-    atom_is_present,
-    metal_assignments=(),
-    extra_bonds=None,
-):
-    out = select_protonation_variants_host(
-        canonical_ordering,
-        chemical_db,
-        res_types.detach().cpu().numpy(),
-        variants.detach().cpu().numpy(),
-        atom_is_present.detach().cpu().numpy(),
-        metal_assignments=metal_assignments,
-        extra_bonds=None if extra_bonds is None else extra_bonds.detach().cpu().numpy(),
-    )
-    return torch.from_numpy(out).to(device=variants.device, dtype=variants.dtype)
-
-
-# ---- Metal detection & virtual placement ----
-
-
-def _find_metal_geometries(
-    canonical_ordering,
-    chemical_db,
-    res_types,
-    coords,
-    table=None,
-    geometries=None,
-    tolerance=0.55,
-    excluded_donor_residues=None,
-    declared_sites=None,
-    find_additional=True,
-    required_donors=None,
-    require_all_donors=False,
-    protonated_donors=None,
-):
-    table = _metal_table() if table is None else table
-    tables = _metal_common._build_canonical_metal_tables(
-        canonical_ordering, chemical_db, table
-    )
-    if (
-        not tables.ion_for_class
-        and not tables.cluster_for_class
-        and not (declared_sites or required_donors or geometries)
-    ):
-        return torch.zeros_like(res_types, dtype=torch.int32), []
-    variants, assignments = _metal_common.find_metal_geometries(
-        canonical_ordering,
-        chemical_db,
-        res_types.cpu().numpy(),
-        lambda: coords.detach().cpu().numpy(),
-        table,
-        geometries,
-        tolerance,
-        (
-            None
-            if excluded_donor_residues is None
-            else excluded_donor_residues.cpu().numpy()
-        ),
-        declared_sites,
-        find_additional,
-        required_donors,
-        require_all_donors,
-        protonated_donors=(
-            None if protonated_donors is None else _to_host(protonated_donors)
-        ),
-    )
-    return torch.from_numpy(variants).to(res_types.device), assignments
-
-
 def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:
     if not patches:
         return pbt
@@ -435,11 +271,6 @@ def _methyl_type_tables(pbt):
 
 
 def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=None):
-    from tmol.io._methyl_branches import (
-        _ORIENTATION_ROUNDOFF_BOUND,
-        _normalized_methyl_volume,
-    )
-
     definitions, desired, swaps = _methyl_type_tables(pbt)
     types = block_types.clamp_min(0)
     rows = definitions[types]
@@ -552,22 +383,6 @@ def _apply_conjugated_variants(
     )
 
 
-def _termini_the_atoms_state(pbt, present, restypes, variants, termini, broken, real):
-    ann = pbt.canonical_ordering_annotation
-    out = _sel.canonical_atom_termini(
-        present.cpu().numpy(),
-        restypes.cpu().numpy(),
-        variants.cpu().numpy(),
-        termini.cpu().numpy(),
-        broken.cpu().numpy(),
-        real.cpu().numpy(),
-        ann.var_combo_candidate_bt_index.cpu().numpy(),
-        ann.var_combo_is_real_candidate.cpu().numpy(),
-        ann.bt_canonical_atom_is_absent.cpu().numpy(),
-    )
-    return torch.from_numpy(out).to(present.device)
-
-
 @_validate_args
 def _assign_block_types(
     canonical_ordering: CanonicalOrdering,
@@ -612,9 +427,7 @@ def _assign_block_types(
     inter_residue_connections64 = torch.from_numpy(connections.astype(numpy.int64)).to(
         pbt.device
     )
-    inter_block_bondsep = PoseStackBuilder._inter_block_bondsep_from_connections(
-        pbt, block_type_ind64, res_types != -1, inter_residue_connections64
-    )
+    inter_block_bondsep = InterBlockBondsep.from_pbt(pbt, selected, connections)
     return (block_type_ind64, inter_residue_connections64, inter_block_bondsep)
 
 

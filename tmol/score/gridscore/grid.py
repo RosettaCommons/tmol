@@ -15,6 +15,9 @@ from typing import Sequence
 
 import torch
 
+from tmol_core.scoring.elec import elec_global_columns
+from tmol_core.scoring.ljlk import LJLK_GRID_TYPE_FIELDS, ljlk_global_columns
+
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 from tmol_core.pose.pose_stack import PoseStack
@@ -425,9 +428,6 @@ def _setup_scoring_parameters(
     device = pose_stack.device
     ljlk_term = LJLKEnergyTerm(param_db, device=device)
     elec_term = ElecEnergyTerm(param_db, device=device)
-    for block_type in pose_stack.packed_block_types.active_block_types:
-        ljlk_term.setup_block_type(block_type)
-        elec_term.setup_block_type(block_type)
     ljlk_term.setup_packed_block_types(pose_stack.packed_block_types)
     elec_term.setup_packed_block_types(pose_stack.packed_block_types)
     return ljlk_term, elec_term
@@ -437,45 +437,13 @@ def _pack_parameter_tensors(
     ljlk_term: LJLKEnergyTerm, elec_term: ElecEnergyTerm
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     ljlk_type_params = torch.stack(
-        [
-            value.to(dtype=torch.float64)
-            for value in (
-                ljlk_term.type_params.lj_radius,
-                ljlk_term.type_params.lj_wdepth,
-                ljlk_term.type_params.lk_dgfree,
-                ljlk_term.type_params.lk_lambda,
-                ljlk_term.type_params.lk_volume,
-                ljlk_term.type_params.is_donor,
-                ljlk_term.type_params.is_hydroxyl,
-                ljlk_term.type_params.is_polarh,
-                ljlk_term.type_params.is_acceptor,
-                ljlk_term.type_params.is_carbon_lk,
-            )
-        ],
-        dim=1,
-    )
+        [getattr(ljlk_term.type_params, name) for name in LJLK_GRID_TYPE_FIELDS], dim=1
+    ).to(dtype=torch.float64)
     ljlk_global_params = torch.stack(
-        [
-            value.to(dtype=torch.float64)
-            for value in (
-                ljlk_term.global_params.max_dis,
-                ljlk_term.global_params.lj_dlin_sigma_factor,
-                ljlk_term.global_params.lj_hbond_dis,
-                ljlk_term.global_params.lj_hbond_OH_donor_dis,
-                ljlk_term.global_params.lj_hbond_hdis,
-            )
-        ],
-        dim=1,
-    )
+        ljlk_global_columns(ljlk_term.global_params), dim=1
+    ).to(dtype=torch.float64)
     elec_global_params = torch.stack(
-        [
-            elec_term.global_params.elec_sigmoidal_die_D,
-            elec_term.global_params.elec_sigmoidal_die_D0,
-            elec_term.global_params.elec_sigmoidal_die_S,
-            elec_term.global_params.elec_min_dis,
-            elec_term.global_params.elec_max_dis,
-        ],
-        dim=0,
+        elec_global_columns(elec_term.global_params), dim=0
     ).to(dtype=torch.float64)
     return tuple(
         tensor.contiguous()
@@ -663,8 +631,6 @@ def build_grid(
     receptor_waters = None
     if build_lk_ball:
         lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
-        for block_type in pose_stack.packed_block_types.active_block_types:
-            lk_ball_term.setup_block_type(block_type)
         lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
         reference_waters = _generate_reference_waters(
             pose_stack,

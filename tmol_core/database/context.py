@@ -142,18 +142,13 @@ class ParameterDatabase:
 
         """
         chem_db = self.chemical
-        chem_elem_types = chem_db.element_types
-        chem_atom_types = chem_db.atom_types
-
         base_rts = {x.name: x for x in chem_db.residues if x.name == x.base_name}
-        for name in desired_names:
-            if name not in base_rts:
-                message = (
-                    "ERROR: could not build the requested PachedChemcialDatabase"
-                    + f" subset because '{name}' is not present in the original set"
-                )
-                raise ValueError(message)
-        unpatched_residue_subset = [base_rts[name] for name in desired_names]
+        try:
+            unpatched_residue_subset = [base_rts[name] for name in desired_names]
+        except KeyError as error:
+            raise ValueError(
+                f"Unknown residue {error.args[0]!r} in chemical database subset"
+            ) from None
 
         desired_variants = sorted(
             [x for x in chem_db.variants if x.display_name in desired_variants],
@@ -161,8 +156,8 @@ class ParameterDatabase:
         )
 
         chemical_db_subset = ChemicalDatabase(
-            element_types=chem_elem_types,
-            atom_types=chem_atom_types,
+            element_types=chem_db.element_types,
+            atom_types=chem_db.atom_types,
             residues=unpatched_residue_subset,
             variants=desired_variants,
             # An alias whose target the subset kept still reads: dropping them

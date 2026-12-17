@@ -133,11 +133,9 @@ def test_packed_batch_cache_is_local_and_does_not_pin_evicted_plans(monkeypatch)
     from tmol_core.scoring import tensor_store
 
     class Plan:
-        _rot_np = _ret_np = {}
+        _rot_np = {}
 
-    monkeypatch.setattr(
-        tensor_store, "pack_batch_static_ig_numpy", lambda *args: object()
-    )
+    monkeypatch.setattr(tensor_store, "pack_rotamer_layouts", lambda *args: object())
 
     def build(data, device):
         return data
@@ -154,9 +152,9 @@ def test_packed_batch_cache_is_local_and_does_not_pin_evicted_plans(monkeypatch)
         assert store._packed_batches.cache_info().currsize == 0
 
 
-def test_ragged_batch_offsets_exclude_fixed_and_padded_blocks():
+def test_ragged_batch_offsets_and_padding():
     import numpy as np
-    from tmol_core.scoring.tensor_store import pack_batch_static_ig_numpy
+    from tmol_core.scoring.tensor_store import pack_rotamer_layouts
 
     def row(*counts):
         return {
@@ -166,11 +164,14 @@ def test_ragged_batch_offsets_exclude_fixed_and_padded_blocks():
             "block_ind_for_rot": np.repeat(np.arange(len(counts)), counts),
         }
 
-    _, graph, shifts = pack_batch_static_ig_numpy([row(1, 2, 3), row(2, 1)])
+    graph, shifts = pack_rotamer_layouts([row(1, 2, 3), row(2, 1)])
     np.testing.assert_array_equal(shifts[:, :, 0], [[0, 0, 0], [1, 6, 6]])
-    np.testing.assert_array_equal(graph["fixed"], [[0, -1, -1], [-1, 8, -1]])
-    np.testing.assert_array_equal(graph["block_rotamer_offsets"], [[0, 2], [5, 0]])
-    np.testing.assert_array_equal(graph["inverse_rotamers"], [1, 2, 3, 4, 5, 6, 7])
+    np.testing.assert_array_equal(graph["n_rots_for_block"], [[1, 2, 3], [2, 1, 0]])
+    np.testing.assert_array_equal(graph["rot_offset_for_block"], [[0, 1, 3], [6, 8, 0]])
+    np.testing.assert_array_equal(graph["pose_for_rot"], [0] * 6 + [1] * 3)
+    np.testing.assert_array_equal(
+        graph["block_ind_for_rot"], [0, 1, 1, 2, 2, 2, 0, 0, 1]
+    )
 
 
 def test_opth_selection_in_pose_order():

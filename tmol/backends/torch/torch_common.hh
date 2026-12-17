@@ -27,6 +27,17 @@ using tmol::kernels::TensorSpan;
 using tmol::native::Tensor;
 using tmol::portable::Vec;
 
+namespace detail {
+
+inline void check_mps_f32(const Tensor& t, const char* name) {
+  TORCH_CHECK(
+      t.scalar_type() == tmol::native::ScalarType::Float,
+      "tmol Metal backend supports float32 only in ",
+      name);
+}
+
+}  // namespace detail
+
 inline DType torch_to_dtype(tmol::native::ScalarType st) {
   using S = tmol::native::ScalarType;
   if (st == S::Float) return DType::F32;

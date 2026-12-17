@@ -2,6 +2,7 @@
 // WholePosePlan).
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <tuple>
 #include <vector>
 
@@ -23,11 +24,14 @@ namespace tmol::torch_bridge {
 #ifdef WITH_CUDA
 extern template struct ExactDispatch<Device::CUDA>;
 extern template struct NonbondedDispatch<Device::CUDA>;
+extern template struct NeighborDispatch<Device::CUDA>;
 #endif
 
 // Keep the CUDA instantiations in their separate precision-specific units.
 template <Device D>
-struct TorchDispatch : ExactDispatch<D>, NonbondedDispatch<D> {};
+struct TorchDispatch : ExactDispatch<D>,
+                       NonbondedDispatch<D>,
+                       NeighborDispatch<D> {};
 
 template <typename Fn>
 auto dispatch_device(const Tensor& anchor, Fn&& fn) {
@@ -658,6 +662,7 @@ std::vector<Tensor> build_compact_block_neighbors_op(
 
 std::vector<Tensor> rotamer_spheres_op(
     Tensor rot_coords, std::vector<Tensor> args) {
+  TORCH_CHECK(args.size() == 6, "rotamer_spheres expects 6 input tensors");
   return dispatch_with_mps(
       rot_coords, [&](auto d) { return d.rotamer_spheres(rot_coords, args); });
 }
@@ -669,9 +674,11 @@ Tensor rotamer_dispatch_page_op(
     int64_t cand_begin,
     int64_t cand_end) {
   TORCH_CHECK(
+      args.size() == 5, "rotamer_dispatch_page expects 5 input tensors");
+  TORCH_CHECK(
       cand_begin >= 0 && cand_end >= cand_begin
           && cand_end <= std::numeric_limits<int32_t>::max(),
-      "invalid hydrogen-bond rotamer dispatch candidate range");
+      "invalid rotamer dispatch candidate range");
   return dispatch_with_mps(block_spheres, [&](auto d) {
     return d.rotamer_dispatch_page(
         block_spheres, args, reach, cand_begin, cand_end);
@@ -684,6 +691,8 @@ Tensor ljlk_elec_rotamer_dispatch_op(
     double max_dis,
     int64_t cand_begin,
     int64_t cand_count) {
+  TORCH_CHECK(
+      args.size() == 7, "ljlk_elec_rotamer_dispatch expects 7 input tensors");
   return dispatch_with_mps(rot_coords, [&](auto d) {
     return d.ljlk_elec_rotamer_dispatch(
         rot_coords, args, max_dis, cand_begin, cand_count);
@@ -750,6 +759,7 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
 
 std::vector<Tensor> hbond_bases_op(
     bool compute_coords, std::vector<Tensor> args) {
+  TORCH_CHECK(args.size() == 20, "Invalid hydrogen-bond base inputs");
   return dispatch_with_mps(
       args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
 }
@@ -804,9 +814,11 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
 std::vector<Tensor> pack_build_ig_op(
     int64_t bump_check,
     int64_t chunk_size,
-    int64_t n_unique_entries,
-    std::vector<Tensor> args) {
-  return dispatch_device(args[8], [&](auto d) {
+    std::vector<Tensor> args,
+    int64_t n_unique_entries) {
+  TORCH_CHECK(
+      args.size() == 8, "Expected six layout tensors, indices and energies");
+  return dispatch_device(args.back(), [&](auto d) {
     return d.pack_build_ig(bump_check, chunk_size, n_unique_entries, args);
   });
 }
@@ -1002,7 +1014,26 @@ TMOL_LIBRARY(tmol_constraint, m) {
   m.def("get_torsion_angle", TMOL_FN(&torsion_angle_binding::call));
 }
 
+template <int64_t Id>
+std::vector<Tensor> pose_score(
+    Tensor xyz, std::vector<Tensor> args, bool pairs) {
+  return exact_pose_binding::call(std::move(xyz), std::move(args), Id, pairs);
+}
+
+template <int64_t Id>
+std::vector<Tensor> rotamer_score(
+    Tensor xyz, std::vector<Tensor> args, bool pairs, bool topology_only) {
+  return exact_rot_binding::call(
+      std::move(xyz), std::move(args), Id, pairs, topology_only);
+}
+
 TMOL_LIBRARY(tmol_bridge, m) {
+#define TMOL_REGISTER_SCORE(name, type, id, ...)  \
+  m.def("pose_" #name, TMOL_FN(&pose_score<id>)); \
+  m.def("rotamer_" #name, TMOL_FN(&rotamer_score<id>));
+  TMOL_EXACT_SCORES(TMOL_REGISTER_SCORE)
+#undef TMOL_REGISTER_SCORE
+  // Keep the numeric entry points for existing graphs.
   m.def("exact_pose_score", TMOL_FN(&exact_pose_binding::call));
   m.def("exact_rotamer_score", TMOL_FN(&exact_rot_binding::call));
   m.def("na_torsion_pose", TMOL_FN(&na_pose_binding::call));

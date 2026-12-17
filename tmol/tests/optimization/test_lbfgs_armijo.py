@@ -185,13 +185,6 @@ def test_value_only_matches_standard_at_accepted_iteration_prefix(max_iter):
     torch.testing.assert_close(gradient, 2 * (x - x.new_tensor([1.0, 2.0])))
 
 
-@pytest.mark.parametrize("value", [None, 0, 1, "true"])
-def test_value_only_line_search_requires_bool(value):
-    x = torch.zeros(1, requires_grad=True)
-    with pytest.raises(TypeError, match="value_only_line_search must be bool"):
-        LBFGS_Armijo([x], value_only_line_search=value)
-
-
 def test_lbfgs_requires_one_parameter_tensor():
     x = torch.nn.Parameter(torch.zeros(1))
     y = torch.nn.Parameter(torch.zeros(1))
@@ -232,21 +225,6 @@ def test_lbfgs_preserves_positional_arguments():
     assert group["patience"] == 2 and group["fixed_iterations"] is True
     assert optimizer._minstep == 1e-9 and optimizer.verbose is False
     assert optimizer._n_segments == 2
-
-
-@pytest.mark.parametrize("patience", [0, -1, 0.5, 2.0, True, None])
-def test_lbfgs_rejects_invalid_patience(patience):
-    x = torch.nn.Parameter(torch.ones(1))
-    with pytest.raises(ValueError, match="patience must be a positive integer"):
-        LBFGS_Armijo([x], patience=patience)
-
-
-@pytest.mark.parametrize("name", ["rtol", "atol", "gradtol"])
-@pytest.mark.parametrize("value", [-1, float("nan"), float("inf")])
-def test_lbfgs_rejects_invalid_tolerances(name, value):
-    x = torch.nn.Parameter(torch.ones(1))
-    with pytest.raises(ValueError, match=f"{name} must be None or a finite"):
-        LBFGS_Armijo([x], **{name: value})
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

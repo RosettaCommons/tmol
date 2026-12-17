@@ -5,8 +5,6 @@ import math
 import pytest
 import torch
 
-from tmol.database import ParameterDatabase
-from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 from tmol.score.elec._params import ElecParamResolver
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore.grid import (
@@ -19,13 +17,35 @@ from tmol.score.gridscore.grid import (
 )
 from tmol.score.gridscore.scorer import interpolate_grid
 from tmol.score.ljlk._params import LJLKParamResolver
-from tmol.tests.data import data_path
-from tmol.tests.ligand.test_protein_ligand_ddg import (
-    LIGAND_RES_NAME,
-    _load_complex_cif,
-)
+from tests.scientific.ligand.interface import GOLDEN_PER_TERM, LIGAND_RES_NAME
+from tmol.tests.ligand.complexes import ligand_scoring_inputs, load_target_pose
 
-PLI_DATA_DIR = data_path("protein_ligand_test")
+
+@pytest.mark.parametrize(
+    "dims, message",
+    [
+        ((1, 2), "dims must contain 3"),
+        ((1 << 32, 1 << 32, 1), "overflows"),
+        ((1 << 20, 1 << 12, 1), "32-bit work indices"),
+    ],
+)
+def test_native_grid_checks_dimensions_before_allocation(dims, message):
+    from tmol.score.gridscore.potentials.compiled import build_grid as native_grid
+
+    # These invalid dimensions must fail before reading any scoring tables.
+    empty = torch.empty(0)
+    with pytest.raises((RuntimeError, OverflowError), match=message):
+        native_grid(
+            torch.zeros((1, 3)),
+            empty,
+            empty,
+            empty,
+            torch.zeros(1, dtype=torch.int64),
+            *([empty] * 9),
+            torch.tensor(dims, dtype=torch.int64),
+            0.5,
+            False,
+        )
 
 
 def test_grid_geometry_index_conventions():
@@ -163,25 +183,6 @@ def _grid_channels(grids, coords, atom_types, charges):
     return scorer.grid_channels(coords[None])[0]
 
 
-def _load_target_pose(target):
-    param_db = ParameterDatabase.get_default()
-    pose_stack, context = pose_stack_from_atom_array(
-        _load_complex_cif(target),
-        device=torch.device("cpu"),
-        prepare_ligands=True,
-        ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
-        optimize_hydrogens=False,
-        param_db=param_db,
-        return_context=True,
-    )
-    pose_stack.coords = pose_stack.coords.to(dtype=torch.float64)
-    return pose_stack, context.parameter_database
-
-
-def _load_cdk2_pose():
-    return _load_target_pose("cdk2")
-
-
 def _independent_receptor_extraction(pose_stack):
     pbt = pose_stack.packed_block_types
     coords = []
@@ -233,7 +234,7 @@ def test_cdk2_grid_matches_independent_pair_sums(tmp_path):
         lk_isotropic_score_V,
     )
 
-    pose_stack, param_db = _load_cdk2_pose()
+    pose_stack, param_db = load_target_pose()
     probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     grids = build_grid(
         pose_stack,
@@ -354,38 +355,11 @@ def test_cdk2_grid_matches_independent_pair_sums(tmp_path):
     assert math.isfinite(max(max_errors.values()))
 
 
-def _ligand_scoring_inputs(pose_stack):
-    pbt = pose_stack.packed_block_types
-    coords = []
-    atom_type_names = []
-    charges = []
-    for block_index, block_type_index_tensor in enumerate(pose_stack.block_type_ind[0]):
-        block_type_index = int(block_type_index_tensor)
-        if block_type_index < 0:
-            continue
-        block_type = pbt.active_block_types[block_type_index]
-        if block_type.name3 != LIGAND_RES_NAME:
-            continue
-        n_atoms = int(pbt.n_atoms[block_type_index])
-        offset = int(pose_stack.block_coord_offset64[0, block_index])
-        coords.append(pose_stack.coords[0, offset : offset + n_atoms])
-        atom_type_names.extend(atom.atom_type for atom in block_type.atoms[:n_atoms])
-        charges.append(pbt.elec_partial_charge[block_type_index, :n_atoms])
-    return (
-        torch.cat(coords).to(dtype=torch.float64).contiguous(),
-        tuple(atom_type_names),
-        torch.cat(charges).to(dtype=torch.float64).contiguous(),
-    )
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize("target", ("cdk2", "ache"))
 def test_grid_interface_characterization_against_t1(target):
-    from tmol.tests.ligand.test_ligand_receptor_perterm_baseline import (
-        _GOLDEN_PER_TERM,
-    )
 
-    pose_stack, param_db = _load_target_pose(target)
+    pose_stack, param_db = load_target_pose(target)
     probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     grids = build_grid(
         pose_stack,
@@ -393,11 +367,9 @@ def test_grid_interface_characterization_against_t1(target):
         param_db,
         ligand_name3=LIGAND_RES_NAME,
     )
-    ligand_coords, ligand_atom_types, ligand_charges = _ligand_scoring_inputs(
-        pose_stack
-    )
+    ligand_coords, ligand_atom_types, ligand_charges = ligand_scoring_inputs(pose_stack)
     grid_score = _grid_channels(grids, ligand_coords, ligand_atom_types, ligand_charges)
-    exact = torch.tensor(_GOLDEN_PER_TERM[target]["interface"][:4], dtype=torch.float64)
+    exact = torch.tensor(GOLDEN_PER_TERM[target]["interface"][:4], dtype=torch.float64)
     absolute_error = torch.abs(grid_score - exact)
     relative_error = absolute_error / torch.clamp(torch.abs(exact), min=1.0e-12)
 
@@ -428,7 +400,7 @@ def test_grid_interface_characterization_against_t1(target):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_grids_built_on_cuda_match_cpu():
-    pose_stack, param_db = _load_cdk2_pose()
+    pose_stack, param_db = load_target_pose()
     probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     kwargs = dict(ligand_name3=LIGAND_RES_NAME, build_lk_ball=True, voxel_spacing=0.5)
     cpu = build_grid(pose_stack, probe_names, param_db, **kwargs)

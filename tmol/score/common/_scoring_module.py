@@ -3,6 +3,7 @@ import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.io.tensor_plan import pose_score_inputs, rotamer_score_inputs
+from tmol_core.pack.streaming import block_pair_count, packing_windows
 
 
 @torch.inference_mode(False)
@@ -288,6 +289,24 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
     def forward(self, coords, shared_block_neighbors=None):
         return self._score_flat(
             coords, coords.flatten(start_dim=0, end_dim=-2), shared_block_neighbors
+        )
+
+
+def _iter_rotamer_dispatches(common, n_atoms, reach, window):
+    """Compute spheres once and stream pair indices in native candidate order."""
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    coords, offsets = common[:2]
+    first_bt, rot_bt = common[4], common[7]
+    counts, starts, groups = common[10:13]
+    rot_spheres, block_spheres = bridge.rotamer_spheres(
+        coords, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
+    )
+    args = [first_bt, counts, starts, rot_spheres, groups]
+    for begin, size in packing_windows(block_pair_count(*first_bt.shape), window):
+        yield bridge.rotamer_dispatch_page(
+            block_spheres, args, reach, begin, begin + size
         )
 
 

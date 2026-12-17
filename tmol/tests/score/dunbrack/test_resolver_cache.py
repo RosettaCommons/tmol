@@ -3,38 +3,11 @@
 import gc
 import weakref
 
-import attr
 import pytest
 import torch
 
+from tests.scientific.score.dunbrack import private_database
 from tmol.score.dunbrack._params import DunbrackParamResolver
-
-
-def private_database(database, label):
-    return attr.evolve(
-        database,
-        dun_lookup=(
-            *database.dun_lookup,
-            attr.evolve(database.dun_lookup[0], residue_name=label),
-        ),
-    )
-
-
-def test_released_database_and_resolver_are_not_retained(
-    default_database, torch_device
-):
-    database = private_database(default_database.scoring.dun, "cache_lifetime")
-    resolver = DunbrackParamResolver.from_database(database, torch_device)
-    assert DunbrackParamResolver.from_database(database, torch_device) is resolver
-    owner_ref, resolver_ref = weakref.ref(database), weakref.ref(resolver)
-    del database
-    gc.collect()
-    assert owner_ref() is None
-    # A live consumer may still use the compiled tables after owner expiry.
-    assert bool(torch.isfinite(resolver.sampling_db.rotameric_mean_tables).all())
-    del resolver
-    gc.collect()
-    assert resolver_ref() is None
 
 
 def test_resolver_cache_is_bounded_while_owners_remain_live(

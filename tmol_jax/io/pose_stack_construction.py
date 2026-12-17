@@ -6,12 +6,12 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.cache import AnnotationKey
 from tmol_core.io.canonical import prepare_canonical_selection
 from tmol_core.io.canonical_records import left_justify_canonical_host
+from tmol_core.io.canonical_selection import validate_canonical_coordinate_shape
 from tmol_core.io.methyl_branches import (
     _ORIENTATION_ROUNDOFF_BOUND,
     methyl_type_tables_np,
@@ -22,13 +22,14 @@ from tmol_core.io.missing_atoms import (
     validate_ligand_hydrogens,
 )
 from tmol_core.io.optimize_hydrogens import (
-    input_packer_atoms_for_context,
+    input_packer_atoms_for_context as input_packer_atoms,
     measure_opth_dihedrals_pose,
     minimize_proton_chis_pose,
     optimize_hydrogens_pose,
 )
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_jax.io._completion import (
+    CanonicalReplay,
     _rows,
     apply_input_policy,
     canonical_construction_result,
@@ -83,11 +84,11 @@ def _canonical_metadata(pbt, co):
     if cached is not None and cached[0].matches(key):
         return cached[1:]
     prepared = prepare_canonical_selection(co, pbt.active_block_types, pbt.max_n_atoms)
-    leaves = prepare_leaf_atom_flags(
+    flags = prepare_leaf_atom_flags(
         pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-    ).is_leaf_atom
-    object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, leaves))
-    return prepared, leaves
+    )
+    object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, flags))
+    return prepared, flags
 
 
 def _canonical_rows(value, shape, default, name):
@@ -99,21 +100,21 @@ def _canonical_rows(value, shape, default, name):
     return array
 
 
-def _require_rebuildable(residue, available, leaf):
-    missing = ~available & ~leaf[: residue.n_atoms]
+def _require_rebuildable(residue, available):
+    missing = ~available & ~residue.leaf_atom_ann.buildable(available)
     if missing.any():
         atoms = ", ".join(residue.atoms[i].name for i in np.flatnonzero(missing))
         raise ValueError(f"missing non-leaf atoms on {residue.name}: {atoms}")
 
 
-def _map_residue_atoms(residue, source, present, mapping, leaf, allow_nonleaf=False):
+def _map_residue_atoms(residue, source, present, mapping, allow_nonleaf=False):
     mapping = mapping[: residue.n_atoms]
     valid = (mapping >= 0) & (mapping < source.shape[0])
     safe = np.where(valid, mapping, 0)
     available = valid & present[safe]
     coords = np.where(available[:, None], source[safe], 0)
     if not allow_nonleaf:
-        _require_rebuildable(residue, available, leaf)
+        _require_rebuildable(residue, available)
     return coords, available
 
 
@@ -123,8 +124,7 @@ def _canonical_coordinates(cf, co):
         raise TypeError("canonical coordinates require float32 or float64")
     if coords.dtype == np.dtype("float64") and not jax.config.x64_enabled:
         raise ValueError("float64 coordinates require jax_enable_x64=True")
-    if coords.ndim != 4 or coords.shape[-1] != 3 or min(coords.shape[:3]) == 0:
-        raise ValueError("coords must have nonempty shape [poses, residues, atoms, 3]")
+    validate_canonical_coordinate_shape(coords.shape)
     shape = coords.shape[:2]
     present = np.asarray(
         cf.get("atom_is_present", np.isfinite(coords).all(axis=-1)), bool
@@ -147,16 +147,17 @@ def _canonical_coordinates(cf, co):
     return coords, present
 
 
-def _input_missing_nonleaf(result, rows, masks, pbt, leaves, packer_atoms, requested):
+def _input_missing_nonleaf(result, rows, masks, pbt, packer_atoms, requested):
     if not requested:
         return None
     missing_nonleaf = np.zeros(result.block_type_ind.shape, bool)
     for p, row in enumerate(rows):
         for r, kind in enumerate(row):
             mask = masks[p][r]
-            missing = ~mask & ~leaves[kind, : len(mask)]
+            block = pbt.active_block_types[kind]
+            missing = ~mask & ~block.leaf_atom_ann.buildable(mask)
             if missing.any() and packer_atoms is not None:
-                missing &= packer_atoms(pbt.active_block_types[kind])
+                missing &= packer_atoms(block)
             missing_nonleaf[p, r] = np.any(missing)
     return missing_nonleaf
 
@@ -256,7 +257,7 @@ def pose_stack_from_canonical_form(
     selected, connections, coords, present, pbt, assignments = select_and_connect(
         co, pbt, cf, types, chain_indices, coords, present, gaps
     )
-    prepared, leaves = _canonical_metadata(pbt, co)
+    prepared, flags = _canonical_metadata(pbt, co)
     methyl_equiv = cf.get("methyl_branch_is_equivalent")
     if methyl_equiv is not None:
         methyl_equiv = np.take_along_axis(np.asarray(methyl_equiv, bool), order, axis=1)
@@ -277,7 +278,6 @@ def pose_stack_from_canonical_form(
                 coords[p, r],
                 present[p, r],
                 prepared.bt_canonical_atom_ind_map[kind],
-                leaves[kind],
                 allow_nonleaf=build_missing_context or bool(assignments),
             )
             desired_sign = int(methyl_desired[kind])
@@ -321,16 +321,15 @@ def pose_stack_from_canonical_form(
     if assignments and not build_missing_context:
         for p, row in enumerate(rows):
             for r, kind in enumerate(row):
-                _require_rebuildable(
-                    pbt.active_block_types[kind], masks[p][r], leaves[kind]
-                )
+                _require_rebuildable(pbt.active_block_types[kind], masks[p][r])
     missing_nonleaf = _input_missing_nonleaf(
-        result, rows, masks, pbt, leaves, packer_atoms, return_block_has_missing_atoms
+        result, rows, masks, pbt, packer_atoms, return_block_has_missing_atoms
     )
     masks = apply_input_policy(result, masks, mode)
     result, context_replay = complete_missing_atoms(
         result,
         masks,
+        flags,
         build_context=build_missing_context,
         return_plan=True,
         packer_atoms=packer_atoms,
@@ -346,11 +345,11 @@ def pose_stack_from_canonical_form(
             methyl_perms=methyl_perms,
         )
     )
-    object.__setattr__(result, "_canonical_metal_replay", metal_replay)
-    object.__setattr__(result, "_canonical_context_replay", context_replay)
+    replay = CanonicalReplay(metal_replay, context_replay, methyl_perms)
+    object.__setattr__(result, "_canonical_replay", replay)
     return canonical_construction_result(
         result,
-        co,
+        prepared.bt_canonical_atom_ind_map,
         chains,
         real,
         missing_nonleaf,
@@ -361,12 +360,6 @@ def pose_stack_from_canonical_form(
 
 
 # ---- Input completion, optH, and proton-chi minimization ----
-
-
-def _supported_blocks(sampler, pose):
-    return sampler.defines_rotamers_for_block_types(
-        pose.packed_block_types, jnp.maximum(pose.block_type_ind, 0)
-    )
 
 
 def complete_input(
@@ -380,7 +373,7 @@ def complete_input(
     optH_minimize=False,
     return_frozen=False,
 ):
-    from tmol_jax.pack import FixedAAChiSampler, OptHSampler, PackerTask, pack_rotamers
+    from tmol_jax.pack import OptHSampler, pack_rotamers
 
     has_missing = bool(np.asarray(missing).any())
     if not has_missing and not optimize_hydrogens:
@@ -388,14 +381,10 @@ def complete_input(
     task = prepare_input_completion_task(
         pose,
         missing,
-        task=PackerTask(pose),
         dunbrack=context._dunbrack_sampler if has_missing else None,
-        fixed=FixedAAChiSampler(),
         opth=OptHSampler(flip_NHQ=flip_NHQ) if optimize_hydrogens else None,
         nucleic_acid=context._na_sampler if has_missing else None,
         has_missing_atoms=has_missing,
-        supported_blocks=_supported_blocks,
-        any_block=lambda mask: bool(np.asarray(mask).any()),
     )
     score = (
         context._packing_score_function if has_missing else context._opth_score_function
@@ -409,10 +398,6 @@ def complete_input(
         return result
     frozen = task.is_real_block & ~task.per_block_is_block_type_allowed.any(axis=-1)
     return result, frozen
-
-
-def input_packer_atoms(context):
-    return input_packer_atoms_for_context(context)
 
 
 def minimize_proton_chis(pose_stack, sfxn):

@@ -13,14 +13,6 @@
 namespace tmol::pack::compiled {
 
 template <typename View>
-TMOL_HOST_DEVICE_FUNC bool ig_blocks_are_adjacent(
-    View adjacency, int pose, int block, int neighbor) {
-  int const word = neighbor / 32;
-  int32_t const mask = int32_t(uint32_t(1) << (neighbor % 32));
-  return (adjacency[pose][block][word] & mask) != 0;
-}
-
-template <typename View>
 TMOL_HOST_DEVICE_FUNC int64_t ig_row_for_edge(View row_offsets, int edge) {
   int64_t lower = 0, upper = row_offsets.size(0) - 1;
   while (lower < upper) {

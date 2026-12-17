@@ -145,45 +145,29 @@ def _install_conjugate_parameters(parameter_database, result):
     )
 
 
-def _correct_bonds(rt, mol, mapping, typing):
+def _correct_bonds(rt, mol, mapping, typing, roots):
     """Localize surviving non-ring bonds after attachment, retaining unmapped caps."""
-    roots = {
-        c.atom
-        for c in getattr(rt, "connections", ())
-        if c.name.startswith(CONNECTION_PREFIX)
-    }
     bonds, bond_changes = [], set()
     for first, second, order, *flags in rt.bonds:
         if first not in mapping or second not in mapping:
             bonds.append((first, second, order, *flags))
             continue
-        bond = mol.GetBondBetweenAtoms(mapping[first], mapping[second])
-        target = str(bond.GetBondType()) if not bond.GetIsAromatic() else order
-        # Acyclic resonance is encoded as AROMATIC for torsion lookup, even
-        # though RDKit reports a single bond. Recheck the connected chemistry
-        # so a genuine change of bond order is still localized.
+        i, j = mapping[first], mapping[second]
+        bond = mol.GetBondBetweenAtoms(i, j)
+        target = order if bond.GetIsAromatic() else str(bond.GetBondType())
+        # Recheck acyclic resonance at the attachment and at previously
+        # delocalized bonds. A change to the lookup order alone must not
+        # change the physical atom types.
+        attachment = order == "SINGLE" and (first in roots or second in roots)
         if (
             target == "SINGLE"
-            and (
-                order == "AROMATIC"
-                or (
-                    order == "SINGLE"
-                    and (first in roots or second in roots)
-                    and not bond.IsInRing()
-                )
-            )
+            and (order == "AROMATIC" or (attachment and not bond.IsInRing()))
             and _is_planar_resonance_bond(
-                mol.GetAtomWithIdx(mapping[first]),
-                mol.GetAtomWithIdx(mapping[second]),
-                typing[mapping[first]],
-                typing[mapping[second]],
+                mol.GetAtomWithIdx(i), mol.GetAtomWithIdx(j), typing[i], typing[j]
             )
         ):
-            # Canonical templates can declare a single amide bond. Encoding
-            # its resonance for lookup must not retype the physical atoms.
-            bonds.append((first, second, "AROMATIC", *flags))
-            continue
-        if target != order:
+            target = "AROMATIC"
+        elif target != order:
             bond_changes.update((first, second))
         bonds.append((first, second, target, *flags))
     return tuple(bonds), bond_changes
@@ -201,9 +185,9 @@ def _correct_atoms(
     rosetta,
     *,
     preserve_conjugate_types,
+    roots,
     bond_changes,
 ):
-    roots = {c.atom for c in rt.connections if c.name.startswith(CONNECTION_PREFIX)}
     original_types = {a.name: a.atom_type for a in rt.atoms}
     changed = {
         name
@@ -585,7 +569,12 @@ def _generate_conjugate_parameters(
                     )
                     if abs(delta) > 1e-12:
                         charges[name] += delta
-                bonds, bond_changes = _correct_bonds(rt, mol, mapping, typing)
+                roots = {
+                    c.atom
+                    for c in rt.connections
+                    if c.name.startswith(CONNECTION_PREFIX)
+                }
+                bonds, bond_changes = _correct_bonds(rt, mol, mapping, typing, roots)
                 atoms = _correct_atoms(
                     mol,
                     free_mol,
@@ -597,6 +586,7 @@ def _generate_conjugate_parameters(
                     neighbors,
                     rosetta,
                     preserve_conjugate_types=not charge_delta,
+                    roots=roots,
                     bond_changes=bond_changes,
                 )
                 records = parameter_database.scoring.cartbonded.residue_params

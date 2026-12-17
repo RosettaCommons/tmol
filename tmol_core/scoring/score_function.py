@@ -1,8 +1,17 @@
-"""Shared versioned score-function weights and options file contract."""
+"""Score-function configuration, term lifetime and native channel order."""
+
+from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Sequence
+from enum import Enum
+from typing import TYPE_CHECKING, Any, SupportsFloat
+
 from tmol_core._yaml import _safe_load
+from .channels import FUSED_PAIR_TERMS, TERM_CHANNELS, ScoreTerm, coerce_score_type
+
+if TYPE_CHECKING:
+    from tmol_core.database.context import ParameterDatabase
 
 SFXN_FORMAT_VERSION = "1.0"
 
@@ -53,13 +62,22 @@ def apply_score_function_record(score_fn, data, score_type_enum):
     return score_fn
 
 
+def _index_term(by_channel, term, channels):
+    entry = term, channels
+    for channel in channels:
+        by_channel[channel.value] = entry
+
+
 def sorted_score_terms(term_list, n_score_types, score_types):
     """Order terms by their earliest global channel, retaining native lane order."""
     by_channel = [None] * n_score_types
     for term in term_list:
-        lanes = score_types(term)
-        for channel in lanes:
-            by_channel[channel.value] = term, lanes
+        _index_term(by_channel, term, score_types(term))
+    return _terms_in_channel_order(by_channel)
+
+
+def _terms_in_channel_order(by_channel):
+    """Emit each active term once, in the order of its first channel."""
     covered = set()
     result, channels = [], []
     for entry in by_channel:
@@ -73,35 +91,87 @@ def sorted_score_terms(term_list, n_score_types, score_types):
     return result, channels
 
 
-def _term_score_types(term):
-    return term.score_types()
-
-
-def _term_n_bodies(term):
-    return term.n_bodies()
-
-
 class ScoreTermLifecycle:
-    """Shared lazy term ownership and channel ordering, without weight storage.
+    """Shared score configuration. Adapters supply a ScoreType, storage and dispatch.
 
-    Adapters supply term construction, scalar weight lookup and cache invalidation.
-    Removing a term releases this registry's reference; existing rendered scorers
-    keep their term objects and immutable weight snapshots.
+    Removing a term releases the scorer's reference. Already rendered modules
+    retain their own term and weight snapshots.
     """
 
-    def __init__(
-        self, n_score_types, *, score_types=_term_score_types, n_bodies=_term_n_bodies
-    ):
-        self._n_score_types = n_score_types
-        self._term_score_types = score_types
-        self._term_n_bodies = n_bodies
-        self._term_for_st = [None] * n_score_types
+    _score_type: type
+
+    def __init__(self, param_db):
+        self._param_db = param_db
+        self.term_options = {}
+        self._options_version = 0
+        # Each covered channel points at the same (term, native channels) pair.
+        self._by_channel = [None] * self._score_type.n_score_types.value
         self._terms_version = 0
-        self._all_score_types = []
-        for group in ("all", "one_body", "two_body", "multi_body"):
-            setattr(self, f"_{group}_terms", [])
-            setattr(self, f"_{group}_terms_unordered", [])
-            setattr(self, f"_{group}_terms_out_of_date", False)
+        self._ordered = None
+        self._by_body = None
+
+    @property
+    def param_db(self) -> ParameterDatabase:
+        return self._param_db
+
+    def _load_weights(self, path):
+        data = load_score_function_record(
+            path, logger=logging.getLogger(type(self).__module__)
+        )
+        return apply_score_function_record(self, data, self._score_type)
+
+    def set_option(self, key: str, value: object) -> None:
+        self.set_options({**self.term_options, key: value})
+
+    def set_options(self, options: dict) -> None:
+        self.term_options = options
+        self._options_version += 1
+
+    def configured_terms(self) -> list[ScoreTerm]:
+        """Apply the current options before a frontend prepares topology."""
+        terms = self.all_terms()
+        for term in terms:
+            term.set_options(self.term_options)
+        return terms
+
+    def _fused_nonbonded_terms(self):
+        """Return the active LJ/LK and electrostatic terms in native pair order."""
+        ljlk, elec = (
+            self._term_for_channel(self._score_type[TERM_CHANNELS[key][0]])
+            for key in FUSED_PAIR_TERMS
+        )
+        return (ljlk, elec) if ljlk is not None and elec is not None else ()
+
+    def set_weight(self, score_type: Enum, weight: float) -> None:
+        """Activate or release the whole term before writing a channel weight."""
+        channel = coerce_score_type(score_type, self._score_type)
+        if channel is self._score_type.n_score_types:
+            raise NotImplementedError(
+                "n_score_types is a sentinel, not a score channel"
+            )
+        self.update_term_membership(channel, weight)
+        self._store_weight(channel, weight)
+
+    def _store_weight(self, channel, weight):
+        raise NotImplementedError
+
+    def get_weight(self, score_type: Enum) -> SupportsFloat:
+        return self._read_weight(coerce_score_type(score_type, self._score_type))
+
+    def _read_weight(self, channel):
+        raise NotImplementedError
+
+    @staticmethod
+    def _term_score_types(term):
+        return term.score_types()
+
+    @classmethod
+    def get_sorted_terms(
+        cls, term_list: Sequence[ScoreTerm]
+    ) -> tuple[list[ScoreTerm], list[Enum]]:
+        return sorted_score_terms(
+            term_list, cls._score_type.n_score_types.value, cls._term_score_types
+        )
 
     def _create_term_for_score_type(self, score_type):
         raise NotImplementedError
@@ -109,32 +179,25 @@ class ScoreTermLifecycle:
     def _term_membership_changed(self):
         """Frontend hook for invalidating device weight layouts or executors."""
 
-    def get_weight(self, score_type):
-        raise NotImplementedError
-
     def update_term_membership(self, score_type: Any, weight: float) -> None:
-        """Apply the mature lazy-create/final-zero-remove policy before storing weight."""
-        present = self.score_type_covered_by_contained_term(score_type)
-        if weight == 0 and not present:
-            return
-        if not present:
-            self.retrieve_term_for_score_type(score_type)
-        if weight == 0 and self.term_for_score_type_has_no_other_non_zero_weights(
+        """Create a term on its first nonzero weight and drop it on its last zero."""
+        if not self.score_type_covered_by_contained_term(score_type):
+            if weight != 0:
+                self.retrieve_term_for_score_type(score_type)
+        elif weight == 0 and self.term_for_score_type_has_no_other_non_zero_weights(
             score_type
         ):
             self.remove_term_for_score_type(score_type)
 
     def score_type_covered_by_contained_term(self, score_type: Any) -> bool:
-        return self._term_for_st[score_type.value] is not None
+        return self._by_channel[score_type.value] is not None
 
-    def _body_group(self, term):
-        n = self._term_n_bodies(term)
-        return "one_body" if n == 1 else "two_body" if n == 2 else "multi_body"
+    def _term_for_channel(self, score_type):
+        entry = self._by_channel[score_type.value]
+        return None if entry is None else entry[0]
 
-    def _change_membership(self, term, operation):
-        for group in ("all", self._body_group(term)):
-            getattr(getattr(self, f"_{group}_terms_unordered"), operation)(term)
-            setattr(self, f"_{group}_terms_out_of_date", True)
+    def _invalidate_terms(self):
+        self._ordered = self._by_body = None
         self._terms_version += 1
         self._term_membership_changed()
 
@@ -142,59 +205,56 @@ class ScoreTermLifecycle:
         term = self._create_term_for_score_type(score_type)
         channels = self._term_score_types(term)
         assert score_type in channels
-        for provided in channels:
-            self._term_for_st[provided.value] = term
-        self._change_membership(term, "append")
+        _index_term(self._by_channel, term, channels)
+        self._invalidate_terms()
 
     def term_for_score_type_has_no_other_non_zero_weights(
         self, score_type: Any
     ) -> bool:
-        term = self._term_for_st[score_type.value]
+        _, channels = self._by_channel[score_type.value]
         return not any(
-            self.get_weight(other) != 0
-            for other in self._term_score_types(term)
-            if other != score_type
+            self.get_weight(other) != 0 for other in channels if other != score_type
         )
 
     def remove_term_for_score_type(self, score_type: Any) -> None:
-        """Release the term covering score_type; shared channels lose coverage together."""
-        term = self._term_for_st[score_type.value]
-        if term is None:
+        """Release the term and all of its sibling channels together."""
+        entry = self._by_channel[score_type.value]
+        if entry is None:
             return
-        for covered in self._term_score_types(term):
-            self._term_for_st[covered.value] = None
-        self._change_membership(term, "remove")
+        _, channels = entry
+        for covered in channels:
+            self._by_channel[covered.value] = None
+        self._invalidate_terms()
 
-    def _ordered_terms(self, group):
-        if getattr(self, f"_{group}_terms_out_of_date"):
-            terms, channels = sorted_score_terms(
-                getattr(self, f"_{group}_terms_unordered"),
-                self._n_score_types,
-                self._term_score_types,
-            )
-            setattr(self, f"_{group}_terms", terms)
-            setattr(self, f"_{group}_terms_out_of_date", False)
-            if group == "all":
-                self._all_score_types = channels
-        return getattr(self, f"_{group}_terms")
+    def _ordered_terms(self):
+        if self._ordered is None:
+            self._ordered = _terms_in_channel_order(self._by_channel)
+        return self._ordered
 
     def all_terms(self) -> list[Any]:
-        """Return the active terms in score-type order; do not mutate the list."""
-        return self._ordered_terms("all")
+        """Return the active terms in score-type order. Do not mutate the list."""
+        return self._ordered_terms()[0]
 
     def all_score_types(self) -> list[Any]:
         """Channels in term order, preserving each term's native subterm order."""
-        self.all_terms()
-        return self._all_score_types
+        return self._ordered_terms()[1]
+
+    def _body_terms(self, count):
+        if self._by_body is None:
+            groups = {1: [], 2: [], None: []}
+            for term in self.all_terms():
+                groups.get(term.n_bodies(), groups[None]).append(term)
+            self._by_body = groups
+        return self._by_body[count]
 
     def one_body_terms(self) -> list[Any]:
-        return self._ordered_terms("one_body")
+        return self._body_terms(1)
 
     def two_body_terms(self) -> list[Any]:
-        return self._ordered_terms("two_body")
+        return self._body_terms(2)
 
     def multi_body_terms(self) -> list[Any]:
-        return self._ordered_terms("multi_body")
+        return self._body_terms(None)
 
 
 def normalized_movable_blocks(

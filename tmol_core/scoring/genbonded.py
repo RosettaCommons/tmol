@@ -9,6 +9,8 @@ from functools import cached_property
 from itertools import permutations
 from typing import Any, List
 import numpy
+
+from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
 from tmol_core.scoring.dunbrack import (
@@ -55,6 +57,36 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
 
 _OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
 _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
+
+
+class GenBondedPalette(PalettePreparation):
+    def applies(self, types, indices):
+        rosetta = self.param_db.scoring.genbonded.rosetta_typed
+        for i in numpy.unique(indices[indices >= 0]):
+            block = types[i]
+            if any(a.atom_type not in rosetta for a in block.atoms) or any(
+                c.name.startswith(CONJUGATION_PREFIX) for c in block.connections
+            ):
+                return True
+        return False
+
+    def prepare_native(self, pbt):
+        db = self.param_db
+        prep = self._prepared(
+            "resolver",
+            lambda: GenBondedPreparation(
+                db.chemical, db.scoring.genbonded, db.scoring.dun
+            ),
+        )
+        packed = self._prepared(
+            "packed",
+            lambda: prep.prepare_packed(
+                pbt.active_block_types, max_n_conn=pbt.max_n_conn
+            ),
+            *pbt.scoring_sources,
+            settings=(pbt.max_n_conn,),
+        )
+        return (*packed, *self._prepared("inter_tables", prep.inter_tables))
 
 
 class GenBondedPreparation:
@@ -304,7 +336,9 @@ class GenBondedPreparation:
             result.append(-1)
         return result
 
-    def prepare_block(self, block_type: RefinedResidueType) -> dict[str, Any]:
+    def prepare_block(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
         # Validate once, before publishing any partially constructed annotation.
         self._validate_generic_references(block_type)
 
@@ -382,8 +416,8 @@ class GenBondedPreparation:
     def _prepare_connection_torsions(self, block, is_rosetta, bins, excluded):
         """Fill one block's bond bins and exclusions for torsions crossing a link."""
         linear = _linear_centers(block)
-        claimed = self._claimed_local_bonds(block)
         omega = _omega_connection(block)
+        claimed = None
         all_rosetta = is_rosetta.all()
         for conn, paths in enumerate(block.atom_paths_from_conn):
             # A 2+2 torsion rotates about the link. Either end can exclude it.
@@ -400,6 +434,9 @@ class GenBondedPreparation:
             conjugate = block.connections[conn].name.startswith(CONJUGATION_PREFIX)
             if all_rosetta and not conjugate:
                 continue
+            # Most standard residues only need the connection bin above.
+            if claimed is None:
+                claimed = self._claimed_local_bonds(block)
             for path, (a, b, c) in enumerate(paths):
                 if c < 0 or (not conjugate and is_rosetta[a] and is_rosetta[b]):
                     continue
@@ -411,8 +448,8 @@ class GenBondedPreparation:
                 )
 
     def prepare_packed(
-        self, block_types: Any, block_values: Any = None
-    ) -> dict[str, Any]:
+        self, block_types: Any, block_values: Any = None, *, max_n_conn=0
+    ) -> tuple[numpy.ndarray, ...]:
         """Pack native term arrays without attaching annotations to residues."""
         if block_values is None:
             block_values = [self.prepare_block(bt) for bt in block_types]
@@ -466,19 +503,16 @@ class GenBondedPreparation:
 
         # Slot zero describes the connection; later slots describe each path's
         # local central bond for 3+1 torsions, including its ring membership.
-        max_n_conns = max(
-            (len(bt.connections) for bt in block_types),
-            default=0,
+        ports = max(
+            1, max_n_conn, max((len(bt.connections) for bt in block_types), default=0)
         )
         conn_bond_bins = numpy.zeros(
-            (n_block_types, max(max_n_conns, 1), MAX_PATHS_FROM_CONNECTION + 1),
+            (n_block_types, ports, MAX_PATHS_FROM_CONNECTION + 1),
             dtype=numpy.int32,
         )
         # backbone_torsion claims the torsion across one connection by name, and
         # that bond can be mixed-typed, which atom types alone cannot detect.
-        conn_scored_elsewhere = numpy.zeros(
-            (n_block_types, max(max_n_conns, 1)), dtype=numpy.int32
-        )
+        conn_scored_elsewhere = numpy.zeros((n_block_types, ports), dtype=numpy.int32)
         for bt_idx, bt in enumerate(block_types):
             if bt.connections:
                 self._prepare_connection_torsions(
