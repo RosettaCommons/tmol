@@ -1,137 +1,67 @@
-import pytest
-
-import hypothesis
-import hypothesis.strategies
-import toolz
-
+"""Check both scalar Hermite implementations at the value and slope endpoints."""
 
 import math
-from math import nan
-import numpy
+
+from hypothesis import given, settings, strategies as st
+import pytest
 
 
-def approx_for(values):
-    values = numpy.array(values)
-    atol = numpy.max(numpy.abs(values)) * 1e-5
+@pytest.fixture(scope="module", params=["python", "native"])
+def hermite(request):
+    """Import the extension before Hypothesis starts generating examples."""
+    if request.param == "python":
+        from tmol.numeric.interpolation import _cubic_hermite_polynomial as module
 
-    return toolz.partial(pytest.approx, nan_ok=True, rel=1e-5, abs=atol)
+        return module, st.floats(allow_infinity=False, width=16), False
 
+    from tmol.score.common import _cubic_hermite_polynomial as module
 
-real = (
-    hypothesis.strategies.decimals(
-        allow_infinity=False, places=3, max_value=1e5, min_value=-1e5
+    real = (
+        st.decimals(allow_infinity=False, places=3, max_value=1e5, min_value=-1e5)
+        .filter(lambda v: not v.is_snan())
+        .map(float)
     )
-    .filter(lambda v: not v.is_snan())
-    .map(float)
-)
+    return module, real, True
 
 
-@pytest.fixture(scope="session")
-def cubic_hermite_polynomial():
-    """Compile within fixture to prevent hypothesis runtime warnings."""
-    import tmol.score.common._cubic_hermite_polynomial as cubic_hermite_polynomial
-
-    return cubic_hermite_polynomial
-
-
-@hypothesis.settings(suppress_health_check=[hypothesis.HealthCheck.too_slow])
-@hypothesis.given(real, real, real, real)
-def test_unit_interpolate(cubic_hermite_polynomial, p0, dp0, p1, dp1):
-    from tmol.score.common._cubic_hermite_polynomial import (
-        _interpolate_t,
-        _interpolate_dt,
-    )
-
-    params = (p0, dp0, p1, dp1)
-    approx = approx_for(params)
-
-    if any(map(math.isnan, params)):
-        assert _interpolate_t(0.0, p0, dp0, p1, dp1) == approx(nan)
-        assert _interpolate_dt(0.0, p0, dp0, p1, dp1) == approx(nan)
-        assert _interpolate_t(1.0, p0, dp0, p1, dp1) == approx(nan)
-        assert _interpolate_dt(1.0, p0, dp0, p1, dp1) == approx(nan)
+@pytest.mark.parametrize("unit", [True, False], ids=["unit", "interval"])
+@pytest.mark.parametrize("to_zero", [False, True], ids=["general", "to-zero"])
+@settings(deadline=None, derandomize=True, max_examples=100)
+@given(st.data())
+def test_interpolate(hermite, unit, to_zero, data):
+    module, real, native = hermite
+    start = data.draw(st.tuples(real, real))
+    stop = (0.0, 0.0) if to_zero else data.draw(st.tuples(real, real))
+    if unit:
+        x0, x1 = 0.0, 1.0
+        params = start
+        value, slope = (
+            (module._interpolate_to_zero_t, module._interpolate_to_zero_dt)
+            if to_zero
+            else (module._interpolate_t, module._interpolate_dt)
+        )
     else:
-        assert _interpolate_t(0.0, p0, dp0, p1, dp1) == approx(p0)
-        assert _interpolate_dt(0.0, p0, dp0, p1, dp1) == approx(dp0)
-        assert _interpolate_t(1.0, p0, dp0, p1, dp1) == approx(p1)
-        assert _interpolate_dt(1.0, p0, dp0, p1, dp1) == approx(dp1)
+        x0, x1 = data.draw(st.tuples(real, real))
+        params = (x0, *start, x1)
+        value, slope = (
+            (module._interpolate_to_zero, module._interpolate_to_zero_dx)
+            if to_zero
+            else (module._interpolate, module._interpolate_dx)
+        )
+    if not to_zero:
+        params += stop
 
-
-@hypothesis.given(real, real)
-def test_unit_interpolate_to_zero(cubic_hermite_polynomial, p0, dp0):
-    from tmol.score.common._cubic_hermite_polynomial import (
-        _interpolate_to_zero_t,
-        _interpolate_to_zero_dt,
-    )
-
-    params = (p0, dp0)
-    approx = approx_for(params)
-
-    if any(map(math.isnan, params)):
-        assert _interpolate_to_zero_t(0.0, p0, dp0) == approx(nan)
-        assert _interpolate_to_zero_dt(0.0, p0, dp0) == approx(nan)
-        assert _interpolate_to_zero_t(1.0, p0, dp0) == approx(nan)
-        assert _interpolate_to_zero_dt(1.0, p0, dp0) == approx(nan)
-    else:
-        assert _interpolate_to_zero_t(0.0, p0, dp0) == approx(p0)
-        assert _interpolate_to_zero_dt(0.0, p0, dp0) == approx(dp0)
-        assert _interpolate_to_zero_t(1.0, p0, dp0) == approx(0.0)
-        assert _interpolate_to_zero_dt(1.0, p0, dp0) == approx(0.0)
-
-
-@hypothesis.given(real, real, real, real, real, real)
-def test_interpolate(cubic_hermite_polynomial, x0, p0, dpdx0, x1, p1, dpdx1):
-    from tmol.score.common._cubic_hermite_polynomial import (
-        _interpolate,
-        _interpolate_dx,
-    )
-
-    params = (x0, p0, dpdx0, x1, p1, dpdx1)
-    approx = approx_for(params)
-    if x0 == x1:
-        assert _interpolate(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate_dx(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate_dx(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-    elif any(map(math.isnan, params)):
-        assert _interpolate(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate_dx(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-        assert _interpolate_dx(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(nan)
-    else:
-        assert _interpolate(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(p0)
-        assert _interpolate_dx(x0, x0, p0, dpdx0, x1, p1, dpdx1) == approx(dpdx0)
-        assert _interpolate(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(p1)
-        assert _interpolate_dx(x1, x0, p0, dpdx0, x1, p1, dpdx1) == approx(dpdx1)
-
-
-@hypothesis.settings(suppress_health_check=[hypothesis.HealthCheck.too_slow])
-@hypothesis.given(real, real, real, real, real, real)
-def test_interpolate_to_zero(cubic_hermite_polynomial, x0, p0, dpdx0, x1, p1, dpdx1):
-    from tmol.score.common._cubic_hermite_polynomial import (
-        _interpolate_to_zero,
-        _interpolate_to_zero_dx,
-        _interpolate_to_zero_V_dV,
-    )
-
-    params = (x0, p0, dpdx0, x1)
-    approx = approx_for(params)
-
-    if x0 == x1:
-        assert _interpolate_to_zero(x0, x0, p0, dpdx0, x1) == approx(nan)
-        assert _interpolate_to_zero_dx(x0, x0, p0, dpdx0, x1) == approx(nan)
-        assert _interpolate_to_zero(x1, x0, p0, dpdx0, x1) == approx(nan)
-        assert _interpolate_to_zero_dx(x1, x0, p0, dpdx0, x1) == approx(nan)
-    elif any(map(math.isnan, params)):
-        assert math.isnan(_interpolate_to_zero(x0, x0, p0, dpdx0, x1))
-        assert math.isnan(_interpolate_to_zero_dx(x0, x0, p0, dpdx0, x1))
-        assert math.isnan(_interpolate_to_zero(x1, x0, p0, dpdx0, x1))
-        assert math.isnan(_interpolate_to_zero_dx(x1, x0, p0, dpdx0, x1))
-    else:
-        assert _interpolate_to_zero(x0, x0, p0, dpdx0, x1) == approx(p0)
-        assert _interpolate_to_zero_dx(x0, x0, p0, dpdx0, x1) == approx(dpdx0)
-        assert _interpolate_to_zero_V_dV(x0, x0, p0, dpdx0, x1) == approx((p0, dpdx0))
-
-        assert _interpolate_to_zero(x1, x0, p0, dpdx0, x1) == approx(0.0)
-        assert _interpolate_to_zero_dx(x1, x0, p0, dpdx0, x1) == approx(0.0)
-        assert _interpolate_to_zero_V_dV(x1, x0, p0, dpdx0, x1) == approx((0.0, 0.0))
+    for x, expected in ((x0, start), (x1, stop)):
+        # Python division raises on a zero interval. The native functions return NaN.
+        if x0 == x1 and not native:
+            for fn in (value, slope):
+                with pytest.raises(ZeroDivisionError):
+                    fn(x, *params)
+        elif x0 == x1 or any(map(math.isnan, params)):
+            assert math.isnan(value(x, *params))
+            assert math.isnan(slope(x, *params))
+        else:
+            approx = pytest.approx(expected, rel=1e-5, abs=max(map(abs, params)) * 1e-5)
+            assert (value(x, *params), slope(x, *params)) == approx
+            if native and to_zero and not unit:
+                assert module._interpolate_to_zero_V_dV(x, *params) == approx
