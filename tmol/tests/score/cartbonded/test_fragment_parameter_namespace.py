@@ -4,10 +4,10 @@ import attr
 import pytest
 import torch
 
-from tmol.tests.ligand.test_fragmented_ligand_scoring import (
-    _load_fixture,
-    _annotate_at_bridge,
-    _build,
+from tests.scientific.ligand.fragments import (
+    annotate_at_bridge,
+    build_complex,
+    load_fixture,
 )
 from tmol.tests.score.cartbonded.test_explicit_connection_parameters import scoring_term
 from tmol.database.scoring import CartBondedDatabase
@@ -17,14 +17,12 @@ from tmol.database.scoring import CartBondedDatabase
 def test_fragment_cut_energy_and_gradient_preserve_source_parameters(
     torch_device, independent_records
 ):
-    structure, params_path, preparation = _load_fixture()
+    structure, params_path, preparation = load_fixture()
     structure = structure[structure.res_name == "LG1"]
-    split = _annotate_at_bridge(structure, preparation)
-    whole, whole_context, _ = _build(
-        structure, params_path, torch_device, fragmented=False
-    )
-    fragmented, fragment_context, mapping = _build(
-        split, params_path, torch_device, fragmented=True
+    split = annotate_at_bridge(structure, preparation)
+    whole, whole_context, _ = build_complex(structure, params_path, torch_device)
+    fragmented, fragment_context, mapping = build_complex(
+        split, params_path, torch_device
     )
     assert fragmented.max_n_blocks == 2 and whole.max_n_blocks == 1
     modules = []
