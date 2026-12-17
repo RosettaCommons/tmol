@@ -57,6 +57,9 @@ def test_scientific_backend_selection(tmp_path):
     suite.mkdir(parents=True)
     for folder in (tmp_path, suite):
         shutil.copy(ROOT / folder.relative_to(tmp_path) / "conftest.py", folder)
+    # Stage the shared fixture plugins just as the Torch-free wheel job does.
+    for module in (ROOT / "tests").glob("*.py"):
+        shutil.copy(module, suite.parent)
     (suite / "test_new.py").write_text("def test_new(): pass\n")
     legacy = tmp_path / "tmol/tests"
     legacy.mkdir(parents=True)

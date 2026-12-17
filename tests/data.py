@@ -4,7 +4,6 @@ import io
 from pathlib import Path
 
 import pytest
-import zstandard
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
 COMT_MOL2 = DATA / "ligand_test/ligand_ground_truth/mol2/comt_2.mol2"
@@ -31,6 +30,8 @@ def read_text(path) -> str:
         path = path.with_suffix("")
     raw = path.read_bytes()
     if path.suffix == ".zst":
+        import zstandard
+
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
     return raw.decode()
 
@@ -139,6 +140,8 @@ def cif_1a25_with_pse():
 
 def unpack_pdbbind(tmp_path, name):
     """A fixture decompressed under its own name, for readers that go by suffix."""
+    import zstandard
+
     path = tmp_path / name.removesuffix(".zst")
     fixture = data_path("pdbbind_regressions", name)
     path.write_bytes(zstandard.decompress(fixture.read_bytes()))
