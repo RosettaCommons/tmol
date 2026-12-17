@@ -549,7 +549,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             scorer = scorer.render_whole_pose_scoring_module(
                 pose_stack, _allow_mps_offload=False
             )
-        leaf = _TensorLeafPlan.from_pose(pose_stack, source)
+        leaf, hydrogen = _TensorLeafPlan.prepare(pose_stack, source)
         packing = None
         if (
             orientation_score is not None
@@ -564,7 +564,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             active,
             share_block_types=share_blocks,
         )
-        return vars(leaf), packing, scoring
+        return leaf, hydrogen, packing, scoring
 
     def to(self, device: torch.device | str) -> EnergyTensorPlan:
         target = self._param_cls._resolve_device(device)

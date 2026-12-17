@@ -624,10 +624,6 @@ class BaseEnergyTensorPlan:
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
         from tmol_core.runtime import backend_for_pose
-        from tmol_core.scoring.tensor_leaf import (
-            default_physical_heavy_indices_numpy,
-            pose_atom_masks_numpy,
-        )
 
         backend = backend_for_pose(pose_stack)
         device = pose_stack.coords.device
@@ -637,10 +633,6 @@ class BaseEnergyTensorPlan:
             and pose_stack.packed_block_types.chem_db
             is backend.default_param_db().chemical
         )
-        if source_heavy_to_packed is None:
-            source_heavy_to_packed = cls._param_cls._table(
-                default_physical_heavy_indices_numpy(pose_stack), device
-            )
         if scorer is None:
             scorer = backend.beta2016_score_function(
                 param_db=getattr(orientation_score, "param_db", None), device=device
@@ -650,7 +642,7 @@ class BaseEnergyTensorPlan:
             orientation_score = backend.opth_score_function(
                 db if db is not None else backend.default_param_db(), device=device
             )
-        leaf, packing, scoring = cls._export(
+        leaf, hydrogen, packing, scoring = cls._export(
             pose_stack,
             active,
             source_heavy_to_packed,
@@ -658,14 +650,13 @@ class BaseEnergyTensorPlan:
             orientation_score if optimize_hydrogens else None,
             share_blocks,
         )
-        real, hydrogen = pose_atom_masks_numpy(pose_stack)
         state = {
             "schema": TENSOR_PLAN_SCHEMA,
             "runtime_id": active.runtime_id,
             "scoring": scoring,
             "packing": packing,
             "leaf": leaf,
-            "hydrogen": np.flatnonzero(hydrogen[real]).astype(np.int64),
+            "hydrogen": hydrogen,
             "inline_tables": dict(active._tables) if parameters is None else None,
         }
         return cls(cls._host_state(state), _default_device=device)

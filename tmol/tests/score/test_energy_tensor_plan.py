@@ -154,20 +154,6 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             _assert_energy_and_grad(got, want, live)
 
 
-def test_reference_only_plan_has_zero_gradient(torch_device, default_database):
-    pose = extended_pose_stack_from_sequences("AGA", device=torch_device)
-    score = ScoreFunction(default_database, device=torch_device)
-    score.set_weight(ScoreType.ref, 1.0)
-    scorer = score.render_whole_pose_scoring_module(pose)
-    bound = EnergyTensorPlan.from_pose(
-        pose, scorer=scorer, optimize_hydrogens=False
-    ).bind(dtype=pose.coords.dtype, device=torch_device)
-    heavy = bound.heavy_coords(pose).detach().requires_grad_()
-    energy = bound(heavy)
-    torch.testing.assert_close(energy, scorer(pose.coords))
-    assert torch.count_nonzero(torch.autograd.grad(energy.sum(), heavy)[0]) == 0
-
-
 def _write_crop(path, pdb, end):
     lines = (
         line

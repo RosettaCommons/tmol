@@ -13,6 +13,7 @@ from tmol import (
     pose_stack_from_file,
 )
 from tmol_core.chemical import _metal_table
+from tmol_core.scoring.tensor_leaf import _free_ion_frames_numpy
 from tmol.io import build_context_from_atom_array, rebuild_missing_atoms
 from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 from tmol.io.details._canonical_details import (
@@ -21,7 +22,6 @@ from tmol.io.details._canonical_details import (
 )
 from tmol.io.details._tensor_leaf_atoms import (
     _TensorLeafPlan,
-    _free_ion_frames,
     _place_free_ions,
 )
 from tmol.score import EnergyTensorPlan
@@ -85,15 +85,11 @@ def test_free_ion_frames_match_native(
         connections[0, 0, metal.connection_to_cidx[site.site_connections[i]]] = (
             torch.tensor([i + 1, 0], device=torch_device)
         )
-    pose = SimpleNamespace(
-        packed_block_types=SimpleNamespace(active_block_types=[metal, donor]),
-        block_type_ind64=types,
-        block_coord_offset=torch.tensor([offsets], device=torch_device),
-        inter_residue_connections=connections,
-        real_atoms=torch.ones((1, count), dtype=torch.bool, device=torch_device),
-        device=torch_device,
+    pbt = SimpleNamespace(active_block_types=[metal, donor])
+    frames, virtual = _free_ion_frames_numpy(
+        pbt, types[0].tolist(), offsets, connections[0].cpu().numpy(), (1, count)
     )
-    frames, virtual = _free_ion_frames(pose)
+    virtual = torch.as_tensor(virtual, device=torch_device)
     assert int(virtual.sum()) == len(site.site_virts)
     verts = {g["name"]: g["vertices"] for g in _metal_table()["geometries"]}
     donor_atom = donor.atom_to_idx[donor.connections[0].atom]
@@ -125,7 +121,7 @@ def test_free_ion_frames_match_native(
         missing = torch.zeros(block.shape[:-1], dtype=torch.bool, device=torch_device)
         missing[0, 0, [metal.atom_to_idx[v] for v in site.site_virts]] = True
         block, _ = _place_site_virtuals(
-            pose.packed_block_types, types, block, missing, [((0, 0), assignment)]
+            pbt, types, block, missing, [((0, 0), assignment)]
         )
         torch.testing.assert_close(
             actual[0, : metal.n_atoms], block[0, 0, : metal.n_atoms], rtol=0, atol=0

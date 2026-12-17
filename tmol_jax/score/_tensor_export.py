@@ -379,10 +379,6 @@ def export_jax_pose_plan(
 ):
     from tmol_jax.score import ScoreFunction
 
-    src_np = np.asarray(source)
-    if src_np.dtype.kind not in "iu":
-        raise ValueError("Invalid heavy-atom mapping")
-    src_np = src_np.astype(np.int64, copy=False)
     dev = pose_stack.coords.device
     if not isinstance(scorer, ScoreFunction):
         raise TypeError("Expected a JAX ScoreFunction for tensor export")
@@ -402,7 +398,9 @@ def export_jax_pose_plan(
         )
         return np.asarray(out)
 
-    leaf = prepare_tensor_leaf_plan_numpy(pose_stack, src_np, run_leaf_probe=run_probe)
+    leaf, hydrogen = prepare_tensor_leaf_plan_numpy(
+        pose_stack, source, run_leaf_probe=run_probe
+    )
     packing = None
     if orientation_score is not None:
         packing = _export_opth_packing_numpy(
@@ -411,4 +409,4 @@ def export_jax_pose_plan(
     scoring = _export_sfxn_numpy(
         scorer, pose_stack, active, share_block_types=share_blocks
     )
-    return leaf, packing, scoring
+    return leaf, hydrogen, packing, scoring

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -12,17 +11,13 @@ import textwrap
 import numpy as np
 import pytest
 
-from .execution import both_backends
+from .execution import assert_fd, both_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "tmol/tests/data/pdb"
 UBQ = DATA / "1ubq.pdb"
 DSLF = DATA / "bysize_015_res_1lu6.pdb"
 DNA = DATA / "1bna.pdb"
-
-
-def _jax_x64_ctx(backend):
-    return backend.module.enable_x64() if backend.framework == "jax" else nullcontext()
 
 
 @pytest.mark.jax_only
@@ -156,7 +151,7 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend):
+    with backend.double_precision():
         poses = _poses(api, dev, split=True)
         store_cls = api.score.EnergyTensorStore
         store_cls.from_poses(tmp_path, poses, seal=False)
@@ -234,10 +229,8 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
             )
             _compare(named, (energies[:2] + energies[:1], grads[:2] + [grads[0][swap]]))
 
-            if backend.framework == "torch":
-                xs = [mod.tensor(h, device=dev) for h in inputs[:2]]
-            else:
-                xs = mod.device_put(tuple(inputs[:2]), dev)
+            xs = [backend.array(h) for h in inputs[:2]]
+            if backend.framework == "jax":
                 b0 = store[keys[0]]
                 comp = b0.optimize_hydrogens(
                     b0.complete(xs[0].astype(mod.numpy.float32)), seed=seeds[0]
@@ -266,36 +259,54 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
 
 
 @pytest.mark.parametrize("optimize", [False, True])
-def test_heavy_gradient_includes_hydrogen_motion(backend, optimize):
+def test_heavy_gradient_includes_hydrogen_motion(backend, api, device, optimize):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
-    api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend):
+    with backend.double_precision():
         pose = api.pose_stack_from_file(
-            UBQ, residue_end=10, device=dev, optimize_hydrogens=False
+            UBQ, residue_end=10, device=device, optimize_hydrogens=False
         )
         score = api.score.EnergyTensorPlan.from_pose(
             pose, optimize_hydrogens=optimize
-        ).bind(device=dev)
-        h = backend.numpy(score.heavy_coords(pose)).astype(np.float64)
-        _, (grad,) = _value_and_grad(mod, dev, lambda xs: score(xs[0]), [h])
+        ).bind(device=device)
+        heavy = backend.array(backend.numpy(score.heavy_coords(pose)), np.float64)
+        _, grad = backend.scorer_value_and_grad(score, heavy)
         np.testing.assert_allclose(grad.sum(axis=0), 0, atol=1e-4)
         # Probe a smooth branch of the seeded orientation choice.
-        direction = np.random.default_rng(19).standard_normal(h.shape)
-        direction /= np.linalg.norm(direction)
-        step = 0.005
+        assert_fd(
+            lambda x: score(x).sum(),
+            heavy,
+            grad,
+            seed=19,
+            step=0.005,
+            device=device,
+            rtol=0.005,
+            atol=0.03,
+        )
 
-        def energy(t):
-            x = h + t * direction
-            coords = (
-                mod.tensor(x, device=dev)
-                if backend.framework == "torch"
-                else mod.device_put(x, dev)
-            )
-            return backend.numpy(score(coords)).item()
 
-        fd = (energy(step) - energy(-step)) / (2 * step)
-        np.testing.assert_allclose(np.sum(grad * direction), fd, rtol=0.005, atol=0.03)
+def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=device)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    # Torch also accepts the rendered module. JAX exports from the score function.
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose,
+        scorer=scorer if backend.framework == "torch" else score,
+        optimize_hydrogens=False,
+    )
+    bound = plan.bind(dtype=pose.coords.dtype, device=device)
+    energy, grad = backend.scorer_value_and_grad(bound, bound.heavy_coords(pose))
+    np.testing.assert_allclose(
+        energy,
+        backend.numpy(scorer(pose.coords)),
+        rtol=1.3e-6,
+        atol=1e-5,
+        strict=True,
+        equal_nan=False,
+    )
+    assert np.count_nonzero(grad) == 0
 
 
 def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
