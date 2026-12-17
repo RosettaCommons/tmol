@@ -1841,7 +1841,7 @@ See <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_b
 <p>Run the focused tests from an editable build. Select the backends available
 on the machine, then run the affected GPU lanes before merging a device change.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pre-commit<span class="w"> </span>run<span class="w"> </span>clang-format<span class="w"> </span>--all-files
-python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tmol/tests/utility/portable/test_portable.py
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/native<span class="w"> </span>tmol/tests/utility/test_cpp_extension.py
 python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu
 </pre></div>
 </div>
