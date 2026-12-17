@@ -70,3 +70,12 @@ def assert_metal_bonds_are_coordination(array, metal):
     bonds = array.bonds.as_array()
     touches = metal[bonds[:, :2]].any(axis=1)
     assert (bonds[touches, 2] == struc.BondType.COORDINATION).all()
+
+
+def hydrogens_on(residue_type, atom):
+    return sorted(
+        other
+        for a, b, *_ in residue_type.bonds
+        for bonded, other in ((a, b), (b, a))
+        if bonded == atom and other.startswith("H")
+    )

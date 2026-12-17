@@ -52,13 +52,14 @@ def test_pr_wheel_checks_do_not_request_gpu_but_releases_require_it():
 
 
 def test_scientific_backend_selection(tmp_path):
-    # Collect with the real pytest plugins but no frameworks or native libraries.
+    # Collect a new test without fixtures, frameworks or native libraries.
     suite = tmp_path / "tests/scientific"
     suite.mkdir(parents=True)
     for folder in (tmp_path, suite):
         shutil.copy(ROOT / folder.relative_to(tmp_path) / "conftest.py", folder)
-    for module in ("__init__.py", "data.py", "fold_forests.py"):
-        shutil.copy(ROOT / "tests" / module, suite.parent)
+    # Stage the shared fixture plugins just as the Torch-free wheel job does.
+    for module in (ROOT / "tests").glob("*.py"):
+        shutil.copy(module, suite.parent)
     (suite / "test_new.py").write_text("def test_new(): pass\n")
     legacy = tmp_path / "tmol/tests"
     legacy.mkdir(parents=True)

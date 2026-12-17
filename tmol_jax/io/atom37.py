@@ -643,6 +643,7 @@ def _protein_context(device):
     return PoseBuildContext(
         parameter_database=database,
         packed_block_types=palette,
+        restype_set=palette.restype_set,
         canonical_ordering=CanonicalOrdering.from_chemdb(database.chemical),
     )
 

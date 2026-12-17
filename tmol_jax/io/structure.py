@@ -331,9 +331,11 @@ def build_context_from_atom_array(
             ordering = prepared.canonical_ordering or CanonicalOrdering.from_chemdb(
                 database.chemical
             )
+            palette = PackedBlockTypes.default(database.chemical)
             return PoseBuildContext(
                 parameter_database=database,
-                packed_block_types=PackedBlockTypes.default(database.chemical),
+                packed_block_types=palette,
+                restype_set=palette.restype_set,
                 canonical_ordering=ordering,
                 fragment_definitions=prepared.fragment_definitions,
                 cut_covalent_partners=prepared.cut_covalent_partners,

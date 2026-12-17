@@ -280,17 +280,25 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         from tmol_core.chemical.default import default_patched_chemical_database
         from tmol_core.chemical.restypes import (
             RefinedResidueType,
+            ResidueTypeSet,
             cached_refined_from_raw,
         )
         from tmol_core.io.canonical_ordering import only_coordinates_a_metal
 
         chem_db = default_patched_chemical_database() if chem_db is None else chem_db
-        selected = tuple(
-            r if isinstance(r, RefinedResidueType) else cached_refined_from_raw(r)
-            for r in chem_db.residues
-            if not only_coordinates_a_metal(r)
+        # Contexts need the full set, including metal-only types outside the
+        # default palette. Refine each residue once for both views.
+        restypes = ResidueTypeSet.from_restype_list(
+            chem_db,
+            [
+                r if isinstance(r, RefinedResidueType) else cached_refined_from_raw(r)
+                for r in chem_db.residues
+            ],
         )
-        return cls.from_restypes(chem_db, selected, device=device)
+        active = tuple(
+            r for r in restypes.residue_types if not only_coordinates_a_metal(r)
+        )
+        return cls.from_restype_list(chem_db, restypes, active, device=device)
 
     @classmethod
     def determine_real_atoms(
