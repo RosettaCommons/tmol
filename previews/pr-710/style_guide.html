@@ -1739,6 +1739,12 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">native score registration</span></a>,
+declare the execution family in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the
+native type in the corresponding list in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
+Reuse the family dispatch for both frontends. Keep numeric operation IDs
+and exported symbol names stable. Put a new term’s validation, topology
+and table order in shared code.</p>
 <p>For bonded terms, bind the table shapes once in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
 Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
 generic bonded terms use <code class="docutils literal notranslate"><span class="pre">tmol/score/common/bonded.hh</span></code> for dispatch, masks,
@@ -1752,6 +1758,17 @@ work with <code class="docutils literal notranslate"><span class="pre">PairEvalu
 padding before accessing dependent tables. In the Torch adapter an
 <code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects
 zero pairs. Test both shapes because they have the same element count.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">count_pair::prepare</span></code> once per block pair. Bind both residue views to
+their own storage and pass one tile loader to <code class="docutils literal notranslate"><span class="pre">tile_evaluate_rot_pair</span></code>.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+<code class="docutils literal notranslate"><span class="pre">evaluate_atom_pairs</span></code> for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.</p>
+<p>For Torch pair scoring, bind common inputs in
+<code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/nonbonded_inputs.hh</span></code> and reuse <code class="docutils literal notranslate"><span class="pre">NeighborDispatch</span></code> for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an <code class="docutils literal notranslate"><span class="pre">extern</span> <span class="pre">template</span></code> declaration.</p>
 <p>For Metal kernels, put common inputs in a member shared by the forward and
 backward contexts. Metal does not support class inheritance. Count the
 metadata buffer toward the 31-buffer limit and test both shader entries.
@@ -1782,7 +1799,7 @@ See <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_b
 <td><p>Keep internal symbols hidden. Restrict <code class="docutils literal notranslate"><span class="pre">--use_fast_math</span></code> to the opt-in nonbonded CUDA translation units. Use <code class="docutils literal notranslate"><span class="pre">detail::TuMathTag</span></code> to keep exact and fast instantiations distinct at link time.</p></td>
 </tr>
 <tr class="row-odd"><td><p>ARCH6</p></td>
-<td><p>Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add shared cases in <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>.</p></td>
+<td><p>Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add <a class="reference internal" href="shared_core.html#writing-a-shared-test"><span class="std std-ref">shared tests</span></a> in <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>.</p></td>
 </tr>
 </tbody>
 </table>
@@ -1830,8 +1847,8 @@ See <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_b
 <p>Run the focused tests from an editable build. Select the backends available
 on the machine, then run the affected GPU lanes before merging a device change.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pre-commit<span class="w"> </span>run<span class="w"> </span>clang-format<span class="w"> </span>--all-files
-python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tmol/tests/utility/portable/test_portable.py
-<span class="nv">TMOL_TEST_BACKENDS</span><span class="o">=</span>torch-cpu,jax-cpu<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/native<span class="w"> </span>tmol/tests/utility/test_cpp_extension.py
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu
 </pre></div>
 </div>
 <p>The portability tests check that <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code> is the first directive in

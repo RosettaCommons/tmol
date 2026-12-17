@@ -501,7 +501,6 @@
     <span class="n">InterBlockBondsep</span><span class="p">,</span>
     <span class="n">bond_separation_for_pbt</span><span class="p">,</span>
     <span class="n">build_pose_connections</span><span class="p">,</span>
-    <span class="n">conn_intrablock_bond_sep_table</span><span class="p">,</span>
     <span class="n">connect_residues</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.concatenation</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -550,50 +549,11 @@
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_wire_canonical_connections</span><span class="p">(</span>
-    <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span>
-    <span class="n">types</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">polymeric</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">first</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">last</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">broken</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">disulfides</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">cycles</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">extra</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="p">(),</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
-    <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">types</span><span class="p">)</span>
-    <span class="n">types_np</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">types</span><span class="p">)</span>
-    <span class="n">empty</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">types_np</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-    <span class="n">conns_np</span><span class="p">,</span> <span class="n">status_np</span> <span class="o">=</span> <span class="n">canonical_wiring</span><span class="p">(</span>
-        <span class="n">types_np</span><span class="p">,</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">polymeric</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">first</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">last</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">broken</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">up_conn_inds</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">down_conn_inds</span><span class="p">),</span>
-        <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">canonical_dslf_conn_ind</span><span class="p">),</span>
-        <span class="n">empty</span> <span class="k">if</span> <span class="n">disulfides</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">disulfides</span><span class="p">),</span>
-        <span class="n">empty</span> <span class="k">if</span> <span class="n">cycles</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">cycles</span><span class="p">),</span>
-        <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">extra</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">types_np</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">5</span><span class="p">),</span>
-        <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">connections</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">conns_np</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">b</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">types</span><span class="p">))</span>
-    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">status_np</span><span class="p">):</span>
-        <span class="n">_assert_connections_are_well_formed</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">connections</span><span class="p">)</span>
-        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"malformed inter-residue connections: pose status </span><span class="si">{</span><span class="n">status_np</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">connections</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_assert_connections_are_well_formed</span><span class="p">(</span>
-    <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_ind</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">connections</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">block_type_ind</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">connections</span><span class="p">:</span> <span class="n">Array</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">del</span> <span class="n">pbt</span>
-    <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">connections</span><span class="p">)</span>
-    <span class="n">conns_np</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">connections</span><span class="p">)</span>
-    <span class="n">bad</span> <span class="o">=</span> <span class="n">canonical_connection_errors</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">block_type_ind</span><span class="p">),</span> <span class="n">conns_np</span><span class="p">)</span>
+    <span class="n">conns_np</span> <span class="o">=</span> <span class="n">to_numpy</span><span class="p">(</span><span class="n">connections</span><span class="p">)</span>
+    <span class="n">bad</span> <span class="o">=</span> <span class="n">canonical_connection_errors</span><span class="p">(</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">block_type_ind</span><span class="p">),</span> <span class="n">conns_np</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">bad</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="n">rows</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argwhere</span><span class="p">(</span><span class="n">bad</span><span class="p">)[:</span><span class="mi">20</span><span class="p">]</span>
         <span class="n">rows</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">(</span>
@@ -623,16 +583,10 @@
     <span class="k">del</span> <span class="n">pose_stack</span>
     <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"group_for_block"</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">group_for_block</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="n">correlation_indices</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.rotamer_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">_correlation_indices</span>
 
-    <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">)</span>
-    <span class="n">counts</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-        <span class="n">correlation_indices</span><span class="p">(</span>
-            <span class="n">counts</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"correlated_groups"</span><span class="p">,</span> <span class="p">()),</span> <span class="n">counts</span>
-        <span class="p">),</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">b</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">b</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
+    <span class="k">return</span> <span class="n">_correlation_indices</span><span class="p">(</span>
+        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"correlated_groups"</span><span class="p">,</span> <span class="p">())</span>
     <span class="p">)</span>
 
 
@@ -849,6 +803,7 @@
             <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">status_np</span><span class="p">):</span>
+            <span class="n">_assert_connections_are_well_formed</span><span class="p">(</span><span class="n">kinds</span><span class="p">,</span> <span class="n">conns_np</span><span class="p">)</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"malformed inter-residue connections: pose status </span><span class="si">{</span><span class="n">status_np</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
@@ -997,111 +952,7 @@
                 <span class="p">),</span>
                 <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span>
             <span class="p">)</span></div>
-
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_find_connections_in_sequences</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">sequences</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span>
-    <span class="p">):</span>
-        <span class="k">del</span> <span class="n">pbt</span>
-        <span class="k">return</span> <span class="n">find_connections_in_sequences</span><span class="p">(</span><span class="n">sequences</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_find_connection_pairs_for_residue_subset</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span>
-        <span class="n">sequences</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span>
-        <span class="n">block_types64</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">residue_connections</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]],</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]]:</span>
-        <span class="k">return</span> <span class="n">resolve_connection_pairs</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
-            <span class="n">sequences</span><span class="p">,</span>
-            <span class="n">backend_for_array</span><span class="p">(</span><span class="n">block_types64</span><span class="p">)</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">block_types64</span><span class="p">),</span>
-            <span class="n">residue_connections</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_incorporate_extra_connections_into_inter_res_conn_set</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">expoly_connections</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]],</span>
-        <span class="n">inter_residue_connections64</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">expoly_connections</span><span class="p">):</span>
-            <span class="k">return</span>
-        <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">inter_residue_connections64</span><span class="p">)</span>
-        <span class="n">dev</span><span class="p">,</span> <span class="n">i64</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">inter_residue_connections64</span><span class="p">),</span> <span class="n">b</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span>
-        <span class="n">p</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
-                <span class="p">[</span><span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">cs</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">expoly_connections</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">cs</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span>
-            <span class="p">),</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">i64</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">c</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">x</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">expoly_connections</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">cs</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">),</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">i64</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">b1</span><span class="p">,</span> <span class="n">c1</span><span class="p">,</span> <span class="n">b2</span><span class="p">,</span> <span class="n">c2</span> <span class="o">=</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">3</span><span class="p">]</span>
-        <span class="p">(</span>
-            <span class="n">inter_residue_connections64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b1</span><span class="p">,</span> <span class="n">c1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span>
-            <span class="n">inter_residue_connections64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b1</span><span class="p">,</span> <span class="n">c1</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span>
-        <span class="p">)</span> <span class="o">=</span> <span class="p">(</span><span class="n">b2</span><span class="p">,</span> <span class="n">c2</span><span class="p">)</span>
-        <span class="p">(</span>
-            <span class="n">inter_residue_connections64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b2</span><span class="p">,</span> <span class="n">c2</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span>
-            <span class="n">inter_residue_connections64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b2</span><span class="p">,</span> <span class="n">c2</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span>
-        <span class="p">)</span> <span class="o">=</span> <span class="p">(</span><span class="n">b1</span><span class="p">,</span> <span class="n">c1</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_pbt_w_canonical_aa1lc_lookup</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"bt_mapping_w_lcaa_1lc"</span><span class="p">):</span>
-            <span class="k">return</span>
-        <span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span>
-
-        <span class="n">lcaa</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">res</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">):</span>
-            <span class="n">one</span> <span class="o">=</span> <span class="n">_three2one</span><span class="p">(</span><span class="n">res</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">one</span><span class="p">:</span>
-                <span class="k">assert</span> <span class="n">one</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">lcaa</span>
-                <span class="n">lcaa</span><span class="p">[</span><span class="n">one</span><span class="p">]</span> <span class="o">=</span> <span class="n">i</span>
-        <span class="n">names</span> <span class="o">=</span> <span class="p">[</span><span class="o">*</span><span class="n">lcaa</span><span class="o">.</span><span class="n">keys</span><span class="p">(),</span> <span class="o">*</span><span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">]]</span>
-        <span class="n">inds</span> <span class="o">=</span> <span class="p">[</span><span class="o">*</span><span class="n">lcaa</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="o">*</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">))]</span>
-        <span class="nb">setattr</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span>
-            <span class="s2">"bt_mapping_w_lcaa_1lc"</span><span class="p">,</span>
-            <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="n">names</span><span class="o">=</span><span class="n">names</span><span class="p">,</span> <span class="n">bt_ind</span><span class="o">=</span><span class="n">inds</span><span class="p">)),</span>
-        <span class="p">)</span>
-        <span class="nb">setattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"bt_mapping_w_lcaa_1lc_ind"</span><span class="p">,</span> <span class="n">pandas</span><span class="o">.</span><span class="n">Index</span><span class="p">(</span><span class="n">names</span><span class="p">))</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_pbt_w_intraresidue_connection_atom_distances</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"conn_at_intrablock_bond_sep"</span><span class="p">):</span>
-            <span class="k">return</span>
-        <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
-        <span class="n">table</span> <span class="o">=</span> <span class="n">conn_intrablock_bond_sep_table</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">)</span>
-        <span class="nb">setattr</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span> <span class="s2">"conn_at_intrablock_bond_sep"</span><span class="p">,</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">table</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_inter_block_bondsep_from_connections</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span>
-        <span class="n">block_type_ind</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">real_blocks</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">inter_residue_connections</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">InterBlockBondsep</span><span class="p">:</span>
-        <span class="bp">cls</span><span class="o">.</span><span class="n">_annotate_pbt_w_intraresidue_connection_atom_distances</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">inter_residue_connections</span><span class="p">)</span>
-        <span class="n">safe</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">clip_min</span><span class="p">(</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">b</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">InterBlockBondsep</span><span class="o">.</span><span class="n">from_bonded_graph</span><span class="p">(</span>
-            <span class="n">b</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">real_blocks</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">n_conn</span><span class="p">[</span><span class="n">safe</span><span class="p">],</span> <span class="mi">0</span><span class="p">),</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">conn_at_intrablock_bond_sep</span><span class="p">[</span><span class="n">safe</span><span class="p">],</span>
-            <span class="n">inter_residue_connections</span><span class="p">,</span>
-        <span class="p">)</span></div>
+</div>
 
 </pre></div>
 

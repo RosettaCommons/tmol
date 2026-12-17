@@ -497,6 +497,8 @@
 
 <span class="n">_IndexSelection</span> <span class="o">=</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">np</span><span class="o">.</span><span class="n">integer</span> <span class="o">|</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span>
 <span class="n">_RESIDUE_ID</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s2">"^(?P&lt;number&gt;\d+)(?P&lt;insertion_code&gt;[A-Za-z]*)$"</span><span class="p">)</span>
+<span class="n">_SELECTION_STRING</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s2">"^\[[^\[\]]*\](?:\s*,\s*\[[^\[\]]*\])*$"</span><span class="p">)</span>
+<span class="n">_SELECTION_CLAUSE</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s2">"\[([^\[\]]*)\]"</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_is_scalar</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
@@ -595,7 +597,7 @@
 
 
 <div class="viewcode-block" id="get_sequence">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.get_sequence">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.get_sequence">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_sequence</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""One-letter sequence of one pose's real (non-padding) blocks."""</span>
     <span class="n">row</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span>
@@ -619,7 +621,7 @@
 
 
 <div class="viewcode-block" id="get_ligand_mask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.get_ligand_mask">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.get_ligand_mask">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_ligand_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Boolean mask shaped ``[n_poses, max_n_blocks]`` for non-polymer blocks."""</span>
     <span class="k">return</span> <span class="n">_type_mask</span><span class="p">(</span>
@@ -633,7 +635,7 @@
 
 
 <div class="viewcode-block" id="get_polymer_type_mask">
-<a class="viewcode-back" href="../../../api/pose.html#tmol.pose.get_polymer_type_mask">[docs]</a>
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.get_polymer_type_mask">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_polymer_type_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">polymer_type</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Boolean mask shaped ``[n_poses, max_n_blocks]`` matching ``polymer_type``."""</span>
     <span class="k">return</span> <span class="n">_type_mask</span><span class="p">(</span>
@@ -647,7 +649,7 @@
 
 
 <div class="viewcode-block" id="metal_blocks">
-<a class="viewcode-back" href="../../../api/pose.html#tmol.pose.metal_blocks">[docs]</a>
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.metal_blocks">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">metal_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Indices of the blocks in one pose that carry metal sites."""</span>
     <span class="n">row</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span>
@@ -659,7 +661,7 @@
 
 
 <div class="viewcode-block" id="residue_label">
-<a class="viewcode-back" href="../../../api/pose.html#tmol.pose.residue_label">[docs]</a>
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.residue_label">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">residue_label</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">block</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""``"chain resnum name3"`` for one block."""</span>
     <span class="n">pdb</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span>
@@ -669,7 +671,7 @@
 
 
 <div class="viewcode-block" id="atom_label">
-<a class="viewcode-back" href="../../../api/pose.html#tmol.pose.atom_label">[docs]</a>
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.atom_label">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">atom_label</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">atom</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""``"chain resnum name3 atom"`` for a per-pose atom index."""</span>
     <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
@@ -682,8 +684,98 @@
 
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_selection_range</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">numbers</span><span class="p">,</span> <span class="n">codes</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Match an inclusive pose range or an author residue range with insertions."""</span>
+    <span class="n">negate</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"~"</span><span class="p">)</span>
+    <span class="n">spec</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">removeprefix</span><span class="p">(</span><span class="s2">"~"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">spec</span> <span class="o">==</span> <span class="s2">"*"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="ow">not</span> <span class="n">negate</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="n">low</span><span class="p">,</span> <span class="n">dash</span><span class="p">,</span> <span class="n">high</span> <span class="o">=</span> <span class="n">spec</span><span class="o">.</span><span class="n">partition</span><span class="p">(</span><span class="s2">"-"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">dash</span><span class="p">:</span>
+        <span class="n">high</span> <span class="o">=</span> <span class="n">low</span>
+    <span class="k">if</span> <span class="n">codes</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">low</span><span class="o">.</span><span class="n">isdecimal</span><span class="p">()</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">high</span><span class="o">.</span><span class="n">isdecimal</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid poses field: </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">selected</span> <span class="o">=</span> <span class="p">(</span><span class="n">numbers</span> <span class="o">&gt;=</span> <span class="nb">int</span><span class="p">(</span><span class="n">low</span><span class="p">))</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">numbers</span> <span class="o">&lt;=</span> <span class="nb">int</span><span class="p">(</span><span class="n">high</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">start</span><span class="p">,</span> <span class="n">stop</span> <span class="o">=</span> <span class="n">_RESIDUE_ID</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="n">low</span><span class="p">),</span> <span class="n">_RESIDUE_ID</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="n">high</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">start</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">stop</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid residues field: </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="c1"># Author IDs sort as 12, 12A, 12B, 13. A bare 12 excludes its insertions.</span>
+        <span class="n">first</span><span class="p">,</span> <span class="n">last</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">start</span><span class="p">[</span><span class="s2">"number"</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">stop</span><span class="p">[</span><span class="s2">"number"</span><span class="p">])</span>
+        <span class="n">after</span> <span class="o">=</span> <span class="p">(</span><span class="n">numbers</span> <span class="o">&gt;</span> <span class="n">first</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">numbers</span> <span class="o">==</span> <span class="n">first</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">codes</span> <span class="o">&gt;=</span> <span class="n">start</span><span class="p">[</span><span class="s2">"insertion_code"</span><span class="p">])</span>
+        <span class="p">)</span>
+        <span class="n">before</span> <span class="o">=</span> <span class="p">(</span><span class="n">numbers</span> <span class="o">&lt;</span> <span class="n">last</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">numbers</span> <span class="o">==</span> <span class="n">last</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">codes</span> <span class="o">&lt;=</span> <span class="n">stop</span><span class="p">[</span><span class="s2">"insertion_code"</span><span class="p">])</span>
+        <span class="p">)</span>
+        <span class="n">selected</span> <span class="o">=</span> <span class="n">after</span> <span class="o">&amp;</span> <span class="n">before</span>
+    <span class="k">return</span> <span class="o">~</span><span class="n">selected</span> <span class="k">if</span> <span class="n">negate</span> <span class="k">else</span> <span class="n">selected</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_selection_chains</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">labels</span><span class="p">):</span>
+    <span class="n">negate</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"~"</span><span class="p">)</span>
+    <span class="n">chains</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">removeprefix</span><span class="p">(</span><span class="s2">"~"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">chains</span> <span class="o">==</span> <span class="s2">"*"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="ow">not</span> <span class="n">negate</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">chains</span><span class="o">.</span><span class="n">isascii</span><span class="p">()</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">chains</span><span class="o">.</span><span class="n">isalnum</span><span class="p">():</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid chains field: </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">selected</span> <span class="o">=</span> <span class="n">labels</span> <span class="o">==</span> <span class="n">chains</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">chains</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">isin</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">chains</span><span class="p">))</span>
+    <span class="k">return</span> <span class="o">~</span><span class="n">selected</span> <span class="k">if</span> <span class="n">negate</span> <span class="k">else</span> <span class="n">selected</span>
+
+
+<div class="viewcode-block" id="select_blocks_from_pose_stack">
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.select_blocks_from_pose_stack">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">select_blocks_from_pose_stack</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">selection_string</span><span class="p">:</span> <span class="nb">str</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Select real blocks by pose index, PDB chain and author residue number.</span>
+
+<span class="sd">    Each clause is ``[poses,chains,residues]``. Join clauses with commas for</span>
+<span class="sd">    their union. In any field, ``*`` means all and ``~`` negates a selection.</span>
+<span class="sd">    Pose indices start at zero. Pose and residue ranges include both ends.</span>
+
+<span class="sd">    For example, ``[0,AB,5],[1,~C,10-20]`` selects residue 5 on chains A</span>
+<span class="sd">    and B of pose 0 and residues 10 through 20 outside chain C of pose 1.</span>
+<span class="sd">    A bare residue number excludes insertions. The range ``12-12B`` includes</span>
+<span class="sd">    12, 12A and 12B, while ``12-13`` includes all insertions between 12 and 13.</span>
+
+<span class="sd">    The Boolean result has shape ``[n_poses, max_n_blocks]`` on the pose device.</span>
+<span class="sd">    """</span>
+    <span class="n">stripped</span> <span class="o">=</span> <span class="n">selection_string</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">_SELECTION_STRING</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="n">stripped</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid selection string: </span><span class="si">{</span><span class="n">selection_string</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="n">pdb</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span>
+    <span class="n">mask</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">clause</span> <span class="ow">in</span> <span class="n">_SELECTION_CLAUSE</span><span class="o">.</span><span class="n">findall</span><span class="p">(</span><span class="n">stripped</span><span class="p">):</span>
+        <span class="n">fields</span> <span class="o">=</span> <span class="n">clause</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">","</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">fields</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"selection clause must have 3 comma-separated fields "</span>
+                <span class="sa">f</span><span class="s2">"(poses, chains, residues): </span><span class="si">{</span><span class="n">clause</span><span class="si">!r}</span><span class="s2">"</span>
+            <span class="p">)</span>
+        <span class="n">poses</span><span class="p">,</span> <span class="n">chains</span><span class="p">,</span> <span class="n">residues</span> <span class="o">=</span> <span class="nb">map</span><span class="p">(</span><span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">poses</span> <span class="o">!=</span> <span class="s2">"*"</span><span class="p">:</span>
+            <span class="n">rows</span> <span class="o">=</span> <span class="n">_selection_range</span><span class="p">(</span><span class="n">poses</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">))</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">rows</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+                <span class="k">continue</span>
+        <span class="n">mask</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span> <span class="o">|=</span> <span class="n">_selection_chains</span><span class="p">(</span>
+            <span class="n">chains</span><span class="p">,</span> <span class="n">pdb</span><span class="o">.</span><span class="n">chain_labels</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>
+        <span class="p">)</span> <span class="o">&amp;</span> <span class="n">_selection_range</span><span class="p">(</span>
+            <span class="n">residues</span><span class="p">,</span> <span class="n">pdb</span><span class="o">.</span><span class="n">residue_labels</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span> <span class="n">pdb</span><span class="o">.</span><span class="n">residue_insertion_codes</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>
+        <span class="p">)</span>
+
+    <span class="c1"># PDB labels live on the host. Exclude padding on device to avoid a readback.</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">types</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">backend</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">types</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span></div>
+
+
+
 <div class="viewcode-block" id="block_for_residue_label">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.block_for_residue_label">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.block_for_residue_label">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">block_for_residue_label</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">chain</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">residue_id</span><span class="p">:</span> <span class="nb">str</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
@@ -706,7 +798,7 @@
 
 
 <div class="viewcode-block" id="blocks_for_residue_labels">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.blocks_for_residue_labels">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.blocks_for_residue_labels">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">blocks_for_residue_labels</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">chain</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">residue_numbers</span><span class="p">:</span> <span class="n">Array</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -740,7 +832,7 @@
 
 
 <div class="viewcode-block" id="atom_for_residue_label">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.atom_for_residue_label">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.atom_for_residue_label">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">atom_for_residue_label</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">res_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">atom_id</span><span class="p">:</span> <span class="nb">str</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -761,7 +853,7 @@
 
 
 <div class="viewcode-block" id="constraint_atoms_for_labels">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.constraint_atoms_for_labels">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.constraint_atoms_for_labels">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">constraint_atoms_for_labels</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">atoms</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -778,7 +870,7 @@
 
 
 <div class="viewcode-block" id="get_torsion_names">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.get_torsion_names">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ops.get_torsion_names">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_torsion_names</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">block</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Names of the torsions defined on a block's type, in database order."""</span>
     <span class="k">return</span> <span class="n">torsion_names_for_block</span><span class="p">(</span>
@@ -791,7 +883,7 @@
 
 
 <div class="viewcode-block" id="get_named_torsions">
-<a class="viewcode-back" href="../../../api/pose.html#tmol.pose.get_named_torsions">[docs]</a>
+<a class="viewcode-back" href="../../../api/pose.html#tmol.ops.get_named_torsions">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_named_torsions</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">poses</span><span class="p">:</span> <span class="n">_IndexSelection</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -865,8 +957,6 @@
     <span class="n">ok</span> <span class="o">=</span> <span class="p">(</span><span class="n">inds</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">ok</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="n">flat</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">backend</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"torch"</span><span class="p">:</span>
-            <span class="n">flat</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">flat</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float64"</span><span class="p">))</span>
         <span class="n">sel</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
             <span class="n">inds</span><span class="p">[</span><span class="n">ok</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">backend</span><span class="o">.</span><span class="n">idx_dtype</span>
         <span class="p">)</span>

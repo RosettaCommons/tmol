@@ -503,7 +503,7 @@
     <span class="n">_default_canonical_ordering</span><span class="p">,</span>
     <span class="n">_default_packed_block_types</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._methyl_branches</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.methyl_branches</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_ORIENTATION_ROUNDOFF_BOUND</span><span class="p">,</span>
     <span class="n">_normalized_methyl_volume</span><span class="p">,</span>
 <span class="p">)</span>
@@ -524,12 +524,14 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">structure_io</span> <span class="k">as</span> <span class="n">_structure_io_shared</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.atom37</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">Atom37MappingError</span><span class="p">,</span>
-    <span class="n">atom37_mapping</span> <span class="k">as</span> <span class="n">_atom37_mapping</span><span class="p">,</span>
+    <span class="n">canonical_atom37_coords</span><span class="p">,</span>
     <span class="n">atom37_slot_map_for_ordering</span> <span class="k">as</span> <span class="n">_core_atom37_slot_map</span><span class="p">,</span>
     <span class="n">has_ambiguous_his_template</span> <span class="k">as</span> <span class="n">_has_ambiguous_his_template</span><span class="p">,</span>
     <span class="n">prepare_atom37_biotite_topology</span> <span class="k">as</span> <span class="n">_prepare_atom37_biotite_topology</span><span class="p">,</span>
     <span class="n">prepare_atom37_routing</span> <span class="k">as</span> <span class="n">_prepare_atom37_routing</span><span class="p">,</span>
-    <span class="n">required_mainchain_entries</span> <span class="k">as</span> <span class="n">_required_mainchain_entries</span><span class="p">,</span>
+    <span class="n">raise_malformed_atom37_triplets</span><span class="p">,</span>
+    <span class="n">raise_missing_mainchain_coords</span><span class="p">,</span>
+    <span class="n">validate_atom37_shape</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">covalent_bonds_from_biotite</span> <span class="k">as</span> <span class="n">_covalent_bonds_from_biotite</span><span class="p">,</span>
@@ -545,10 +547,7 @@
     <span class="n">atomworks_restype_map</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.build_context</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseBuildContext</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">canonical_reference_coords</span><span class="p">,</span>
-    <span class="n">prepare_canonical_atom_array</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_canonical_atom_array</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_atom_mapping</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">map_atoms_to_canonical</span> <span class="k">as</span> <span class="n">_map_atoms_to_canonical</span><span class="p">,</span>
 <span class="p">)</span>
@@ -557,10 +556,11 @@
     <span class="n">format_missing_heavy_atoms_for_pose</span><span class="p">,</span>
     <span class="n">format_missing_ligand_atoms_error</span><span class="p">,</span>
     <span class="n">format_nan_coords_error</span><span class="p">,</span>
+    <span class="n">remap_atom_mapping</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.polymer_gaps</span><span class="w"> </span><span class="kn">import</span> <span class="n">filter_disconnected_bonds</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_export</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_biotite_from_canonical_form_impl</span><span class="p">,</span>
-    <span class="n">_renumbered_for_cif</span> <span class="k">as</span> <span class="n">_core_renumbered_for_cif</span><span class="p">,</span>
+    <span class="n">atom_array_from_canonical_fields</span><span class="p">,</span>
     <span class="n">atom_array_from_pose_stack</span> <span class="k">as</span> <span class="n">_core_atom_array_from_pose_stack</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_io</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
@@ -579,7 +579,6 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._fragmentation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FragmentedLigandPoseMapping</span>
 
 <span class="n">_MAX_PREPARED_BATCH_SIZES</span> <span class="o">=</span> <span class="mi">4</span>
-<span class="n">RESIDUE_ANNOTATIONS</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"hetero"</span><span class="p">,</span> <span class="s2">"is_polymer"</span><span class="p">,</span> <span class="s2">"chain_type"</span><span class="p">)</span>
 <span class="n">_filter_supported_atoms_and_connectivity</span> <span class="o">=</span> <span class="p">(</span>
     <span class="n">_structure_context</span><span class="o">.</span><span class="n">_filter_supported_atoms_and_connectivity</span>
 <span class="p">)</span>
@@ -991,11 +990,11 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="n">absent</span><span class="p">,</span> <span class="n">any_malformed</span><span class="p">,</span> <span class="n">any_absent</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="nb">bool</span><span class="p">(</span><span class="n">malformed</span><span class="o">.</span><span class="n">any</span><span class="p">()),</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="n">any_malformed</span><span class="p">:</span>
-            <span class="n">_raise_malformed_atom37_triplets</span><span class="p">(</span>
-                <span class="n">malformed</span><span class="p">,</span> <span class="n">has_inf</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">mapped_token_id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">mapped_slot</span>
+            <span class="n">raise_malformed_atom37_triplets</span><span class="p">(</span>
+                <span class="n">malformed</span><span class="p">,</span> <span class="n">has_inf</span><span class="p">,</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mapped_token_id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">mapped_slot</span><span class="p">)</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">any_absent</span><span class="p">:</span>
-            <span class="n">_raise_missing_mainchain_coords</span><span class="p">(</span><span class="n">absent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">required_mainchain_entries</span><span class="p">)</span>
+            <span class="n">raise_missing_mainchain_coords</span><span class="p">(</span><span class="n">absent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">required_mainchain_entries</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">coords</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
@@ -1158,47 +1157,26 @@
         <span class="p">(</span><span class="s2">"context"</span><span class="p">,</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">context</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">),</span>
     <span class="p">)</span>
-    <span class="k">if</span> <span class="n">context</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">param_db</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">ligand_params_files</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Pass either context= or param_db=/ligand_params_files, not both; the context "</span>
-                <span class="s2">"already carries its parameter database."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">prepare_ligands</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"context= already contains prepared ligands; do not also pass prepare_ligands=True."</span>
-            <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">prepare_ligands</span> <span class="ow">and</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_input_hydrogens</span><span class="p">(</span>
-                <span class="n">biotite_structure</span><span class="p">,</span>
-                <span class="n">ligand_ph</span><span class="p">,</span>
-                <span class="kc">None</span><span class="p">,</span>
-                <span class="p">(</span><span class="n">param_db</span> <span class="ow">or</span> <span class="n">_paramdb_for_biotite</span><span class="p">())</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span>
-                <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"find_additional_metal_coordination"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
-            <span class="p">)</span>
-        <span class="n">context</span> <span class="o">=</span> <span class="n">build_context_from_atom_array</span><span class="p">(</span>
-            <span class="n">biotite_structure</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-            <span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span>
-            <span class="n">prepare_ligands</span><span class="o">=</span><span class="n">prepare_ligands</span><span class="p">,</span>
-            <span class="n">ligand_ph</span><span class="o">=</span><span class="n">ligand_ph</span><span class="p">,</span>
-            <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
-            <span class="n">strict_ligands</span><span class="o">=</span><span class="n">strict_ligands</span><span class="p">,</span>
-            <span class="n">ligand_params_files</span><span class="o">=</span><span class="n">ligand_params_files</span><span class="p">,</span>
-            <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
-            <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
-            <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
-            <span class="n">ligand_params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_input_hydrogens</span><span class="p">(</span>
-            <span class="n">biotite_structure</span><span class="p">,</span>
-            <span class="n">ligand_ph</span><span class="p">,</span>
-            <span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
-            <span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span>
-            <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"find_additional_metal_coordination"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
-        <span class="p">)</span>
+    <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">_structure_context</span><span class="o">.</span><span class="n">prepare_pose_input</span><span class="p">(</span>
+        <span class="n">biotite_structure</span><span class="p">,</span>
+        <span class="n">context</span><span class="p">,</span>
+        <span class="n">build_context</span><span class="o">=</span><span class="n">build_context_from_atom_array</span><span class="p">,</span>
+        <span class="n">default_database</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">,</span>
+        <span class="n">input_hydrogens</span><span class="o">=</span><span class="n">_with_input_hydrogens</span><span class="p">,</span>
+        <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
+        <span class="n">find_metal_coordination</span><span class="o">=</span><span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"find_additional_metal_coordination"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span>
+        <span class="n">prepare_ligands</span><span class="o">=</span><span class="n">prepare_ligands</span><span class="p">,</span>
+        <span class="n">ligand_ph</span><span class="o">=</span><span class="n">ligand_ph</span><span class="p">,</span>
+        <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
+        <span class="n">strict_ligands</span><span class="o">=</span><span class="n">strict_ligands</span><span class="p">,</span>
+        <span class="n">ligand_params_files</span><span class="o">=</span><span class="n">ligand_params_files</span><span class="p">,</span>
+        <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
+        <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
+        <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
+        <span class="n">ligand_params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">fragment_mapping</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">context</span><span class="o">.</span><span class="n">fragment_definitions</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._fragmentation</span><span class="w"> </span><span class="kn">import</span> <span class="n">_expand_fragmented_ligands</span>
@@ -1227,20 +1205,13 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"res_not_connected must be a boolean [pose, residue, 2] tensor on the pose device"</span>
             <span class="p">)</span>
-        <span class="n">bonds</span> <span class="o">=</span> <span class="n">cf</span><span class="o">.</span><span class="n">covalent_bonds</span>
-        <span class="k">if</span> <span class="n">bonds</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">ports</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="o">.</span><span class="n">polymer_conn_inds</span>
-            <span class="n">remove</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">bonds</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">direction</span><span class="p">,</span> <span class="n">names</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span>
-                <span class="p">(</span><span class="n">ports</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">,</span> <span class="n">ports</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">)</span>
-            <span class="p">):</span>
-                <span class="n">lookup</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">names</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">):</span>
-                    <span class="n">pose</span><span class="p">,</span> <span class="n">residue</span> <span class="o">=</span> <span class="n">bonds</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">bonds</span><span class="p">[:,</span> <span class="n">column</span><span class="p">]</span>
-                    <span class="n">remove</span> <span class="o">|=</span> <span class="n">disconnected</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">residue</span><span class="p">,</span> <span class="n">direction</span><span class="p">]</span> <span class="o">&amp;</span> <span class="p">(</span>
-                        <span class="n">bonds</span><span class="p">[:,</span> <span class="n">column</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">lookup</span><span class="p">[</span><span class="n">cf</span><span class="o">.</span><span class="n">res_types</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">residue</span><span class="p">]]</span>
-                    <span class="p">)</span>
-            <span class="n">bonds</span> <span class="o">=</span> <span class="n">bonds</span><span class="p">[</span><span class="o">~</span><span class="n">remove</span><span class="p">]</span>
+        <span class="n">bonds</span> <span class="o">=</span> <span class="n">filter_disconnected_bonds</span><span class="p">(</span>
+            <span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
+            <span class="n">cf</span><span class="o">.</span><span class="n">res_types</span><span class="p">,</span>
+            <span class="n">cf</span><span class="o">.</span><span class="n">covalent_bonds</span><span class="p">,</span>
+            <span class="n">disconnected</span><span class="p">,</span>
+            <span class="n">as_index</span><span class="o">=</span><span class="k">lambda</span> <span class="n">values</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+        <span class="p">)</span>
         <span class="n">cf</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">cf</span><span class="p">,</span> <span class="n">res_not_connected</span><span class="o">=</span><span class="n">disconnected</span><span class="p">,</span> <span class="n">covalent_bonds</span><span class="o">=</span><span class="n">bonds</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">(</span>
@@ -1318,8 +1289,7 @@
             <span class="n">minimize</span><span class="o">=</span><span class="n">optH_minimize</span><span class="p">,</span>
             <span class="n">flip_NHQ</span><span class="o">=</span><span class="n">flip_NHQ</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">new_for_old</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="s2">"ps_atom_mapping"</span> <span class="ow">in</span> <span class="n">opt_return_vals</span><span class="p">:</span>
-            <span class="n">_remap_atom_mapping</span><span class="p">(</span><span class="n">opt_return_vals</span><span class="p">,</span> <span class="n">new_for_old</span><span class="p">)</span>
+        <span class="n">remap_atom_mapping</span><span class="p">(</span><span class="n">opt_return_vals</span><span class="p">,</span> <span class="n">new_for_old</span><span class="p">)</span>
     <span class="k">elif</span> <span class="p">(</span>
         <span class="ow">not</span> <span class="n">backprop_compatible_rebuild</span>
         <span class="ow">and</span> <span class="n">block_has_missing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
@@ -1353,11 +1323,12 @@
     <span class="k">if</span> <span class="n">fragment_mapping</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">split_block_mapping</span> <span class="o">=</span> <span class="n">fragment_mapping</span>
     <span class="n">_assert_no_nan_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">return_context</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span>
-    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">opt_return_vals</span><span class="p">)</span> <span class="o">&gt;</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">return_missing</span> <span class="k">else</span> <span class="mi">1</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">opt_return_vals</span>
-    <span class="k">return</span> <span class="n">pose_stack</span>
+    <span class="k">return</span> <span class="n">_structure_context</span><span class="o">.</span><span class="n">pose_build_result</span><span class="p">(</span>
+        <span class="n">pose_stack</span><span class="p">,</span>
+        <span class="n">opt_return_vals</span><span class="p">,</span>
+        <span class="n">context</span><span class="o">=</span><span class="n">context</span> <span class="k">if</span> <span class="n">return_context</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">return_missing</span><span class="o">=</span><span class="n">return_missing</span><span class="p">,</span>
+    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_pack_after_construction</span><span class="p">(</span>
@@ -1397,16 +1368,6 @@
     <span class="k">if</span> <span class="n">optH_minimize</span> <span class="ow">and</span> <span class="n">optimize_hydrogens</span><span class="p">:</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">_minimize_proton_chis</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span><span class="o">.</span><span class="n">_opth_score_function</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">pose_stack</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_remap_atom_mapping</span><span class="p">(</span><span class="n">opt_return_vals</span><span class="p">:</span> <span class="nb">dict</span><span class="p">,</span> <span class="n">new_for_old</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">can</span><span class="p">,</span> <span class="n">ps</span> <span class="o">=</span> <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"can_atom_mapping"</span><span class="p">],</span> <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"ps_atom_mapping"</span><span class="p">]</span>
-    <span class="n">new</span> <span class="o">=</span> <span class="n">new_for_old</span><span class="p">[</span><span class="n">ps</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">long</span><span class="p">(),</span> <span class="n">ps</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">long</span><span class="p">()]</span>
-    <span class="n">kept</span> <span class="o">=</span> <span class="n">new</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-    <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"can_atom_mapping"</span><span class="p">]</span> <span class="o">=</span> <span class="n">can</span><span class="p">[</span><span class="n">kept</span><span class="p">]</span>
-    <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"ps_atom_mapping"</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">ps</span><span class="p">[</span><span class="n">kept</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">new</span><span class="p">[</span><span class="n">kept</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">ps</span><span class="o">.</span><span class="n">dtype</span><span class="p">)),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
-    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_restore_canonical_input_coords</span><span class="p">(</span>
@@ -1455,6 +1416,7 @@
     <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._pack_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_atoms_placed_by_samplers</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.input_completion</span><span class="w"> </span><span class="kn">import</span> <span class="n">packer_atom_table</span>
 
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
     <span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span> <span class="o">=</span> <span class="n">pose_atom_mapping</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">canonical_atom_mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span>
@@ -1463,14 +1425,11 @@
         <span class="n">pose_atom_mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
     <span class="p">)</span>
     <span class="n">repacked</span> <span class="o">=</span> <span class="n">repacked_blocks</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
-    <span class="n">placed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">block_type</span><span class="p">[</span><span class="n">repacked</span><span class="p">])</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+    <span class="n">table</span> <span class="o">=</span> <span class="n">packer_atom_table</span><span class="p">(</span>
+        <span class="n">pbt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">bt</span><span class="p">:</span> <span class="n">_atoms_placed_by_samplers</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span>
     <span class="p">)</span>
-    <span class="k">for</span> <span class="n">bt_ind</span> <span class="ow">in</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">block_type</span><span class="p">[</span><span class="n">repacked</span><span class="p">])</span><span class="o">.</span><span class="n">tolist</span><span class="p">():</span>
-        <span class="n">rt</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">[</span><span class="n">bt_ind</span><span class="p">]</span>
-        <span class="n">placed</span><span class="p">[</span><span class="n">bt_ind</span><span class="p">,</span> <span class="p">:</span> <span class="n">rt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-            <span class="n">_atoms_placed_by_samplers</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">placed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">table</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">repacked</span> <span class="o">&amp;</span> <span class="n">placed</span><span class="p">[</span><span class="n">block_type</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">block_atom</span><span class="p">]</span>
 
 
@@ -1502,145 +1461,15 @@
 <span class="c1"># ---- Biotite / Atom37 / AtomWorks / File / Sequence adapters ----</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_renumbered_for_cif</span><span class="p">(</span><span class="n">structure</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">_core_renumbered_for_cif</span><span class="p">(</span><span class="n">structure</span><span class="p">)</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_validate_atom37_coords</span><span class="p">(</span>
     <span class="n">atom37_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch_device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">if</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">4</span> <span class="ow">or</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span> <span class="o">!=</span> <span class="p">(</span><span class="mi">37</span><span class="p">,</span> <span class="mi">3</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"atom37_coords must have shape [n_poses, n_tokens, 37, 3]; "</span>
-            <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-        <span class="p">)</span>
+    <span class="n">validate_atom37_shape</span><span class="p">(</span><span class="n">atom37_coords</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"atom37_coords must have dtype torch.float32; got </span><span class="si">{</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">dtype</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
     <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"torch_device"</span><span class="p">,</span> <span class="n">torch_device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">))</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_raise_malformed_atom37_triplets</span><span class="p">(</span>
-    <span class="n">malformed</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">has_infinity</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">mapped_token_id</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">mapped_slot</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">details</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="sa">f</span><span class="s2">"pose=</span><span class="si">{</span><span class="n">pose</span><span class="si">}</span><span class="s2"> token_id=</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="n">mapped_token_id</span><span class="p">[</span><span class="n">ma</span><span class="p">])</span><span class="si">}</span><span class="s2"> "</span>
-        <span class="sa">f</span><span class="s2">"atom37_slot=</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="n">mapped_slot</span><span class="p">[</span><span class="n">ma</span><span class="p">])</span><span class="si">}</span><span class="s2"> "</span>
-        <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="s1">'contains infinity'</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="n">has_infinity</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span><span class="w"> </span><span class="n">ma</span><span class="p">]</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="s1">'partial NaN'</span><span class="si">}</span><span class="s2">)"</span>
-        <span class="k">for</span> <span class="n">pose</span><span class="p">,</span> <span class="n">ma</span> <span class="ow">in</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">malformed</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()[:</span><span class="mi">20</span><span class="p">]</span>
-    <span class="p">]</span>
-    <span class="n">count</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="n">malformed</span><span class="p">))</span>
-    <span class="n">tail</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"; ... and </span><span class="si">{</span><span class="n">count</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">20</span><span class="si">}</span><span class="s2"> more"</span> <span class="k">if</span> <span class="n">count</span> <span class="o">&gt;</span> <span class="mi">20</span> <span class="k">else</span> <span class="s2">""</span>
-    <span class="k">raise</span> <span class="n">Atom37MappingError</span><span class="p">(</span>
-        <span class="s2">"Malformed mapped Atom37 coordinate triplet(s): "</span>
-        <span class="o">+</span> <span class="s2">"; "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">details</span><span class="p">)</span>
-        <span class="o">+</span> <span class="n">tail</span>
-        <span class="o">+</span> <span class="s2">". Each mapped triplet must be wholly finite or exactly "</span>
-        <span class="s2">"[NaN, NaN, NaN] for a missing atom."</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_validate_mapped_atom37_triplets</span><span class="p">(</span>
-    <span class="n">source_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">mapped_token_id</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">mapped_slot</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">has_inf</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">isinf</span><span class="p">(</span><span class="n">source_coords</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">nan_count</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">source_coords</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">malformed</span> <span class="o">=</span> <span class="n">has_inf</span> <span class="o">|</span> <span class="p">((</span><span class="n">nan_count</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">nan_count</span> <span class="o">&lt;</span> <span class="mi">3</span><span class="p">))</span>
-    <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">malformed</span><span class="p">)):</span>
-        <span class="n">_raise_malformed_atom37_triplets</span><span class="p">(</span>
-            <span class="n">malformed</span><span class="p">,</span> <span class="n">has_inf</span><span class="p">,</span> <span class="n">mapped_token_id</span><span class="p">,</span> <span class="n">mapped_slot</span>
-        <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_raise_missing_mainchain_coords</span><span class="p">(</span>
-    <span class="n">absent</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">required_mainchain_entries</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">missing</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="sa">f</span><span class="s2">"pose=</span><span class="si">{</span><span class="n">pose</span><span class="si">}</span><span class="s2"> residue=</span><span class="si">{</span><span class="n">required_mainchain_entries</span><span class="p">[</span><span class="n">entry</span><span class="p">][</span><span class="mi">2</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span>
-        <span class="k">for</span> <span class="n">entry</span><span class="p">,</span> <span class="n">pose</span> <span class="ow">in</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">absent</span><span class="o">.</span><span class="n">t</span><span class="p">(),</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-    <span class="p">]</span>
-    <span class="n">tail</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"; ... and </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">missing</span><span class="p">)</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">20</span><span class="si">}</span><span class="s2"> more"</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">missing</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">20</span> <span class="k">else</span> <span class="s2">""</span>
-    <span class="k">raise</span> <span class="n">Atom37MappingError</span><span class="p">(</span>
-        <span class="s2">"Required mainchain coordinates are missing from both usable "</span>
-        <span class="s2">"Atom37/Biotite coordinate sources: "</span>
-        <span class="o">+</span> <span class="s2">"; "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">missing</span><span class="p">[:</span><span class="mi">20</span><span class="p">])</span>
-        <span class="o">+</span> <span class="n">tail</span>
-        <span class="o">+</span> <span class="s2">". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "</span>
-        <span class="s2">"atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "</span>
-        <span class="s2">"are missing and never fall back to the reference."</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_validate_effective_mainchain_coords</span><span class="p">(</span>
-    <span class="n">canonical_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">required_mainchain_entries</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">],</span> <span class="o">...</span><span class="p">],</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">required_mainchain_entries</span><span class="p">:</span>
-        <span class="k">return</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">canonical_coords</span><span class="o">.</span><span class="n">device</span>
-    <span class="n">residues</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-        <span class="p">[</span><span class="n">e</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">required_mainchain_entries</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-        <span class="p">[</span><span class="n">e</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">required_mainchain_entries</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">absent</span> <span class="o">=</span> <span class="o">~</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">canonical_coords</span><span class="p">[:,</span> <span class="n">residues</span><span class="p">,</span> <span class="n">atoms</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">absent</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-        <span class="n">_raise_missing_mainchain_coords</span><span class="p">(</span><span class="n">absent</span><span class="p">,</span> <span class="n">required_mainchain_entries</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_populate_canonical_coords_from_atom37</span><span class="p">(</span>
-    <span class="n">atom37_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">biotite_structure</span><span class="p">:</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">,</span>
-    <span class="n">torch_device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-    <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span>
-    <span class="n">biotite_residues</span><span class="p">,</span>
-    <span class="n">valid_atom_mask</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span>
-    <span class="n">valid_res_inds</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span>
-    <span class="n">valid_atom_inds</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
-    <span class="n">_validate_atom37_coords</span><span class="p">(</span><span class="n">atom37_coords</span><span class="p">,</span> <span class="n">torch_device</span><span class="p">)</span>
-    <span class="n">token_id</span><span class="p">,</span> <span class="n">slot</span><span class="p">,</span> <span class="n">mapped_res</span><span class="p">,</span> <span class="n">mapped_at</span> <span class="o">=</span> <span class="n">_atom37_mapping</span><span class="p">(</span>
-        <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">valid_atom_mask</span><span class="p">,</span>
-        <span class="n">valid_res_inds</span><span class="p">,</span>
-        <span class="n">valid_atom_inds</span><span class="p">,</span>
-        <span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-    <span class="p">)</span>
-    <span class="n">ref</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span>
-        <span class="n">canonical_reference_coords</span><span class="p">(</span>
-            <span class="n">biotite_structure</span><span class="p">,</span>
-            <span class="nb">len</span><span class="p">(</span><span class="n">biotite_residues</span><span class="p">),</span>
-            <span class="n">co</span><span class="o">.</span><span class="n">max_n_canonical_atoms</span><span class="p">,</span>
-            <span class="n">valid_atom_mask</span><span class="p">,</span>
-            <span class="n">valid_res_inds</span><span class="p">,</span>
-            <span class="n">valid_atom_inds</span><span class="p">,</span>
-        <span class="p">),</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">ref_poses</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="n">ref</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="k">if</span> <span class="n">ref_poses</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"Biotite structure has </span><span class="si">{</span><span class="n">ref_poses</span><span class="si">}</span><span class="s2"> poses but atom37_coords has </span><span class="si">{</span><span class="n">n_poses</span><span class="si">}</span><span class="s2">"</span>
-        <span class="p">)</span>
-    <span class="k">if</span> <span class="n">ref_poses</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">n_poses</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="n">ref</span> <span class="o">=</span> <span class="n">ref</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-    <span class="n">tok_t</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">token_id</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">)</span>
-    <span class="n">slot_t</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">slot</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">)</span>
-    <span class="n">src</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="p">[:,</span> <span class="n">tok_t</span><span class="p">,</span> <span class="n">slot_t</span><span class="p">]</span>
-    <span class="n">_validate_mapped_atom37_triplets</span><span class="p">(</span><span class="n">src</span><span class="p">,</span> <span class="n">tok_t</span><span class="p">,</span> <span class="n">slot_t</span><span class="p">)</span>
-    <span class="n">ref</span><span class="p">[</span>
-        <span class="p">:,</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">mapped_res</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">),</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">mapped_at</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">),</span>
-    <span class="p">]</span> <span class="o">=</span> <span class="n">src</span>
-    <span class="k">return</span> <span class="n">ref</span><span class="p">,</span> <span class="n">n_poses</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_with_input_hydrogens</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">,</span> <span class="n">ph</span><span class="p">,</span> <span class="n">co</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">,</span> <span class="n">find_metal_coordination</span><span class="p">):</span>
@@ -1684,19 +1513,7 @@
     <span class="p">)</span>
     <span class="n">coordinates</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">coordinates</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_populate_canonical_coords_from_atom37</span><span class="p">(</span>
-            <span class="n">atom37_coords</span><span class="p">,</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">structure</span><span class="p">,</span>
-            <span class="n">device</span><span class="p">,</span>
-            <span class="n">canonical_ordering</span><span class="p">,</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">residue_names</span><span class="p">,</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">valid_atom_mask</span><span class="p">,</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">valid_res_inds</span><span class="p">,</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">valid_atom_inds</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">_validate_effective_mainchain_coords</span><span class="p">(</span>
-            <span class="n">coordinates</span><span class="p">,</span> <span class="n">_required_mainchain_entries</span><span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">structure</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="n">coordinates</span> <span class="o">=</span> <span class="n">canonical_atom37_coords</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">_canonical_form_from_host_plan</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">coordinates</span><span class="p">)</span></div>
 
 
@@ -1798,32 +1615,11 @@
     <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">include_virtual_atoms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SimpleNamespace</span>
-
-    <span class="n">names</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="s2">"coords"</span><span class="p">,</span>
-        <span class="s2">"res_types"</span><span class="p">,</span>
-        <span class="s2">"chain_id"</span><span class="p">,</span>
-        <span class="s2">"res_labels"</span><span class="p">,</span>
-        <span class="s2">"chain_labels"</span><span class="p">,</span>
-        <span class="s2">"residue_insertion_codes"</span><span class="p">,</span>
-        <span class="s2">"atom_occupancy"</span><span class="p">,</span>
-        <span class="s2">"atom_b_factor"</span><span class="p">,</span>
-        <span class="s2">"metal_origins"</span><span class="p">,</span>
-        <span class="s2">"residue_annotations"</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">host</span> <span class="o">=</span> <span class="n">SimpleNamespace</span><span class="p">(</span>
-        <span class="o">**</span><span class="p">{</span>
-            <span class="n">n</span><span class="p">:</span> <span class="n">v</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="k">else</span> <span class="n">v</span>
-            <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">names</span>
-            <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">cf</span><span class="p">,</span> <span class="n">n</span><span class="p">),)</span>
-        <span class="p">}</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">_biotite_from_canonical_form_impl</span><span class="p">(</span>
-        <span class="n">host</span><span class="p">,</span>
+    <span class="k">return</span> <span class="n">atom_array_from_canonical_fields</span><span class="p">(</span>
+        <span class="n">cf</span><span class="o">.</span><span class="n">as_dict</span><span class="p">(),</span>
         <span class="n">co</span> <span class="k">if</span> <span class="n">co</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">(),</span>
-        <span class="n">include_virtual_atoms</span><span class="p">,</span>
-    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">include_virtual_atoms</span><span class="o">=</span><span class="n">include_virtual_atoms</span><span class="p">,</span>
+    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="atom_array_from_pose_stack">

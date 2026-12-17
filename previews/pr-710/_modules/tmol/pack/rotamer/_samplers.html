@@ -507,11 +507,7 @@
     <span class="n">_get_or_store_annotation</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.dunbrack._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DunbrackParamResolver</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.na_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">N_BASE_PER_POLYMER</span><span class="p">,</span>
-    <span class="n">SYN_MEAN</span><span class="p">,</span>
-    <span class="n">NaTorsionParams</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.na_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">NaTorsionParams</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
@@ -523,7 +519,6 @@
     <span class="n">repeat_local_scan_plan</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.chi</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span><span class="p">,</span>
     <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span>
     <span class="n">apply_chi_sample_budget</span> <span class="k">as</span> <span class="n">_apply_chi_sample_budget</span><span class="p">,</span>
     <span class="n">budgeted_chi_samples</span> <span class="k">as</span> <span class="n">_budgeted_chi_samples</span><span class="p">,</span>
@@ -533,23 +528,10 @@
     <span class="n">n_conformers</span> <span class="k">as</span> <span class="n">_n_conformers</span><span class="p">,</span>
     <span class="n">sidechain_roots_for_chis</span> <span class="k">as</span> <span class="n">_sc_roots_for_chis</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">GroupSamplingPlan</span><span class="p">,</span>
-    <span class="n">GroupSamplingTopology</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">cached_group_sampling_topology</span><span class="p">,</span>
-    <span class="n">collect_anchor_library_chi</span><span class="p">,</span>
-    <span class="n">enumerate_group_conformers</span><span class="p">,</span>
-    <span class="n">group_atom_context</span><span class="p">,</span>
-    <span class="n">group_sample_layout</span><span class="p">,</span>
-    <span class="n">group_sampling_plans</span><span class="p">,</span>
-    <span class="n">group_sampling_topology</span><span class="p">,</span>
-    <span class="n">group_task_rows</span><span class="p">,</span>
     <span class="n">group_torsion_nodes</span><span class="p">,</span>
-    <span class="n">has_conjugation_connection</span> <span class="k">as</span> <span class="n">_has_conjugation</span><span class="p">,</span>
     <span class="n">register_conjugated_group_sampler</span><span class="p">,</span>
-    <span class="n">registration_masks</span><span class="p">,</span>
-    <span class="n">resolve_group_atom</span> <span class="k">as</span> <span class="n">_resolve_group_atom</span><span class="p">,</span>
-    <span class="n">sampled_group_chi</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_ROTAMER_LAYOUT_FIELDS</span><span class="p">,</span>
@@ -591,7 +573,6 @@
     <span class="n">annotate_na_sampler_residue</span><span class="p">,</span>
     <span class="n">expanded_samples</span> <span class="k">as</span> <span class="n">_expanded_samples</span><span class="p">,</span>
     <span class="n">na_chi_counts</span><span class="p">,</span>
-    <span class="n">na_chi_fill</span><span class="p">,</span>
     <span class="n">pack_na_sampler_params</span><span class="p">,</span>
     <span class="n">proton_combinations</span> <span class="k">as</span> <span class="n">_proton_combinations</span><span class="p">,</span>
 <span class="p">)</span>
@@ -926,17 +907,10 @@
         <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_annotation_resolver"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">resolver</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">is_unique</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Dunbrack residue-to-library names must be unique"</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span> <span class="o">=</span> <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="p">[</span>
-                <span class="s2">"dun_table_name"</span>
-            <span class="p">]</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_nchi_for_table</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">resolver</span><span class="o">.</span><span class="n">scoring_db_aux</span><span class="o">.</span><span class="n">nchi_for_table_set</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-            <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_library_sizes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">n_rotamers_for_tableset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-            <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span> <span class="o">=</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nchi_for_table</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_sizes</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="p">[</span><span class="s2">"dun_table_name"</span><span class="p">]</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(),</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">scoring_db_aux</span><span class="o">.</span><span class="n">nchi_for_table_set</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">n_rotamers_for_tableset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
             <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_resolver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_settings</span> <span class="o">=</span> <span class="n">resolver</span><span class="p">,</span> <span class="kc">None</span>
         <span class="n">settings</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">)</span>
@@ -958,9 +932,11 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
         <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_library_index</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lib_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Host library names and sampling counts for the active resolver."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">lib_name</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerRTCache</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
@@ -1015,8 +991,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
@@ -1027,8 +1002,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
@@ -1233,123 +1207,11 @@
         <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_opth_inputs</span><span class="p">(</span><span class="n">sampler</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">flip_values</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-    <span class="n">cache</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">opth_sample_cache</span>
-    <span class="k">if</span> <span class="n">flip_values</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">flip_values</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-            <span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-    <span class="n">idx</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">)]</span>
-    <span class="k">return</span> <span class="p">[</span>
-        <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">,</span>
-        <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span>
-        <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span>
-        <span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">,</span>
-        <span class="n">task</span><span class="o">.</span><span class="n">is_cons_bt_allowed</span><span class="p">,</span>
-        <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">idx</span><span class="p">],</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">n_samples_for_bt_by_orig_bt</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_atom</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">is_his</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">,</span>
-        <span class="n">cache</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
-        <span class="n">flip_values</span><span class="p">,</span>
-    <span class="p">]</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_OptHSampleValues</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span>
-        <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">opth_sampling_fill</span><span class="p">(</span>
-                <span class="o">*</span><span class="p">(</span>
-                    <span class="n">_host_array</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
-                    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">7</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">11</span><span class="p">,</span> <span class="mi">12</span><span class="p">,</span> <span class="mi">13</span><span class="p">,</span> <span class="mi">14</span><span class="p">,</span> <span class="mi">15</span><span class="p">)</span>
-                <span class="p">)</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">sources</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">shapes</span> <span class="o">=</span> <span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">sizes</span> <span class="o">=</span> <span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">]</span><span class="o">.</span><span class="n">numel</span><span class="p">(),</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">]</span><span class="o">.</span><span class="n">numel</span><span class="p">())</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">mark_non_differentiable</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">_go</span><span class="p">,</span> <span class="n">_ga</span><span class="p">,</span> <span class="n">grad_values</span><span class="p">):</span>
-        <span class="n">res</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="mi">17</span>
-        <span class="k">if</span> <span class="n">grad_values</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="p">(</span><span class="n">sources</span><span class="p">,)</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
-            <span class="n">active</span> <span class="o">=</span> <span class="n">sources</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-            <span class="n">grad</span> <span class="o">=</span> <span class="n">grad_values</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="nb">sum</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">sizes</span><span class="p">))</span><span class="o">.</span><span class="n">index_add</span><span class="p">(</span>
-                <span class="mi">0</span><span class="p">,</span> <span class="n">sources</span><span class="p">[</span><span class="n">active</span><span class="p">],</span> <span class="n">grad_values</span><span class="p">[</span><span class="n">active</span><span class="p">]</span>
-            <span class="p">)</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">13</span><span class="p">]</span> <span class="o">=</span> <span class="n">grad</span><span class="p">[:</span> <span class="n">ctx</span><span class="o">.</span><span class="n">sizes</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">shapes</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">14</span><span class="p">]</span> <span class="o">=</span> <span class="n">grad</span><span class="p">[</span><span class="n">ctx</span><span class="o">.</span><span class="n">sizes</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="p">:]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">shapes</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">res</span><span class="p">)</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_OptHProtonValues</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span>
-        <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">opth_sampling_proton</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">_host_array</span><span class="p">(</span><span class="n">a</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">args</span><span class="p">[:</span><span class="mi">7</span><span class="p">]),</span> <span class="n">args</span><span class="p">[</span><span class="mi">7</span><span class="p">])</span>
-        <span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">sources</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">ctx</span><span class="o">.</span><span class="n">size</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">mark_non_differentiable</span><span class="p">(</span><span class="n">atoms</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">_ga</span><span class="p">,</span> <span class="n">grad_values</span><span class="p">):</span>
-        <span class="n">res</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="mi">8</span>
-        <span class="k">if</span> <span class="n">grad_values</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="p">(</span><span class="n">sources</span><span class="p">,)</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
-            <span class="n">active</span> <span class="o">=</span> <span class="n">sources</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">grad_values</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
-                <span class="o">.</span><span class="n">index_add</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">sources</span><span class="p">[</span><span class="n">active</span><span class="p">],</span> <span class="n">grad_values</span><span class="p">[</span><span class="n">active</span><span class="p">])</span>
-                <span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">res</span><span class="p">)</span>
-
-
 <div class="viewcode-block" id="OptHSampler">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler">[docs]</a>
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">OptHSampler</span><span class="p">(</span><span class="n">OptHSamplerBase</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Build rotamers by sampling proton chi angles and optional NHQ flips."""</span>
-
-    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span>
-        <span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span>
-    <span class="p">)</span>
-    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_fill_opth_samples</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">be</span><span class="p">,</span>
-        <span class="n">pose</span><span class="p">,</span>
-        <span class="n">task</span><span class="p">,</span>
-        <span class="n">sampler_idx</span><span class="p">,</span>
-        <span class="n">host</span><span class="p">,</span>
-        <span class="n">c_types</span><span class="p">,</span>
-        <span class="n">c_poses</span><span class="p">,</span>
-        <span class="n">c_blocks</span><span class="p">,</span>
-        <span class="n">orig_types</span><span class="p">,</span>
-        <span class="n">flips</span><span class="p">,</span>
-        <span class="n">counts</span><span class="p">,</span>
-    <span class="p">):</span>
-        <span class="n">inputs</span> <span class="o">=</span> <span class="n">_opth_inputs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">flip_values</span><span class="o">=</span><span class="n">flips</span><span class="p">)</span>
-        <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span> <span class="o">=</span> <span class="n">_OptHSampleValues</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">inputs</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">owners</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="n">atoms</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="n">values</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_fill_proton_chi_for_all_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1361,19 +1223,23 @@
         <span class="n">chi_for_rotamers</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">c</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">opth_sample_cache</span>
-        <span class="n">atoms</span><span class="p">,</span> <span class="n">values</span> <span class="o">=</span> <span class="n">_OptHProtonValues</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
-            <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">,</span>
-            <span class="n">rot_offset_for_gbt</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">),</span>
-            <span class="n">gbt_for_rotamer</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">,</span>
-            <span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">,</span>
-            <span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">,</span>
-            <span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
+        <span class="n">owners</span> <span class="o">=</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
+        <span class="n">atoms</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="n">opth_sampling_proton</span><span class="p">(</span>
+            <span class="n">_host_array</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">SimpleNamespace</span><span class="p">(</span>
+                <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
+                <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>
+                <span class="n">n_samples_per_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">),</span>
+                <span class="n">expanded_samples</span><span class="o">=</span><span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
+            <span class="p">),</span>
             <span class="n">chi_for_rotamers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
         <span class="p">)</span>
+        <span class="n">atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">sources</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">sources</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
         <span class="n">active</span> <span class="o">=</span> <span class="n">atoms</span> <span class="o">&gt;=</span> <span class="mi">0</span>
         <span class="n">chi_defining_atom_for_rotamer</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">atoms</span><span class="p">[</span><span class="n">active</span><span class="p">]</span>
-        <span class="n">chi_for_rotamers</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">values</span><span class="p">[</span><span class="n">active</span><span class="p">]</span>
+        <span class="n">chi_for_rotamers</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">sources</span><span class="p">[</span><span class="n">active</span><span class="p">]]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1408,83 +1274,6 @@
 
 
 
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># NaChiRotamerSampler + autograd wrapper</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_NaChiSampleValues</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
-        <span class="n">inputs</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">policy</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">11</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">11</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">12</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">]</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="n">inputs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span>
-        <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">chi</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">na_chi_fill</span><span class="p">(</span>
-                <span class="o">*</span><span class="p">(</span><span class="n">_host_array</span><span class="p">(</span><span class="n">inputs</span><span class="p">[</span><span class="n">i</span><span class="p">])</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">)),</span>
-                <span class="n">_host_array</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span>
-                <span class="n">bases_per_polymer</span><span class="o">=</span><span class="n">policy</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-                <span class="n">syn_mean</span><span class="o">=</span><span class="n">policy</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="o">*</span><span class="n">inputs</span><span class="p">,</span> <span class="n">owners</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">bases_per_polymer</span> <span class="o">=</span> <span class="n">policy</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">mark_non_differentiable</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">chi</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">_go</span><span class="p">,</span> <span class="n">_ga</span><span class="p">,</span> <span class="n">grad_chi</span><span class="p">):</span>
-        <span class="p">(</span>
-            <span class="n">types</span><span class="p">,</span>
-            <span class="n">base</span><span class="p">,</span>
-            <span class="n">pucker</span><span class="p">,</span>
-            <span class="n">n_combos</span><span class="p">,</span>
-            <span class="n">_</span><span class="p">,</span>
-            <span class="n">_</span><span class="p">,</span>
-            <span class="n">proton</span><span class="p">,</span>
-            <span class="n">_</span><span class="p">,</span>
-            <span class="n">means</span><span class="p">,</span>
-            <span class="n">sdev</span><span class="p">,</span>
-            <span class="n">steps</span><span class="p">,</span>
-            <span class="n">owners</span><span class="p">,</span>
-            <span class="n">offsets</span><span class="p">,</span>
-        <span class="p">)</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
-        <span class="n">res</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="mi">14</span>
-        <span class="k">if</span> <span class="n">grad_chi</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">res</span><span class="p">)</span>
-        <span class="n">tfr</span> <span class="o">=</span> <span class="n">types</span><span class="p">[</span><span class="n">owners</span><span class="p">]</span>
-        <span class="n">local</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">owners</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
-            <span class="o">-</span> <span class="n">offsets</span><span class="p">[</span><span class="n">owners</span><span class="p">]</span>
-        <span class="p">)</span>
-        <span class="n">combo</span> <span class="o">=</span> <span class="n">local</span> <span class="o">%</span> <span class="n">n_combos</span><span class="p">[</span><span class="n">tfr</span><span class="p">]</span>
-        <span class="n">slot</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">div</span><span class="p">(</span><span class="n">local</span><span class="p">,</span> <span class="n">n_combos</span><span class="p">[</span><span class="n">tfr</span><span class="p">],</span> <span class="n">rounding_mode</span><span class="o">=</span><span class="s2">"floor"</span><span class="p">)</span>
-        <span class="n">bfr</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">tfr</span><span class="p">]</span>
-        <span class="n">ag</span> <span class="o">=</span> <span class="n">grad_chi</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mf">180.0</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">ctx</span><span class="o">.</span><span class="n">needs_input_grad</span><span class="p">[</span><span class="mi">8</span><span class="p">]:</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">8</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">means</span><span class="p">)</span>
-                <span class="o">.</span><span class="n">flatten</span><span class="p">()</span>
-                <span class="o">.</span><span class="n">index_add</span><span class="p">(</span>
-                    <span class="mi">0</span><span class="p">,</span> <span class="n">bfr</span> <span class="o">*</span> <span class="n">means</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">pucker</span><span class="p">[</span><span class="n">owners</span><span class="p">],</span> <span class="n">ag</span> <span class="o">*</span> <span class="p">(</span><span class="n">slot</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">steps</span><span class="p">))</span>
-                <span class="p">)</span>
-                <span class="o">.</span><span class="n">reshape_as</span><span class="p">(</span><span class="n">means</span><span class="p">)</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">ctx</span><span class="o">.</span><span class="n">needs_input_grad</span><span class="p">[</span><span class="mi">9</span><span class="p">]:</span>
-            <span class="n">poly</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">div</span><span class="p">(</span><span class="n">bfr</span><span class="p">,</span> <span class="n">ctx</span><span class="o">.</span><span class="n">bases_per_polymer</span><span class="p">,</span> <span class="n">rounding_mode</span><span class="o">=</span><span class="s2">"floor"</span><span class="p">)</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">9</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">sdev</span><span class="p">)</span><span class="o">.</span><span class="n">index_add</span><span class="p">(</span>
-                <span class="mi">0</span><span class="p">,</span> <span class="n">poly</span><span class="p">,</span> <span class="n">ag</span> <span class="o">*</span> <span class="n">steps</span><span class="p">[</span><span class="n">slot</span> <span class="o">%</span> <span class="nb">len</span><span class="p">(</span><span class="n">steps</span><span class="p">)]</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">ctx</span><span class="o">.</span><span class="n">needs_input_grad</span><span class="p">[</span><span class="mi">6</span><span class="p">]:</span>
-            <span class="n">res</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">proton</span><span class="p">)</span>
-                <span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">proton</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">proton</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">proton</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span>
-                <span class="o">.</span><span class="n">index_add</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">tfr</span> <span class="o">*</span> <span class="n">proton</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">combo</span><span class="p">,</span> <span class="n">grad_chi</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:])</span>
-                <span class="o">.</span><span class="n">reshape_as</span><span class="p">(</span><span class="n">proton</span><span class="p">)</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">res</span><span class="p">)</span>
-
-
 <div class="viewcode-block" id="NaChiRotamerSampler">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.NaChiRotamerSampler">[docs]</a>
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -1493,15 +1282,10 @@
 
     <span class="n">params</span><span class="p">:</span> <span class="n">NaTorsionParams</span>
     <span class="n">element_for_atom_type</span><span class="p">:</span> <span class="nb">dict</span>
-    <span class="n">chi_sample_level</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span>
-        <span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span>
-    <span class="p">)</span>
-    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__attrs_post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">__attrs_post_init__</span><span class="p">()</span>
         <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span>
             <span class="bp">self</span><span class="p">,</span>
             <span class="s2">"device"</span><span class="p">,</span>
@@ -1528,30 +1312,6 @@
             <span class="n">chi_sample_level</span><span class="o">=</span><span class="n">chi_sample_level</span><span class="p">,</span>
             <span class="n">sample_syn</span><span class="o">=</span><span class="n">sample_syn</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_fill_na_samples</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">be</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">cache</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">c_types</span><span class="p">,</span> <span class="n">pucker</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">n_rots</span>
-    <span class="p">):</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">device</span>
-        <span class="n">inputs</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">c_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
-            <span class="n">cache</span><span class="p">[</span><span class="s2">"base"</span><span class="p">],</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">pucker</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
-            <span class="n">cache</span><span class="p">[</span><span class="s2">"n_combos"</span><span class="p">],</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">active</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
-            <span class="n">cache</span><span class="p">[</span><span class="s2">"chi_atom"</span><span class="p">],</span>
-            <span class="n">cache</span><span class="p">[</span><span class="s2">"proton"</span><span class="p">],</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="o">.</span><span class="n">well_chi_syn</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="o">.</span><span class="n">chi_means</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="o">.</span><span class="n">sdev_chi</span><span class="p">,</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">steps</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
-        <span class="p">]</span>
-        <span class="k">return</span> <span class="n">_NaChiSampleValues</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">inputs</span><span class="p">,</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
-            <span class="n">n_rots</span><span class="p">,</span>
-            <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sample_syn</span><span class="p">,</span> <span class="n">N_BASE_PER_POLYMER</span><span class="p">,</span> <span class="n">MAX_SYN_WELL</span><span class="p">,</span> <span class="n">SYN_MEAN</span><span class="p">),</span>
         <span class="p">)</span></div>
 
 
@@ -1561,52 +1321,6 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 <span class="n">_KINEMATICS_BATCH_ATOMS</span> <span class="o">=</span> <span class="mi">4096</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampling_topology_impl</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="o">=</span><span class="p">()):</span>
-    <span class="k">return</span> <span class="n">group_sampling_topology</span><span class="p">(</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-        <span class="n">fixed_owners</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="o">=</span><span class="p">()):</span>
-    <span class="k">return</span> <span class="n">cached_group_sampling_topology</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-        <span class="n">fixed_owners</span><span class="p">,</span>
-        <span class="n">build_topology</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">_group_sampling_topology_impl</span><span class="p">(</span>
-            <span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span>
-        <span class="p">),</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampled_chi</span><span class="p">(</span>
-    <span class="n">group</span><span class="p">,</span>
-    <span class="n">pose_stack</span><span class="p">,</span>
-    <span class="n">expanded_limit</span><span class="p">,</span>
-    <span class="n">limit</span><span class="p">,</span>
-    <span class="n">library_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-    <span class="n">reserve_current</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="n">topology</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">exclude_axes</span><span class="o">=</span><span class="p">(),</span>
-    <span class="n">include_anchor</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="n">sampled_members</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-<span class="p">):</span>
-    <span class="k">return</span> <span class="n">sampled_group_chi</span><span class="p">(</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">topology</span> <span class="ow">or</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
-        <span class="n">expanded_limit</span><span class="p">,</span>
-        <span class="n">limit</span><span class="p">,</span>
-        <span class="n">library_size</span><span class="p">,</span>
-        <span class="n">reserve_current</span><span class="p">,</span>
-        <span class="n">exclude_axes</span><span class="p">,</span>
-        <span class="n">include_anchor</span><span class="p">,</span>
-        <span class="n">sampled_members</span><span class="p">,</span>
-    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_add_conjugated_group_sampler</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sampler</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="p">()):</span>
@@ -1742,12 +1456,6 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ConjugatedChiSampler</span><span class="p">(</span><span class="n">ConjugatedChiSamplerBase</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Jointly sample covalently conjugated side-chain groups."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_find_groups</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_find_conjugated_groups</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_group_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="p">)</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">_group_kinforest</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
@@ -1758,7 +1466,7 @@
         <span class="k">if</span> <span class="n">cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">cache</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">conjugated_kinforest_cache</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cache</span><span class="p">:</span>
-            <span class="n">topo</span> <span class="o">=</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
+            <span class="n">topo</span> <span class="o">=</span> <span class="n">cached_group_sampling_topology</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">key</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
             <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">_construct_block_group_kinforest</span><span class="p">(</span>
                 <span class="n">topo</span><span class="o">.</span><span class="n">block_types</span><span class="p">,</span>
                 <span class="n">group</span><span class="o">.</span><span class="n">links</span><span class="p">,</span>
@@ -1771,8 +1479,6 @@
         <span class="k">return</span> <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">group_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="n">conformers</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
         <span class="n">rot_kf</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_group_kinforest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">group</span><span class="p">)</span>
         <span class="n">dev</span><span class="p">,</span> <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
 
@@ -1804,14 +1510,7 @@
             <span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span> <span class="n">group_coords</span><span class="p">]</span>
         <span class="p">)[</span><span class="n">kinforest</span><span class="o">.</span><span class="n">id</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span>
         <span class="n">kf_coords</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="p">:]</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="n">dofs</span> <span class="o">=</span> <span class="n">_inverse_kin</span><span class="p">(</span>
-            <span class="n">kf_coords</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="n">dofs</span> <span class="o">=</span> <span class="n">kinforest</span><span class="o">.</span><span class="n">inverse</span><span class="p">(</span><span class="n">kf_coords</span><span class="p">)</span>
         <span class="n">stacked</span> <span class="o">=</span> <span class="n">dofs</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">conformers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
         <span class="n">nodes</span> <span class="o">=</span> <span class="n">group_torsion_nodes</span><span class="p">(</span><span class="n">rot_kf</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">offsets</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>
         <span class="k">if</span> <span class="n">columns</span><span class="p">:</span>
