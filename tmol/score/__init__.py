@@ -82,22 +82,10 @@ def beta2016_score_function(
 
 
 __all__ = [
-    "BackboneTorsionEnergyTerm",
+    *sorted(TERM_CLASSES.values()),
     "BoundEnergyTensors",
-    "CartBondedEnergyTerm",
-    "ConstraintEnergyTerm",
-    "DisulfideEnergyTerm",
-    "DunbrackEnergyTerm",
-    "ElecEnergyTerm",
     "EnergyTensorPlan",
     "EnergyTensorStore",
-    "GenBondedEnergyTerm",
-    "HBondEnergyTerm",
-    "LJLKEnergyTerm",
-    "LKBallEnergyTerm",
-    "MetalCoordinationEnergyTerm",
-    "NaTorsionEnergyTerm",
-    "RefEnergyTerm",
     "ScoreFunction",
     "ScoreTermFactory",
     "ScoringTensorParameters",

@@ -1,5 +1,6 @@
 """Shared chi sampling budgets, atom ownership and ring geometry preparation."""
 
+import math
 import attr
 import numpy
 from tmol_core.geometry import numpy_coord_dihedrals
@@ -30,6 +31,25 @@ def checked_sample_count(n_counts, total, minimum, maximum, expanded_limit, limi
             f"Sampling budget {budget} cannot fit the required library states"
         )
     return total
+
+
+def expanded_chi_samples(chi, *, positive_first=False):
+    """Expand each mean in radians, preserving sampler-specific rotamer order."""
+    values = []
+    for mean in chi.samples:
+        values.append(mean)
+        for offset in chi.expansions:
+            low, high = mean - offset, mean + offset
+            values.extend((high, low) if positive_first else (low, high))
+    return tuple(map(math.radians, values))
+
+
+def sample_rows(types, counts):
+    """Map each rotamer to its considered block, residue type and local index."""
+    offsets = numpy.cumsum(counts, dtype=numpy.int64) - counts
+    owners = numpy.repeat(numpy.arange(len(counts), dtype=numpy.int32), counts)
+    local = numpy.arange(len(owners), dtype=numpy.int64) - offsets[owners]
+    return owners, types[owners], local
 
 
 def n_conformers(samples, expanded: bool) -> int:

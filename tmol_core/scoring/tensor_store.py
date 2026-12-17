@@ -1,11 +1,11 @@
-"""Framework-neutral binary tensor-plan codec, static IG topology, and store index."""
+"""Framework-neutral binary tensor-plan codec, OptH batching, and store index."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import cache, lru_cache
 import fcntl
 import hashlib
@@ -22,7 +22,14 @@ from weakref import ref
 import numpy as np
 import zstandard
 
+from tmol_core.pack.annealing import (
+    DEFAULT_ANNEAL_TRAJECTORIES,
+    validate_anneal_trajectories,
+)
+from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
+from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CLASSES, term_name
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
     NA_SCALAR_ATTRIBUTE_FIELDS,
@@ -398,6 +405,11 @@ CONNECTION_INDEX = {
 }
 
 
+def native_term_classes(module):
+    """Resolve archived term names against the selected backend's native registry."""
+    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in NATIVE_SCORES}
+
+
 def score_topology(terms, decode):
     """Find the shared connection and neighbor tables in either backend's record."""
     args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
@@ -564,6 +576,13 @@ class BaseEnergyTensorPlan:
         self._default_device = _default_device
 
     @classmethod
+    def _pose_from_file(cls, path, device):
+        from tmol_core.io.structure_io import pose_stack_from_file
+
+        target = cls._param_cls._resolve_device(device)
+        return pose_stack_from_file(path, optimize_hydrogens=False, device=target)
+
+    @classmethod
     def from_file(
         cls,
         path: str | Path,
@@ -711,6 +730,44 @@ class BaseEnergyTensorPlan:
 class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
 
+    _methyl = None
+
+    def __init__(
+        self,
+        leaf,
+        opth,
+        scorer,
+        hydrogen: Array,
+        *,
+        coordinate_shape: tuple[int, int, int],
+        score_dtype: DType,
+        _gpu_bytes: int | None = None,
+    ) -> None:
+        self._leaf = leaf
+        self._opth = opth
+        self.scorer = scorer
+        self.coordinate_shape = coordinate_shape
+        self.source_heavy_to_packed = leaf.source
+        self._score_dtype = score_dtype
+        self._hydrogen_mask = None
+        # A CPU binding has no device allocation, even for the hydrogen mask.
+        self._gpu_bytes = _gpu_bytes or 0
+        if opth is not None and opth._has_molten_blocks:
+            self._hydrogen_mask = self._make_hydrogen_mask(hydrogen)
+            if _gpu_bytes is not None:
+                self._gpu_bytes += (
+                    self._hydrogen_mask.nbytes + opth._owned_static_gpu_bytes
+                )
+
+    def _owned_gpu_bytes(self) -> int:
+        return self._gpu_bytes
+
+    def _apply_opth(self, coords, seed, pullbacks=None):
+        if self._hydrogen_mask is None:
+            return coords
+        selected = self._opth(coords, seed=seed)
+        return self._rebuild_selected(coords, selected, pullbacks)
+
     def _check_opth_layout(self, coords):
         if isinstance(coords, self._tracers):
             raise ValueError("OptH coordinates differ from the prepared layout")
@@ -753,67 +810,6 @@ class BaseBoundEnergyTensors:
         return h
 
     _tracers = ()
-
-
-IG_INPUTS = (
-    "n_rots_for_pose",
-    "rot_offset_for_pose",
-    "n_rots_for_block",
-    "rot_offset_for_block",
-    "pose_for_rot",
-    "block_ind_for_rot",
-)
-ANNEAL_INPUTS = (
-    "block_pose_counts",
-    "rotamer_pose_counts",
-    "rotamer_pose_offsets",
-    "block_rotamer_counts",
-    "block_rotamer_offsets",
-    "block_for_rotamer",
-)
-
-
-def precompute_static_retained_ig(rot):
-    """Compact variable blocks in pose order and retain the reverse mapping."""
-    counts = rot["n_rots_for_block"]
-    poses, blocks = rot["pose_for_rot"], rot["block_ind_for_rot"]
-    keep = counts > 1
-    fixed = np.where(counts == 1, rot["rot_offset_for_block"], -1).astype(np.int64)
-    keep_rot = keep[poses, blocks].astype(np.int64)
-    inv_rot = np.flatnonzero(keep_rot)
-    molten_pose_cnt = keep.sum(axis=1, dtype=np.int32)
-    # Slot numbers restart in each pose, while rotamer offsets span the batch.
-    slot = keep.cumsum(axis=1, dtype=np.int32) - 1
-    rm_p, b = np.nonzero(keep)
-    rm_s = slot[rm_p, b].astype(np.int64)
-    selected = counts[keep].astype(np.int32)
-    rm_off = np.cumsum(selected, dtype=np.int64) - selected
-    blk_rot_cnt = np.zeros(
-        (len(counts), molten_pose_cnt.max(initial=0)), dtype=np.int32
-    )
-    blk_rot_cnt[rm_p, rm_s] = selected
-    blk_rot_off = np.zeros_like(blk_rot_cnt)
-    blk_rot_off[rm_p, rm_s] = rm_off
-    rot_pose_cnt = blk_rot_cnt.sum(axis=1, dtype=np.int32)
-    rot_pose_off = rot_pose_cnt.cumsum(dtype=np.int32) - rot_pose_cnt
-    if rot_pose_cnt.sum() != len(inv_rot):
-        raise ValueError("Rotamer counts disagree with the retained topology")
-    blk_for_rot = slot[poses[inv_rot], blocks[inv_rot]]
-    return {
-        "has_molten": bool(len(inv_rot)),
-        "max_n_rotamers_per_pose": int(rot_pose_cnt.max(initial=0)),
-        "block_pose_counts": molten_pose_cnt,
-        "rotamer_pose_counts": rot_pose_cnt,
-        "rotamer_pose_offsets": rot_pose_off,
-        "block_rotamer_counts": blk_rot_cnt,
-        "block_rotamer_offsets": blk_rot_off,
-        "block_for_rotamer": blk_for_rot,
-        "fixed": fixed,
-        "inverse_rotamers": inv_rot,
-        "old_to_new_rot": keep_rot.cumsum() - keep_rot,
-        "keep_rotamer": keep_rot,
-        "keep_block": keep.astype(np.int64),
-    }
 
 
 def validate_opth_coords(coords, shape, device, dtype):
@@ -862,6 +858,82 @@ def opth_atom_layout(rot, coord_offsets, topology):
         np.maximum(movable.cumsum() - 1, 0)[blocks],
     )
     return layout
+
+
+class BaseTensorOptH:
+    """Static topology and annealing order shared by the two native adapters."""
+
+    _stream = staticmethod(nullcontext)
+    _layout_fields = _ROTAMER_LAYOUT_FIELDS
+
+    def _prepare_topology(self, rot, topology, platform):
+        self.chunk_size = interaction_graph_chunk_size(platform)
+        self._rot_np = {k: np.asarray(rot[k]) for k in self._layout_fields}
+        self._has_molten_blocks = bool((self._rot_np["n_rots_for_block"] > 1).any())
+        if self._has_molten_blocks:
+            self._layout = opth_atom_layout(
+                self._rot_np, rot["coord_offset_for_rot"], topology
+            )
+            self._ig = self._ig_tensors(self._rot_np, self.device)
+
+    def _entries(self, coords):
+        rot = self.conformers.build(coords)
+        return rot, *self.scorer.forward_sparse_entries(rot)
+
+    def __call__(
+        self, coords, *, seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
+    ):
+        if not self._has_molten_blocks:
+            return coords
+        trajectories = validate_anneal_trajectories(n_anneal_trajectories)
+        rot, indices, values = self._entries(coords)
+        top = self._anneal(self._ig, indices, values, (seed,), trajectories)
+        return self._gather_chosen(rot, top[0])
+
+    @classmethod
+    def _batch_static(cls, data, device):
+        rot, shifts = data
+        return cls._ig_tensors(rot, device), cls._put_shifts(shifts, device)
+
+    def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
+        ig, shifts = pack_batch(self._batch_static, active)
+        shifted = [ii + shifts[m] if m else ii for m, ii in enumerate(indices)]
+        return self._anneal(
+            ig,
+            self._cat(shifted, axis=1),
+            self._cat(values),
+            seeds,
+            DEFAULT_ANNEAL_TRAJECTORIES,
+        )
+
+
+def run_batch_opth(bounds, coords, seeds, pack_batch, *, streams=None, pullbacks=None):
+    """Anneal movable poses together on CUDA and keep each pose's seed and frame."""
+    indices = [i for i, b in enumerate(bounds) if b._hydrogen_mask is not None]
+    if not indices:
+        return
+    active = [bounds[i]._opth for i in indices]
+    streams = [streams[i] for i in indices] if streams else [None] * len(indices)
+    first = active[0]
+    batch = len(active) > 1 and first.plat == "cuda"
+    if batch:
+        entries = []
+        for i, opth, stream in zip(indices, active, streams, strict=True):
+            with first._stream(stream):
+                entries.append(opth._entries(coords[i]))
+        rotamers, rows, values = zip(*entries, strict=True)
+        assignment = first._anneal_batch(
+            active, rows, values, [seeds[i] for i in indices], pack_batch, streams
+        )
+        del entries, rows, values
+    for m, i in enumerate(indices):
+        steps = None if pullbacks is None else pullbacks[i]
+        with first._stream(streams[m]):
+            if batch:
+                chosen = active[m]._gather_chosen(rotamers[m], assignment[m])
+                coords[i] = bounds[i]._rebuild_selected(coords[i], chosen, steps)
+            else:
+                coords[i] = bounds[i]._apply_opth(coords[i], seeds[i], steps)
 
 
 def sha256_file(path: Path) -> str:
@@ -1195,7 +1267,7 @@ def extract_loader_keys(
     return tuple(m[0] for x in seq if len(m := keys_for_id(str(x))) == 1)
 
 
-def pack_batch_static_ig_numpy(rows):
+def pack_rotamer_layouts(rows):
     """Stack singleton layouts, translating local offsets to batch offsets."""
     counts = np.concatenate([row["n_rots_for_pose"] for row in rows]).astype(np.int64)
     offsets = counts.cumsum() - counts
@@ -1218,7 +1290,7 @@ def pack_batch_static_ig_numpy(rows):
         ).astype(np.int32),
     }
     shifts = np.stack([poses, offsets, offsets], axis=1).astype(np.int32)[..., None]
-    return rot, precompute_static_retained_ig(rot), shifts
+    return rot, shifts
 
 
 def _user_fields(metadata, n_heavy):
@@ -1517,7 +1589,7 @@ class BaseEnergyTensorStoreWriter:
 
 def _pack_static_batch(build, device, refs):
     # The caller owns the plans throughout the lookup. The cache must not pin them.
-    data = pack_batch_static_ig_numpy([r()._rot_np for r in refs])
+    data = pack_rotamer_layouts([r()._rot_np for r in refs])
     return build(data, device)
 
 
@@ -2253,13 +2325,58 @@ class BaseEnergyTensorStore:
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )
 
+    def _normalize_methyl(self, keys, bounds, heavies, plans):
+        """Cache host rows per bound plan, then resolve live signs in one batch."""
+        from tmol_core.io.methyl_branches import _branch_rows, _packed_indices, _relabel
+        from tmol_core.runtime import backend_for_array
+
+        be = backend_for_array(heavies[0])
+        unique = dict(zip(keys, bounds, strict=True))
+        cached = {k: b._methyl for k, b in unique.items() if plans[k]}
+        if not cached:
+            return heavies
+        missing = [k for k, v in cached.items() if v is None or v[0] != plans[k]]
+        if missing:
+            # One download, even for an uncached batch. Aliased keys can have
+            # different naming conventions, so retain each result for this call.
+            mappings = [unique[k].source_heavy_to_packed for k in missing]
+            flat = be.to_numpy(be.concatenate(mappings))
+            start = 0
+            for key, mapping in zip(missing, mappings, strict=True):
+                plan = tuple(plans[key])
+                packed = _packed_indices(flat[start : start + len(mapping)])
+                rows = _branch_rows(packed, plan)
+                indices = np.array(
+                    [r + [p.desired_sign] for r, p in zip(rows, plan, strict=True)],
+                    dtype=np.int64,
+                ).reshape(-1, 5)
+                cached[key] = unique[key]._methyl = (plan, indices)
+                start += len(mapping)
+
+        counts = [len(h) for h in heavies]
+        table = np.concatenate([cached[k][1] for k in keys if k in cached])
+        start = offset = 0
+        for key, count in zip(keys, counts, strict=True):
+            if key in cached:
+                end = start + len(cached[key][1])
+                table[start:end, :4] += offset
+                start = end
+            offset += count
+        indices = be.from_numpy(table, device=self.device, dtype=be.idx_dtype)
+        coords = be.concatenate(heavies)
+        order = be.arange(len(coords), device=self.device, dtype=be.idx_dtype)
+        result, _ = _relabel(coords, indices[:, :4], indices[:, 4], order)
+        return [
+            be.cast(x, h.dtype)
+            for x, h in zip(self._split_heavy(result, counts), heavies, strict=True)
+        ]
+
     def _prepare_batch(
         self,
         keys: Sequence[str],
         heavy_coords: Any,
         seed: int | Sequence[int],
-        *,
-        is_padded_array: bool,
+        methyl_branches=None,
     ) -> tuple[list[str], list[Any], list[Any], list[int]]:
         if isinstance(keys, str):
             raise TypeError(
@@ -2267,6 +2384,7 @@ class BaseEnergyTensorStore:
             )
         if not (key_list := [str(k) for k in keys]):
             raise ValueError("keys must be non-empty")
+        is_padded_array = hasattr(heavy_coords, "ndim")
         if is_padded_array:
             if heavy_coords.ndim != 3 or heavy_coords.shape[::2] != (len(key_list), 3):
                 raise ValueError(
@@ -2288,4 +2406,6 @@ class BaseEnergyTensorStore:
             b.heavy_coords(c[: b.n_heavy] if is_padded_array else c)
             for b, c in zip(bounds, heavy_coords, strict=True)
         ]
+        if methyl_branches:
+            heavies = self._normalize_methyl(key_list, bounds, heavies, methyl_branches)
         return key_list, bounds, heavies, seeds

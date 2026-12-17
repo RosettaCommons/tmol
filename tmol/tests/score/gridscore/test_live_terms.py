@@ -12,18 +12,22 @@ import torch
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol.score import ScoreFunction
 from tmol.score._score_types import ScoreType
-from tmol.score.gridscore.live_hbond import build_live_hbond_data, score_ligand_hbond
+from tmol.score.gridscore.live_hbond import (
+    build_live_hbond_data,
+    score_ligand_hbond,
+    set_hbond_pose_variants,
+)
 from tmol.score.gridscore.live_lk_ball import (
     build_live_lk_ball_data,
     score_ligand_lk_ball,
+    set_lk_ball_pose_variants,
 )
-from tmol.tests.ligand.test_ligand_receptor_perterm_baseline import (
-    _GOLDEN_PER_TERM,
-    _TARGETS,
-    _TERM_ORDER,
+from tests.scientific.ligand.interface import GOLDEN_PER_TERM, TERM_ORDER
+from tmol.tests.ligand.complexes import (
+    find_ligand_block,
+    ligand_coordinates,
+    load_target_pose,
 )
-from tmol.tests.ligand.test_protein_ligand_ddg import LIGAND_RES_NAME
-from tmol.tests.score.gridscore.test_gridscore import _load_target_pose
 
 _TERMS = {
     "hbond": (build_live_hbond_data, score_ligand_hbond, (ScoreType.hbond,)),
@@ -40,35 +44,19 @@ _TERMS = {
 }
 
 
-def _ligand_block(pose_stack) -> int:
-    (block,) = [
-        b
-        for b, t in enumerate(pose_stack.block_type_ind64[0].tolist())
-        if t >= 0
-        and pose_stack.packed_block_types.active_block_types[t].name3 == LIGAND_RES_NAME
-    ]
-    return block
-
-
-def _ligand_coords(pose_stack, ligand: int) -> torch.Tensor:
-    offset = int(pose_stack.block_coord_offset64[0, ligand])
-    n_atoms = pose_stack.block_type(0, ligand).n_atoms
-    return pose_stack.coords[:, offset : offset + n_atoms]
-
-
-@pytest.mark.parametrize("target", _TARGETS)
+@pytest.mark.parametrize("target", GOLDEN_PER_TERM)
 @pytest.mark.parametrize("term", list(_TERMS))
 def test_live_term_matches_existing_term(term, target, torch_device):
     build, score_live, score_types = _TERMS[term]
-    pose_stack, param_db = _load_target_pose(target)
-    ligand = _ligand_block(pose_stack)
+    pose_stack, param_db = load_target_pose(target)
+    ligand = find_ligand_block(pose_stack)
     offset = int(pose_stack.block_coord_offset64[0, ligand])
     n_atoms = pose_stack.block_type(0, ligand).n_atoms
     n_poses = 4
 
     data = build(pose_stack, ligand, param_db).to(torch_device, torch.float64)
     generator = torch.Generator().manual_seed(0)
-    native = _ligand_coords(pose_stack, ligand)
+    native = ligand_coordinates(pose_stack, ligand)
     noise = 0.1 * torch.randn((n_poses, n_atoms, 3), generator=generator)
     ligand_coords = (native + noise).to(torch_device, torch.float64)
     ligand_coords.requires_grad_(True)
@@ -89,16 +77,16 @@ def test_live_term_matches_existing_term(term, target, torch_device):
     interface = interface - 2 * pair[:, :, ligand, ligand]
     (ref_grad,) = torch.autograd.grad(interface.sum(), ligand_coords)
 
-    golden = _GOLDEN_PER_TERM[target]["interface"]
-    if any(golden[_TERM_ORDER.index(t.name)] for t in score_types):
+    golden = GOLDEN_PER_TERM[target]["interface"]
+    if any(golden[TERM_ORDER.index(t.name)] for t in score_types):
         assert live.abs().max() > 0  # the perturbed pose still has contacts
     torch.testing.assert_close(live, interface.T, rtol=1e-6, atol=1e-6)
     torch.testing.assert_close(live_grad, ref_grad, rtol=1e-5, atol=1e-5)
 
 
 def test_live_lk_ball_rejects_covalently_connected_ligand():
-    pose_stack, param_db = _load_target_pose("fxa")
-    ligand = _ligand_block(pose_stack)
+    pose_stack, param_db = load_target_pose("fxa")
+    ligand = find_ligand_block(pose_stack)
     receptor = next(
         b
         for b in range(pose_stack.max_n_blocks)
@@ -111,3 +99,39 @@ def test_live_lk_ball_rejects_covalently_connected_ligand():
         build_live_lk_ball_data(connected, ligand, param_db)
     # Retaining the partner makes the same bond legal.
     build_live_lk_ball_data(connected, ligand, param_db, extra_blocks=(receptor,))
+
+
+@pytest.mark.parametrize(
+    "build, update, score",
+    [
+        (build_live_hbond_data, set_hbond_pose_variants, score_ligand_hbond),
+        (build_live_lk_ball_data, set_lk_ball_pose_variants, score_ligand_lk_ball),
+    ],
+)
+def test_live_variant_tables_reuse_storage(build, update, score, torch_device):
+    pose, params = load_target_pose(next(iter(GOLDEN_PER_TERM)))
+    ligand = find_ligand_block(pose)
+    index = int(pose.block_type_ind64[0, ligand])
+    slots = torch.arange(pose.block_type(0, ligand).n_atoms).flip(0)
+    data = build(pose, ligand, params, ligand_atom_maps={index: slots}).to(
+        torch_device, torch.float32
+    )
+    coords = ligand_coordinates(pose, ligand).to(torch_device, torch.float32)
+    coords.requires_grad_()
+    expected = score(data, coords)
+    (grad,) = torch.autograd.grad(expected.sum(), coords)
+    update(data, [index, index])
+    addresses = [t.data_ptr() for t in data._pose_tables()]
+    for table in data._pose_tables():
+        table.zero_()
+    update(data, iter([index, index]))
+    assert [t.data_ptr() for t in data._pose_tables()] == addresses
+    batch = coords.flip(1).repeat(2, 1, 1)
+    actual = score(data, batch)
+    (actual_grad,) = torch.autograd.grad(actual.sum(), batch)
+    torch.testing.assert_close(actual, expected.expand_as(actual), rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(
+        actual_grad, grad.flip(1).expand_as(batch), rtol=1e-5, atol=1e-5
+    )
+    with pytest.raises(ValueError, match="ligand block types"):
+        update(data, [index, -1])

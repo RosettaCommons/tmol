@@ -2,8 +2,19 @@
 
 from tmol_core._exports import lazy_exports as _lazy_exports
 
-# File conversion and visualization work without initializing the JAX runtime.
+# Shared I/O helpers can be imported without initializing the JAX runtime.
 _SHARED = {
+    **dict.fromkeys(
+        (
+            "METHYL_NAMING_PROTOCOL",
+            "MethylBranch",
+            "PreparedMethylBranchIndices",
+            "build_methyl_branch_plan",
+            "normalize_methyl_branches",
+            "prepare_methyl_branch_indices",
+        ),
+        "tmol_core.io.methyl_branches",
+    ),
     **dict.fromkeys(
         ("atom_array_from_file", "file_from_atom_array", "file_from_pose_stack"),
         "tmol_core.io.structure_io",
@@ -25,6 +36,7 @@ _EXPORTS = {
             "atom_array_from_pose_stack",
             "atom_records_from_pose_stack",
             "build_context_from_atom_array",
+            "canonical_form_from_biotite",
             "canonical_form_from_pdb",
             "default_canonical_ordering",
             "default_packed_block_types",

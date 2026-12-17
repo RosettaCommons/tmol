@@ -9,6 +9,8 @@ import attr
 import numpy as np
 
 from tmol_core.pack.chi import (  # noqa: F401
+    DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
+    DEFAULT_CHI_SAMPLE_LIMIT,
     apply_chi_sample_budget as _apply_chi_sample_budget,
     budgeted_chi_samples as _budgeted_chi_samples,
     checked_sample_count,
@@ -551,23 +553,33 @@ def _annotate_residue_kinematics(restype: Any, backend: Any = None) -> None:
     annotate_residue_rotamer_kinematics(restype, be.inverse_kinematics_cpu)
 
 
-@attr.s(auto_attribs=True, frozen=True)
+def _sample_values(be, device, indices, parameters):
+    """Gather dynamic rows on the host unless parameters need an autodiff graph."""
+    if not be.tracks_gradients(*parameters):
+        return np, indices, tuple(map(be.to_numpy, parameters))
+    return be, tuple(be.from_numpy(i, device=device) for i in indices), parameters
+
+
+def _set_sampler_budget(sampler):
+    from tmol_core.pack.task import chi_sample_budget
+
+    expanded, limit = chi_sample_budget(
+        sampler.chi_sample_expanded_limit, sampler.chi_sample_limit
+    )
+    object.__setattr__(sampler, "chi_sample_expanded_limit", expanded)
+    object.__setattr__(sampler, "chi_sample_limit", limit)
+
+
+@attr.s(auto_attribs=True, frozen=True, kw_only=True)
 class OptHSamplerBase(IncludeCurrentSampler):
     """Shared proton-chi and NHQ-flip conformer sampler."""
 
-    flip_NHQ: bool = True
-    chi_sample_expanded_limit: int = 100
-    chi_sample_limit: int = 1000
+    flip_NHQ: bool = attr.ib(default=True, converter=bool)
+    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
+    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
 
     def __attrs_post_init__(self) -> None:
-        from tmol_core.pack.task import chi_sample_budget
-
-        exp, lim = chi_sample_budget(
-            self.chi_sample_expanded_limit, self.chi_sample_limit
-        )
-        object.__setattr__(self, "flip_NHQ", bool(self.flip_NHQ))
-        object.__setattr__(self, "chi_sample_expanded_limit", exp)
-        object.__setattr__(self, "chi_sample_limit", lim)
+        _set_sampler_budget(self)
 
     budget = property(
         lambda self: (self.chi_sample_expanded_limit, self.chi_sample_limit)
@@ -692,73 +704,34 @@ class OptHSamplerBase(IncludeCurrentSampler):
             c = pose.coords.reshape(-1, 3)[
                 be.from_numpy(atoms, device=pose.device, dtype=be.idx_dtype)
             ]
-            measured = be.coord_dihedrals(
+            return be.coord_dihedrals(
                 c[:, 0], c[:, 1], c[:, 2], c[:, 3], output_dtype=be.dtype("float32")
             )
-            return be.scatter_set(
-                be.zeros(
-                    orig_types.shape, dtype=be.dtype("float32"), device=pose.device
-                ),
-                (
-                    be.from_numpy(p, device=pose.device, dtype=be.idx_dtype),
-                    be.from_numpy(b, device=pose.device, dtype=be.idx_dtype),
-                ),
-                measured,
-            )
-
-    def _fill_opth_samples(
-        self,
-        be,
-        pose,
-        task,
-        sampler_idx,
-        host,
-        c_types,
-        c_poses,
-        c_blocks,
-        orig_types,
-        flips,
-        counts,
-    ):
-        from tmol_core.pack.opth import opth_sampling_fill
-
-        owners, chi_atoms, values, _ = opth_sampling_fill(
-            c_types,
-            c_poses,
-            c_blocks,
-            orig_types,
-            host.nhq_chi_col,
-            host.nhq_chi_atom,
-            host.is_his,
-            host.has_proton_chi,
-            host.chi_defining_atom,
-            host.n_samples_per_chi,
-            host.expanded_samples,
-            be.to_numpy(flips),
-            counts,
-        )
-        val_dtype = pose.coords.dtype if be.name == "jax" else be.dtype("float32")
-        return (
-            be.from_numpy(owners, device=pose.device, dtype=be.dtype("int32")),
-            be.from_numpy(chi_atoms, device=pose.device, dtype=be.dtype("int32")),
-            be.from_numpy(values, device=pose.device, dtype=val_dtype),
-        )
 
     def create_samples_for_poses(
         self, pose_stack: PoseStack, task: Any
     ) -> ConformerSample:
-        from tmol_core.pack.opth import opth_sampling_counts
+        from tmol_core.pack.opth import opth_sampling_counts, opth_sampling_fill
 
         be, task, sampler_idx = _selection_inputs(self, pose_stack, task)
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
             return configured.create_samples_for_poses(pose_stack, task)
         pbt = pose_stack.packed_block_types
-        self._annotate_packed_block_types(pbt)
+        cache = self._annotate_packed_block_types(pbt)
         self._assert_no_dun_opth_conflict(be, task, sampler_idx)
         host = getattr(pbt, "_opth_sampler_host_cache", None)
-        if host is None:
-            cache = pbt.opth_sample_cache
+        # Mutable device metadata can be edited independently of the host copy.
+        # Trainable sample values are always gathered from the live table below.
+        if host is None or (
+            be.is_mutable
+            and be.device_kind(pose_stack.device) != "cpu"
+            and any(
+                be.array_version(getattr(cache, f.name)) != 0
+                for f in attr.fields(type(cache))
+                if f.name != "expanded_samples"
+            )
+        ):
             host = pbt._opth_sampler_host_cache = type(cache)(
                 **{
                     f.name: be.to_numpy(getattr(cache, f.name))
@@ -774,7 +747,7 @@ class OptHSamplerBase(IncludeCurrentSampler):
                 pose_stack.block_type_ind,
             )
         )
-        counts, measure = opth_sampling_counts(
+        counts = opth_sampling_counts(
             c_types,
             c_poses,
             c_blocks,
@@ -783,9 +756,7 @@ class OptHSamplerBase(IncludeCurrentSampler):
             be.to_numpy(
                 task.per_block_conformer_sampler_allowed[:, :, sampler_idx]
             ).astype(bool, copy=False),
-            host.n_samples_for_bt_by_orig_bt,
-            host.nhq_chi_col,
-            self.flip_NHQ,
+            host.n_samples_for_bt_by_orig_bt[int(self.flip_NHQ)],
         )
         total = checked_sample_count(
             len(counts),
@@ -798,13 +769,11 @@ class OptHSamplerBase(IncludeCurrentSampler):
         if host.expanded_samples.size + orig_types.size >= 1 << 31:
             raise OverflowError("OptH parameter source indices exceed int32")
         device = pose_stack.device
-        counts_dev = be.from_numpy(
-            counts.astype(np.int32), device=device, dtype=be.dtype("int32")
-        )
+        counts_dev = be.from_numpy(counts.astype(np.int32), device=device)
+        dtype = pose_stack.coords.dtype if be.name == "jax" else be.dtype("float32")
         extra = {"opth_dof_initialization": True} if be.name == "jax" else {}
         if total == 0:
             w = host.expanded_samples.shape[1]
-            vdt = pose_stack.coords.dtype if be.name == "jax" else be.dtype("float32")
             return (
                 counts_dev,
                 be.empty((0,), dtype=be.dtype("int32"), device=device),
@@ -812,39 +781,32 @@ class OptHSamplerBase(IncludeCurrentSampler):
                     "chi_defining_atom_for_rotamer": be.empty(
                         (0, w), dtype=be.dtype("int32"), device=device
                     ),
-                    "chi_for_rotamers": be.empty((0, w), dtype=vdt, device=device),
+                    "chi_for_rotamers": be.empty((0, w), dtype=dtype, device=device),
                     **extra,
                 },
             )
-        physical = (
-            np.unique(c_poses[measure] * pose_stack.max_n_blocks + c_blocks[measure])
-            if self.flip_NHQ and np.any(measure)
-            else np.empty(0, dtype=np.int64)
+        owners, atoms, sources, shifts, physical = opth_sampling_fill(
+            c_types, c_poses, c_blocks, orig_types, host, counts
         )
         flips = (
             self._measure_flips(be, pose_stack, host, orig_types, physical)
-            if len(physical)
-            else be.zeros(orig_types.shape, dtype=be.dtype("float32"), device=device)
+            if self.flip_NHQ and len(physical)
+            else be.zeros(
+                (max(1, len(physical)),), dtype=be.dtype("float32"), device=device
+            )
         )
-        owners_dev, atoms_dev, values_dev = self._fill_opth_samples(
-            be,
-            pose_stack,
-            task,
-            sampler_idx,
-            host,
-            c_types,
-            c_poses,
-            c_blocks,
-            orig_types,
-            flips,
-            counts,
+        samples = cache.expanded_samples if be.is_mutable else host.expanded_samples
+        xp, (sources, shifts), (samples, flips) = _sample_values(
+            be, device, (sources, shifts), (samples, flips)
         )
+        table = xp.concatenate((samples.reshape(-1), flips))
+        values = xp.where(sources >= 0, table[sources] + shifts, 0.0)
         return (
             counts_dev,
-            owners_dev,
+            be.from_numpy(owners, device=device),
             {
-                "chi_defining_atom_for_rotamer": atoms_dev,
-                "chi_for_rotamers": values_dev,
+                "chi_defining_atom_for_rotamer": be.from_numpy(atoms, device=device),
+                "chi_for_rotamers": be.from_numpy(values, device=device, dtype=dtype),
                 **extra,
             },
         )
@@ -858,10 +820,19 @@ class NaChiSamplerBase(ChiSampler):
 
     params: Any
     element_for_atom_type: dict
-    chi_sample_level: int = 0
-    sample_syn: bool = True
-    chi_sample_expanded_limit: int = 100
-    chi_sample_limit: int = 1000
+    chi_sample_level: int = attr.ib(default=0, kw_only=True)
+    sample_syn: bool = attr.ib(default=True, kw_only=True, converter=bool)
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
+    )
+    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        from tmol_core.pack.na_sampling import CHI_STEPS
+
+        if self.chi_sample_level not in CHI_STEPS:
+            raise ValueError("NA chi sample level must be in 0..4")
+        _set_sampler_budget(self)
 
     @classmethod
     def sampler_name(cls) -> str:
@@ -980,30 +951,34 @@ class NaChiSamplerBase(ChiSampler):
         )[inverse]
         return pucker
 
-    def _fill_na_samples(
-        self, be, pose, cache, host, c_types, pucker, active, steps, counts, n_rots
-    ):
-        from tmol_core.pack.na_sampling import na_chi_fill
+    def _fill_na_samples(self, be, device, cache, host, c_types, pucker, steps, counts):
+        from tmol_core.pack.na_sampling import na_chi_indices
         from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER, SYN_MEAN
 
-        owners, atoms, chi, _ = na_chi_fill(
-            c_types,
-            host["base"],
-            pucker,
-            host["n_combos"],
-            host["chi_atom"],
-            host["proton"],
-            be.to_numpy(self._param_value("chi_means")),
-            be.to_numpy(self._param_value("sdev_chi")),
-            steps,
-            counts,
-            bases_per_polymer=N_BASE_PER_POLYMER,
-            syn_mean=SYN_MEAN,
+        owners, rows, combo, base, pk, anti, step = na_chi_indices(
+            c_types, host["base"], pucker, host["n_combos"], steps, counts
+        )
+        atoms = host["chi_atom"][rows]
+        xp, indices, (proton, means, sdev) = _sample_values(
+            be,
+            device,
+            (rows, combo, base, pk, anti, step),
+            (
+                cache["proton"],
+                self._param_value("chi_means"),
+                self._param_value("sdev_chi"),
+            ),
+        )
+        rows, combo, base, pk, anti, step = indices
+        center = xp.where(anti, means[base, pk], SYN_MEAN)
+        degrees = center + step * sdev[base // N_BASE_PER_POLYMER]
+        chi = xp.concatenate(
+            ((degrees * (np.pi / 180.0))[:, None], proton[rows, combo]), axis=1
         )
         return (
-            be.from_numpy(owners, device=pose.device, dtype=be.dtype("int32")),
-            be.from_numpy(atoms, device=pose.device, dtype=be.dtype("int32")),
-            be.from_numpy(chi, device=pose.device, dtype=be.dtype("float32")),
+            be.from_numpy(owners, device=device),
+            be.from_numpy(atoms, device=device),
+            be.from_numpy(chi, device=device, dtype=be.dtype("float32")),
         )
 
     def sample_chi_for_poses(
@@ -1019,7 +994,10 @@ class NaChiSamplerBase(ChiSampler):
         if configured is not self:
             return configured.sample_chi_for_poses(pose_stack, task)
         cache = self.annotate_packed_block_types(pose_stack.packed_block_types)
-        host = {k: be.to_numpy(v) if be.is_array(v) else v for k, v in cache.items()}
+        host = {
+            k: be.to_numpy(cache[k])
+            for k in ("base", "ring", "n_combos", "chi_atom", "builds_bt")
+        }
         c_poses, c_blocks, c_types = (
             be.to_numpy(a).astype(np.int64, copy=False)
             for a in (task.cons_bt_pose, task.cons_bt_block, task.cons_bt_block_type)
@@ -1047,7 +1025,7 @@ class NaChiSamplerBase(ChiSampler):
             bases_per_polymer=N_BASE_PER_POLYMER,
             max_syn_well=MAX_SYN_WELL,
         )
-        n_rots = checked_sample_count(
+        checked_sample_count(
             counts.size,
             int(counts.sum()),
             int(counts.min(initial=0)),
@@ -1056,7 +1034,7 @@ class NaChiSamplerBase(ChiSampler):
             self.chi_sample_limit,
         )
         owners, atoms, chi = self._fill_na_samples(
-            be, pose_stack, cache, host, c_types, pucker, active, steps, counts, n_rots
+            be, pose_stack.device, cache, host, c_types, pucker, steps, counts
         )
         return (
             be.from_numpy(
@@ -1072,24 +1050,9 @@ class NaChiSamplerBase(ChiSampler):
 
 def conjugated_groups_for_pose(pose: PoseStack):
     """Detect covalently conjugated block groups on any backend's ``PoseStack``."""
-    from tmol_core.chemical.packed import PackedBlockTypesData
-    from tmol_core.pack.conjugated import (
-        conjugation_connections,
-        find_conjugated_groups,
-    )
-    from tmol_core.runtime import to_numpy
+    from tmol_core.pose.builder import _find_conjugated_groups
 
-    pbt = pose.packed_block_types
-    types = pbt.active_block_types
-    return find_conjugated_groups(
-        to_numpy(pose.block_type_ind),
-        to_numpy(pose.inter_residue_connections),
-        conjugation_connections(
-            types, PackedBlockTypesData.join_kinematic_connections(types)
-        ),
-        to_numpy(pbt.n_conn),
-        np.asarray([bt.properties.polymer.is_polymer for bt in types]),
-    )
+    return _find_conjugated_groups(pose)
 
 
 @attr.s(auto_attribs=True)

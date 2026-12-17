@@ -1,0 +1,115 @@
+"""Check both public frontends, including generated constructor signatures."""
+
+from importlib import import_module
+from inspect import Parameter, signature
+from operator import attrgetter
+
+import pytest
+
+from tmol_core import relax
+from . import assert_public_exports
+
+
+@pytest.mark.parametrize(
+    "package",
+    [
+        pytest.param("", id="root"),
+        "chemical",
+        "database",
+        "io",
+        "kinematics",
+        "ligand",
+        "optimization",
+        "pack",
+        "pose",
+        "relax",
+        "score",
+        "types",
+    ],
+)
+def test_public_package_all_is_explicit_and_resolvable(api, package):
+    module = import_module(f"{api.__name__}.{package}" if package else api.__name__)
+    assert_public_exports(module)
+
+
+def test_ligand_all_excludes_vendored_and_internal_helpers(api):
+    internal = {"ArgParseFuncs", "Protonate", "main", "print_header"}
+    assert internal.isdisjoint(api.ligand.__all__)
+
+
+def test_ligand_all_contains_user_facing_names(api):
+    ligand = api.ligand
+
+    expected = {
+        # errors, return types and format constant users need to name
+        "LigandPreparationError",
+        "NonStandardResidueInfo",
+        "TMOL_FORMAT_VERSION",
+        # SMILES helpers paired with the public pose-level ones
+        "smiles_from_block_type",
+        "smiles_from_pose_stack",
+        "ligand_smiles_from_atom_array",
+        "nonstandard_residue_info_from_mol2",
+        "nonstandard_residue_info_from_smiles_via_mol2",
+    }
+    assert expected <= set(ligand.__all__)
+    for name in expected:
+        assert getattr(ligand, name) is not None
+    assert "LigandPreparation" not in ligand.__all__
+
+
+def test_documented_fragment_interaction_helper_is_public(api):
+    assert "calculate_fragment_interactions" in api.__all__
+
+
+def test_relax_minimizers_are_public(api):
+    for name in ("CartesianRelaxMinimizer", "KinematicRelaxMinimizer"):
+        assert name in api.relax.__all__ and name in api.__all__
+        assert getattr(api, name) is getattr(api.relax, name) is getattr(relax, name)
+
+
+@pytest.mark.parametrize(
+    "constructor, names",
+    [
+        (
+            "chemical.RefinedResidueType",
+            ("hydrogens_regenerated", "is_ligand_fragment", "reference_mirrored"),
+        ),
+        (
+            "ligand.NonStandardResidueInfo",
+            ("covalently_linked", "protonate", "in_polymer_entity"),
+        ),
+        ("pack.NaChiRotamerSampler", ("sample_syn",)),
+        ("pack.OptHSampler", ("flip_NHQ",)),
+        ("ConstraintSet", ("device",)),
+        ("PackedBlockTypes", ("device",)),
+        ("PoseStack", ("device",)),
+    ],
+)
+def test_generated_options_are_keyword_only(api, backend, constructor, names):
+    parameters = signature(attrgetter(constructor)(api)).parameters
+    if constructor == "pack.NaChiRotamerSampler" and backend.framework == "torch":
+        names += ("device",)
+    for name in names:
+        assert parameters[name].kind is Parameter.KEYWORD_ONLY
+    if "device" in parameters:
+        assert parameters["device"].default is None
+
+
+def test_old_positional_sampler_flag_cannot_become_a_budget(api):
+    with pytest.raises(TypeError):
+        api.pack.OptHSampler(False)
+    assert api.pack.OptHSampler(flip_NHQ=False).flip_NHQ is False
+
+
+def test_database_hash_has_a_clear_constructor_name_and_preserves_read_alias(api):
+    CartBondedDatabase = api.database.scoring.CartBondedDatabase
+    database = CartBondedDatabase(residue_params={}, database_hash="content-key")
+    assert "hash" not in signature(CartBondedDatabase).parameters
+    assert database.database_hash == database.hash == "content-key"
+
+
+def test_model_specific_constructors_are_not_public(api):
+    for name in ("pose_stack_from_openfold", "pose_stack_from_rosettafold2"):
+        assert not hasattr(api, name)
+        assert not hasattr(api.io, name)

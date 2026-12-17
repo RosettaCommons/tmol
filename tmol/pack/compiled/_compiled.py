@@ -13,9 +13,11 @@ def _validate_energies(n_rots, oneb, chunk_size, *rest):
     return _bridge.pack_validate_energies(int(chunk_size), [n_rots, oneb, *rest])
 
 
-def _build_interaction_graph(bump_check, chunk_size, max_n_block_types, *rest):
+def _build_interaction_graph(
+    bump_check, chunk_size, layout, indices, values, n_unique=-1
+):
     return _bridge.pack_build_ig(
-        int(bump_check), int(chunk_size), int(rest[9]), list(rest[:9])
+        int(bump_check), int(chunk_size), [*layout, indices, values], int(n_unique)
     )
 
 

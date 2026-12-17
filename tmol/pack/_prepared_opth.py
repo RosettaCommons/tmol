@@ -50,6 +50,7 @@ class PreparedOptHTask:
     _packed_fields = (
         "rotamer_kinforest",
         "opth_sample_cache",
+        "_opth_sampler_host_cache",
         "_opth_sampler_key",
         "mc_fingerprints",
     )

@@ -42,6 +42,23 @@ def pack_bond_topology(block_types, max_n_atoms=None):
     )
 
 
+def native_bond_inputs(pbt, bonds=None):
+    """Ordered connection and bond tables for hydrogen bonds and water generation.
+
+    The packed tables may be attached to the palette or held separately.
+    """
+    if bonds is None:
+        bonds = vars(pbt)
+    return (
+        pbt.n_atoms,
+        pbt.n_conn,
+        pbt.conn_atom,
+        bonds["n_all_bonds"],
+        bonds["all_bonds"],
+        bonds["atom_all_bond_ranges"],
+    )
+
+
 def index_bonds(src_bonds, minlength=None):
     # Convert undirected (stack, i, j) bond index tuples into sorted, indexed list.
     if len(src_bonds) == 0:

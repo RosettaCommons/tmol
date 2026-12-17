@@ -12,6 +12,7 @@ import weakref
 import numpy as np
 import pytest
 
+from tests.data import DATA, tile_examples
 from tmol_core import backend as backend_registry, relax
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.chemical import default as chem_default, packed, restypes
@@ -29,6 +30,10 @@ from tmol_core.ligand import load_params_file
 from tmol_core.optimization.armijo import armijo_linesearch_segmented
 from tmol_core.pack import annealing, streaming
 from tmol_core.pose.bond_separation import compact_dense_bondsep
+from tmol_core.pose.sequences import (
+    find_connections_in_sequences,
+    resolve_connection_pairs,
+)
 from tmol_core.scoring import (
     atom_types,
     cartbonded,
@@ -40,10 +45,10 @@ from tmol_core.scoring import (
     ljlk,
     metal,
 )
+from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "tmol/tests/data"
 BLOCKED = ("torch", "jax", "jaxlib", "tmol", "tmol_jax")
 
 
@@ -328,6 +333,49 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
     )
 
 
+@pytest.mark.parametrize("count", (1, 2, 3))
+def test_scan_paths(count):
+    """Each ten-atom path starts at the same virtual root."""
+    parents = np.arange(10 * count + 1, dtype=np.int32) - 1
+    parents[0] = parents[1::10] = 0
+    nodes, scans, gens = scan_ordering._get_scans(parents, np.array([0], np.int32))
+    paths = [[0, *range(i, i + 10)] for i in range(1, count * 10, 10)]
+    np.testing.assert_array_equal(nodes, np.ravel(paths))
+    np.testing.assert_array_equal(scans, 11 * np.arange(count))
+    np.testing.assert_array_equal(gens, [[0, 0], [11 * count, count]])
+
+
+def test_get_scans_three_simple_branches():
+    """Take each longer branch first, then return to the fork in generation two."""
+    parents = [0]
+    long_paths, short_paths = [], []
+    for offset in (0, 10, 20):
+        # Breadth-first numbering puts the children of atom 4 at 5 and 6.
+        parents.extend([0, *(offset + i for i in (1, 2, 3, 4, 4, 5, 6, 8, 9))])
+        long_paths.append([0, *(offset + i for i in (1, 2, 3, 4, 6, 8, 9, 10))])
+        short_paths.append([offset + i for i in (4, 5, 7)])
+    nodes, scans, gens = scan_ordering._get_scans(
+        np.array(parents, np.int32), np.array([0], np.int32)
+    )
+    np.testing.assert_array_equal(nodes, np.concatenate(long_paths + short_paths))
+    np.testing.assert_array_equal(scans, [0, 9, 18, 0, 3, 6])
+    np.testing.assert_array_equal(gens, [[0, 0], [27, 3], [36, 6]])
+
+
+def test_polymer_break_keeps_sidechain_bonds(ordering):
+    from tmol_core.io.polymer_gaps import filter_disconnected_bonds
+
+    types = np.full((1, 2), ordering.restype_io_equiv_classes.index("CYS"))
+    atom = ordering.restypes_atom_index_mapping["CYS"]
+    bonds = np.array(
+        [[0, 0, atom["C"], 1, atom["N"]], [0, 0, atom["SG"], 1, atom["SG"]]]
+    )
+    mask = np.zeros((1, 2, 2), dtype=bool)
+    mask[0, 1, 0] = True
+    kept = filter_disconnected_bonds(ordering, types, bonds, mask)
+    np.testing.assert_array_equal(kept, bonds[1:])
+
+
 def test_move_map_paired_selections_and_explicit_false():
     from tmol_core.kinematics.move_map import MoveMap
 
@@ -443,3 +491,88 @@ def test_resolve_uaids_without_connection_slots(pose_slots, type_slots):
     np.testing.assert_array_equal(atoms[valid], [0, 2, 3, 5, 0, 2])
     assert not valid[..., 2:].any()
     assert not valid[1, 1].any()
+
+
+def test_find_connections_in_sequences():
+    sequences = [
+        ["ALA", "ALA", "CYD--dslf-first", "ALA", "CYD--dslf-first"],
+        ["ALA", "CYD--dslf-foo", "ALA", "CYD--dslf-foo"],
+    ]
+    trimmed, pairs = find_connections_in_sequences(sequences)
+    assert trimmed == [
+        ["ALA", "ALA", "CYD", "ALA", "CYD"],
+        ["ALA", "CYD", "ALA", "CYD"],
+    ]
+    assert pairs == [[(2, "dslf", 4, "dslf")], [(1, "dslf", 3, "dslf")]]
+
+
+def _resolve_pairs(chemistry, first, links):
+    raw = {r.name: r for r in chemistry.residues}
+    types = [restypes.refined_from_raw(raw[name]) for name in ("ALA", "CYD")]
+    sequences = [first, ["ALA", "CYD", "ALA", "CYD"]]
+    indices = np.full((2, len(first)), -1, np.int64)
+    for i, row in enumerate(sequences):
+        indices[i, : len(row)] = [int(name == "CYD") for name in row]
+    return resolve_connection_pairs(
+        types, sequences, indices, [links, [(1, "dslf", 3, "dslf")]]
+    )
+
+
+def test_find_connection_pairs_for_residue_subset(chemistry):
+    pairs = _resolve_pairs(
+        chemistry, ["ALA", "ALA", "CYD", "ALA", "CYD"], [(2, "dslf", 4, "dslf")]
+    )
+    assert pairs == [[(2, 2, 4, 2)], [(1, 2, 3, 2)]]
+
+
+def test_find_connection_pairs_for_residue_subset2(chemistry):
+    pairs = _resolve_pairs(
+        chemistry,
+        ["ALA", "ALA", "CYD", "ALA", "CYD", "ALA", "CYD", "ALA", "CYD", "ALA", "ALA"],
+        [(2, "dslf", 8, "dslf"), (4, "dslf", 6, "dslf")],
+    )
+    assert pairs == [[(2, 2, 8, 2), (4, 2, 6, 2)], [(1, 2, 3, 2)]]
+
+
+def _check_bad_port(chemistry, left, right, missing):
+    with pytest.raises(ValueError) as error:
+        _resolve_pairs(
+            chemistry, ["ALA", "ALA", "CYD", "ALA", "CYD"], [(2, left, 4, right)]
+        )
+    assert str(error.value) == (
+        f"Failed to find connection '{missing}' on residue type 'CYD' which "
+        "is listed as forming a chemical bond to connection 'dslf' on residue type 'CYD'\n"
+        "Valid connection names on 'CYD' are: 'down', 'up', 'dslf'"
+    )
+
+
+def test_find_connection_pairs_for_residue_subset_w_errors1(chemistry):
+    _check_bad_port(chemistry, "bslf", "dslf", "bslf")
+
+
+def test_find_connection_pairs_for_residue_subset_w_errors2(chemistry):
+    _check_bad_port(chemistry, "dslf", "gslf", "gslf")
+
+
+@tile_examples([0, 1, 2, 3])
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_host_tiles(indices, return_args, limit, padded, counts, dtype):
+    values, sizes = tile_subset_indices(np.array(indices, dtype), 8, return_args, limit)
+    np.testing.assert_array_equal(values, np.array(padded, dtype), strict=True)
+    np.testing.assert_array_equal(sizes, np.array(counts, dtype), strict=True)
+
+
+def test_leaf_icoor_can_reference_any_declared_connection():
+    from types import SimpleNamespace
+    from tmol_core.io.missing_atoms import _uaid_for_at
+
+    block = SimpleNamespace(
+        atom_to_idx={"NZ": 7},
+        connection_to_cidx={"down": 0, "conj_NZ": 1, "custom_link": 2},
+    )
+    assert _uaid_for_at(block, "conj_NZ") == (-1, 1, 0)
+    assert _uaid_for_at(block, "custom_link") == (-1, 2, 0)
+    assert _uaid_for_at(block, "NZ") == (7, -1, -1)
+    assert _uaid_for_at(block, "up") == (-1, -1, 0)
+    with pytest.raises(KeyError):
+        _uaid_for_at(block, "undeclared_link")

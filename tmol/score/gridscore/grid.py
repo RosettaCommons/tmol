@@ -428,9 +428,6 @@ def _setup_scoring_parameters(
     device = pose_stack.device
     ljlk_term = LJLKEnergyTerm(param_db, device=device)
     elec_term = ElecEnergyTerm(param_db, device=device)
-    for block_type in pose_stack.packed_block_types.active_block_types:
-        ljlk_term.setup_block_type(block_type)
-        elec_term.setup_block_type(block_type)
     ljlk_term.setup_packed_block_types(pose_stack.packed_block_types)
     elec_term.setup_packed_block_types(pose_stack.packed_block_types)
     return ljlk_term, elec_term
@@ -634,8 +631,6 @@ def build_grid(
     receptor_waters = None
     if build_lk_ball:
         lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
-        for block_type in pose_stack.packed_block_types.active_block_types:
-            lk_ball_term.setup_block_type(block_type)
         lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
         reference_waters = _generate_reference_waters(
             pose_stack,

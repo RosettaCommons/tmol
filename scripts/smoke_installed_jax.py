@@ -38,7 +38,7 @@ def main():
     if args.expect_no_torch:
         assert tmol_jax.get_backend() is tmol_jax
 
-    if args.require_native_cuda:
+    if args.device == "cuda" or args.require_native_cuda:
         from tmol_jax.score._native import libraries
 
         native = libraries()

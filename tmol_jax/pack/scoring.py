@@ -10,11 +10,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
-from tmol_core.pack.streaming import packing_windows
+from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     ONE_BODY_CHANNEL_NAMES,
-    TERM_CHANNELS,
+    NATIVE_SCORES,
 )
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_jax._compilation import jit_without_autotuning
@@ -131,8 +131,7 @@ def nonbonded_candidate_groups(
     )
     if isinstance(spheres, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
-    poses, blocks = rotamers.first_rot_block_type.shape
-    candidates = poses * blocks * (blocks + 1) // 2
+    candidates = block_pair_count(*rotamers.first_rot_block_type.shape)
     count = candidates - begin if count is None else count
     if not 0 <= begin <= candidates or not 0 <= count <= candidates - begin:
         raise ValueError("invalid conformer candidate window")
@@ -316,9 +315,7 @@ def _prepare_backbone(pose, rotamers, term):
         rotamers.block_type_ind_for_rot,
         rotamers.group_for_block,
     )
-    tgt = "tmol_rotamer_backbone" + (
-        "_precise" if pose.device.platform == "gpu" else ""
-    )
+    tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
     return (tgt, len(term.score_types()), params, 0.0), indices
 
 
@@ -344,8 +341,7 @@ def _connected_candidates(pose, rotamers):
 
 
 def _prepare_bonded(pose, rotamers, term, *, candidates):
-    opts = {"include_empty": True} if term._term_key == "genbonded" else {}
-    params, _ = term.setup_for_pose_stack(pose, **opts)
+    params, _ = term.setup_for_pose_stack(pose, include_empty=True)
     owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
@@ -356,7 +352,7 @@ def _prepare_bonded(pose, rotamers, term, *, candidates):
         owners,
     )
     return (
-        f"tmol_rotamer_{term._term_key}",
+        term._rotamer_target,
         len(term.score_types()),
         params,
         0.0,
@@ -364,7 +360,12 @@ def _prepare_bonded(pose, rotamers, term, *, candidates):
 
 
 def sparse_bonded_scores(coords, state):
-    return sparse_nonbonded_values(coords, state[0], state[1]), state[1]
+    prepared, indices = state
+    workspace = _sparse_workspace(prepared[0], coords)
+    return (
+        sparse_nonbonded_values(coords, prepared, indices, workspace=workspace),
+        indices,
+    )
 
 
 def _prepare_connection(pose, rotamers, term):
@@ -378,15 +379,15 @@ def _prepare_connection(pose, rotamers, term):
         rotamers.n_rots_for_block,
     )
     return _connection_candidates(
-        rotamers.coords, params, rotamers.group_for_block, term._term_key
+        rotamers.coords, params, rotamers.group_for_block, term
     )
 
 
-def _connection_candidates(coords, params, groups, family):
+def _connection_candidates(coords, params, groups, term):
     """Count and materialize native connections for live and archived rotamers."""
     n_rotamers = params[0].shape[0]
     count_params = _cast_float_params(params, coords.dtype)
-    target = f"tmol_{family}_rotamer_topology"
+    target = f"tmol_{term._term_key}_rotamer_topology"
     # Rotamer counts vary with the coordinates at each packing step.
     # Run the existing handlers eagerly without compiling each new shape.
     counts = dlpack_call_ffi(
@@ -408,25 +409,26 @@ def _connection_candidates(coords, params, groups, family):
     indices, identities = dlpack_call_ffi(
         target,
         (coords, *count_params, counts, offsets, groups),
-        (i32_shape(3, total), i32_shape(3 if family == "metal" else 2, total)),
+        (i32_shape(3, total), i32_shape(term._native.identities, total)),
         attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
     )
     return (
-        f"tmol_rotamer_{family}",
-        len(TERM_CHANNELS[family]),
+        term._rotamer_target,
+        len(term.score_types()),
         (*params, identities),
         0.0,
     ), indices
 
 
-def sparse_connection_scores(coords, state):
-    prepared, indices = state
-    ws = (
-        (coords.size * coords.dtype.itemsize, 0)
-        if prepared[0] == "tmol_rotamer_disulfide"
-        else None
-    )
-    return sparse_nonbonded_values(coords, prepared, indices, workspace=ws), indices
+_GRADIENT_SCRATCH = frozenset(
+    f"tmol_rotamer_{key}" for key, spec in NATIVE_SCORES.items() if spec.always_gradient
+)
+
+
+def _sparse_workspace(target, coords):
+    if target in _GRADIENT_SCRATCH:
+        return (coords.size * coords.dtype.itemsize, 0)
+    return None
 
 
 class RotamerDunbrackState(NamedTuple):
@@ -636,11 +638,9 @@ _EXECUTION = {
     "elec": (_prepare_nonbonded, sparse_nonbonded_values),
     "hbond": (_prepare_hbond, sparse_hbond_values),
     "lk_ball": (_prepare_lk_ball, sparse_lk_ball_values),
-    "cartbonded": (_prepare_bonded, sparse_bonded_scores),
-    "genbonded": (_prepare_bonded, sparse_bonded_scores),
+    "bonded": (_prepare_bonded, sparse_bonded_scores),
     "backbone_torsion": (_prepare_backbone, sparse_bonded_scores),
-    "disulfide": (_prepare_connection, sparse_connection_scores),
-    "metal": (_prepare_connection, sparse_connection_scores),
+    "connection": (_prepare_connection, sparse_bonded_scores),
     "dunbrack": (_prepare_dunbrack, sparse_dunbrack_scores),
     "na_torsion": (_prepare_na_torsion, sparse_na_torsion_scores),
     "constraint": (_prepare_constraints, sparse_constraint_scores),
@@ -726,13 +726,10 @@ def _eval_entry_raw_eager(
             ),
             cand,
         )
-    if evaluate in (sparse_bonded_scores, sparse_connection_scores):
+    if evaluate is sparse_bonded_scores:
         (target, channels, params, reach), indices = state
-        ws = (
-            coords.size * coords.dtype.itemsize
-            if target == "tmol_rotamer_disulfide"
-            else None
-        )
+        workspace = _sparse_workspace(target, coords)
+        ws = workspace[0] if workspace is not None else None
         return (
             _eval_sparse_ffi_eager(
                 coords, target, channels, params, reach, indices, ws_bytes=ws
@@ -824,7 +821,9 @@ class RotamerScorer:
                 key = term._term_key
                 if fused and key == "elec":
                     continue
-                prepare, evaluate = _EXECUTION[key]
+                prepare, evaluate = _EXECUTION[
+                    term._native.family if term._native else key
+                ]
                 provided = tuple(term.score_types_provided())
                 opts = {}
                 if fused and key == "ljlk":
@@ -998,8 +997,7 @@ class RotamerScorer:
                 raise ValueError("packing page sizes must be positive integers")
         if self.rotamers.correlated_groups:
             raise ValueError("correlated packing requires the complete score table")
-        poses, blocks = self.rotamers.n_rots_for_block.shape
-        count = poses * blocks * (blocks + 1) // 2
+        count = block_pair_count(*self.rotamers.n_rots_for_block.shape)
         eager_dl = self.sum_terms and self.apply_weights
         spatial_groups, seen_topology = {}, set()
         for idx_e, (entry, slot, w_host) in enumerate(

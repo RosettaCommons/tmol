@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
+from functools import partial
 from typing import ClassVar
 
 import torch
@@ -60,18 +61,41 @@ def build_cell_list(
 def validate_ligand_coords(
     ligand_coords: torch.Tensor,
     n_atoms: int,
-    reference: torch.Tensor,
     label: str,
 ) -> None:
-    """Check ``[n_poses, n_atoms, 3]`` coordinates against a live topology.
-
-    ``reference`` is any tensor of the topology whose device and floating dtype
-    the coordinates must match.
-    """
+    """Check the ligand batch shape before launching a live grid term."""
+    if ligand_coords.ndim != 3 or ligand_coords.shape[-1] != 3:
+        raise ValueError("ligand_coords must have shape [n_poses, n_atoms, 3]")
     if ligand_coords.shape[0] == 0 or ligand_coords.shape[1] == 0:
         raise ValueError(f"live {label} scoring requires poses and ligand atoms")
     if ligand_coords.shape[1] != n_atoms:
         raise ValueError(f"ligand atom count does not match live {label} topology")
+
+
+class _AnalyticScore(torch.autograd.Function):
+    """Attach the Cartesian gradient returned by a grid or live scorer."""
+
+    @staticmethod
+    def forward(ctx, coords, value_and_grad):
+        energy, gradients = value_and_grad(coords)
+        ctx.save_for_backward(gradients)
+        return energy
+
+    @staticmethod
+    def backward(ctx, grad_energy):
+        (gradients,) = ctx.saved_tensors
+        weights = grad_energy[..., None, None]
+        if grad_energy.ndim == 1:
+            return gradients * weights, None
+        # Unused LK-ball channels may have undefined derivatives.
+        return torch.where(weights != 0, gradients * weights, 0.0).sum(1), None
+
+
+def live_energy(op, data, coords, label):
+    validate_ligand_coords(coords, data.n_ligand_atoms, label)
+    if torch.is_grad_enabled() and coords.requires_grad:
+        return _AnalyticScore.apply(coords, partial(op, data))
+    return op(data, coords)[0]
 
 
 class LiveData:
@@ -98,34 +122,54 @@ class LiveData:
             values[field.name] = value
         return type(self)(**values)
 
+    def _pose_tables(self):
+        return tuple(getattr(self, name) for name in self._variant_fields)
+
+    def _set_variant_tables(self, tables):
+        """Keep the live tensor addresses stable when only the variants change."""
+        for name, table in zip(self._variant_fields, tables, strict=True):
+            current = getattr(self, name)
+            if current.shape != table.shape:
+                current = current.new_empty(table.shape)
+                object.__setattr__(self, name, current)
+            current.copy_(table)
+
+
+def _pad_rows(tensor, width, fill):
+    """Right-pad a variant table to the shared site count."""
+    missing = width - tensor.size(0)
+    if not missing:
+        return tensor
+    return torch.cat((tensor, tensor.new_full((missing, *tensor.shape[1:]), fill)))
+
+
+def pad_variant_tables(variants, fills):
+    """Align each column across variants using its kernel's padding sentinel."""
+    widths = [
+        max(row.size(0) for row in column)
+        for column in zip(*variants.values(), strict=True)
+    ]
+    for index, rows in variants.items():
+        variants[index] = tuple(
+            _pad_rows(row, width, fill)
+            for row, width, fill in zip(rows, widths, fills, strict=True)
+        )
+
+
+def stack_variant_tables(variants, block_types, label):
+    """Stack padded ligand rows in pose order, including repeated variants."""
+    types = tuple(map(int, block_types))
+    unknown = sorted(set(types).difference(variants))
+    if unknown:
+        raise ValueError(f"ligand block types {unknown} have no {label}")
+    rows = (variants[b] for b in types)
+    return tuple(torch.stack(column) for column in zip(*rows, strict=True))
+
 
 def derived_atom_indices(pose_stack) -> torch.Tensor:
     """Hbond base atoms ``[atom, (donor heavy, acceptor base, acceptor base0)]``."""
-    from tmol.score.hbond.potentials._compiled import _gen_hbond_bases
+    from tmol.score._standard_terms import _hbond_base_indices
 
-    pbt = pose_stack.packed_block_types
-    params = pbt.hbpbt_params
-    with torch.no_grad():
-        _, derived = _gen_hbond_bases(
-            pose_stack.coords.reshape(-1, 3).contiguous(),
-            pose_stack.rot_coord_offset,
-            pose_stack.first_rot_for_block,
-            pose_stack.first_rot_block_type,
-            pose_stack.block_ind_for_rot,
-            pose_stack.pose_ind_for_rot,
-            pose_stack.block_type_ind_for_rot,
-            pose_stack.inter_residue_connections,
-            pbt.n_atoms,
-            pbt.n_conn,
-            pbt.conn_atom,
-            pbt.n_all_bonds,
-            pbt.all_bonds,
-            pbt.atom_all_bond_ranges,
-            params.tile_n_donH,
-            params.tile_n_acc,
-            params.tile_donH_inds,
-            params.tile_acc_inds,
-            params.tile_acceptor_hybridization,
-            params.is_hydrogen,
-        )
-    return derived.to(torch.int64)
+    return _hbond_base_indices(
+        pose_stack, pose_stack.packed_block_types.hbpbt_params
+    ).long()

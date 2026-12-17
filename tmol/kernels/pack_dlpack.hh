@@ -35,7 +35,6 @@ void execute_dlpack_build_ig_typed(
     int64_t bump_check,
     int64_t chunk_size,
     bool i64_as_u8) {
-  using namespace pack::compiled;
   using I = int32_t;
   Views<D> in{in_span};
   auto n_rots_pose = in.template v<I, 1>(0, {-1});
@@ -54,198 +53,67 @@ void execute_dlpack_build_ig_typed(
       n_entries, "build_ig sparse entries");
 
   ContextManager mgr;
-  bool const static_ret = !bump_check && in_span.size() == 15;
-  RetainedTopology<D, I, OwnedPack> ret;
-  OwnedPack<int64_t, 1, D> keep_rot;
-  if (static_ret) {
-    ret.block_rotamer_counts.view = in.template v<I, 2>(8, {poses, -1});
-    ret.max_molten_blocks = ret.block_rotamer_counts.view.size(1);
-    ret.block_rotamer_offsets.view =
-        in.template v<I, 2>(9, {poses, ret.max_molten_blocks});
-    ret.block_for_rotamer.view = in.template v<I, 1>(10, {-1});
-    ret.n_kept_rotamers = ret.block_for_rotamer.view.size(0);
-    ret.fixed.view = in.template v<int64_t, 2>(11, {poses, blocks});
-    ret.old_to_new_rot.view = in.template v<int64_t, 1>(12, {rots});
-    keep_rot.view = in.template v<int64_t, 1>(13, {rots});
-    ret.keep_block.view = in.template v<int64_t, 2>(14, {poses, blocks});
-  } else {
-    if (n_entries_d > 0) {
-      auto flags = OwnedPack<int32_t, 1, D>::zeros({1});
-      auto fl_v = flags.view;
-      int64_t np_i = poses, nr_i = rots;
-      LAUNCH_BOX_128;
-      KernelOps<D>::template forall_independent<launch_t>(
-          mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-            int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-                r2 = sparse_inds[2][idx];
-            Real v = sparse_e[idx];
-            if (!(v == v) || v - v != Real(0) || p < 0 || p >= np_i || r1 < 0
-                || r1 >= nr_i || r2 < 0 || r2 >= nr_i) {
-              KernelOps<D>::bitwise_or(fl_v[0], 1);
-              return;
-            }
-            if (pose_for_rot[r1] != p || pose_for_rot[r2] != p)
-              KernelOps<D>::bitwise_or(fl_v[0], 2);
-            if (r1 != r2 && blk_for_rot[r1] == blk_for_rot[r2])
-              KernelOps<D>::bitwise_or(fl_v[0], 4);
-          });
-      int32_t f = KernelOps<D>::reduce(
-          mgr, flags.view.data(), 1, tmol::portable::plus_t<int32_t>());
-      if (f & 1)
-        throw std::invalid_argument("invalid energy or sparse conformer index");
-      if (f & 2)
-        throw std::invalid_argument(
-            "sparse entries cannot join different poses");
-      if (f & 4)
-        throw std::invalid_argument(
-            "sparse entries cannot join distinct alternatives of one block");
-    }
-    keep_rot = OwnedPack<int64_t, 1, D>::full(
-        {rots}, bump_check ? int64_t(0) : int64_t(1));
-    if (bump_check) {
-      auto canon_inds = OwnedPack<I, 2, D>::empty({3, n_entries});
-      auto ci_v = canon_inds.view;
-      LAUNCH_BOX_128;
-      KernelOps<D>::template forall_independent<launch_t>(
-          mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-            int p = sparse_inds[0][idx];
-            int r1 = sparse_inds[1][idx], r2 = sparse_inds[2][idx];
-            bool swap = blk_for_rot[r1] > blk_for_rot[r2];
-            ci_v[0][idx] = p;
-            ci_v[1][idx] = swap ? r2 : r1;
-            ci_v[2][idx] = swap ? r1 : r2;
-          });
-      auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, I, OwnedPack>(
-          mgr,
-          int(chunk_size),
-          n_rots_blk,
-          rot_off_blk,
-          pose_for_rot,
-          blk_for_rot,
-          canon_inds.view,
-          sparse_e,
-          int64_t(0));
-      launch_ig_keep_rotamers<KernelOps, D>(
-          mgr,
-          pose_for_rot,
-          blk_for_rot,
-          std::get<0>(bounds).view,
-          std::get<1>(bounds).view,
-          keep_rot.view);
-    }
-
-    ret = compute_retained_topology<D, I, OwnedPack>(
-        mgr,
-        n_rots_blk,
-        rot_off_blk,
-        rot_off_pose,
-        pose_for_rot,
-        blk_for_rot,
-        keep_rot.view);
-  }
-  auto graph = build_ig_chunk_graph<D, I, OwnedPack>(
-      mgr,
-      int(chunk_size),
-      poses,
-      ret.max_molten_blocks,
-      sparse_inds,
-      keep_rot.view,
-      ret.old_to_new_rot.view,
-      ret.block_for_rotamer.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view);
-
-  int64_t n_kept = ret.n_kept_rotamers;
-  int64_t n_2b = graph.n_2b;
-  auto bg = OwnedPack<Real, 1, D>::zeros({poses});
-  auto e1b = OwnedPack<Real, 1, D>::zeros({n_kept});
-  auto e2b = OwnedPack<Real, 1, D>::zeros({n_2b});
-  constexpr bool use_wide = (D == Device::CUDA && std::is_same_v<Real, float>);
-  if constexpr (use_wide) {
-    auto w_bg = OwnedPack<double, 1, D>::zeros({poses});
-    auto w_1b = OwnedPack<double, 1, D>::zeros({n_kept});
-    auto w_2b = OwnedPack<double, 1, D>::zeros({n_2b});
-    accumulate_build_ig_entries<D, Real, double, I>(
-        mgr,
-        int(chunk_size),
-        ret.max_molten_blocks,
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret.old_to_new_rot.view,
-        ret.keep_block.view,
-        ret.block_for_rotamer.view,
-        ret.fixed.view,
-        ret.block_rotamer_counts.view,
-        ret.block_rotamer_offsets.view,
-        graph.nb_row_off.view,
-        graph.nb_blks.view,
-        graph.nb_ch_off.view,
-        graph.ch_off.view,
-        w_bg.view,
-        w_1b.view,
-        w_2b.view);
-    float *db = bg.view.data(), *d1 = e1b.view.data(), *d2 = e2b.view.data();
-    const double *sb = w_bg.view.data(), *s1 = w_1b.view.data(),
-                 *s2 = w_2b.view.data();
-    int n_tot_d = score::common::checked_dispatch_size(
-        poses + n_kept + n_2b, "build_ig wide cast");
+  if (n_entries_d > 0) {
+    auto flags = OwnedPack<int32_t, 1, D>::zeros({1});
+    auto fl_v = flags.view;
+    int64_t np_i = poses, nr_i = rots;
     LAUNCH_BOX_128;
     KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
-          int64_t idx = i;
-          if (idx < poses)
-            db[idx] = float(sb[idx]);
-          else if (idx < poses + n_kept)
-            d1[idx - poses] = float(s1[idx - poses]);
-          else
-            d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
+        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
+          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+              r2 = sparse_inds[2][idx];
+          Real v = sparse_e[idx];
+          if (!(v == v) || v - v != Real(0) || p < 0 || p >= np_i || r1 < 0
+              || r1 >= nr_i || r2 < 0 || r2 >= nr_i) {
+            KernelOps<D>::bitwise_or(fl_v[0], 1);
+            return;
+          }
+          if (pose_for_rot[r1] != p || pose_for_rot[r2] != p)
+            KernelOps<D>::bitwise_or(fl_v[0], 2);
+          if (r1 != r2 && blk_for_rot[r1] == blk_for_rot[r2])
+            KernelOps<D>::bitwise_or(fl_v[0], 4);
         });
-  } else {
-    accumulate_build_ig_entries<D, Real, Real, I>(
-        mgr,
-        int(chunk_size),
-        ret.max_molten_blocks,
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret.old_to_new_rot.view,
-        ret.keep_block.view,
-        ret.block_for_rotamer.view,
-        ret.fixed.view,
-        ret.block_rotamer_counts.view,
-        ret.block_rotamer_offsets.view,
-        graph.nb_row_off.view,
-        graph.nb_blks.view,
-        graph.nb_ch_off.view,
-        graph.ch_off.view,
-        bg.view,
-        e1b.view,
-        e2b.view);
+    int32_t f = KernelOps<D>::reduce(
+        mgr, flags.view.data(), 1, tmol::portable::plus_t<int32_t>());
+    if (f & 1)
+      throw std::invalid_argument("invalid energy or sparse conformer index");
+    if (f & 2)
+      throw std::invalid_argument("sparse entries cannot join different poses");
+    if (f & 4)
+      throw std::invalid_argument(
+          "sparse entries cannot join distinct alternatives of one block");
   }
+  // Arbitrary sparse entries can contain duplicate pairs in either order.
+  auto [ret, graph, bg, e1b, e2b] = build_complete_ig<D, Real, I, OwnedPack>(
+      mgr,
+      int(chunk_size),
+      bump_check,
+      0,
+      true,
+      rot_off_pose,
+      n_rots_blk,
+      rot_off_blk,
+      pose_for_rot,
+      blk_for_rot,
+      sparse_inds,
+      sparse_e);
 
   detail::sync_dlpack_cuda();
-  if (!static_ret) {
-    out_ptrs[0] = std::move(ret.block_pose_counts).release_dlpack(i64_as_u8);
-    out_ptrs[1] = std::move(ret.rotamer_pose_counts).release_dlpack(i64_as_u8);
-    out_ptrs[2] = std::move(ret.rotamer_pose_offsets).release_dlpack(i64_as_u8);
-    out_ptrs[3] = std::move(ret.block_rotamer_counts).release_dlpack(i64_as_u8);
-    out_ptrs[4] =
-        std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
-    out_ptrs[5] = std::move(ret.block_for_rotamer).release_dlpack(i64_as_u8);
-    out_ptrs[6] = std::move(ret.fixed).release_dlpack(i64_as_u8);
-    out_ptrs[7] = std::move(ret.inverse_rotamers).release_dlpack(i64_as_u8);
-    out_ptrs += 8;
-  }
-  out_ptrs[0] = std::move(bg).release_dlpack(i64_as_u8);
-  out_ptrs[1] = std::move(e1b).release_dlpack(i64_as_u8);
-  out_ptrs[2] = std::move(graph.nb_row_off).release_dlpack(i64_as_u8);
-  out_ptrs[3] = std::move(graph.nb_blks).release_dlpack(i64_as_u8);
-  out_ptrs[4] = std::move(graph.nb_ch_off).release_dlpack(i64_as_u8);
-  out_ptrs[5] = std::move(graph.ch_off).release_dlpack(i64_as_u8);
-  out_ptrs[6] = std::move(e2b).release_dlpack(i64_as_u8);
+  out_ptrs[0] = std::move(ret.block_pose_counts).release_dlpack(i64_as_u8);
+  out_ptrs[1] = std::move(ret.rotamer_pose_counts).release_dlpack(i64_as_u8);
+  out_ptrs[2] = std::move(ret.rotamer_pose_offsets).release_dlpack(i64_as_u8);
+  out_ptrs[3] = std::move(ret.block_rotamer_counts).release_dlpack(i64_as_u8);
+  out_ptrs[4] = std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
+  out_ptrs[5] = std::move(ret.block_for_rotamer).release_dlpack(i64_as_u8);
+  out_ptrs[6] = std::move(ret.fixed).release_dlpack(i64_as_u8);
+  out_ptrs[7] = std::move(ret.inverse_rotamers).release_dlpack(i64_as_u8);
+  out_ptrs[8] = std::move(bg).release_dlpack(i64_as_u8);
+  out_ptrs[9] = std::move(e1b).release_dlpack(i64_as_u8);
+  out_ptrs[10] = std::move(graph.nb_row_off).release_dlpack(i64_as_u8);
+  out_ptrs[11] = std::move(graph.nb_blks).release_dlpack(i64_as_u8);
+  out_ptrs[12] = std::move(graph.nb_ch_off).release_dlpack(i64_as_u8);
+  out_ptrs[13] = std::move(graph.ch_off).release_dlpack(i64_as_u8);
+  out_ptrs[14] = std::move(e2b).release_dlpack(i64_as_u8);
 }
 
 template <Device D>
@@ -256,8 +124,7 @@ void execute_dlpack_build_ig(
     int64_t chunk_size,
     bool i64_as_u8) {
   check(
-      (in_span.size() == 8 || (!bump_check && in_span.size() == 15))
-          && chunk_size >= 1 && chunk_size <= INT32_MAX,
+      in_span.size() == 8 && chunk_size >= 1 && chunk_size <= INT32_MAX,
       "build_ig expects 8 inputs and positive chunk_size");
   dispatch_real(in_span[7].dtype, [&](auto real_tag) {
     execute_dlpack_build_ig_typed<D, decltype(real_tag)>(
@@ -1030,27 +897,30 @@ void index_rows_typed(
     int64_t param1) {
   check(op == 0 || op == 1 || op == 2, "invalid index_rows op");
   Views<D> in{in_span};
-  auto src = in.template v<Real, 2>(0, {-1, -1});
-  int64_t cols = src.size(1);
   ContextManager mgr;
   LAUNCH_BOX_128;
   if (op == 2) {
-    // all_finite check: src [N, cols] -> int32[1] (1 if all finite else 0)
-    int64_t total_f = score::common::checked_dispatch_product(
-        src.size(0), cols, "all_finite");
+    // All ragged inputs share one flag and one synchronization.
     auto flag = OwnedPack<int32_t, 1, D>::full({1}, 1);
     auto fv = flag.view;
-    const Real* ptr = src.data();
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, int(total_f), [=] TMOL_DEVICE_FUNC(int k) {
-          Real v = ptr[k];
-          if (!(v == v) || v - v != Real(0))
-            KernelOps<D>::store_idempotent(fv[0], 0);
-        });
+    for (size_t i = 0; i < in.size(); ++i) {
+      auto src = in.template v<Real, 2>(i, {-1, -1});
+      int n = score::common::checked_dispatch_product(
+          src.size(0), src.size(1), "all_finite");
+      const Real* ptr = src.data();
+      KernelOps<D>::template forall_independent<launch_t>(
+          mgr, n, [=] TMOL_DEVICE_FUNC(int k) {
+            Real v = ptr[k];
+            if (!(v == v) || v - v != Real(0))
+              KernelOps<D>::store_idempotent(fv[0], 0);
+          });
+    }
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(flag).release_dlpack();
     return;
   }
+  auto src = in.template v<Real, 2>(0, {-1, -1});
+  int64_t cols = src.size(1);
   auto idx = in.template v<int32_t, 1>(1, {-1});
   int64_t n = idx.size(0);
   int64_t total_elems =

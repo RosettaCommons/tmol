@@ -5,16 +5,8 @@ _ops = _load_ops(
     __file__,
     [
         "compiled.ops.cpp",
-        "grid_build.cpu.cpp",
-        "grid_build.cuda.cu",
-        "grid_interp_pose_score.cpu.cpp",
-        "grid_interp_pose_score.cuda.cu",
-        "grid_score.cpu.cpp",
-        "grid_score.cuda.cu",
-        "live_hbond.cpu.cpp",
-        "live_hbond.cuda.cu",
-        "live_lk_ball.cpu.cpp",
-        "live_lk_ball.cuda.cu",
+        "gridscore.cpu.cpp",
+        "gridscore.cuda.cu",
     ],
     "tmol_gridscore",
 )

@@ -8,7 +8,9 @@
 #include <type_traits>
 #include <vector>
 
+#include <tmol/backends/torch/hbond_bases.hh>
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/water_gen.hh>
 #ifdef __CUDACC__
 #include <tmol/backends/cuda/score/common/device_operations.cuda.impl.cuh>
 #include <tmol/pack/compiled/cuda_annealer.cuh>
@@ -27,10 +29,8 @@
 #include <tmol/pack/rotamer/dunbrack/dispatch.impl.hh>
 #include <tmol/score/common/connected_rotamer_dispatch.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
-#include <tmol/score/hbond/potentials/gen_hbond_bases_ctx.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
-#include <tmol/backends/torch/water_gen.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
 #include <tmol/score/lk_ball/potentials/params.hh>
 
@@ -40,12 +40,9 @@ template <typename T, size_t N, Device D>
 using TorchPack = TPack<T, N, D>;
 
 enum ExactScoreOp : int64_t {
-  OP_BB_TORSION = 0,
-  OP_CARTBONDED = 1,
-  OP_GENBONDED = 2,
-  OP_DUNBRACK = 3,
-  OP_DISULFIDE = 4,
-  OP_METAL = 5,
+#define TMOL_OP(name, type, id, ...) OP_##type = id,
+  TMOL_EXACT_SCORES(TMOL_OP)
+#undef TMOL_OP
 };
 
 template <typename T, size_t N, Device D>
@@ -99,26 +96,11 @@ auto bb_views(const std::vector<Tensor>& a, size_t start) {
   });
 }
 
-constexpr size_t bonded_table_count(bool cartesian) {
-  return cartesian ? 17 : 15;
-}
-
-template <bool Cartesian, Device D, typename Real>
-auto bonded_views(const std::vector<Tensor>& a, size_t start) {
-  return term_views<D, bonded_table_count(Cartesian)>(
-      a, start, [](auto in, auto ports) {
-        return std::make_tuple(
-            kernels::bind_bonded_tables<Cartesian, D, Real>(in, ports));
-      });
-}
-
-template <Device D, typename Real, typename Launch>
-void run_sparse_bonded(
-    int64_t op_id, const std::vector<Tensor>& a, Launch launch) {
-  if (op_id == OP_CARTBONDED)
-    std::apply(launch, bonded_views<true, D, Real>(a, 12));
-  else
-    std::apply(launch, bonded_views<false, D, Real>(a, 12));
+template <class Term, Device D, typename Real>
+auto exact_views(const std::vector<Tensor>& a, size_t start) {
+  return term_views<D, Term::tables + 1>(a, start, [](auto in, auto ports) {
+    return std::make_tuple(Term::template bind<D, Real>(in, ports));
+  });
 }
 
 template <Device D, typename Real>
@@ -129,20 +111,37 @@ auto dunbrack_views(const std::vector<Tensor>& a) {
   });
 }
 
-template <Device D, typename Real>
-auto disulfide_views(const std::vector<Tensor>& a) {
-  return term_views<D, 4>(a, 12, kernels::bind_disulfide_tables<D, Real>);
-}
-
-template <Device D, typename Real>
-auto metal_views(const std::vector<Tensor>& a) {
-  return term_views<D, 11>(a, 11, kernels::bind_metal_tables<D, Real>);
+template <class Backbone, class Bonded, class Dunbrack, class Connection>
+auto dispatch_exact(
+    int64_t id,
+    Backbone backbone,
+    Bonded bonded,
+    Dunbrack dunbrack,
+    Connection connection) {
+  switch (id) {
+    case OP_BackboneTorsion:
+      return backbone();
+    case OP_Dunbrack:
+      return dunbrack();
+#define TMOL_BONDED(name, type, id) \
+  case OP_##type:                   \
+    return bonded(kernels::type{});
+      TMOL_BONDED_SCORES(TMOL_BONDED)
+#undef TMOL_BONDED
+#define TMOL_CONNECTION(name, type, id, pose) \
+  case OP_##type:                             \
+    return connection(kernels::type{});
+      TMOL_CONNECTION_SCORES(TMOL_CONNECTION)
+#undef TMOL_CONNECTION
+    default:
+      TORCH_CHECK(false, "unknown exact score op_id");
+  }
 }
 
 }  // namespace detail
 
 // ---------------------------------------------------------------------------
-// Exact-math score forward/backward & rotamer dispatch (6 score terms)
+// Exact-math score forward/backward & rotamer dispatch
 // ---------------------------------------------------------------------------
 // The parameter layout and gradient storage are shared by both passes.
 // Forward writes energies, backward reads the incoming block-pair weights.
@@ -175,7 +174,8 @@ auto exact_pose_typed(
                  auto energy_type,
                  auto grad_type,
                  const auto& views,
-                 auto kernel) {
+                 auto kernel,
+                 bool full = false) {
     using G = Vec<decltype(grad_type), 3>;
     auto apply = [&](auto energy, auto grad) {
       std::apply(
@@ -200,9 +200,6 @@ auto exact_pose_typed(
     } else {
       auto V = TPack<decltype(energy_type), 4, D>::zeros(
           {channels, n_poses, n_V, n_V});
-      // These two kernels take a full-size derivative view even in score-only
-      // mode.
-      bool full = op_id == OP_DISULFIDE || op_id == OP_METAL;
       auto dV = make_buf<G, 2, D>(
           {channels, full || accum_derivs ? n_atoms : 0},
           full ? compute_derivs : accum_derivs);
@@ -212,110 +209,110 @@ auto exact_pose_typed(
     }
   };
 
-  switch (op_id) {
-    case OP_BB_TORSION: {
-      using namespace score::backbone_torsion::potentials;
-      auto views = std::tuple_cat(
-          detail::bb_views<D, Real>(a, 12),
-          std::make_tuple(tv<I, 2, D>(a.at(24))));
-      return run(
-          2,
-          EnergyReal{},
-          GradReal{},
-          views,
-          [&](auto energy, auto grad, auto&... p) {
-            backbone_torsion_pose<Backward, KernelOps>(
-                p..., output_block_pair, compute_derivs, energy, grad);
-          });
-    }
-    case OP_CARTBONDED:
-    case OP_GENBONDED: {
-      auto launch = [&](auto energy, auto grad, auto&... p) {
-        score::common::bonded_pose<Backward, KernelOps>(
-            p..., output_block_pair, compute_derivs, energy, grad);
-      };
-      auto with_mask = [&](auto views, size_t index) {
-        return std::tuple_cat(views, std::make_tuple(tv<I, 2, D>(a.at(index))));
-      };
-      // Cartesian uses the wider CUDA gradient type for both outputs.
-      if (op_id == OP_CARTBONDED)
-        return run(
-            5,
-            GradReal{},
-            GradReal{},
-            with_mask(detail::bonded_views<true, D, Real>(a, 11), 28),
-            launch);
-      return run(
-          1,
-          EnergyReal{},
-          EnergyReal{},
-          with_mask(detail::bonded_views<false, D, Real>(a, 11), 26),
-          launch);
-    }
-    case OP_DUNBRACK: {
-      using namespace score::dunbrack::potentials;
-      int64_t const max_n_dih = a.at(32).size(1),
-                    n_dr = accum_derivs ? n_rots : 0;
-      constexpr bool zero = D == Device::CPU;
-      auto dih_inds = make_buf<Vec<I, 4>, 2, D>({n_rots, max_n_dih}, zero);
-      auto dih_vals = make_buf<Real, 2, D>({n_rots, max_n_dih}, zero);
-      auto dih_deriv =
-          make_buf<CoordQuad, 2, D>({n_dr, max_n_dih}, zero && accum_derivs);
-      auto dterm = make_buf<CoordQuad, 2, D>({n_dr, 3}, zero && accum_derivs);
-      auto views = std::tuple_cat(
-          detail::dunbrack_views<D, Real>(a),
-          std::make_tuple(tv<I, 2, D>(a.at(43))));
-      return run(
-          3,
-          EnergyReal{},
-          GradReal{},
-          views,
-          [&](auto energy, auto grad, auto&... p) {
-            dunbrack_pose<Backward, KernelOps, D, Real, I>(
-                p...,
-                output_block_pair,
-                compute_derivs,
-                energy,
-                grad,
-                dih_inds.view,
-                dih_vals.view,
-                dih_deriv.view,
-                dterm.view);
-          });
-    }
-    case OP_DISULFIDE: {
-      using namespace score::disulfide::potentials;
-      auto views = detail::disulfide_views<D, Real>(a);
-      return run(
-          1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              disulfide_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              disulfide_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, energy, grad);
-            }
-          });
-    }
-    case OP_METAL: {
-      using namespace score::metal::potentials;
-      auto views = std::tuple_cat(
-          detail::metal_views<D, Real>(a),
-          std::make_tuple(tv<I, 2, D>(a.at(22))));
-      return run(
-          1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              metal_coordination_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              metal_coordination_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, compute_derivs, energy, grad);
-            }
-          });
-    }
-    default:
-      TORCH_CHECK(false, "unknown exact pose score op_id");
-  }
+  auto backbone = [&]() {
+    using namespace score::backbone_torsion::potentials;
+    auto views = std::tuple_cat(
+        detail::bb_views<D, Real>(a, 12),
+        std::make_tuple(tv<I, 2, D>(a.at(24))));
+    return run(
+        2,
+        EnergyReal{},
+        GradReal{},
+        views,
+        [&](auto energy, auto grad, auto&... p) {
+          backbone_torsion_pose<Backward, KernelOps>(
+              p..., output_block_pair, compute_derivs, energy, grad);
+        });
+  };
+  auto bonded = [&](auto spec) {
+    using Term = decltype(spec);
+    using Accum = std::conditional_t<Term::wide, GradReal, EnergyReal>;
+    auto views = std::tuple_cat(
+        detail::exact_views<Term, D, Real>(a, 11),
+        std::make_tuple(tv<I, 2, D>(a.at(12 + Term::tables))));
+    return run(
+        Term::channels,
+        Accum{},
+        Accum{},
+        views,
+        [&](auto energy, auto grad, auto&... p) {
+          score::common::bonded_pose<Backward, KernelOps>(
+              p..., output_block_pair, compute_derivs, energy, grad);
+        });
+  };
+  auto dunbrack = [&]() {
+    using namespace score::dunbrack::potentials;
+    int64_t const max_n_dih = a.at(32).size(1),
+                  n_dr = accum_derivs ? n_rots : 0;
+    constexpr bool zero = D == Device::CPU;
+    auto dih_inds = make_buf<Vec<I, 4>, 2, D>({n_rots, max_n_dih}, zero);
+    auto dih_vals = make_buf<Real, 2, D>({n_rots, max_n_dih}, zero);
+    auto dih_deriv =
+        make_buf<CoordQuad, 2, D>({n_dr, max_n_dih}, zero && accum_derivs);
+    auto dterm = make_buf<CoordQuad, 2, D>({n_dr, 3}, zero && accum_derivs);
+    auto views = std::tuple_cat(
+        detail::dunbrack_views<D, Real>(a),
+        std::make_tuple(tv<I, 2, D>(a.at(43))));
+    return run(
+        3,
+        EnergyReal{},
+        GradReal{},
+        views,
+        [&](auto energy, auto grad, auto&... p) {
+          dunbrack_pose<Backward, KernelOps, D, Real, I>(
+              p...,
+              output_block_pair,
+              compute_derivs,
+              energy,
+              grad,
+              dih_inds.view,
+              dih_vals.view,
+              dih_deriv.view,
+              dterm.view);
+        });
+  };
+  auto connection = [&](auto spec) {
+    using Term = decltype(spec);
+    constexpr size_t start = 11 + Term::connection_offset;
+    auto views = detail::exact_views<Term, D, Real>(a, start);
+    TView<I, 2, D> movable{};
+    if constexpr (Term::movable)
+      movable = tv<I, 2, D>(a.at(start + 1 + Term::tables));
+    return run(
+        1,
+        Real{},
+        Real{},
+        views,
+        [&](auto e,
+            auto g,
+            auto& ctx,
+            auto xyz,
+            auto off,
+            auto blocks,
+            auto types,
+            auto conns,
+            const auto& tables) {
+          kernels::WholePoseViews<D, Real> p{
+              n_poses,
+              n_poses ? n_atoms / n_poses : 0,
+              blocks.size(1),
+              conns.size(2),
+              xyz,
+              off,
+              blocks,
+              types,
+              movable,
+              conns};
+          std::apply(
+              [&](auto... t) {
+                Term::template pose<Backward, KernelOps>(
+                    p, ctx, output_block_pair, compute_derivs, e, g, t...);
+              },
+              tables);
+        },
+        true);
+  };
+  return detail::dispatch_exact(op_id, backbone, bonded, dunbrack, connection);
 }
 
 // Expand sparse counts to offsets and, when needed, the owner of each row.
@@ -379,323 +376,231 @@ std::vector<Tensor> exact_rotamer_forward_typed(
                 max_n_blocks = first_rot_for_block.size(1);
   ContextManager mgr;
 
-  switch (op_id) {
-    case OP_BB_TORSION: {
-      using namespace score::backbone_torsion::potentials;
-      auto views = detail::bb_views<D, Real>(a, 13);
-      auto lockstep = tv<I, 2, D>(a[11]), btype = tv<I, 2, D>(a[12]);
-      auto conns = std::get<0>(views);
-      auto upper = std::get<1>(views).upper;
-      auto counts = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
-      int const cells = score::common::checked_dispatch_product(
-          n_poses, max_n_blocks, "backbone-torsion count dispatch");
-      backbone_rotamer_count_native<KernelOps, D, Real, I>(
-          mgr, n_rots_for_block, btype, conns, upper, counts.view, lockstep);
-      auto offsets = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
-      int const total = scan_counts(
-          mgr, counts, offsets, cells, "backbone-torsion output dispatch");
-      auto blk_for_disp = dispatch_owners<I>(mgr, offsets, cells, total);
-      auto disp = TPack<I, 2, D>::zeros({3, total});
-      backbone_rotamer_fill_native<KernelOps, D, Real, I>(
+  auto backbone = [&]() -> std::vector<Tensor> {
+    using namespace score::backbone_torsion::potentials;
+    auto views = detail::bb_views<D, Real>(a, 13);
+    auto lockstep = tv<I, 2, D>(a[11]), btype = tv<I, 2, D>(a[12]);
+    auto conns = std::get<0>(views);
+    auto upper = std::get<1>(views).upper;
+    auto counts = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
+    int const cells = score::common::checked_dispatch_product(
+        n_poses, max_n_blocks, "backbone-torsion count dispatch");
+    backbone_rotamer_count_native<KernelOps, D, Real, I>(
+        mgr, n_rots_for_block, btype, conns, upper, counts.view, lockstep);
+    auto offsets = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
+    int const total = scan_counts(
+        mgr, counts, offsets, cells, "backbone-torsion output dispatch");
+    auto blk_for_disp = dispatch_owners<I>(mgr, offsets, cells, total);
+    auto disp = TPack<I, 2, D>::zeros({3, total});
+    backbone_rotamer_fill_native<KernelOps, D, Real, I>(
+        mgr,
+        first_rot_for_block,
+        n_rots_for_block,
+        btype,
+        conns,
+        upper,
+        offsets.view,
+        blk_for_disp.view,
+        disp.view,
+        lockstep);
+    int64_t const n_V =
+        topology_only ? 0 : (output_block_pair ? total : n_poses);
+    auto V = make_buf<Real, 2, D>({2, n_V}, !topology_only);
+    bool const acc = !topology_only && compute_derivs && !output_block_pair;
+    auto dV = make_buf<Vec<GradReal, 3>, 2, D>({2, acc ? n_atoms : 0}, acc);
+    if (!topology_only) {
+      std::apply(
+          [&](auto&&... p) {
+            backbone_rotamer_score_native<false, KernelOps, D, Real, I>(
+                mgr,
+                rot_coords,
+                rot_coord_offset,
+                first_rot_for_block,
+                first_rot_block_type,
+                block_ind_for_rot,
+                block_type_ind_for_rot,
+                p...,
+                disp.view,
+                V.view,
+                dV.view,
+                {},
+                output_block_pair,
+                acc,
+                lockstep);
+          },
+          views);
+    }
+    return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
+  };
+  auto bonded = [&](auto spec) -> std::vector<Tensor> {
+    using Term = decltype(spec);
+    // Bound plans append the precomputed owner and dispatch tables.
+    constexpr size_t base_n = 12 + 1 + Term::tables;
+    TPack<I, 1, D> rotconn;
+    TPack<I, 2, D> disp;
+    int total;
+    if (a.size() == base_n + 2) {
+      rotconn = a[base_n];
+      disp = a[base_n + 1];
+      TORCH_CHECK(
+          disp.view.size(0) == 3 && disp.view.size(1) == rotconn.view.size(0),
+          "bonded rotamer owners and indices must have matching lengths");
+      total = score::common::checked_dispatch_size(
+          disp.view.size(1), "bonded rotamer output dispatch");
+    } else {
+      auto lockstep = tv<I, 2, D>(a.at(11));
+      auto conns = tv<Vec<I, 2>, 3, D>(a.at(12));
+      int const max_intxns = score::common::checked_dispatch_product(
+          n_rots, int(conns.size(2)) + 1, "bonded rotamer count dispatch");
+      auto counts = TPack<int64_t, 1, D>::zeros({max_intxns});
+      auto offsets = TPack<int64_t, 1, D>::zeros({max_intxns});
+      score::common::connected_rotamer_count_native<KernelOps, D, Real, I>(
+          mgr,
+          block_ind_for_rot,
+          pose_ind_for_rot,
+          block_type_ind_for_rot,
+          n_rots_for_block,
+          lockstep,
+          conns,
+          counts.view);
+      total = scan_counts(
+          mgr, counts, offsets, max_intxns, "bonded rotamer output dispatch");
+      rotconn = dispatch_owners<I>(mgr, offsets, max_intxns, total);
+      disp = TPack<I, 2, D>::zeros({3, total});
+      score::common::connected_rotamer_fill_native<KernelOps, D, Real, I>(
           mgr,
           first_rot_for_block,
-          n_rots_for_block,
-          btype,
+          block_ind_for_rot,
+          pose_ind_for_rot,
+          lockstep,
           conns,
-          upper,
           offsets.view,
-          blk_for_disp.view,
+          rotconn.view,
+          disp.view);
+    }
+    constexpr int ch = Term::channels;
+    int64_t const n_V =
+        topology_only ? 0 : (output_block_pair ? total : n_poses);
+    auto V = make_buf<Real, 2, D>({ch, n_V}, !topology_only);
+    bool const acc = !topology_only && compute_derivs && !output_block_pair;
+    auto dV = make_buf<R3, 2, D>({ch, acc ? n_atoms : 0}, acc);
+    if (!topology_only) {
+      auto [connections, tables] = detail::exact_views<Term, D, Real>(a, 12);
+      score::common::bonded_rotamer<false, KernelOps>(
+          mgr,
+          rot_coords,
+          rot_coord_offset,
+          block_ind_for_rot,
+          pose_ind_for_rot,
+          block_type_ind_for_rot,
+          connections,
+          tables,
+          rotconn.view,
           disp.view,
-          lockstep);
-      int64_t const n_V =
-          topology_only ? 0 : (output_block_pair ? total : n_poses);
-      auto V = make_buf<Real, 2, D>({2, n_V}, !topology_only);
-      bool const acc = !topology_only && compute_derivs && !output_block_pair;
-      auto dV = make_buf<Vec<GradReal, 3>, 2, D>({2, acc ? n_atoms : 0}, acc);
-      if (!topology_only) {
-        std::apply(
-            [&](auto&&... p) {
-              backbone_rotamer_score_native<false, KernelOps, D, Real, I>(
+          V.view,
+          dV.view,
+          output_block_pair,
+          acc);
+    }
+    return {V.tensor, dV.tensor, disp.tensor, rotconn.tensor};
+  };
+  auto dunbrack = [&]() -> std::vector<Tensor> {
+    int64_t const max_n_dih = a.at(32).size(1),
+                  n_V = output_block_pair ? n_rots : n_poses;
+    auto V = TPack<Real, 2, D>::zeros({3, n_V});
+    auto disp = TPack<I, 2, D>::zeros({3, n_V});
+    bool const acc = compute_derivs && !output_block_pair;
+    auto dV = make_buf<Vec<GradReal, 3>, 2, D>({3, acc ? n_atoms : 0}, acc);
+    int64_t const n_dr = acc ? n_rots : 0;
+    auto dih_inds = TPack<Vec<I, 4>, 2, D>::empty({n_rots, max_n_dih});
+    auto dih_vals = TPack<Real, 2, D>::empty({n_rots, max_n_dih});
+    auto dih_deriv = TPack<CoordQuad, 2, D>::empty({n_dr, max_n_dih});
+    auto dterm = TPack<CoordQuad, 2, D>::empty({n_dr, 3});
+    std::apply(
+        [&](auto&&... p) {
+          score::dunbrack::potentials::
+              dunbrack_pose<false, KernelOps, D, Real, I, int64_t, 2>(
                   mgr,
                   rot_coords,
                   rot_coord_offset,
                   first_rot_for_block,
                   first_rot_block_type,
-                  block_ind_for_rot,
-                  block_type_ind_for_rot,
                   p...,
-                  disp.view,
-                  V.view,
-                  dV.view,
                   {},
                   output_block_pair,
-                  acc,
-                  lockstep);
-            },
-            views);
-      }
-      return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
-    }
-    case OP_CARTBONDED:
-    case OP_GENBONDED: {
-      size_t const base_n =
-          12 + detail::bonded_table_count(op_id == OP_CARTBONDED);
-      TPack<I, 1, D> rotconn;
-      TPack<I, 2, D> disp;
-      int total;
-      if (a.size() == base_n + 2) {
-        rotconn = a[base_n];
-        disp = a[base_n + 1];
-        TORCH_CHECK(
-            disp.view.size(0) == 3 && disp.view.size(1) == rotconn.view.size(0),
-            "bonded rotamer owners and indices must have matching lengths");
-        total = score::common::checked_dispatch_size(
-            disp.view.size(1), "bonded rotamer output dispatch");
-      } else {
-        auto lockstep = tv<I, 2, D>(a.at(11));
-        auto conns = tv<Vec<I, 2>, 3, D>(a.at(12));
-        int const max_intxns = score::common::checked_dispatch_product(
-            n_rots, int(conns.size(2)) + 1, "bonded rotamer count dispatch");
-        auto counts = TPack<int64_t, 1, D>::zeros({max_intxns});
-        auto offsets = TPack<int64_t, 1, D>::zeros({max_intxns});
-        score::common::connected_rotamer_count_native<KernelOps, D, Real, I>(
-            mgr,
-            block_ind_for_rot,
-            pose_ind_for_rot,
-            block_type_ind_for_rot,
-            n_rots_for_block,
-            lockstep,
-            conns,
-            counts.view);
-        total = scan_counts(
-            mgr, counts, offsets, max_intxns, "bonded rotamer output dispatch");
-        rotconn = dispatch_owners<I>(mgr, offsets, max_intxns, total);
-        disp = TPack<I, 2, D>::zeros({3, total});
-        score::common::connected_rotamer_fill_native<KernelOps, D, Real, I>(
-            mgr,
-            first_rot_for_block,
-            block_ind_for_rot,
-            pose_ind_for_rot,
-            lockstep,
-            conns,
-            offsets.view,
-            rotconn.view,
-            disp.view);
-      }
-      int64_t const ch = (op_id == OP_CARTBONDED) ? 5 : 1;
-      int64_t const n_V =
-          topology_only ? 0 : (output_block_pair ? total : n_poses);
-      auto V = make_buf<Real, 2, D>({ch, n_V}, !topology_only);
-      bool const acc = !topology_only && compute_derivs && !output_block_pair;
-      auto dV = make_buf<R3, 2, D>({ch, acc ? n_atoms : 0}, acc);
-      if (!topology_only) {
-        detail::run_sparse_bonded<D, Real>(
-            op_id, a, [&](const auto& connections, const auto& tables) {
-              score::common::bonded_rotamer<false, KernelOps>(
-                  mgr,
-                  rot_coords,
-                  rot_coord_offset,
-                  block_ind_for_rot,
-                  pose_ind_for_rot,
-                  block_type_ind_for_rot,
-                  connections,
-                  tables,
-                  rotconn.view,
-                  disp.view,
+                  compute_derivs,
                   V.view,
                   dV.view,
-                  output_block_pair,
-                  acc);
-            });
-      }
-      return {V.tensor, dV.tensor, disp.tensor, rotconn.tensor};
-    }
-    case OP_DUNBRACK: {
-      int64_t const max_n_dih = a.at(32).size(1),
-                    n_V = output_block_pair ? n_rots : n_poses;
-      auto V = TPack<Real, 2, D>::zeros({3, n_V});
-      auto disp = TPack<I, 2, D>::zeros({3, n_V});
-      bool const acc = compute_derivs && !output_block_pair;
-      auto dV = make_buf<Vec<GradReal, 3>, 2, D>({3, acc ? n_atoms : 0}, acc);
-      int64_t const n_dr = acc ? n_rots : 0;
-      auto dih_inds = TPack<Vec<I, 4>, 2, D>::empty({n_rots, max_n_dih});
-      auto dih_vals = TPack<Real, 2, D>::empty({n_rots, max_n_dih});
-      auto dih_deriv = TPack<CoordQuad, 2, D>::empty({n_dr, max_n_dih});
-      auto dterm = TPack<CoordQuad, 2, D>::empty({n_dr, 3});
-      std::apply(
-          [&](auto&&... p) {
-            score::dunbrack::potentials::
-                dunbrack_pose<false, KernelOps, D, Real, I, int64_t, 2>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    first_rot_for_block,
-                    first_rot_block_type,
-                    p...,
-                    {},
-                    output_block_pair,
-                    compute_derivs,
-                    V.view,
-                    dV.view,
-                    dih_inds.view,
-                    dih_vals.view,
-                    dih_deriv.view,
-                    dterm.view,
-                    pose_ind_for_rot,
-                    block_ind_for_rot,
-                    block_type_ind_for_rot,
-                    disp.view);
-          },
-          detail::dunbrack_views<D, Real>(a));
-      return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
-    }
-    case OP_DISULFIDE: {
-      using namespace score::disulfide::potentials;
-      auto [conns, dconns, down, params] = detail::disulfide_views<D, Real>(a);
-      auto counts = TPack<int64_t, 1, D>::zeros({n_rots});
-      disulfide_rotamer_count_native<KernelOps, D, Real, I>(
-          mgr,
-          block_ind_for_rot,
-          pose_ind_for_rot,
-          block_type_ind_for_rot,
-          n_rots_for_block,
-          conns,
-          dconns,
-          counts.view);
-      int const max_e = score::common::checked_dispatch_size(
-          KernelOps<D>::reduce(
-              mgr,
-              counts.view.data(),
-              int(n_rots),
-              portable::maximum_t<int64_t>()),
-          "disulfide per-rot");
-      int const cand = score::common::checked_dispatch_product(
-          n_rots, max_e, "disulfide cand");
-      auto offsets = TPack<int64_t, 1, D>::zeros({n_rots});
-      int const total =
-          scan_counts(mgr, counts, offsets, int(n_rots), "disulfide out");
-      auto disp = TPack<I, 2, D>::zeros({3, total});
-      auto cdisp = TPack<I, 2, D>::zeros({2, total});
-      auto V =
-          TPack<Real, 2, D>::zeros({1, output_block_pair ? total : n_poses});
-      auto dV = TPack<R3, 2, D>::zeros({1, n_atoms});
-      disulfide_rotamer_fill_native<KernelOps, D, Real, I>(
-          mgr,
-          first_rot_for_block,
-          block_ind_for_rot,
-          pose_ind_for_rot,
-          block_type_ind_for_rot,
-          n_rots_for_block,
-          conns,
-          dconns,
-          counts.view,
-          offsets.view,
-          disp.view,
-          cdisp.view,
-          max_e,
-          cand);
-      disulfide_rotamer_score_native<false, KernelOps, D, Real, I>(
-          mgr,
-          rot_coords,
-          rot_coord_offset,
-          block_ind_for_rot,
-          block_type_ind_for_rot,
-          dconns,
-          down,
-          params,
-          disp.view,
-          cdisp.view,
-          V.view,
-          dV.view,
-          {});
-      return {V.tensor, dV.tensor, disp.tensor, cdisp.tensor};
-    }
-    case OP_METAL: {
-      using namespace score::metal::potentials;
-      auto mv = detail::metal_views<D, Real>(a);
-      auto counts = TPack<int64_t, 1, D>::zeros({n_rots});
-      metal_rotamer_count_native<KernelOps, D, Real, I>(
-          mgr,
-          first_rot_block_type,
-          block_ind_for_rot,
-          pose_ind_for_rot,
-          block_type_ind_for_rot,
-          n_rots_for_block,
-          std::get<0>(mv),
-          std::get<1>(mv),
-          std::get<2>(mv),
-          std::get<3>(mv),
-          std::get<4>(mv),
-          std::get<5>(mv),
-          std::get<6>(mv),
-          std::get<8>(mv),
-          std::get<9>(mv),
-          counts.view);
-      int const max_e = score::common::checked_dispatch_size(
-          KernelOps<D>::reduce(
-              mgr,
-              counts.view.data(),
-              int(n_rots),
-              portable::maximum_t<int64_t>()),
-          "metal per-rot");
-      int const cand =
-          score::common::checked_dispatch_product(n_rots, max_e, "metal cand");
-      auto offsets = TPack<int64_t, 1, D>::zeros({n_rots});
-      int const total =
-          scan_counts(mgr, counts, offsets, int(n_rots), "metal out");
-      auto disp = TPack<I, 2, D>::zeros({3, total});
-      auto tdisp = TPack<I, 2, D>::zeros({3, total});
-      auto V =
-          TPack<Real, 2, D>::zeros({1, output_block_pair ? total : n_poses});
-      auto dV = make_buf<R3, 2, D>({1, n_atoms}, compute_derivs);
-      metal_rotamer_fill_native<KernelOps, D, Real, I>(
-          mgr,
-          first_rot_for_block,
-          first_rot_block_type,
-          block_ind_for_rot,
-          pose_ind_for_rot,
-          block_type_ind_for_rot,
-          n_rots_for_block,
-          std::get<0>(mv),
-          std::get<1>(mv),
-          std::get<2>(mv),
-          std::get<3>(mv),
-          std::get<4>(mv),
-          std::get<5>(mv),
-          std::get<6>(mv),
-          std::get<8>(mv),
-          std::get<9>(mv),
-          counts.view,
-          offsets.view,
-          disp.view,
-          tdisp.view,
-          max_e,
-          cand);
-      std::apply(
-          [&](auto&&... p) {
-            metal_rotamer_score_native<false, KernelOps, D, Real, I>(
-                mgr,
-                rot_coords,
-                rot_coord_offset,
-                first_rot_block_type,
-                block_ind_for_rot,
-                pose_ind_for_rot,
-                block_type_ind_for_rot,
-                p...,
-                disp.view,
-                tdisp.view,
-                compute_derivs,
-                output_block_pair,
-                V.view,
-                dV.view,
-                {});
-          },
-          mv);
-      return {V.tensor, dV.tensor, disp.tensor, tdisp.tensor};
-    }
-    default:
-      TORCH_CHECK(false, "unknown exact rotamer forward op_id");
-  }
+                  dih_inds.view,
+                  dih_vals.view,
+                  dih_deriv.view,
+                  dterm.view,
+                  pose_ind_for_rot,
+                  block_ind_for_rot,
+                  block_type_ind_for_rot,
+                  disp.view);
+        },
+        detail::dunbrack_views<D, Real>(a));
+    return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
+  };
+  auto connection = [&](auto spec) -> std::vector<Tensor> {
+    using Term = decltype(spec);
+    auto [conns, tables] =
+        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+    kernels::ConnPrefix<D, Real> c{
+        rot_coords,
+        rot_coord_offset,
+        block_ind_for_rot,
+        pose_ind_for_rot,
+        block_type_ind_for_rot,
+        first_rot_for_block,
+        first_rot_block_type,
+        n_rots_for_block,
+        conns};
+    auto counts = TPack<int64_t, 1, D>::zeros({n_rots});
+    Term::template topology<false, KernelOps>(mgr, c, tables, counts.view);
+    int const max_e = n_rots ? score::common::checked_dispatch_size(
+                                   KernelOps<D>::reduce(
+                                       mgr,
+                                       counts.view.data(),
+                                       int(n_rots),
+                                       portable::maximum_t<int64_t>()),
+                                   "connection per-rot")
+                             : 0;
+    int const cand = score::common::checked_dispatch_product(
+        n_rots, max_e, "connection candidates");
+    auto offsets = TPack<int64_t, 1, D>::zeros({n_rots});
+    int const total =
+        scan_counts(mgr, counts, offsets, int(n_rots), "connection output");
+    auto disp = TPack<I, 2, D>::zeros({3, total});
+    auto meta = TPack<I, 2, D>::zeros({Term::identities, total});
+    Term::template topology<true, KernelOps>(
+        mgr,
+        c,
+        tables,
+        counts.view,
+        offsets.view,
+        disp.view,
+        meta.view,
+        max_e,
+        cand);
+    auto V = TPack<Real, 2, D>::zeros({1, output_block_pair ? total : n_poses});
+    auto dV = make_buf<R3, 2, D>(
+        {1, n_atoms}, Term::always_gradient || compute_derivs);
+    Term::template rotamer<false, KernelOps>(
+        mgr,
+        c,
+        tables,
+        disp.view,
+        meta.view,
+        compute_derivs,
+        output_block_pair,
+        V.view,
+        dV.view,
+        {});
+    return {V.tensor, dV.tensor, disp.tensor, meta.tensor};
+  };
+  return detail::dispatch_exact(op_id, backbone, bonded, dunbrack, connection);
 }
 
 template <Device D, typename Real>
@@ -724,137 +629,114 @@ Tensor exact_rotamer_backward_typed(
   int64_t const n_atoms = rot_coords.size(0), n_rots = rot_coord_offset.size(0);
   ContextManager mgr;
 
-  switch (op_id) {
-    case OP_BB_TORSION: {
-      auto dV = TPack<Vec<GradReal, 3>, 2, D>::zeros({2, n_atoms});
-      std::apply(
-          [&](auto&&... p) {
-            score::backbone_torsion::potentials::
-                backbone_rotamer_score_native<true, KernelOps, D, Real, I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    first_rot_for_block,
-                    first_rot_block_type,
-                    block_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    tv<I, 2, D>(x[0]),
-                    {},
-                    dV.view,
-                    dTdV,
-                    true,
-                    true,
-                    tv<I, 2, D>(a[11]));
-          },
-          detail::bb_views<D, Real>(a, 13));
-      return cast_to_real<Real>(dV.tensor);
-    }
-    case OP_CARTBONDED:
-    case OP_GENBONDED: {
-      auto dV =
-          TPack<R3, 2, D>::zeros({op_id == OP_CARTBONDED ? 5 : 1, n_atoms});
-      detail::run_sparse_bonded<D, Real>(
-          op_id, a, [&](const auto& connections, const auto& tables) {
-            score::common::bonded_rotamer<true, KernelOps>(
-                mgr,
-                rot_coords,
-                rot_coord_offset,
-                block_ind_for_rot,
-                pose_ind_for_rot,
-                block_type_ind_for_rot,
-                connections,
-                tables,
-                tv<I, 1, D>(x[1]),
-                tv<I, 2, D>(x[0]),
-                dTdV,
-                dV.view,
-                true,
-                true);
-          });
-      return dV.tensor;
-    }
-    case OP_DUNBRACK: {
-      int64_t const max_n_dih = a.at(32).size(1);
-      auto dV = TPack<Vec<GradReal, 3>, 2, D>::zeros({3, n_atoms});
-      auto dih_inds = TPack<Vec<I, 4>, 2, D>::zeros({n_rots, max_n_dih});
-      auto dih_vals = TPack<Real, 2, D>::zeros({n_rots, max_n_dih});
-      auto dih_deriv = TPack<CoordQuad, 2, D>::zeros({n_rots, max_n_dih});
-      auto dterm = TPack<CoordQuad, 2, D>::zeros({n_rots, 3});
-      std::apply(
-          [&](auto&&... p) {
-            score::dunbrack::potentials::
-                dunbrack_pose<true, KernelOps, D, Real, I, int64_t, 2>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    first_rot_for_block,
-                    first_rot_block_type,
-                    p...,
-                    {},
-                    true,
-                    true,
-                    dTdV,
-                    dV.view,
-                    dih_inds.view,
-                    dih_vals.view,
-                    dih_deriv.view,
-                    dterm.view,
-                    pose_ind_for_rot,
-                    block_ind_for_rot,
-                    block_type_ind_for_rot);
-          },
-          detail::dunbrack_views<D, Real>(a));
-      return cast_to_real<Real>(dV.tensor);
-    }
-    case OP_DISULFIDE: {
-      using namespace score::disulfide::potentials;
-      auto dV = TPack<R3, 2, D>::zeros({1, n_atoms});
-      auto [conns, dconns, down, params] = detail::disulfide_views<D, Real>(a);
-      disulfide_rotamer_score_native<true, KernelOps, D, Real, I>(
-          mgr,
-          rot_coords,
-          rot_coord_offset,
-          block_ind_for_rot,
-          block_type_ind_for_rot,
-          dconns,
-          down,
-          params,
-          tv<I, 2, D>(x[0]),
-          tv<I, 2, D>(x[1]),
-          {},
-          dV.view,
-          dTdV);
-      return dV.tensor;
-    }
-    case OP_METAL: {
-      auto dV = TPack<R3, 2, D>::zeros({1, n_atoms});
-      std::apply(
-          [&](auto&&... p) {
-            score::metal::potentials::
-                metal_rotamer_score_native<true, KernelOps, D, Real, I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    first_rot_block_type,
-                    block_ind_for_rot,
-                    pose_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    {},
-                    tv<I, 2, D>(x[1]),
-                    true,
-                    true,
-                    {},
-                    dV.view,
-                    dTdV);
-          },
-          detail::metal_views<D, Real>(a));
-      return dV.tensor;
-    }
-    default:
-      TORCH_CHECK(false, "unknown exact rotamer backward op_id");
-  }
+  auto backbone = [&]() {
+    auto dV = TPack<Vec<GradReal, 3>, 2, D>::zeros({2, n_atoms});
+    std::apply(
+        [&](auto&&... p) {
+          score::backbone_torsion::potentials::
+              backbone_rotamer_score_native<true, KernelOps, D, Real, I>(
+                  mgr,
+                  rot_coords,
+                  rot_coord_offset,
+                  first_rot_for_block,
+                  first_rot_block_type,
+                  block_ind_for_rot,
+                  block_type_ind_for_rot,
+                  p...,
+                  tv<I, 2, D>(x[0]),
+                  {},
+                  dV.view,
+                  dTdV,
+                  true,
+                  true,
+                  tv<I, 2, D>(a[11]));
+        },
+        detail::bb_views<D, Real>(a, 13));
+    return cast_to_real<Real>(dV.tensor);
+  };
+  auto bonded = [&](auto spec) {
+    using Term = decltype(spec);
+    auto dV = TPack<R3, 2, D>::zeros({Term::channels, n_atoms});
+    auto [connections, tables] = detail::exact_views<Term, D, Real>(a, 12);
+    score::common::bonded_rotamer<true, KernelOps>(
+        mgr,
+        rot_coords,
+        rot_coord_offset,
+        block_ind_for_rot,
+        pose_ind_for_rot,
+        block_type_ind_for_rot,
+        connections,
+        tables,
+        tv<I, 1, D>(x[1]),
+        tv<I, 2, D>(x[0]),
+        dTdV,
+        dV.view,
+        true,
+        true);
+    return dV.tensor;
+  };
+  auto dunbrack = [&]() {
+    int64_t const max_n_dih = a.at(32).size(1);
+    auto dV = TPack<Vec<GradReal, 3>, 2, D>::zeros({3, n_atoms});
+    auto dih_inds = TPack<Vec<I, 4>, 2, D>::zeros({n_rots, max_n_dih});
+    auto dih_vals = TPack<Real, 2, D>::zeros({n_rots, max_n_dih});
+    auto dih_deriv = TPack<CoordQuad, 2, D>::zeros({n_rots, max_n_dih});
+    auto dterm = TPack<CoordQuad, 2, D>::zeros({n_rots, 3});
+    std::apply(
+        [&](auto&&... p) {
+          score::dunbrack::potentials::
+              dunbrack_pose<true, KernelOps, D, Real, I, int64_t, 2>(
+                  mgr,
+                  rot_coords,
+                  rot_coord_offset,
+                  first_rot_for_block,
+                  first_rot_block_type,
+                  p...,
+                  {},
+                  true,
+                  true,
+                  dTdV,
+                  dV.view,
+                  dih_inds.view,
+                  dih_vals.view,
+                  dih_deriv.view,
+                  dterm.view,
+                  pose_ind_for_rot,
+                  block_ind_for_rot,
+                  block_type_ind_for_rot);
+        },
+        detail::dunbrack_views<D, Real>(a));
+    return cast_to_real<Real>(dV.tensor);
+  };
+  auto connection = [&](auto spec) {
+    using Term = decltype(spec);
+    auto [conns, tables] =
+        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+    kernels::ConnPrefix<D, Real> c{
+        rot_coords,
+        rot_coord_offset,
+        block_ind_for_rot,
+        pose_ind_for_rot,
+        block_type_ind_for_rot,
+        first_rot_for_block,
+        first_rot_block_type,
+        tv<I, 2, D>(a[9]),
+        conns};
+    auto dV = TPack<R3, 2, D>::zeros({1, n_atoms});
+    Term::template rotamer<true, KernelOps>(
+        mgr,
+        c,
+        tables,
+        tv<I, 2, D>(x[0]),
+        tv<I, 2, D>(x[1]),
+        true,
+        true,
+        {},
+        dV.view,
+        dTdV);
+    return dV.tensor;
+  };
+  return detail::dispatch_exact(op_id, backbone, bonded, dunbrack, connection);
 }
 
 // ---------------------------------------------------------------------------
@@ -1780,113 +1662,31 @@ inline std::vector<Tensor> pack_build_ig_typed(
     const std::vector<Tensor>& a) {
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
-  using namespace pack::compiled;
   TView<Int, 1, D> n_rots_for_pose = TCAST(a[0]);
-  TView<Int, 1, D> rot_offset_for_pose = TCAST(a[1]);
-  TView<Int, 2, D> n_rots_for_block = TCAST(a[2]);
-  TView<Int, 2, D> rot_offset_for_block = TCAST(a[3]);
-  TView<Int, 1, D> pose_for_rot = TCAST(a[4]);
-  TView<int32_t, 1, D> block_ind_for_rot = TCAST(a[6]);
-  TView<int32_t, 2, D> sparse_inds = TCAST(a[7]);
-  TView<Real, 1, D> sparse_energies = TCAST(a[8]);
-  int const chunk_size = int(chunk_size_in);
   int const n_poses = int(n_rots_for_pose.size(0));
-  int const n_rotamers = int(pose_for_rot.size(0));
-  int64_t const n_unique =
-      n_unique_entries < 0 ? sparse_inds.size(1) : n_unique_entries;
-
-  kernels::RetainedTopology<D, Int, TorchPack> ret;
-  TPack<int64_t, 1, D> keep_rot_tp;
-  TPack<int64_t, 1, Device::CPU> max_bc_tp;
-  if (!bump_check && a.size() == 21) {
-    max_bc_tp = a[9];
-    ret.block_pose_counts = a[10];
-    ret.rotamer_pose_counts = a[11];
-    ret.rotamer_pose_offsets = a[12];
-    ret.block_rotamer_counts = a[13];
-    ret.block_rotamer_offsets = a[14];
-    ret.block_for_rotamer = a[15];
-    ret.fixed = a[16];
-    ret.inverse_rotamers = a[17];
-    ret.old_to_new_rot = a[18];
-    keep_rot_tp = a[19];
-    ret.keep_block = a[20];
-    ret.max_molten_blocks = ret.block_rotamer_counts.view.size(1);
-    ret.n_kept_rotamers = ret.block_for_rotamer.view.size(0);
-  } else {
-    keep_rot_tp = TPack<int64_t, 1, D>::full({n_rotamers}, bump_check ? 0 : 1);
-    if (bump_check) {
-      auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, Int, TPack>(
+  // Preserve native precision for bump-checked tables. Otherwise sum CUDA
+  // duplicates in double and round once, without widening the input table.
+  auto [ret, graph, bg_tp, e1_tp, e2_tp] =
+      kernels::build_complete_ig<D, Real, Int, TorchPack>(
           mgr,
-          chunk_size,
-          n_rots_for_block,
-          rot_offset_for_block,
-          pose_for_rot,
-          block_ind_for_rot,
-          sparse_inds,
-          sparse_energies,
-          n_unique);
-      launch_ig_keep_rotamers<KernelOps, D>(
+          int(chunk_size_in),
+          bump_check,
+          n_unique_entries,
+          !bump_check,
+          TCAST(a[1]),
+          TCAST(a[2]),
+          TCAST(a[3]),
+          TCAST(a[4]),
+          TCAST(a[5]),
+          TCAST(a[6]),
+          TCAST(a[7]));
+  int64_t const max_bc_pose = int64_t(
+      KernelOps<D>::reduce(
           mgr,
-          pose_for_rot,
-          block_ind_for_rot,
-          std::get<0>(bounds).view,
-          std::get<1>(bounds).view,
-          keep_rot_tp.view);
-    }
-    ret = kernels::compute_retained_topology<D, Int, TorchPack>(
-        mgr,
-        n_rots_for_block,
-        rot_offset_for_block,
-        rot_offset_for_pose,
-        pose_for_rot,
-        block_ind_for_rot,
-        keep_rot_tp.view);
-    int64_t const max_bc_pose = int64_t(
-        KernelOps<D>::reduce(
-            mgr,
-            ret.rotamer_pose_counts.view.data(),
-            n_poses,
-            tmol::portable::maximum_t<Int>()));
-    max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
-  }
-
-  auto graph = kernels::build_ig_chunk_graph<D, Int, TorchPack>(
-      mgr,
-      chunk_size,
-      n_poses,
-      ret.max_molten_blocks,
-      sparse_inds,
-      keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.block_for_rotamer.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view);
-
-  auto bg_tp = TPack<Real, 1, D>::zeros({n_poses});
-  auto e1_tp = TPack<Real, 1, D>::zeros({ret.n_kept_rotamers});
-  auto e2_tp = TPack<Real, 1, D>::zeros({graph.n_2b});
-  kernels::accumulate_build_ig_entries<D, Real, Real, Int>(
-      mgr,
-      chunk_size,
-      ret.max_molten_blocks,
-      sparse_inds,
-      sparse_energies,
-      block_ind_for_rot,
-      keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.keep_block.view,
-      ret.block_for_rotamer.view,
-      ret.fixed.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view,
-      graph.nb_row_off.view,
-      graph.nb_blks.view,
-      graph.nb_ch_off.view,
-      graph.ch_off.view,
-      bg_tp.view,
-      e1_tp.view,
-      e2_tp.view);
+          ret.rotamer_pose_counts.view.data(),
+          n_poses,
+          tmol::portable::maximum_t<Int>()));
+  auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
   return {
       max_bc_tp.tensor,
@@ -2449,40 +2249,18 @@ std::vector<Tensor> ExactDispatch<D>::hbond_bases(
     using Real = decltype(real_tag);
     using Int = int32_t;
     using namespace score::hbond::potentials;
-    int64_t n_atoms = a[0].size(0);
-    auto dc = TPack<Vec<Real, 3>, 2, D>::full(
-        {compute_coords ? n_atoms : 0, 3}, Real(NAN));
-    auto di = TPack<Int, 2, D>::full({n_atoms, 3}, -1);
-    HBondBasesCtxT<score::common::TViewBinder<D>::template View, Real, Int> c{};
-    c.rot_coords = TCAST(a[0]);
-    c.rot_coord_offset = TCAST(a[1]);
-    c.first_rot_for_block = TCAST(a[2]);
-    c.first_rot_block_type = TCAST(a[3]);
-    c.block_ind_for_rot = TCAST(a[4]);
-    c.pose_ind_for_rot = TCAST(a[5]);
-    c.block_type_ind_for_rot = TCAST(a[6]);
-    c.pose_stack_inter_residue_connections = TCAST(a[7]);
-    c.block_type_n_atoms = TCAST(a[8]);
-    c.block_type_n_interblock_bonds = TCAST(a[9]);
-    c.block_type_atoms_forming_chemical_bonds = TCAST(a[10]);
-    c.block_type_n_all_bonds = TCAST(a[11]);
-    c.block_type_all_bonds = TCAST(a[12]);
-    c.block_type_atom_all_bond_ranges = TCAST(a[13]);
-    c.block_type_tile_n_donH = TCAST(a[14]);
-    c.block_type_tile_n_acc = TCAST(a[15]);
-    c.block_type_tile_donH_inds = TCAST(a[16]);
-    c.block_type_tile_acc_inds = TCAST(a[17]);
-    c.block_type_tile_hybridization = TCAST(a[18]);
-    c.block_type_atom_is_hydrogen = TCAST(a[19]);
-    c.derived_coords = dc.view;
-    c.derived_atom_inds = di.view;
-    if (compute_coords)
-      launch_hbond_bases<score::common::DeviceOperations, D, Real, Int, true>(
-          mgr, c);
-    else
-      launch_hbond_bases<score::common::DeviceOperations, D, Real, Int, false>(
-          mgr, c);
-    return {dc.tensor, di.tensor};
+    return detail::hbond_bases<D, Real>(compute_coords, a, [&](auto& c) {
+      if (compute_coords)
+        launch_hbond_bases<score::common::DeviceOperations, D, Real, Int, true>(
+            mgr, c);
+      else
+        launch_hbond_bases<
+            score::common::DeviceOperations,
+            D,
+            Real,
+            Int,
+            false>(mgr, c);
+    });
   });
 }
 
@@ -2551,7 +2329,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
     int64_t chunk_size_in,
     int64_t n_unique_entries,
     const std::vector<Tensor>& a) {
-  return dispatch_float_ret<D>(a[8], [&](auto r) {
+  return dispatch_float_ret<D>(a.back(), [&](auto r) {
     return pack_build_ig_typed<D, decltype(r)>(
         bump_check, chunk_size_in, n_unique_entries, a);
   });

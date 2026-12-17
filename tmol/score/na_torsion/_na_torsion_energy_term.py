@@ -99,7 +99,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             self._packed_annotation_key,
             build,
             fields=_BLOCK_ATTRS,
-            bindings=tuple((bt, "na_torsion_params") for bt in pbt.active_block_types),
+            block_fields=("na_torsion_params",),
         )
 
     def setup_poses(

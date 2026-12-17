@@ -16,7 +16,7 @@ from tmol_core.io.tensor_plan import (
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.scoring.atom_types import atom_type_parameters
-from tmol_core.scoring.channels import TERM_CHANNELS, term_name
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS, term_name
 from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
@@ -29,7 +29,7 @@ from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
-from tmol_core.scoring.tensor_store import ScoreRecord
+from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.terms import (
@@ -76,6 +76,7 @@ def _export_term_numpy(  # noqa: C901
     if key not in TERM_CHANNELS:
         raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
     cname = term_name(key)
+    native = NATIVE_SCORES.get(key)
     db = term.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
@@ -176,26 +177,20 @@ def _export_term_numpy(  # noqa: C901
             False,
             False,
         )
-    elif cname in {
-        "CartBonded",
-        "GenBonded",
-        "BackboneTorsion",
-        "Disulfide",
-        "MetalCoordination",
-    }:
-        pack_iter = cname in {"CartBonded", "GenBonded", "BackboneTorsion"}
+    elif native and native.family != "dunbrack":
+        pack_iter = native.lockstep
         no_grad = cname == "GenBonded" or (
             cname == "Disulfide" and dev.platform == "gpu"
         )
         # The native states start with four pose arguments. Replace them with
         # the common record layout, keeping the backend's own term parameters.
-        if cname in {"GenBonded", "Disulfide", "MetalCoordination"}:
+        if native.preparation:
             state = term.setup_for_pose_stack(pose_stack, include_empty=is_rot)
             if not state:
                 return zero
         else:
             state = term.setup_for_pose_stack(pose_stack)
-        head = (bti, conns) if cname in {"BackboneTorsion", "Disulfide"} else (conns,)
+        head = (bti, conns) if CONNECTION_INDEX[cname] else (conns,)
         params = state.parameters if pack_iter else state
         args = (*head, *map(np.ascontiguousarray, params[4:]))
     elif cname == "Dunbrack":

@@ -1,8 +1,13 @@
 """Nucleic-acid conformer chemistry and padded sample tables, without a framework."""
 
-import math
+import itertools
 import numpy
-from tmol_core.pack.chi import apply_chi_sample_budget, chi_depths
+from tmol_core.pack.chi import (
+    apply_chi_sample_budget,
+    chi_depths,
+    expanded_chi_samples,
+    sample_rows,
+)
 from tmol_core.scoring.na_torsion import _block_type_params
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
@@ -99,23 +104,13 @@ def pack_na_sampler_params(params):
 
 
 def expanded_samples(samp):
-    """A proton chi's samples in radians, each with its expansions either side."""
-    values = []
-    for sample in samp.samples:
-        values.append(sample)
-        for expansion in samp.expansions:
-            values.extend((sample + expansion, sample - expansion))
-    return tuple(math.radians(float(v)) for v in values)
+    """Nucleic acids enumerate the positive offset first."""
+    return expanded_chi_samples(samp, positive_first=True)
 
 
 def proton_combinations(proton_chi):
     """Cross product of the proton-chi samples, or a single empty set."""
-    if not proton_chi:
-        return [()]
-    combos = [()]
-    for _, _, samples in proton_chi:
-        combos = [c + (s,) for c in combos for s in samples]
-    return combos
+    return list(itertools.product(*(samples for _, _, samples in proton_chi)))
 
 
 def na_sampling_pucker(coords, rings, valid, temperature):
@@ -186,65 +181,17 @@ def na_chi_counts(
     return counts
 
 
-def na_chi_fill(
-    types,
-    base_for_type,
-    pucker,
-    n_combos,
-    chi_atom_for_type,
-    proton,
-    means,
-    sdev,
-    steps,
-    counts,
-    *,
-    bases_per_polymer,
-    syn_mean,
-):
-    """Expand nucleic-acid chi atom indices and radian angles for all samples."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    base_for_type = numpy.asarray(base_for_type, dtype=numpy.int64)
-    pucker = numpy.asarray(pucker, dtype=numpy.int64)
-    n_combos = numpy.asarray(n_combos, dtype=numpy.int64)
-    chi_atom_for_type = numpy.asarray(chi_atom_for_type, dtype=numpy.int32)
-    proton = numpy.asarray(proton, dtype=numpy.float32)
-    means = numpy.asarray(means, dtype=numpy.float32)
-    sdev = numpy.asarray(sdev, dtype=numpy.float32)
-    steps = numpy.asarray(steps, dtype=numpy.float32)
-    counts = numpy.asarray(counts, dtype=numpy.int64)
-
-    offsets = numpy.cumsum(counts, dtype=numpy.int64) - counts
-    total = int(counts.sum())
-    n_chi = chi_atom_for_type.shape[1]
-    if total == 0:
-        return (
-            numpy.empty(0, dtype=numpy.int32),
-            numpy.empty((0, n_chi), dtype=numpy.int32),
-            numpy.empty((0, n_chi), dtype=numpy.float32),
-            offsets,
-        )
-
-    owners = numpy.repeat(numpy.arange(len(counts), dtype=numpy.int32), counts)
-    row_types = types[owners]
-    local = numpy.arange(total, dtype=numpy.int64) - offsets[owners]
-    nc = n_combos[row_types]
-    combo = local % nc
-    slot = local // nc
-    base = base_for_type[row_types]
-    pk = pucker[owners]
-    polymer = base // bases_per_polymer
-    n_steps = steps.shape[0]
-    center = numpy.where(
-        (slot // n_steps) == 0,
-        means[base, pk],
-        numpy.float32(syn_mean),
+def na_chi_indices(types, base_for_type, pucker, n_combos, steps, counts):
+    """Expand each choice into glycosidic wells, steps and proton combinations."""
+    owners, rows, local = sample_rows(types, counts)
+    slot, combo = numpy.divmod(local, n_combos[rows])
+    anti = slot < len(steps)
+    return (
+        owners,
+        rows,
+        combo,
+        base_for_type[rows],
+        pucker[owners],
+        anti,
+        steps[slot % len(steps)],
     )
-    degrees = center + steps[slot % n_steps] * sdev[polymer]
-    deg2rad = numpy.float32(0.01745329251994329576923690768489)
-
-    atoms = chi_atom_for_type[row_types].copy()
-    chi = numpy.empty((total, n_chi), dtype=numpy.float32)
-    chi[:, 0] = degrees * deg2rad
-    if n_chi > 1:
-        chi[:, 1:] = proton[row_types, combo, : n_chi - 1]
-    return owners, atoms, chi, offsets

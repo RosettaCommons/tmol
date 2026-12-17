@@ -1,14 +1,15 @@
-"""Prepared fixed-chemistry OptH conformer, 1-pass static-IG, and batched annealing plans."""
+"""Prepared fixed-chemistry OptH conformer, interaction graph, and batched annealing plans."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 import threading
 from typing import Any
 
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _move_tensor_state
+from tmol.kinematics._kinematics import KinForest
 from tmol.pack._prepared_opth import PreparedOptHTask
 from tmol_core.io.tensor_plan import (
     conformer_record,
@@ -17,23 +18,14 @@ from tmol_core.io.tensor_plan import (
 )
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._energy_tensor_plan import (
-    BoundEnergyTensors,
     ScoringTensorParameters,
     _bind_scorer,
     _export_scorer,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
-from tmol_core.pack.annealing import (
-    DEFAULT_ANNEAL_TRAJECTORIES,
-    validate_anneal_trajectories,
-)
 from tmol_core.pack.rotamer_set import RotamerSet
-from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.tensor_store import (
-    ANNEAL_INPUTS,
-    IG_INPUTS,
-    precompute_static_retained_ig,
-    opth_atom_layout,
+    BaseTensorOptH,
     validate_opth_coords,
 )
 
@@ -71,12 +63,11 @@ class _OptHConformerPlan:
         # Scan generations are host metadata even for CUDA forests.
         state = state.copy()
         generations = torch.as_tensor(state.pop("generations"), device="cpu")
+        state.pop("rotamer_indices")
         st = _move_tensor_state(state, device)
         self.coordinate_shape = st["coordinate_shape"]
-        self.rotamer_indices = st["rotamer_indices"]
-        ids, types, parent, x, y, z = st["original_forest"]
-        self._original_ids = ids.long().clamp_min(0)  # forest root is -1
-        self._inverse = (parent, x, y, z, types)
+        self._original = KinForest(*st["original_forest"])
+        self._original_ids = self._original.id.clamp_min(0)  # forest root is -1
         forest = st["conformer_forest"]
         self._forward = (st["nodes"], st["scans"], generations, forest)
         self._conformer_ids = forest[1:, 0].long()
@@ -100,12 +91,8 @@ class _OptHConformerPlan:
             )
             self._correction = (st["chi_intended"][sel].float()[None], layout)
 
-    @torch.no_grad()
     def build(self, coords: torch.Tensor) -> torch.Tensor:
-        from tmol.kinematics.compiled._compiled_ops import (
-            _forward_only_op,
-            _inverse_kin,
-        )
+        from tmol.kinematics.compiled._compiled_ops import _forward_only_op
 
         validate_opth_coords(
             coords, self.coordinate_shape, self.dof_source.device, torch.float32
@@ -118,7 +105,7 @@ class _OptHConformerPlan:
         )
         dofs[0].zero_()
         torch.index_select(
-            _inverse_kin(orig, *self._inverse), 0, self.dof_source, out=dofs[1:]
+            self._original.inverse(orig), 0, self.dof_source, out=dofs[1:]
         )
         dofs[self.chi_target, 3] = self.chi_initial
 
@@ -183,10 +170,7 @@ def _export_opth(
     prepared=None,
 ) -> dict[str, Any]:
     from tmol.database import ParameterDatabase
-    from tmol.pack._pack_rotamers import _max_poses_per_packing_chunk
 
-    if pose.n_poses > _max_poses_per_packing_chunk(pose):
-        raise ValueError("Prepare each qualified OptH packing chunk separately")
     if prepared is None:
         prepared = PreparedOptHTask(pose, flip_NHQ=False)
     conformers, rotamers = _prepare_conformers(pose, prepared)
@@ -204,201 +188,100 @@ def _export_opth(
     }
 
 
-class _BoundTensorOptH:
+class _BoundTensorOptH(BaseTensorOptH):
+    _cat = staticmethod(torch.cat)
+    _stream = staticmethod(torch.cuda.stream)
+    # Search is discrete. Rebuild the selected hydrogens with gradients enabled.
+    _entries = torch.no_grad()(BaseTensorOptH._entries)
+
     def __init__(self, state, parameters: ScoringTensorParameters) -> None:
         self.device = device = parameters.device
-        self.conformers = _OptHConformerPlan(state["conformers"], device)
-        self.scorer, _, _ = _bind_scorer(state["scoring"], parameters, torch.float32)
-        if not isinstance(self.scorer, RotamerScoringModule):
-            raise ValueError("OptH requires a rotamer scoring plan")
-        self.chunk_size = interaction_graph_chunk_size(device.type)
-        rot_idx = self.conformers.rotamer_indices
-
-        # Transfer the integer topology once, including on cold CUDA binds.
-        inputs = {k: rot_idx[k] for k in (*IG_INPUTS, "coord_offset_for_rot")}
-        for k in ("destination", "block_for_atom", "atom_in_block"):
-            inputs[k] = torch.as_tensor(state["topology"][k], device=device)
-        flat = torch.cat([x.reshape(-1) for x in inputs.values()]).cpu()
-        chunks = flat.split([x.numel() for x in inputs.values()])
-        host = {
-            k: x.view(inputs[k].shape).numpy()
-            for k, x in zip(inputs, chunks, strict=True)
-        }
-        self._rot_np = {k: host[k] for k in IG_INPUTS}
-        ret = precompute_static_retained_ig(self._rot_np)
-        self._has_molten_blocks = ret["has_molten"]
-        self._max_n_rots = ret["max_n_rotamers_per_pose"]
+        self.plat = device.type
+        rot_idx = state["conformers"]["rotamer_indices"]
+        topology = state["topology"]
+        if torch.is_tensor(rot_idx["pose_for_rot"]) and rot_idx["pose_for_rot"].is_cuda:
+            # One host transfer for the integer topology of a device record.
+            fields = {
+                k: rot_idx[k] for k in (*self._layout_fields, "coord_offset_for_rot")
+            }
+            for k in ("destination", "block_for_atom", "atom_in_block"):
+                fields[k] = topology[k]
+            flat = torch.cat([x.reshape(-1) for x in fields.values()]).cpu()
+            chunks = flat.split([x.numel() for x in fields.values()])
+            rot_idx = topology = {
+                k: x.view(fields[k].shape).numpy()
+                for k, x in zip(fields, chunks, strict=True)
+            }
+        self._prepare_topology(rot_idx, topology, self.plat)
         if self._has_molten_blocks:
-            self._ig_prefix, self._static_ig_tail, self._anneal_prefix = _ig_tensors(
-                rot_idx, ret, device
+            self._layout = torch.as_tensor(self._layout, device=device)
+            self.conformers = _OptHConformerPlan(state["conformers"], device)
+            self.scorer, _, _ = _bind_scorer(
+                state["scoring"], parameters, torch.float32
             )
-            layout = opth_atom_layout(self._rot_np, host["coord_offset_for_rot"], host)
-            self._layout = torch.as_tensor(layout, device=device)
+            if not isinstance(self.scorer, RotamerScoringModule):
+                raise ValueError("OptH requires a rotamer scoring plan")
 
     @property
     def _owned_static_gpu_bytes(self) -> int:
         if self.device.type != "cuda" or not self._has_molten_blocks:
             return 0
-        extra = sum(
-            t.nbytes
-            for group in (
-                self._ig_prefix,
-                self._static_ig_tail[1:],
-                self._anneal_prefix,
-            )
-            for t in group
-        )
-        return extra + self._layout.nbytes
+        return self._layout.nbytes + sum(t.nbytes for t in self._ig)
 
     def _gather_chosen(
         self, rotamer_coords: torch.Tensor, top_assignment: torch.Tensor
     ) -> torch.Tensor:
         base, stride, slot = self._layout
-        src = torch.addcmul(base, stride, top_assignment[0].index_select(0, slot))
+        src = torch.addcmul(base, stride, top_assignment.index_select(0, slot))
         return rotamer_coords.index_select(0, src).unsqueeze(0)
 
-    @torch.no_grad()
-    def __call__(
-        self,
-        coords: torch.Tensor,
-        *,
-        seed: int,
-        n_anneal_trajectories: int,
-    ) -> torch.Tensor:
-        if not self._has_molten_blocks:
-            return coords.clone()
-
-        n_traj = validate_anneal_trajectories(n_anneal_trajectories)
-        rot_coords = self.conformers.build(coords)
-        inds, vals = self.scorer.forward_sparse_entries(rot_coords)
-        top = self._anneal(
-            self._ig_prefix,
-            self._static_ig_tail,
-            self._anneal_prefix,
-            self._max_n_rots,
-            inds,
-            vals,
-            (seed,),
-            n_traj,
+    def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
+        # Sparse entries cross to the caller. Rotamers stay on their pose stream.
+        caller = torch.cuda.current_stream(self.device)
+        workers = set(streams) - {None}
+        for stream in workers:
+            caller.wait_stream(stream)
+        if workers:
+            for tensor in (*indices, *values):
+                tensor.record_stream(caller)
+        assignment = super()._anneal_batch(
+            active, indices, values, seeds, pack_batch, streams
         )
-        return self._gather_chosen(rot_coords, top)
+        for stream in workers:
+            stream.wait_stream(caller)
+            assignment.record_stream(stream)
+        return assignment
 
-    def _anneal(
-        self, prefix, tail, counts, max_rots, indices, values, seeds, trajectories
-    ):
-        from tmol.pack.compiled._compiled import _bridge
+    def _anneal(self, layout, indices, values, seeds, trajectories):
+        from tmol.pack.compiled._compiled import _bridge, _build_interaction_graph
 
-        ig = _bridge.pack_build_ig(
-            0,
-            self.chunk_size,
-            -1,
-            [*prefix, indices.contiguous(), values.contiguous(), *tail],
+        ig = _build_interaction_graph(
+            False, self.chunk_size, layout, indices.contiguous(), values.contiguous()
         )
-        e1b, *neighbors, e2b = ig[10:16]
-        phase_seeds = _phase_seed_tensor(self.device, seeds)
+        counts = [t.int() for t in ig[1:7]]
+        e1b, *neighbors, e2b = ig[10:]
         _, assignment = _bridge.pack_anneal(
-            max_rots,
+            ig[0].item(),
             self.chunk_size,
             trajectories,
-            [*counts, *neighbors, e1b, e2b, phase_seeds],
+            [*counts, *neighbors, e1b, e2b, _phase_seed_tensor(self.device, seeds)],
         )
         return assignment[:, 0, :]
 
+    @staticmethod
+    def _put_shifts(shifts, device):
+        return torch.as_tensor(shifts, device=device).unbind()
 
-def _ig_tensors(rot, retained, device):
-    """Torch bridge layout for a singleton or a merged batch."""
-
-    def upload(values, key, dtype=torch.int64):
-        return torch.as_tensor(values[key], device=device, dtype=dtype).contiguous()
-
-    prefix = (
-        *(upload(rot, k) for k in IG_INPUTS[:-1]),
-        torch.empty(0, dtype=torch.int64, device=device),
-        upload(rot, "block_ind_for_rot", torch.int32),
-    )
-    maps = ("fixed", "inverse_rotamers", "old_to_new_rot", "keep_rotamer", "keep_block")
-    tail = (
-        torch.tensor(
-            [retained["max_n_rotamers_per_pose"]], dtype=torch.int64, device="cpu"
-        ),
-        *(upload(retained, k) for k in (*ANNEAL_INPUTS, *maps)),
-    )
-    return prefix, tail, tuple(upload(retained, k, torch.int32) for k in ANNEAL_INPUTS)
-
-
-def _batch_static_pack(data, device):
-    rot, retained, shifts = data
-    return (
-        *_ig_tensors(rot, retained, device),
-        torch.as_tensor(shifts, device=device),
-        retained["max_n_rotamers_per_pose"],
-        retained["block_pose_counts"].tolist(),
-    )
-
-
-def _run_batch_opth(
-    bounds: Sequence[BoundEnergyTensors],
-    coords_list: list[torch.Tensor],
-    seeds: Sequence[int],
-    streams: Sequence[torch.cuda.Stream | None],
-    pack_batch: Callable,
-) -> None:
-    """Run one CUDA anneal for all poses with movable hydrogens."""
-    active = [
-        (i, b._opth)
-        for i, b in enumerate(bounds)
-        if b._opth is not None and b._opth._has_molten_blocks
-    ]
-    if not active:
-        return
-    if len(active) == 1:
-        i, _ = active[0]
-        with torch.cuda.stream(streams[i]):
-            coords_list[i] = bounds[i]._apply_opth(coords_list[i], seeds[i])
-        return
-
-    first = active[0][1]
-    caller = torch.cuda.current_stream(first.device)
-    rot_coords_list, inds_list, vals_list = [], [], []
-    for i, opth in active:
-        with torch.cuda.stream(streams[i]):
-            rot = opth.conformers.build(coords_list[i])
-            inds, vals = opth.scorer.forward_sparse_entries(rot)
-            rot_coords_list.append(rot)
-            inds_list.append(inds)
-            vals_list.append(vals)
-
-    active_streams = {streams[i] for i, _ in active} - {None}
-    for s in active_streams:
-        caller.wait_stream(s)
-    # Only sparse entries cross to the caller. Rotamers stay on their pose stream.
-    if active_streams:
-        for tensor in (*inds_list, *vals_list):
-            tensor.record_stream(caller)
-
-    ig_prefix, static_tail, anneal_prefix, ind_shifts, max_rots_pose, mb_widths = (
-        pack_batch(_batch_static_pack, [opth for _, opth in active])
-    )
-    shifted_inds = [
-        ii + ind_shifts[m] if m > 0 else ii for m, ii in enumerate(inds_list)
-    ]
-    assignment = first._anneal(
-        ig_prefix,
-        static_tail,
-        anneal_prefix,
-        max_rots_pose,
-        torch.cat(shifted_inds, dim=1),
-        torch.cat(vals_list),
-        [seeds[i] for i, _ in active],
-        DEFAULT_ANNEAL_TRAJECTORIES,
-    )
-
-    for s in active_streams:
-        s.wait_stream(caller)
-        assignment.record_stream(s)
-    for m, (idx, o) in enumerate(active):
-        es = streams[idx]
-        top_m = assignment[m : m + 1, : mb_widths[m]]
-        with torch.cuda.stream(es):
-            pk = o._gather_chosen(rot_coords_list[m], top_m)
-            coords_list[idx] = bounds[idx]._rebuild_selected(coords_list[idx], pk)
+    @classmethod
+    def _ig_tensors(cls, rot, device):
+        """Upload the six native graph inputs in two integer-width groups."""
+        rows = [
+            torch.as_tensor(rot[k], dtype=torch.long, device="cpu")
+            for k in cls._layout_fields[:-1]
+        ]
+        flat = torch.cat([r.flatten() for r in rows]).to(device)
+        parts = flat.split([r.numel() for r in rows])
+        blocks = torch.as_tensor(
+            rot["block_ind_for_rot"], dtype=torch.int32, device=device
+        )
+        return (*(t.view_as(r) for t, r in zip(parts, rows, strict=True)), blocks)

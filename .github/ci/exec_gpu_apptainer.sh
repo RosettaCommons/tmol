@@ -2,13 +2,14 @@
 # Run a script inside the CI GPU apptainer, preserving Slurm CUDA env vars that
 # apptainer --containall would otherwise drop.
 #
-# Usage: exec_gpu_apptainer.sh path/to/script.sh
+# Usage: exec_gpu_apptainer.sh path/to/script.sh [args...]
 set -euo pipefail
 
 SIF="${SIF:-/home/bench/git_ci_apptainer/tmol.sif}"
 : "${GITHUB_WORKSPACE:?}"
 
 script="${1:?usage: exec_gpu_apptainer.sh script.sh}"
+shift
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
@@ -48,4 +49,4 @@ apptainer exec --nv --fakeroot --containall \
   --bind "${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}" \
   --pwd "${GITHUB_WORKSPACE}" \
   "${env_args[@]}" \
-  "$SIF" bash "$script"
+  "$SIF" bash "$script" "$@"

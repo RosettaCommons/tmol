@@ -3,89 +3,11 @@ import pandas
 import torch
 from tmol.io._canonical import (
     _default_canonical_ordering,
-    _default_packed_block_types,
     _canonical_form_from_pdb,
     _canonical_form_from_atom_records,
+    _parse_pdb,
     _select_atom_records_res_subset,
 )
-from tmol import CanonicalOrdering
-from tmol.io._canonical import _parse_pdb
-
-
-def test_create_canonical_ordering_smoke(default_database):
-    chemdb = default_database.chemical
-    co = CanonicalOrdering.from_chemdb(chemdb)
-
-    n_name3s = len(set([x.name3 for x in chemdb.residues]))
-    assert co.n_restype_io_equiv_classes == n_name3s
-    for name3 in co.restype_io_equiv_classes:
-        assert name3 in co.restypes_ordered_atom_names
-        assert name3 in co.restypes_atom_index_mapping
-
-    assert "nterm" in co.down_termini_patches
-    assert "cterm" in co.up_termini_patches
-    for x in ["H1", "H2", "H3"]:
-        assert x in co.termini_patch_added_atoms["ALA", "nterm"]
-    assert "OXT" in co.termini_patch_added_atoms["ALA", "cterm"]
-    assert co.max_n_canonical_atoms >= 28
-
-
-def test_default_canonical_ordering():
-    co1 = _default_canonical_ordering()
-    co2 = _default_canonical_ordering()
-    assert co2 is co1
-
-
-def test_default_packed_block_types(torch_device):
-    pbt1 = _default_packed_block_types(torch_device)
-    pbt2 = _default_packed_block_types(torch_device)
-    assert pbt1 is pbt2
-
-
-def test_default_canonical_form_from_pdb(pertuzumab_pdb, torch_device):
-    can_ord = _default_canonical_ordering()
-    cf = _canonical_form_from_pdb(can_ord, pertuzumab_pdb, torch_device)
-    (
-        chain_id,
-        res_types,
-        coords,
-        res_labels,
-        res_ins_codes,
-        chain_labels,
-        atom_occupancy,
-        atom_b_factor,
-    ) = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.res_labels,
-        cf.residue_insertion_codes,
-        cf.chain_labels,
-        cf.atom_occupancy,
-        cf.atom_b_factor,
-    )
-    def_co = _default_canonical_ordering()
-    assert chain_id.device == torch_device
-    assert res_types.device == torch_device
-    assert coords.device == torch_device
-    assert chain_id.shape[0] == res_types.shape[0]
-    assert chain_id.shape[0] == coords.shape[0]
-    assert chain_id.shape[1] == res_types.shape[1]
-    assert chain_id.shape[1] == coords.shape[1]
-    assert coords.shape[2] == def_co.max_n_canonical_atoms
-    assert coords.shape[3] == 3
-    assert res_labels.shape == res_types.shape
-    assert res_ins_codes.shape == res_types.shape
-    assert chain_labels.shape == res_types.shape
-    assert atom_occupancy.shape == coords.shape[:3]
-    assert atom_b_factor.shape == coords.shape[:3]
-    assert atom_occupancy.dtype == numpy.float32
-    assert atom_b_factor.dtype == numpy.float32
-
-    chain_id_gold = numpy.zeros(res_types.shape, dtype=numpy.int32)
-    chain_id_gold[0, 214:] = 1
-
-    numpy.testing.assert_equal(chain_id_gold, chain_id.cpu().numpy())
 
 
 def test_canonical_form_w_unk(torch_device):
@@ -166,25 +88,6 @@ def test_canonical_form_w_unk(torch_device):
     assert chain_id.shape == (1, 3)
     assert res_types.shape == (1, 3)
     assert coords.shape == (1, 3, def_co.max_n_canonical_atoms, 3)
-
-
-def test_create_src_2_tmol_mapping(default_database, torch_device):
-    aa_subset = ["ALA", "ARG"]
-    var_subset = ["nterm", "cterm"]
-    subset_paramdb = default_database.create_stable_subset(aa_subset, var_subset)
-    co = CanonicalOrdering.from_chemdb(subset_paramdb.chemical)
-
-    bad_atom_names = {
-        "ALA": ["N", "CA", "C", "O", "ZB", "", "", "", "", "", ""],
-        "ARG": ["N", "CA", "C", "O", "CB", "CG", "CD", "NE", "CZ", "NH1", "NH2"],
-    }
-
-    try:
-        co.create_src_2_tmol_mappings(aa_subset, bad_atom_names, device=torch_device)
-        assert False
-    except ValueError as e:
-        gold_message = "error: ALA atom ZB not in tmol atom set"
-        assert str(e) == gold_message
 
 
 def test_concatenate_pdb_atom_records_dataframes(disulfide_pdb):

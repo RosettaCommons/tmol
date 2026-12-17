@@ -5,6 +5,10 @@ owns replay order and releases each page before requesting the next one. Graph
 inputs and outputs follow the existing native interaction-graph ABI.
 """
 
+import os
+
+from tmol_core.runtime import backend_for_device
+
 PACK_ROTAMER_BLOCK_PAIR_WINDOW = 128 * 1024
 PACK_FUSED_ROTAMER_SCORE_WINDOW = 16 * 1024 * 1024
 
@@ -18,7 +22,7 @@ _CUDA_INTERACTION_GRAPH_CHUNK_SIZE = 32
 
 
 def interaction_graph_chunk_size(device_kind):
-    """Return the mature benchmarked sparse-table chunk width."""
+    """Return the sparse-table chunk width for this device."""
     return (
         _CUDA_INTERACTION_GRAPH_CHUNK_SIZE
         if device_kind == "cuda"
@@ -26,7 +30,7 @@ def interaction_graph_chunk_size(device_kind):
     )
 
 
-def packing_pose_chunk_size(max_n_blocks, free_memory_bytes=None, override=None) -> int:
+def packing_pose_chunk_size(pose) -> int:
     """Return a bounded, memory-aware native-packer batch size.
 
     Native score dispatches use signed 32-bit per-chunk indices. Keeping the
@@ -36,6 +40,7 @@ def packing_pose_chunk_size(max_n_blocks, free_memory_bytes=None, override=None)
     residue count and rotamer density. The environment override is primarily
     for deterministic tests and performance tuning.
     """
+    override = os.environ.get("TMOL_PACK_MAX_POSES_PER_CHUNK")
     if override is not None:
         try:
             chunk_size = int(override)
@@ -48,21 +53,22 @@ def packing_pose_chunk_size(max_n_blocks, free_memory_bytes=None, override=None)
             f"got {override!r}"
         )
 
-    small_limit = (
-        _SMALL_GPU_PACKING_POSE_CHUNK
-        if free_memory_bytes is not None
-        else _SMALL_PACKING_POSE_CHUNK
+    # A single pose cannot be split. Avoid the CUDA memory query in this case.
+    if pose.n_poses == 1:
+        return 1
+    runtime = backend_for_device(pose.device)
+    cuda = runtime.device_kind(pose.device) == "cuda"
+    blocks = pose.max_n_blocks
+    limit = _DEFAULT_PACKING_POSE_CHUNK
+    if blocks <= 256:
+        limit = _SMALL_GPU_PACKING_POSE_CHUNK if cuda else _SMALL_PACKING_POSE_CHUNK
+    if not cuda:
+        return limit
+    budget = int(
+        runtime.available_cuda_memory(pose.device) * _PACKING_FREE_MEMORY_FRACTION
     )
-    chunk_size = small_limit if max_n_blocks <= 256 else _DEFAULT_PACKING_POSE_CHUNK
-
-    if free_memory_bytes is not None:
-        memory_budget = int(free_memory_bytes * _PACKING_FREE_MEMORY_FRACTION)
-        estimated_bytes_per_pose = (
-            max(1, max_n_blocks) * _ESTIMATED_PACKING_BYTES_PER_BLOCK
-        )
-        memory_limited_chunk = max(1, memory_budget // estimated_bytes_per_pose)
-        chunk_size = min(chunk_size, memory_limited_chunk)
-    return chunk_size
+    per_pose = max(1, blocks) * _ESTIMATED_PACKING_BYTES_PER_BLOCK
+    return min(limit, max(1, budget // per_pose))
 
 
 PACKER_TASK_POSE_TENSORS = (
@@ -142,6 +148,16 @@ def complete_table_fits_window(
     )
 
 
+def block_pair_count(poses, blocks):
+    """Count upper-triangular block pairs, including each diagonal."""
+    return poses * blocks * (blocks + 1) // 2
+
+
+def rotamer_pair_bound(counts):
+    """Bound all within-pose pairs using host counts and wide integer arithmetic."""
+    return sum(n * (n + 1) // 2 for n in map(int, counts))
+
+
 def packing_windows(count, window):
     """Yield bounded (start, count) ranges in canonical candidate order."""
     if window <= 0:
@@ -157,22 +173,21 @@ def build_streaming_interaction_graph(
     empty_indices,
     empty_values,
     execution,
-    verbose=False,
 ):
     """Replay bounded pages for block support, chunk support, then energies.
 
     ``iter_entries(topology_only=...)`` returns fresh ordered (term, indices,
     values) pages on every call. Execution provides the seven native graph
-    functions with their existing positional ABI. It must accumulate energy
-    pages additively, preserving duplicate entries and transpose symmetry.
+    functions. Sum energy pages in order, preserving duplicate entries and
+    transpose symmetry.
     The caller disables autodiff retention for this inference-only operation.
     """
-    n_rots_for_block, rot_offset_for_block = graph_inputs[3:5]
+    n_rots_for_block, rot_offset_for_block = graph_inputs[2:4]
     block_ind_for_rot = graph_inputs[-1]
     # An empty table establishes the kept/fixed numbering without score storage.
     base = list(
         execution._build_interaction_graph(
-            False, chunk_size, *graph_inputs, empty_indices, empty_values, -1, verbose
+            False, chunk_size, graph_inputs, empty_indices, empty_values
         )
     )
     block_adjacency, orig_block_to_molten = (

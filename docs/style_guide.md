@@ -1205,6 +1205,13 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For [native score registration](shared_core.md#registering-a-native-score),
+declare the execution family in `tmol_core/scoring/channels.py` and the
+native type in the corresponding list in `tmol/kernels/score_bonded.hh`.
+Reuse the family dispatch for both frontends. Keep numeric operation IDs
+and exported symbol names stable. Put a new term's validation, topology
+and table order in shared code.
+
 For bonded terms, bind the table shapes once in `tmol/kernels/score_bonded.hh`.
 Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
 generic bonded terms use `tmol/score/common/bonded.hh` for dispatch, masks,
@@ -1220,6 +1227,19 @@ padding before accessing dependent tables. In the Torch adapter an
 `int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects
 zero pairs. Test both shapes because they have the same element count.
 
+Use `count_pair::prepare` once per block pair. Bind both residue views to
+their own storage and pass one tile loader to `tile_evaluate_rot_pair`.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+`evaluate_atom_pairs` for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.
+
+For Torch pair scoring, bind common inputs in
+`tmol/backends/torch/nonbonded_inputs.hh` and reuse `NeighborDispatch` for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an `extern template` declaration.
+
 For Metal kernels, put common inputs in a member shared by the forward and
 backward contexts. Metal does not support class inheritance. Count the
 metadata buffer toward the 31-buffer limit and test both shader entries.
@@ -1234,7 +1254,7 @@ See `tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh` for an example.
 | ARCH3 | Adapters check inputs, borrow views, select the device and stream, bind storage and call shared operations. Keep formulas and traversal in shared code. |
 | ARCH4 | Version the native interface. Catch standard and unknown exceptions before they cross a C or FFI boundary. Preserve the status, error text or failure sentinel expected by the caller. |
 | ARCH5 | Keep internal symbols hidden. Restrict `--use_fast_math` to the opt-in nonbonded CUDA translation units. Use `detail::TuMathTag` to keep exact and fast instantiations distinct at link time. |
-| ARCH6 | Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add shared cases in `tests/scientific/`. |
+| ARCH6 | Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add [shared tests](shared_core.md#writing-a-shared-test) in `tests/scientific/`. |
 
 ### Native kernel rules (`KER1`–`KER8`)
 
@@ -1256,8 +1276,8 @@ on the machine, then run the affected GPU lanes before merging a device change.
 
 ```bash
 pre-commit run clang-format --all-files
-python -m pytest -q tmol/tests/utility/portable/test_portable.py
-TMOL_TEST_BACKENDS=torch-cpu,jax-cpu python -m pytest -q tests/core tests/scientific
+python -m pytest -q tests/native tmol/tests/utility/test_cpp_extension.py
+python -m pytest -q tests/core tests/scientific --backend torch-cpu,jax-cpu
 ```
 
 The portability tests check that `#pragma once` is the first directive in

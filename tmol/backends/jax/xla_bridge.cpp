@@ -104,14 +104,13 @@ uint64_t tmol_workspace_bytes(
           if (eq("tmol_ljlk", 2)) return nb(I3{}, 3, false);
           if (eq("tmol_elec", 2)) return nb(I0{}, 1, false);
           if (eq("tmol_ljlk_precise", 3)) return nb(I3{}, 3, true);
-          if (eq("tmol_cartbonded_precise", 2))
-            return f32 ? CartBondedPreciseKernel::values(a, b, deriv)
-                             * sizeof(double)
-                       : 0;
-          if (eq("tmol_genbonded_precise", 2))
-            return f32 ? GenBondedPreciseKernel::values(a, b, deriv)
-                             * sizeof(double)
-                       : 0;
+#define TMOL_PRECISE_SIZE(name, type, id)                       \
+  if (eq("tmol_" #name "_precise", 2))                          \
+    return f32 ? PreciseBondedKernel<type>::values(a, b, deriv) \
+                     * sizeof(double)                           \
+               : 0;
+          TMOL_BONDED_SCORES(TMOL_PRECISE_SIZE)
+#undef TMOL_PRECISE_SIZE
           if (eq("tmol_inverse_kinematics", 1))
             return InverseKinematicsKernel::workspace_bytes<Real>(a);
           if (eq("tmol_lk_ball", 3))

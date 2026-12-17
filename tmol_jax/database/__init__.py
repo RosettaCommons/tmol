@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from tmol_core.chemical.default import default_patched_chemical_database
-from tmol_core.database.context import (
+from tmol_core.database.context import (  # noqa: F401
     ParameterDatabase as _ParameterDatabase,
     _inject_residue_params,
 )
@@ -45,5 +45,4 @@ __all__ = [
     "ParameterDatabase",
     "ChemicalDatabase",
     "ScoringDatabase",
-    "_inject_residue_params",
 ]

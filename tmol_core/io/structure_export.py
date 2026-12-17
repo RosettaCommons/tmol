@@ -1,5 +1,6 @@
 """Host molecular export shared by all execution frontends."""
 
+from types import SimpleNamespace
 import warnings
 import numpy
 import biotite.structure
@@ -151,6 +152,25 @@ def _renumbered_for_cif(structure):
     return structure
 
 
+def atom_array_from_canonical_fields(fields, co, *, include_virtual_atoms=False):
+    """Export a prepared canonical batch, including incomplete models."""
+    from tmol_core.runtime import to_numpy
+
+    host = SimpleNamespace(
+        coords=to_numpy(fields["coords"]),
+        res_types=to_numpy(fields["res_types"]),
+        chain_id=to_numpy(fields["chain_id"]),
+        res_labels=fields.get("res_labels", fields.get("res_num")),
+        residue_insertion_codes=fields.get("res_ins_codes"),
+        chain_labels=fields.get("chain_labels"),
+        atom_occupancy=fields.get("atom_occupancy"),
+        atom_b_factor=fields.get("atom_b_factor"),
+        metal_origins=fields.get("metal_origins"),
+        residue_annotations=fields.get("residue_annotations"),
+    )
+    return _biotite_from_canonical_form_impl(host, co, include_virtual_atoms)[0]
+
+
 def _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms):
     """The exported structure, and the canonical residue of each of its atoms."""
     import biotite.structure as struc
@@ -278,7 +298,6 @@ def canonical_export_form(pose, co, chain_id):
     This is an export view, not a canonical construction record: inter-residue
     bonds are carried by the pose and assembled by the same exporter below.
     """
-    from types import SimpleNamespace
     from tmol_core.cache import AnnotationKey, PreparationCache
     from tmol_core.io.canonical import _create_bt_to_canonical_atom_mapping
     from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
@@ -382,7 +401,6 @@ def atom_array_from_pose_arrays(
     include_virtual_atoms: bool = False,
 ):
     """Shared frontend driver for ``atom_array_from_pose_stack``."""
-    from types import SimpleNamespace
     from tmol_core.io.chain_deduction import chain_indices, connection_masks
 
     if co is None:

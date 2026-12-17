@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 from typing import Any
 
 import numpy as np
@@ -13,6 +12,8 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
     _free_ion_frames_numpy,
     compute_free_ion_displacements_numpy,
+    hydrogen_positions,
+    place_context_frames,
     prepare_tensor_leaf_plan_numpy,
 )
 
@@ -29,69 +30,6 @@ def _move_tensor_state(value: Any, device: torch.device) -> Any:
     if type(value) in (int, float, bool, str, type(None)):
         return value
     raise ValueError(f"Unexpected tensor state value: {type(value).__name__}")
-
-
-def _place_torch(
-    a: torch.Tensor,
-    b: torch.Tensor,
-    c: torch.Tensor,
-    dist: float,
-    theta: float,
-    phi: float,
-) -> torch.Tensor:
-    bc = torch.nn.functional.normalize(c - b, dim=-1)
-    n = torch.nn.functional.normalize(torch.linalg.cross(b - a, bc, dim=-1), dim=-1)
-    m = torch.linalg.cross(n, bc, dim=-1)
-    return c + dist * (
-        -math.cos(theta) * bc
-        + math.sin(theta) * math.cos(phi) * m
-        + math.sin(theta) * math.sin(phi) * n
-    )
-
-
-def _place_context_frames(coords: torch.Tensor, frames: tuple[Any, ...]) -> None:
-    if not frames:
-        return
-
-    def ref_xyz(ref: Any) -> torch.Tensor:
-        if not isinstance(ref, tuple):
-            return coords[0, ref]
-        kind, origin, through = ref
-        o = coords[0, origin]
-        if kind == "perp" and through is not None:
-            axis = torch.nn.functional.normalize(coords[0, through] - o, dim=-1)
-            other = torch.nn.functional.one_hot(torch.argmin(axis.abs()), 3).to(o.dtype)
-            return o + torch.linalg.cross(axis, other, dim=-1)
-        return o + o.new_tensor([1.0, 0.0, 0.0] if kind == "perp" else [0.0, 1.0, 0.0])
-
-    for atom, (a, b, c), dist, theta, phi in frames:
-        coords[0, atom] = _place_torch(
-            ref_xyz(a), ref_xyz(b), ref_xyz(c), dist, theta, phi
-        )
-
-
-def _place_hydrogens(
-    coords: torch.Tensor, frames: tuple[Any, ...], *, in_place: bool = False
-) -> torch.Tensor:
-    if not frames:
-        return coords
-    pose, target, parent_idx, distance, neighbors = frames
-    parent = coords[pose, parent_idx]
-
-    def directions(indices: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-        vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = torch.where(valid[..., None], vec, torch.ones_like(vec))
-        unit = vec / torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
-        return torch.where(valid[..., None], unit, 0).sum(dim=1)
-
-    acc = directions(*neighbors[0])
-    if len(neighbors) == 2:
-        acc = acc + directions(*neighbors[1])
-    out = coords if in_place else coords.clone()
-    out[pose, target] = parent - distance * acc / torch.linalg.vector_norm(
-        acc, dim=-1, keepdim=True
-    )
-    return out
 
 
 def _free_ion_frames(pose: Any) -> tuple[tuple[Any, ...], torch.Tensor]:
@@ -166,7 +104,7 @@ class _TensorLeafPlan:
             raise ValueError("Heavy coordinates differ from the prepared layout")
         coords = heavy.new_full((*self.leaf_args[1].shape, 3), float("nan"))
         coords[0, self.source] = heavy
-        _place_context_frames(coords, self.terminal_frames)
+        place_context_frames(coords, self.terminal_frames, torch)
         built = _gen_pose_leaf_atoms(coords, *self.leaf_args)
         for kind, payload in self.post_leaf_steps:
             if kind == "icoor":
@@ -174,11 +112,11 @@ class _TensorLeafPlan:
                     built, payload[0], payload[1], *self.leaf_args[2:]
                 )
             else:
-                _place_context_frames(built, payload)
-        result = _place_free_ions(
-            _place_hydrogens(built, self.hydrogen_frames, in_place=True),
-            self.metal_frames,
-        )
+                place_context_frames(built, payload, torch)
+        if self.hydrogen_frames:
+            pose, target, xyz = hydrogen_positions(built, self.hydrogen_frames, torch)
+            built[pose, target] = xyz
+        result = _place_free_ions(built, self.metal_frames)
         if _check_finite and not bool(torch.isfinite(result).all()):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
         return result

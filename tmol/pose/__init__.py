@@ -14,6 +14,7 @@ from tmol_core.pose.query import (  # noqa: F401
     get_polymer_type_mask,
     metal_blocks,
     residue_label,
+    select_blocks_from_pose_stack,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "select_poses",
     "residue_label",
     "select_blocks",
+    "select_blocks_from_pose_stack",
 ]

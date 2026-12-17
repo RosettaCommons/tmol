@@ -22,6 +22,7 @@ from tmol.score._score_function import (
 )
 from tmol.score._whole_pose_plan import _hbond_arguments, _lk_ball_arguments
 from tmol.score.common._scoring_module import (
+    _iter_rotamer_dispatches,
     _PoseInputs,
     _RotamerInputs,
     TermRotamerScoringModule,
@@ -29,13 +30,13 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
-from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CLASSES, term_name
+from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, term_name
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     ScoreRecord,
+    native_term_classes,
     score_topology,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
@@ -134,21 +135,11 @@ def _tensor_hbond_rotamers(*args: Any):
 
 def _iter_tensor_hbond_rotamers(*args: Any):
     from tmol.score._standard_terms import _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW as win
-    from tmol.score.hbond.potentials._compiled import (
-        _hbond_rotamer_dispatch_page,
-        _hbond_rotamer_scores_shared,
-        _hbond_rotamer_spheres,
-    )
+    from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
 
     c, p, (bp, topo_only) = args[:14], args[14:-2], args[-2:]
-    sph, blk = _hbond_rotamer_spheres(c[0], c[1], c[4], c[7], c[10], c[11], p[3])
-    n_poses, n_blocks = c[4].shape
-    n_cand = n_poses * n_blocks * (n_blocks + 1) // 2
     prep = None if topo_only else _hbond_score_args(c, p, bp)
-    for begin in range(0, n_cand, win):
-        idx = _hbond_rotamer_dispatch_page(
-            c[4], blk, c[10], c[11], sph, c[12], 5.5, begin, min(begin + win, n_cand)
-        )
+    for idx in _iter_rotamer_dispatches(c, p[3], 5.5, win):
         yield (None, idx) if topo_only else _hbond_rotamer_scores_shared(*prep, idx)
 
 
@@ -159,7 +150,10 @@ def _tensor_lk_ball(*args: Any):
     )
 
     c, p, (bp, nb) = args[:13], args[13:-2], args[-2:]
-    w = _gen_pose_waters(*c[:12], p[29], c[12], *p[:20])
+    # JAX records encode the absence of lockstep groups as False. Only
+    # per-term water placement needs the explicit per-block tensor.
+    groups = torch.full_like(c[4], -1) if p[29] is False else p[29]
+    w = _gen_pose_waters(*c[:12], groups, c[12], *p[:20])
     return _lk_ball_pose_score(
         *c, p[0], *p[20:22], *p[1:4], *p[22:29], w, bp, nb, p[30]
     )
@@ -207,14 +201,9 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
         ),
         "Ref": (_eval_ref_energy_for_pose, _eval_ref_energy_for_rotamers, None),
     }
-    for cls_name in TERM_CLASSES.values():
-        cls = getattr(_standard_terms, cls_name, None)
-        if (ops := getattr(cls, "_exact_ops", None)) is not None:
-            specs[cls.class_name()] = (
-                ops.pose,
-                ops.rotamer,
-                ops.packing if ops.lockstep else None,
-            )
+    for name, cls in native_term_classes(_standard_terms).items():
+        ops = cls._exact_ops
+        specs[name] = (ops.pose, ops.rotamer, ops.packing if ops.lockstep else None)
     return specs
 
 
@@ -540,15 +529,6 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     _param_cls = ScoringTensorParameters
 
     @staticmethod
-    @torch.no_grad()
-    def _pose_from_file(path, device):
-        from tmol.io._pose_stack_from_biotite import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
-
-    @staticmethod
     def _host_state(state):
         return _move_tensor_state(state, torch.device("cpu"))
 
@@ -674,8 +654,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             st["hydrogen"].to(target),
             coordinate_shape=(int(cshape[0]), int(cshape[1]), int(cshape[2])),
             score_dtype=score_dtype,
-            _buffer_gpu_bytes=buf_b,
-            _f64_gpu_bytes=f64_b,
+            _gpu_bytes=(buf_b or 0) + f64_b if target.type == "cuda" else None,
         )
 
 
@@ -686,7 +665,8 @@ class _AttachHeavyGrad(torch.autograd.Function):
     ) -> torch.Tensor:
         ctx.save_for_backward(grad)
         ctx.input_dtype = heavy.dtype
-        return energy.clone()
+        # Batch stacking already copies the result into independent storage.
+        return energy
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -702,42 +682,12 @@ class _AttachHeavyGrad(torch.autograd.Function):
 class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable scorer."""
 
-    def __init__(
-        self,
-        leaf: _TensorLeafPlan,
-        opth: Any,
-        scorer: WholePoseScoringModule,
-        hydrogen: torch.Tensor,
-        *,
-        coordinate_shape: tuple[int, int, int] = (1, 0, 3),
-        score_dtype: torch.dtype = torch.float64,
-        _buffer_gpu_bytes: int | None = None,
-        _f64_gpu_bytes: int = 0,
-    ) -> None:
-        self._leaf = leaf
-        self._opth = opth
-        self.scorer = scorer
-        self._hydrogen_mask = None
-        if opth is not None and opth._has_molten_blocks:
-            self._hydrogen_mask = torch.zeros_like(leaf.leaf_args[1])
-            self._hydrogen_mask[0, hydrogen] = True
-        self._score_dtype = score_dtype
-        self._buffer_gpu_bytes = _buffer_gpu_bytes
-        self._f64_gpu_bytes = _f64_gpu_bytes
-        self.source_heavy_to_packed = leaf.source
-        self.coordinate_shape = coordinate_shape
-
     _float_dtypes = (torch.float32, torch.float64)
 
-    def _owned_gpu_bytes(self) -> int:
-        if self.source_heavy_to_packed.device.type != "cuda":
-            return 0
-        return (
-            (self._buffer_gpu_bytes or 0)
-            + self._f64_gpu_bytes
-            + (self._hydrogen_mask.nbytes if self._hydrogen_mask is not None else 0)
-            + (self._opth._owned_static_gpu_bytes if self._opth is not None else 0)
-        )
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = torch.zeros_like(self._leaf.leaf_args[1])
+        mask[0, hydrogen] = True
+        return mask
 
     def fork(self) -> BoundEnergyTensors:
         res = copy.copy(self)
@@ -760,13 +710,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
-    def _apply_opth(self, coords, seed):
-        packed = self._opth(
-            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-        )
-        return self._rebuild_selected(coords, packed)
-
-    def _rebuild_selected(self, coords, packed):
+    def _rebuild_selected(self, coords, packed, pullbacks=None):
         from tmol._construction_ops import _gen_pose_leaf_atoms
 
         args = self._leaf.leaf_args
@@ -793,8 +737,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         if completed is None:
             heavy = self._score_input(heavy, sum_terms)
             completed = self._leaf(heavy.float(), _check_finite=False)
-            if self._hydrogen_mask is not None:
-                completed = self._apply_opth(completed, seed)
+            completed = self._apply_opth(completed, seed)
 
         live = completed.to(self._score_dtype)
         if live.dtype == heavy.dtype == torch.float64:
@@ -804,7 +747,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             return energy, None
         # WholePosePlan already computes all-atom gradients. Let the leaf
         # backward accumulate each hydrogen's contribution on its frame.
-        (grad,) = torch.autograd.grad(energy.sum(), heavy, materialize_grads=True)
+        (grad,) = torch.autograd.grad(energy, heavy, materialize_grads=True)
         return energy.detach(), grad.detach()
 
     def score(
@@ -835,6 +778,6 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError(
                 "Nonfinite coordinates, energy, or gradient in tensor score"
             )
-        return _AttachHeavyGrad.apply(h, e, g) if g is not None else e
+        return _AttachHeavyGrad.apply(h, e, g).clone() if g is not None else e
 
     __call__ = score

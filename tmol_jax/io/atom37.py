@@ -11,9 +11,13 @@ from tmol_core.io.atom37 import (
     atom37_slot_map_for_ordering as _core_slot_map,
     build_atom37_frozen_indices,
     build_atom37_replay_indices,
+    canonical_atom_indices,
+    validate_atom37_shape,
     expand_host_canonical_template,
     prepare_atom37_biotite_topology,
     prepare_atom37_routing,
+    raise_malformed_atom37_triplets,
+    raise_missing_mainchain_coords,
 )
 from tmol_core.io.atomworks_encoding import (  # noqa: F401
     ATOMWORKS_NAME3S,
@@ -22,6 +26,8 @@ from tmol_core.io.atomworks_encoding import (  # noqa: F401
     atomworks_restype_map,
 )
 from tmol_core.io.build_context import PoseBuildContext
+from tmol_core.runtime import get_runtime
+from tmol_core.pack.input_completion import packer_atom_table
 from ._completion import (
     canonical_atom_mappings,
     complete_hydrogens,
@@ -40,22 +46,14 @@ from .pose_stack_construction import (
 )
 from .structure import (
     CanonicalOrdering,
+    _CANONICAL_OPTIONS,
     _apply_fragments_and_check_missing,
+    _apply_polymer_breaks,
     _canonical_form_from_plan,
     _device,
 )
 
 _binding_executors = {}
-_ATOM37_CANONICAL_OPTIONS = frozenset(
-    (
-        "find_additional_disulfides",
-        "find_additional_cyclic_closures",
-        "find_additional_metal_coordination",
-        "protonation_variants",
-        "metal_sites",
-        "require_all_metal_donors",
-    )
-)
 
 
 def atom37_slot_map_for_ordering(
@@ -73,9 +71,10 @@ class _CoordinateReplay:
     ):
         self.pose = pose
         pbt = pose.packed_block_types
-        metadata, leaves = _canonical_metadata(pbt, ordering)
+        metadata, flags = _canonical_metadata(pbt, ordering)
         types, offsets = map(np.asarray, (pose.block_type_ind, pose.block_coord_offset))
-        metal = getattr(pose, "_canonical_metal_replay", None)
+        plan = pose._canonical_replay
+        metal = plan.metal
         c_arr, p_arr, leaf_arr = build_atom37_replay_indices(
             types,
             offsets,
@@ -83,13 +82,21 @@ class _CoordinateReplay:
             pbt.active_block_types,
             pbt.max_n_atoms,
             metadata.bt_canonical_atom_ind_map,
-            leaves,
+            flags.is_leaf_atom,
             None if metal is None else metal[0],
+            plan.methyl_perms,
         )
         observed = np.isfinite(np.asarray(canonical_coords)).all(-1)
         variable = np.zeros_like(observed)
         variable[tuple(c_arr[:, leaf_arr])] = True
         missing = np.zeros((*types.shape, pbt.max_n_atoms), bool)
+        # Conditional leaves depend on the bound topology. Rebuild them
+        # during replay so their gradients flow back to the observed sibling.
+        p, b, atom, _ = p_arr
+        sibling = flags.terminal_chi_sibling[types[p, b], atom]
+        present = np.zeros_like(missing)
+        present[p, b, atom] = observed[tuple(c_arr)]
+        leaf_arr |= (sibling >= 0) & present[p, b, sibling]
         has_dihedral = np.zeros_like(missing)
         if dihedrals is not None:
             dihedrals_host = np.asarray(dihedrals, dtype=pose.coords.dtype)
@@ -118,7 +125,7 @@ class _CoordinateReplay:
             h_distances=h_distances,
             h_metadata=h_metadata,
             metal=metal,
-            context_plan=getattr(pose, "_canonical_context_replay", ()),
+            context_plan=plan.context,
         )
 
     def execution(self):
@@ -157,14 +164,14 @@ def _replay_coordinates(canonical_coords, state):
 
 
 class _PackedReplay:
-    def __init__(self, original, packed, frozen, canonical, ordering, types):
+    def __init__(self, original, packed, frozen, context, types, missing):
         self.original, self.pose = original, packed
-        final = _CoordinateReplay(packed, canonical, ordering, types)
         old = original.pose
+        block_types = np.asarray(packed.block_type_ind)
         self.frozen = jax.device_put(
             build_atom37_frozen_indices(
                 np.asarray(old.block_type_ind),
-                np.asarray(packed.block_type_ind),
+                block_types,
                 np.asarray(old.block_coord_offset),
                 np.asarray(packed.block_coord_offset),
                 old.packed_block_types.active_block_types,
@@ -173,7 +180,30 @@ class _PackedReplay:
             ),
             packed.device,
         )
-        self.canonical, self.packed = final.canonical, final.packed
+        pbt = packed.packed_block_types
+        metadata, _ = _canonical_metadata(pbt, context.canonical_ordering)
+        canonical, indices = canonical_atom_indices(
+            block_types,
+            np.asarray(packed.block_coord_offset),
+            metadata.bt_canonical_atom_ind_map,
+            old._canonical_replay.methyl_perms,
+            types,
+        )
+        # A rebuilt sidechain belongs to one rotamer, even at observed atoms.
+        # Complete OptH blocks and observed backbone atoms still track the input.
+        missing = np.asarray(missing)
+        if missing.any():
+            p, b, atom, _ = indices
+            placed = packer_atom_table(
+                pbt,
+                np.unique(block_types[missing]),
+                input_packer_atoms(context, include_na=True),
+            )
+            keep = ~(missing[p, b] & placed[block_types[p, b], atom])
+            canonical, indices = canonical[:, keep], indices[:, keep]
+        self.canonical, self.packed = jax.device_put(
+            (canonical, indices), packed.device
+        )
 
     def execution(self):
         return _packed_coordinates, (
@@ -254,12 +284,11 @@ class PreparedAtom37PoseBuilder:
         self.mainchain = mainchain
 
     def _validate_dtype_and_device(self, coords):
-        device = self.context.packed_block_types.n_atoms.device
         if coords.dtype != jnp.float32:
             raise TypeError("atom37_coords must have dtype float32")
-        if not isinstance(coords, jax.core.Tracer) and coords.device != device:
-            raise ValueError("atom37_coords and context must be on the same device")
-        return device
+        return get_runtime("jax").same_device(
+            ("atom37_coords", coords), ("context", self.context.packed_block_types)
+        )
 
     def _scatter_validated(self, coords, base, target_indices):
         source = self._mapped_source(coords)
@@ -267,8 +296,7 @@ class PreparedAtom37PoseBuilder:
         return jnp.where(jnp.all(valid), base.at[target_indices].set(source), jnp.nan)
 
     def _validate_coords(self, coords):
-        if coords.ndim != 4 or coords.shape[-2:] != (37, 3):
-            raise ValueError("atom37_coords must have shape [n_poses, n_tokens, 37, 3]")
+        validate_atom37_shape(coords)
         device = self._validate_dtype_and_device(coords)
         if int(self.routing[0].max()) >= coords.shape[1]:
             raise Atom37MappingError("token_id exceeds atom37_coords token count")
@@ -319,13 +347,19 @@ class PreparedAtom37PoseBuilder:
             raise ValueError("prepare Atom37 chemistry outside JAX transformations")
         canonical = self._canonical_coords(example_coords)
         source = np.asarray(self._mapped_source(example_coords))
-        if not np.all(np.isfinite(source).all(-1) | np.isnan(source).all(-1)):
-            raise Atom37MappingError("mapped triplets must be wholly finite or all NaN")
+        malformed = ~(np.isfinite(source).all(-1) | np.isnan(source).all(-1))
+        if malformed.any():
+            raise_malformed_atom37_triplets(
+                malformed, np.isinf(source).any(-1), self.routing
+            )
         canonical_host = np.asarray(canonical)
-        for residue, atom, name in self.mainchain:
-            if not np.isfinite(canonical_host[:, residue, atom]).all():
-                raise Atom37MappingError(f"missing required mainchain atom {name}")
+        if self.mainchain:
+            residues, atoms, _ = zip(*self.mainchain)
+            absent = ~np.isfinite(canonical_host[:, residues, atoms]).all(-1)
+            if absent.any():
+                raise_missing_mainchain_coords(absent, self.mainchain)
         cf = expand_host_canonical_template(self.template, example_coords.shape[0])
+        _apply_polymer_breaks(cf, self.context.canonical_ordering)
         cf.update(
             coords=canonical_host,
             atom_is_present=np.isfinite(canonical_host).all(-1),
@@ -393,7 +427,12 @@ class PreparedAtom37PoseBuilder:
             )
             if packed is not pose:
                 replay = _PackedReplay(
-                    replay, packed, frozen, canonical, ordering, res_types
+                    replay,
+                    packed,
+                    frozen,
+                    self.context,
+                    res_types,
+                    details["block_has_missing_atoms"],
                 )
 
         outputs = {}
@@ -402,12 +441,23 @@ class PreparedAtom37PoseBuilder:
         if return_block_has_missing_atoms:
             outputs["block_has_missing_atoms"] = details["block_has_missing_atoms"]
         if return_atom_mapping:
-            outputs.update(canonical_atom_mappings(packed, ordering))
+            metadata, _ = _canonical_metadata(packed.packed_block_types, ordering)
+            outputs.update(
+                canonical_atom_mappings(
+                    packed,
+                    metadata.bt_canonical_atom_ind_map,
+                    pose._canonical_replay.methyl_perms,
+                )
+            )
         if replay is None:
             return (packed, outputs) if outputs else packed
         return _BoundAtom37(self, example_coords, replay, outputs)
 
     def prepare(self, example_coords, **options):
+        """Bind chemistry and atom identities for coordinate derivatives.
+
+        Prepare again if the source methyl labels or other discrete assignments change.
+        """
         return self._build_prepared(example_coords, eager_only=False, **options)
 
     def __call__(self, coords, **options):
@@ -473,7 +523,7 @@ def pose_stack_from_atom37_and_topology(
     return_block_has_missing_atoms=False,
     **canonical_options,
 ):
-    unknown = canonical_options.keys() - _ATOM37_CANONICAL_OPTIONS
+    unknown = canonical_options.keys() - _CANONICAL_OPTIONS
     if unknown:
         raise TypeError(
             "unsupported Atom37 constructor options: " + ", ".join(sorted(unknown))
@@ -622,6 +672,7 @@ def _protein_context(device):
     return PoseBuildContext(
         parameter_database=database,
         packed_block_types=palette,
+        restype_set=palette.restype_set,
         canonical_ordering=CanonicalOrdering.from_chemdb(database.chemical),
     )
 

@@ -2,7 +2,6 @@
 
 from functools import partial
 import logging
-import math
 
 import attrs
 import jax
@@ -11,23 +10,20 @@ import numpy as np
 
 from tmol_core.array import fits_int32
 from tmol_core.cache import AnnotationKey
-from tmol_core.io.canonical import (
-    _create_bt_to_canonical_atom_mapping,
-    prepare_conjugations,
-)
+from tmol_core.io.atom37 import canonical_atom_indices
+from tmol_core.io.canonical import prepare_conjugations
 from tmol_core.io.canonical_ordering import histidine_atom_indices
 from tmol_core.io.canonical_selection import (
     canonical_cycles,
     resolve_canonical_variants_host,
     select_and_wire_canonical_host,
 )
-from tmol_core.io.context import build_missing_by_context
+from tmol_core.io.context import build_missing_by_context, context_frame_xyz
 from tmol_core.io.metal_detection import declared_metal_sites, metal_virtual_placements
 from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE,
     prepare_h_completion_metadata,
     prepare_hydrogen_parents,
-    prepare_leaf_atom_flags,
     prepare_leaf_icoor_metadata,
     validate_ligand_hydrogens,
 )
@@ -354,6 +350,21 @@ def _conjugations(pbt, prepared):
     return cached[1]
 
 
+def _cyclic_closures(cf, types, chains, coords, connection_atoms):
+    cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
+    if cf.get("find_additional_cyclic_closures", True):
+        ports = connection_atoms.astype(np.int32)
+        partners = canonical_cycles(
+            types, chains, ports[:, 1], ports[:, 0], coords, cycles
+        )
+        p, r = np.nonzero(partners >= 0)
+        if len(p):
+            cycles = np.concatenate(
+                (cycles, np.stack((p, r, partners[p, r]), axis=1).astype(np.int32))
+            )
+    return cycles
+
+
 def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     from .pose_stack_construction import _canonical_metadata
 
@@ -363,17 +374,9 @@ def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     )
     prepared, _ = _canonical_metadata(pbt, co)
     conjugations = _conjugations(pbt, prepared)
-    cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
-    if cf.get("find_additional_cyclic_closures", True):
-        ports = prepared.co_polymer_connection_atoms.astype(np.int32)
-        partners = canonical_cycles(
-            types, chains, ports[:, 1], ports[:, 0], coords_np, cycles
-        )
-        p, r = np.nonzero(partners >= 0)
-        if len(p):
-            cycles = np.concatenate(
-                (cycles, np.stack((p, r, partners[p, r]), axis=1).astype(np.int32))
-            )
+    cycles = _cyclic_closures(
+        cf, types, chains, coords_np, prepared.co_polymer_connection_atoms
+    )
     selected, connections = select_and_wire_canonical_host(
         co,
         pbt.active_block_types,
@@ -421,37 +424,11 @@ def _plan(build):
 
 def _apply_plan(coords, plan, xp, *, in_place):
     pose, start, known, nodes, steps = plan
-    dtype = coords.dtype
-    eps = xp.asarray(1e-24, dtype)
-
-    def norm(v):
-        return v / xp.sqrt(xp.maximum(xp.sum(v * v), eps))
-
     local = {a: coords[pose, start + a] for a in known}
     for node, idx in nodes:
         local[node] = coords[pose, idx]
-    eye = xp.eye(3, dtype=dtype)
-
-    def resolve(ref):
-        if not isinstance(ref, tuple):
-            return local[ref]
-        kind, origin, through = ref
-        point = local[origin]
-        if kind == "perp" and through is not None:
-            axis = norm(local[through] - point)
-            return point + xp.cross(axis, eye[xp.argmin(xp.abs(axis))])
-        return point + eye[0 if kind == "perp" else 1]
-
     for atom, refs, dist, theta, phi in steps:
-        a, b, c = map(resolve, refs)
-        bc = norm(c - b)
-        n = norm(xp.cross(b - a, bc))
-        m = xp.cross(n, bc)
-        pt = c + xp.asarray(dist, dtype) * (
-            xp.asarray(-math.cos(theta), dtype) * bc
-            + xp.asarray(math.sin(theta) * math.cos(phi), dtype) * m
-            + xp.asarray(math.sin(theta) * math.sin(phi), dtype) * n
-        )
+        pt = context_frame_xyz(local, refs, dist, theta, phi, xp)
         local[atom] = pt
         if in_place:
             coords[pose, start + atom] = pt
@@ -571,7 +548,7 @@ def _iterative_leaf_and_context_pass(
 
 
 def complete_missing_atoms(
-    pose, available, *, build_context=False, return_plan=False, packer_atoms=None
+    pose, available, flags, *, build_context=False, return_plan=False, packer_atoms=None
 ):
     if all(mask.all() for row in available for mask in row):
         return (pose, ()) if return_plan else pose
@@ -579,23 +556,31 @@ def complete_missing_atoms(
     missing = np.zeros((*pose.block_type_ind.shape, pbt.max_n_atoms), bool)
     flat_missing = np.zeros(pose.coords.shape[:2], bool)
     reserved = np.zeros_like(flat_missing)
+    targets = np.zeros_like(flat_missing) if build_context else None
     offsets, types = np.asarray(pose.block_coord_offset), np.asarray(
         pose.block_type_ind
     )
     for p, r, mask, sl in _iter_blocks(available, offsets):
         missing[p, r, : len(mask)] = flat_missing[p, sl] = ~mask
+        kind = types[p, r]
+        block = pbt.active_block_types[kind]
         if packer_atoms is not None:
-            reserved[p, sl] = ~mask & packer_atoms(pbt.active_block_types[types[p, r]])
+            reserved[p, sl] = ~mask & packer_atoms(block)
+        if build_context:
+            # Ordinary leaves (including terminal O/OXT) use the same internal
+            # coordinates as differentiable replay. Conformers can supply a frame.
+            eligible = ~block.leaf_atom_ann.buildable(mask)
+            if flags.has_conformer_frames:
+                eligible |= flags.conformer_atoms[kind, : len(mask)]
+            targets[p, sl] = ~mask & eligible & ~reserved[p, sl]
     if reserved.any():
         pose = pose.replace(
             coords=jnp.where(
                 jax.device_put(reserved, pose.device)[..., None], jnp.nan, pose.coords
             )
         )
-    if build_context:
-        coords, built, plans = prepare_context_completion(
-            pose, flat_missing, flat_missing & ~reserved
-        )
+    if build_context and targets.any():
+        coords, built, plans = prepare_context_completion(pose, flat_missing, targets)
         pose = pose.replace(coords=coords)
         flat_missing &= ~built
         for p, r, mask, sl in _iter_blocks(available, offsets):
@@ -604,11 +589,12 @@ def complete_missing_atoms(
             return (pose, plans) if return_plan else pose
     pending = reserved.copy()
     if reserved.any():
-        leaves = prepare_leaf_atom_flags(
-            pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-        ).is_leaf_atom
         for p, r, mask, sl in _iter_blocks(available, offsets):
-            loc_res, loc_leaf = reserved[p, sl], leaves[types[p, r], : len(mask)]
+            loc_res = reserved[p, sl]
+            if not loc_res.any():
+                continue
+            block = pbt.active_block_types[types[p, r]]
+            loc_leaf = block.leaf_atom_ann.buildable(mask)
             if np.any(loc_res & ~loc_leaf):
                 pending[p, sl] |= missing[p, r, : len(mask)] & loc_leaf
             missing[p, r, : len(mask)] &= ~loc_res | loc_leaf
@@ -637,34 +623,29 @@ def complete_missing_atoms(
 # ---- Metadata transport ----
 
 
-def canonical_atom_mappings(pose, ordering):
-    pbt = pose.packed_block_types
-    cached = getattr(pbt, "_canonical_atom_mapping_cache", None)
-    if cached is not None and cached[0] is ordering:
-        mapping = cached[1]
-    else:
-        _, mapping = _create_bt_to_canonical_atom_mapping(ordering, pbt)
-        object.__setattr__(pbt, "_canonical_atom_mapping_cache", (ordering, mapping))
-    types = np.asarray(pose.block_type_ind)
-    local = np.arange(pbt.max_n_atoms)
-    real = (types[..., None] >= 0) & (
-        local < np.asarray(pbt.n_atoms)[np.maximum(types, 0), None]
+@attrs.frozen
+class CanonicalReplay:
+    metal: tuple | None
+    context: tuple
+    methyl_perms: dict
+
+
+def canonical_atom_mappings(pose, mapping, methyl_perms):
+    canonical, packed = canonical_atom_indices(
+        np.asarray(pose.block_type_ind),
+        np.asarray(pose.block_coord_offset),
+        mapping,
+        methyl_perms,
     )
-    p, b, a = np.nonzero(real)
-    canonical = np.stack((p, b, mapping[types[p, b], a]), axis=-1)
-    packed = np.stack((p, np.asarray(pose.block_coord_offset)[p, b] + a), axis=-1)
-    return {
-        name: jax.device_put(value.astype(np.int32), pbt.n_atoms.device)
-        for name, value in (
-            ("can_atom_mapping", canonical),
-            ("ps_atom_mapping", packed),
-        )
-    }
+    return jax.device_put(
+        {"can_atom_mapping": canonical.T, "ps_atom_mapping": packed[[0, 3]].T},
+        pose.device,
+    )
 
 
 def canonical_construction_result(
     pose,
-    ordering,
+    mapping,
     chains,
     real,
     missing,
@@ -677,11 +658,13 @@ def canonical_construction_result(
     if return_block_has_missing_atoms:
         details["block_has_missing_atoms"] = jax.device_put(missing, pose.device)
     if return_chain_ind:
-        details["chain_ind"] = jax.device_put(
-            np.where(real, chains, -1).astype(np.int32), pose.device
-        )
+        # Compaction removes columns that are padding in every input pose.
+        ids = np.where(real, chains, -1)[:, : pose.max_n_blocks]
+        details["chain_ind"] = jax.device_put(ids.astype(np.int32), pose.device)
     if return_atom_mapping:
-        details.update(canonical_atom_mappings(pose, ordering))
+        details.update(
+            canonical_atom_mappings(pose, mapping, pose._canonical_replay.methyl_perms)
+        )
     return (pose, details) if details else pose
 
 

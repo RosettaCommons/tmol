@@ -28,6 +28,7 @@ from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
+    _iter_rotamer_dispatches,
     _scoring_weights,
 )
 from tmol.score._standard_terms import HBondEnergyTerm
@@ -410,19 +411,6 @@ def _weighted_score_sum(weights: torch.Tensor, scores: torch.Tensor) -> torch.Te
     return torch.matmul(weights.to(dtype=scores.dtype, device=scores.device), scores)
 
 
-def _reusable_setup(fn):
-    """Keep cached parameters and annotations usable by later autograd calls."""
-
-    @functools.wraps(fn)
-    def setup(*args, **kwargs):
-        if not torch.is_inference_mode_enabled():
-            return fn(*args, **kwargs)
-        with torch.inference_mode(False), torch.no_grad():
-            return fn(*args, **kwargs)
-
-    return setup
-
-
 def _reduce_weighted_fused(
     score_lanes: torch.Tensor, weights: torch.Tensor, weight_range: tuple[int, int]
 ) -> torch.Tensor:
@@ -475,6 +463,19 @@ def _uses_builtin_ops(first, second, first_op, second_op) -> bool:
         and getattr(second, "term_score_poses", None) is second_op
         and not any(p.requires_grad for t in (first, second) for p in t.parameters())
     )
+
+
+def _reusable_setup(fn):
+    """Keep cached parameters and block annotations usable by later autograd calls."""
+
+    @functools.wraps(fn)
+    def setup(*args, **kwargs):
+        if not torch.is_inference_mode_enabled():
+            return fn(*args, **kwargs)
+        with torch.inference_mode(False), torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return setup
 
 
 class ScoreFunction(ScoreTermLifecycle):
@@ -986,7 +987,35 @@ def _normalized_movable_blocks(
     )
 
 
-class FrozenContextScoringModule:
+class _WholePoseValueAndGrad:
+    """Direct scoring for both ordinary and frozen-context whole-pose plans."""
+
+    offset = None
+
+    def value_and_grad(
+        self,
+        coords: torch.Tensor,
+        *,
+        copy_grad: bool = True,
+        use_graph: bool | None = None,
+    ):
+        plan = self._get_whole_pose_plan(coords)
+        if plan is None:
+            return None
+        if use_graph is None:
+            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
+                self, "_use_plan_cuda_graph", False
+            )
+        return plan.value_and_grad(
+            coords,
+            self.weights,
+            frozen_offset=self.offset,
+            use_graph=use_graph,
+            copy_grad=copy_grad,
+        )
+
+
+class FrozenContextScoringModule(_WholePoseValueAndGrad):
     """A masked whole-pose scorer that restores the frozen-pair constant."""
 
     def __init__(self, masked, offset: torch.Tensor):
@@ -1011,17 +1040,6 @@ class FrozenContextScoringModule:
 
     def unweighted_scores(self, coords):
         return self._masked.unweighted_scores(coords) + self._term_offsets
-
-    def value_and_grad(
-        self,
-        coords: torch.Tensor,
-        *,
-        copy_grad: bool = True,
-        use_graph: bool | None = None,
-    ):
-        return self._masked._plan_value_and_grad(
-            coords, copy_grad, use_graph, frozen_offset=self.offset
-        )
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         if sum_terms and apply_weights:
@@ -1053,7 +1071,7 @@ class FrozenContextScoringModule:
         return self._masked._graph_capturable_module(frozen_offset=self._term_offsets)
 
 
-class WholePoseScoringModule:
+class WholePoseScoringModule(_WholePoseValueAndGrad):
     """Rendered energy modules that score complete poses."""
 
     def __init__(
@@ -1266,31 +1284,6 @@ class WholePoseScoringModule:
             self._use_plan_cuda_graph = True
             return True
         return False
-
-    def value_and_grad(
-        self,
-        coords: torch.Tensor,
-        *,
-        copy_grad: bool = True,
-        use_graph: bool | None = None,
-    ):
-        return self._plan_value_and_grad(coords, copy_grad, use_graph)
-
-    def _plan_value_and_grad(self, coords, copy_grad, use_graph, frozen_offset=None):
-        plan = self._get_whole_pose_plan(coords)
-        if plan is None:
-            return None
-        if use_graph is None:
-            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
-                self, "_use_plan_cuda_graph", False
-            )
-        return plan.value_and_grad(
-            coords,
-            self.weights,
-            use_graph=use_graph,
-            frozen_offset=frozen_offset,
-            copy_grad=copy_grad,
-        )
 
     def __call__(
         self,
@@ -2012,30 +2005,14 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         return scores, indices
 
     def iter_packing_dispatches(self, coords):
-        from tmol.score.hbond.potentials._compiled import (
-            _hbond_rotamer_dispatch_page,
-            _hbond_rotamer_spheres,
+        # Topology passes only need coordinates, residue indices and atom counts.
+        ljlk = self.ljlk_module
+        return _iter_rotamer_dispatches(
+            (coords.reshape(-1, 3), *ljlk.common_parameters),
+            ljlk.term_parameters[2],
+            self.block_neighbor_cutoff,
+            _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
         )
-
-        na = self._native_arguments(coords)
-        rot_sph, blk_sph = _hbond_rotamer_spheres(
-            na[0], na[1], na[4], na[7], na[10], na[11], na[16]
-        )
-        n_poses, max_b = na[3].shape
-        for begin, count in packing_windows(
-            n_poses * max_b * (max_b + 1) // 2, _PACK_ROTAMER_BLOCK_PAIR_WINDOW
-        ):
-            yield _hbond_rotamer_dispatch_page(
-                na[4],
-                blk_sph,
-                na[10],
-                na[11],
-                rot_sph,
-                na[12],
-                na[-1],
-                begin,
-                begin + count,
-            )
 
     def iter_packing_entries(self, coords, score_weights, *, topology_only):
         from tmol.score.ljlk.potentials._compiled import (
@@ -2044,7 +2021,8 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
 
         if score_weights.dtype != coords.dtype:
             score_weights = score_weights.to(dtype=coords.dtype)
-        na, empty = self._native_arguments(coords), score_weights.new_empty(0)
+        na = None if topology_only else self._native_arguments(coords)
+        empty = score_weights.new_empty(0)
         for dispatch in self.iter_packing_dispatches(coords):
             for begin, count in packing_windows(
                 dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW

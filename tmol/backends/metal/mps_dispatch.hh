@@ -4,29 +4,15 @@
 #include <cstdint>
 #include <vector>
 
+#include <tmol/backends/metal/score/common/device_operations.mps.host.impl.hh>
+#include <tmol/backends/torch/neighbor_dispatch.hh>
 #include <tmol/utility/tensor/native.hh>
 
 namespace tmol::torch_bridge {
 
 using tmol::native::Tensor;
 
-struct MpsDispatch {
-  static Tensor build_compact_block_neighbors(
-      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach);
-  static std::vector<Tensor> rotamer_spheres(
-      const Tensor& rot_coords, const std::vector<Tensor>& a);
-  static Tensor rotamer_dispatch_page(
-      const Tensor& block_spheres,
-      const std::vector<Tensor>& a,
-      double reach,
-      int64_t cand_begin,
-      int64_t cand_end);
-  static Tensor ljlk_elec_rotamer_dispatch(
-      const Tensor& rot_coords,
-      const std::vector<Tensor>& a,
-      double max_dis,
-      int64_t cand_begin,
-      int64_t cand_count);
+struct MpsDispatch : NeighborDispatch<Device::MPS> {
   static std::vector<Tensor> nb_pose_fwd(
       int64_t op_id,
       const Tensor& rot_coords,

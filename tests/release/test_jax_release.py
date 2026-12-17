@@ -11,8 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from build_jax_native import stage_native  # noqa: E402
-from build_source import copy_sources, source_identity  # noqa: E402
+from build_packages import copy_sources, source_identity, stage_native  # noqa: E402
 from check_pure_artifacts import check_dependencies  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
 

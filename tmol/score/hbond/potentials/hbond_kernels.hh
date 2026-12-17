@@ -54,21 +54,7 @@ union HBondSharedMem {
   CTA_REAL_REDUCE_T_VARIABLE;
 };
 
-template <typename Out, typename Ctx>
-TMOL_HOST_DEVICE_FUNC Out hbond_score_weight(TMOL_THREAD Ctx const& ctx) {
-#if !TMOL_PORTABLE_METAL
-  if (ctx.score_weight) return Out(*ctx.score_weight);
-#endif
-  return Out(1);
-}
-
 namespace detail {
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC bool within_hbond_cutoff(
-    Vec<Real, 3> hydrogen, Vec<Real, 3> acceptor, Real cutoff) {
-  return (hydrogen - acceptor).squaredNorm() < cutoff * cutoff;
-}
-
 #ifdef __CUDACC__
 // A single warp can reject separated residues before loading connectivity,
 // atom parameters and derivative data. Larger residues use the tile walker.
@@ -116,9 +102,7 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
     int cta,
     WorkgroupLane<Dev> lane = {}) {
   using Real = typename Ctx::Scalar;
-  using Int = typename Ctx::Index;
   constexpr int nt = Shared::nt;
-  constexpr int max_important_bond_separation = 4;
   common::BlockPair pair;
   tmol::portable::array<Real, 1> weights{};
   if constexpr (PairMode == TilePairMode::Intra) {
@@ -147,422 +131,110 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
 #endif
   }
 
-  auto hbond_atom_energy =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int don_ind,
-          int acc_ind,
-          int don_tile_ind,
-          int acc_tile_ind,
-          int don_start,
-          int acc_start,
-          TMOL_THREAD HBondSingleResData<Real> const& don_dat,
-          TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
-          TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
-          int cp_separation) {
-        (void)weights;
-        (void)ctx;
-        if (cp_separation < 5) return Real(0);
-        if constexpr (Mode == PairEvaluationMode::Backward) {
-          hbond_atom_derivs<TILE_SIZE, Dev, Real, Int>(
-              don_ind,
-              acc_ind,
-              don_tile_ind,
-              acc_tile_ind,
-              don_start,
-              acc_start,
-              don_dat,
-              acc_dat,
-              respair_dat,
-              cp_separation,
-              weights[0],
-              ctx.rot_coords,
-              ctx.derived_coords,
-              ctx.derived_atom_inds,
-              ctx.pair_params,
-              ctx.pair_polynomials,
-              ctx.dV_dcoords);
-          return Real(0);
-        } else if constexpr (Mode == PairEvaluationMode::EnergyAndDerivatives) {
-          Real w = hbond_score_weight<Real>(ctx);
-          return hbond_atom_energy_and_derivs_full<
-              TILE_SIZE,
-              Dev,
-              Real,
-              Int,
-              typename Ctx::Gradient>(
-              don_ind,
-              acc_ind,
-              don_tile_ind,
-              acc_tile_ind,
-              don_start,
-              acc_start,
-              don_dat,
-              acc_dat,
-              respair_dat,
-              cp_separation,
-              ctx.rot_coords,
-              ctx.derived_coords,
-              ctx.derived_atom_inds,
-              ctx.pair_params,
-              ctx.pair_polynomials,
-              ctx.dV_dcoords,
-              w);
-        } else {
-          return hbond_atom_energy_full<TILE_SIZE, Real, Int>(
-              don_ind,
-              acc_ind,
-              don_tile_ind,
-              acc_tile_ind,
-              don_start,
-              acc_start,
-              don_dat,
-              acc_dat,
-              respair_dat,
-              cp_separation,
-              ctx.rot_coords,
-              ctx.derived_coords,
-              ctx.derived_atom_inds,
-              ctx.pair_params,
-              ctx.pair_polynomials);
-        }
-      };
+  HBondScoringData<Real> data{};
+  common::count_pair::prepare<DeviceDispatch, Dev, nt>(
+      ctx, pair, data, shared.m, lane);
+  data.global_params = ctx.global_params[0];
+  data.r1.coords = shared.m.coords1;
+  data.r2.coords = shared.m.coords2;
+  data.r1.donH_tile_inds = shared.m.don_inds1;
+  data.r2.donH_tile_inds = shared.m.don_inds2;
+  data.r1.acc_tile_inds = shared.m.acc_inds1;
+  data.r2.acc_tile_inds = shared.m.acc_inds2;
+  data.r1.donH_type = shared.m.don_type1;
+  data.r2.donH_type = shared.m.don_type2;
+  data.r1.acc_type = shared.m.acc_type1;
+  data.r2.acc_type = shared.m.acc_type2;
+  data.r1.path_dist = shared.m.path_dist1;
+  data.r2.path_dist = shared.m.path_dist2;
 
-  auto score_inter_hbond_atom_pair =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int don_start,
-          int acc_start,
-          int don_ind,
-          int acc_ind,
-          TMOL_THREAD HBondScoringData<Real> const& inter_dat,
-          bool donor_first) -> Real {
-    int don_tile_ind =
-        (donor_first ? inter_dat.r1 : inter_dat.r2).donH_tile_inds[don_ind];
-    int acc_tile_ind =
-        (donor_first ? inter_dat.r2 : inter_dat.r1).acc_tile_inds[acc_ind];
-    TMOL_THREAD HBondSingleResData<Real> const& don_dat =
-        donor_first ? inter_dat.r1 : inter_dat.r2;
-    TMOL_THREAD HBondSingleResData<Real> const& acc_dat =
-        donor_first ? inter_dat.r2 : inter_dat.r1;
-    auto const Hxyz = coord_from_shared(don_dat.coords, don_tile_ind);
-    auto const Axyz = coord_from_shared(acc_dat.coords, acc_tile_ind);
-    Real const cutoff = inter_dat.pair_data.global_params.max_ha_dis;
-    if (!detail::within_hbond_cutoff(Hxyz, Axyz, cutoff)) {
-      return Real(0);
-    }
-    int separation = interres_count_pair_separation<TILE_SIZE>(
-        inter_dat,
-        (donor_first ? don_ind : acc_ind),
-        (donor_first ? acc_ind : don_ind));
-    return hbond_atom_energy(
-        don_ind,
-        acc_ind,
-        don_tile_ind,
-        acc_tile_ind,
-        don_start,
-        acc_start,
-        donor_first ? inter_dat.r1 : inter_dat.r2,
-        donor_first ? inter_dat.r2 : inter_dat.r1,
-        inter_dat.pair_data,
-        separation);
+  auto load_tile = [&](int tile,
+                       int start,
+                       int count,
+                       TMOL_THREAD HBondSingleResData<Real>& res,
+                       TMOL_SHARED_PTR(int const) conn_ats) {
+    res.n_donH = ctx.block_type_tile_n_donH[res.block_type][tile];
+    res.n_acc = ctx.block_type_tile_n_acc[res.block_type][tile];
+
+    DeviceDispatch<Dev>::template copy_contiguous_data<nt, 3>(
+        res.coords,
+        reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
+            &ctx.rot_coords[res.rot_coord_offset + start]),
+        count * 3,
+        lane);
+    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
+        res.donH_tile_inds,
+        &ctx.block_type_tile_donH_inds[res.block_type][tile][0],
+        res.n_donH,
+        lane);
+    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
+        res.acc_tile_inds,
+        &ctx.block_type_tile_acc_inds[res.block_type][tile][0],
+        res.n_acc,
+        lane);
+    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
+        res.donH_type,
+        &ctx.block_type_tile_donor_type[res.block_type][tile][0],
+        res.n_donH,
+        lane);
+    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
+        res.acc_type,
+        &ctx.block_type_tile_acceptor_type[res.block_type][tile][0],
+        res.n_acc,
+        lane);
+
+    common::count_pair::load_paths<DeviceDispatch, Dev, nt, TILE_SIZE>(
+        ctx.block_type_path_distance, res, conn_ats, start, count, lane);
   };
 
-  auto score_intra_hbond_atom_pair =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int don_start,
-          int acc_start,
-          int don_ind,
-          int acc_ind,
-          TMOL_THREAD HBondScoringData<Real> const& intra_dat,
-          bool donor_first) -> Real {
-    int don_tile_ind =
-        (donor_first ? intra_dat.r1 : intra_dat.r2).donH_tile_inds[don_ind];
-    int acc_tile_ind =
-        (donor_first ? intra_dat.r2 : intra_dat.r1).acc_tile_inds[acc_ind];
-    int const don_atom_ind = don_start + don_tile_ind;
-    int const acc_atom_ind = acc_start + acc_tile_ind;
-    int const separation =
-        ctx.block_type_path_distance[intra_dat.r1.block_type][don_atom_ind]
-                                    [acc_atom_ind];
-    return hbond_atom_energy(
-        don_ind,
-        acc_ind,
-        don_tile_ind,
-        acc_tile_ind,
-        don_start,
-        acc_start,
-        donor_first ? intra_dat.r1 : intra_dat.r2,
-        donor_first ? intra_dat.r2 : intra_dat.r1,
-        intra_dat.pair_data,
-        separation);
+  auto eval_interres_atom_pair_scores = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+                                            TMOL_THREAD HBondScoringData<Real>&
+                                                inter_dat,
+                                            int start_atom1,
+                                            int start_atom2) {
+    detail::eval_hbond_tile<false, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
+        ctx, inter_dat, start_atom1, start_atom2, weights[0], lane);
   };
-
-  auto load_tile_invariant_interres_data =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int pose_ind,
-          int rot_ind1,
-          int rot_ind2,
-          int block_ind1,
-          int block_ind2,
-          int block_type1,
-          int block_type2,
-          int n_atoms1,
-          int n_atoms2,
-          TMOL_THREAD HBondScoringData<Real>& inter_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_tile_invariant_interres_data<DeviceDispatch, Dev, nt>(
-            ctx.rot_coord_offset,
-            ctx.pose_stack_near_blocks,
-            ctx.pose_stack_inter_block_bondsep,
-            ctx.block_type_n_interblock_bonds,
-            ctx.block_type_atoms_forming_chemical_bonds,
-            ctx.global_params,
-            max_important_bond_separation,
-            pose_ind,
-            rot_ind1,
-            rot_ind2,
-            block_ind1,
-            block_ind2,
-            block_type1,
-            block_type2,
-            n_atoms1,
-            n_atoms2,
-            inter_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_interres1_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom1,
-          int n_atoms_to_load1,
-          TMOL_THREAD HBondScoringData<Real>& inter_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_interres1_tile_data_to_shared<DeviceDispatch, Dev, nt>(
-            ctx.rot_coords,
-            ctx.block_type_tile_n_donH,
-            ctx.block_type_tile_n_acc,
-            ctx.block_type_tile_donH_inds,
-            ctx.block_type_tile_acc_inds,
-            ctx.block_type_tile_donor_type,
-            ctx.block_type_tile_acceptor_type,
-            ctx.block_type_tile_hybridization,
-            ctx.block_type_path_distance,
-            tile_ind,
-            start_atom1,
-            n_atoms_to_load1,
-            inter_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_interres2_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom2,
-          int n_atoms_to_load2,
-          TMOL_THREAD HBondScoringData<Real>& inter_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_interres2_tile_data_to_shared<DeviceDispatch, Dev, nt>(
-            ctx.rot_coords,
-            ctx.block_type_tile_n_donH,
-            ctx.block_type_tile_n_acc,
-            ctx.block_type_tile_donH_inds,
-            ctx.block_type_tile_acc_inds,
-            ctx.block_type_tile_donor_type,
-            ctx.block_type_tile_acceptor_type,
-            ctx.block_type_tile_hybridization,
-            ctx.block_type_path_distance,
-            tile_ind,
-            start_atom2,
-            n_atoms_to_load2,
-            inter_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_interres_data_from_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int,
-          int,
-          TMOL_SHARED_REF(Shared),
-          TMOL_THREAD HBondScoringData<Real>&) {};
-
-  auto eval_interres_atom_pair_scores =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          TMOL_THREAD HBondScoringData<Real>& inter_dat,
-          int start_atom1,
-          int start_atom2) {
-        eval_don_acc_pair_energies<DeviceDispatch, Dev, nt>(
-            inter_dat,
-            start_atom1,
-            start_atom2,
-            false,
-            score_inter_hbond_atom_pair,
-            lane);
-      };
-
-  auto load_tile_invariant_intrares_data =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int pose_ind,
-          int rot_ind1,
-          int block_ind1,
-          int block_type1,
-          int n_atoms1,
-          TMOL_THREAD HBondScoringData<Real>& intra_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_tile_invariant_intrares_data<DeviceDispatch, Dev, nt>(
-            ctx.rot_coord_offset,
-            ctx.global_params,
-            max_important_bond_separation,
-            pose_ind,
-            rot_ind1,
-            block_ind1,
-            block_type1,
-            n_atoms1,
-            intra_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_intrares1_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom1,
-          int n_atoms_to_load1,
-          TMOL_THREAD HBondScoringData<Real>& intra_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_intrares1_tile_data_to_shared<DeviceDispatch, Dev, nt>(
-            ctx.rot_coords,
-            ctx.block_type_tile_n_donH,
-            ctx.block_type_tile_n_acc,
-            ctx.block_type_tile_donH_inds,
-            ctx.block_type_tile_acc_inds,
-            ctx.block_type_tile_donor_type,
-            ctx.block_type_tile_acceptor_type,
-            ctx.block_type_tile_hybridization,
-            tile_ind,
-            start_atom1,
-            n_atoms_to_load1,
-            intra_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_intrares2_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom2,
-          int n_atoms_to_load2,
-          TMOL_THREAD HBondScoringData<Real>& intra_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        hbond_load_intrares2_tile_data_to_shared<DeviceDispatch, Dev, nt>(
-            ctx.rot_coords,
-            ctx.block_type_tile_n_donH,
-            ctx.block_type_tile_n_acc,
-            ctx.block_type_tile_donH_inds,
-            ctx.block_type_tile_acc_inds,
-            ctx.block_type_tile_donor_type,
-            ctx.block_type_tile_acceptor_type,
-            ctx.block_type_tile_hybridization,
-            tile_ind,
-            start_atom2,
-            n_atoms_to_load2,
-            intra_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_intrares_data_from_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind1,
-          int tile_ind2,
-          TMOL_SHARED_REF(Shared) shared,
-          TMOL_THREAD HBondScoringData<Real>& intra_dat) {
-        hbond_load_intrares_data_from_shared(
-            tile_ind1, tile_ind2, shared.m, intra_dat);
-      };
 
   auto eval_intrares_atom_pair_scores =
       [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
           TMOL_THREAD HBondScoringData<Real>& intra_dat,
           int start_atom1,
           int start_atom2) {
-        eval_don_acc_pair_energies<DeviceDispatch, Dev, nt>(
-            intra_dat,
-            start_atom1,
-            start_atom2,
-            start_atom1 == start_atom2,
-            score_intra_hbond_atom_pair,
-            lane);
+        detail::eval_hbond_tile<true, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
+            ctx, intra_dat, start_atom1, start_atom2, weights[0], lane);
       };
-  auto store_calculated_energies = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                       TMOL_THREAD HBondScoringData<Real>& data,
-                                       TMOL_SHARED_REF(Shared) storage) {
-    // NVCC needs captures outside constexpr branches.
-    (void)ctx;
-    (void)cta;
-    (void)lane;
-    if constexpr (Mode != PairEvaluationMode::Backward) {
-      auto reduce = [&](int tid) {
-        (void)ctx;
-        (void)cta;
-        Real const total =
-            DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(
-                data.pair_data.total_hbond,
-                storage,
-                tmol::portable::plus_t<Real>(),
-                lane);
-        if (tid != 0) return;
-        if constexpr (Ctx::is_rotamer) {
-          ctx.output[0][cta] = total;
-        } else {
-          int const pose = data.pair_data.pose_ind;
-          if (ctx.output_block_pair_energies) {
-            ctx.output[0][pose][data.r1.block_ind][data.r2.block_ind] = total;
-          } else {
-            using Energy = typename Ctx::Energy;
-            accumulate<Dev, Energy>::add(
-                ctx.output[0][pose][0][0],
-                Energy(total) * hbond_score_weight<Energy>(ctx));
-          }
-        }
-      };
-      DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(reduce, lane);
-    }
-  };
 
-  tmol::score::common::tile_evaluate_rot_pair<
-      DeviceDispatch,
-      Dev,
-      HBondScoringData<Real>,
-      HBondScoringData<Real>,
-      Real,
-      TILE_SIZE,
-      PairMode>(
-      shared,
-      pair.pose,
-      pair.rot1,
-      pair.rot2,
-      pair.block1,
-      pair.block2,
-      pair.type1,
-      pair.type2,
-      ctx.block_type_n_atoms[pair.type1],
-      ctx.block_type_n_atoms[pair.type2],
-      load_tile_invariant_interres_data,
-      load_interres1_tile_data_to_shared,
-      load_interres2_tile_data_to_shared,
-      load_interres_data_from_shared,
+  common::tile_evaluate_rot_pair<DeviceDispatch, Dev, TILE_SIZE, PairMode>(
+      pair,
+      data,
+      shared.m,
+      load_tile,
       eval_interres_atom_pair_scores,
-      store_calculated_energies,
-      load_tile_invariant_intrares_data,
-      load_intrares1_tile_data_to_shared,
-      load_intrares2_tile_data_to_shared,
-      load_intrares_data_from_shared,
       eval_intrares_atom_pair_scores,
-      store_calculated_energies,
       lane);
+
+  if constexpr (Mode != PairEvaluationMode::Backward) {
+    auto reduce = [&](int tid) {
+      Real const total = DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(
+          data.total_hbond, shared, tmol::portable::plus_t<Real>(), lane);
+      if (tid != 0) return;
+      if constexpr (Ctx::is_rotamer) {
+        ctx.output[0][cta] = total;
+      } else {
+        int const pose = pair.pose;
+        if (ctx.output_block_pair_energies) {
+          ctx.output[0][pose][pair.block1][pair.block2] = total;
+        } else {
+          using Energy = typename Ctx::Energy;
+          accumulate<Dev, Energy>::add(
+              ctx.output[0][pose][0][0],
+              Energy(total) * detail::hbond_score_weight<Energy>(ctx));
+        }
+      }
+    };
+    DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(reduce, lane);
+  }
 }
 
 }  // namespace potentials

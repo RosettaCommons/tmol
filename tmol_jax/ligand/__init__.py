@@ -8,7 +8,11 @@ import inspect
 
 from tmol_core import ligand as _core
 
-__all__ = [*_core.__all__, "recombine_fragmented_ligands"]
+__all__ = [
+    name
+    for name in _core.__all__
+    if name not in ("ConformerExecution", "LigandPreparation")
+] + ["recombine_fragmented_ligands"]
 
 
 def __getattr__(name):
@@ -19,7 +23,7 @@ def __getattr__(name):
 
         globals()[name] = recombine_fragmented_ligands_for_pose
         return recombine_fragmented_ligands_for_pose
-    if name not in __all__:
+    if name not in _core.__all__:
         raise AttributeError(name)
     value = getattr(_core, name)
     if inspect.isfunction(value):

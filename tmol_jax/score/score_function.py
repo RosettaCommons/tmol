@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib
 import math
+import weakref
 
 import jax
 import jax.numpy as jnp
@@ -248,7 +249,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     return head, tail, term_mask, flags, shared_reach, tuple(extra)
 
 
-def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
+def _evaluate_whole_pose_plan(coords, prepared, plan_meta, precise):
     from tmol_jax.score._native import whole_pose_plan_energy
 
     plan_w, params, extras = prepared
@@ -262,7 +263,7 @@ def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
         term_mask=term_mask,
         flags=flags,
         shared_reach=shared_reach,
-        precise=False,
+        precise=precise,
     )
     if extras is None:
         return result
@@ -330,7 +331,7 @@ class ScoreFunction(ScoreTermLifecycle):
         for term in self.all_terms():
             st = term.score_types_provided()[0]
             cloned.retrieve_term_for_score_type(st)
-            other = cloned._term_for_st[st.value]
+            other = cloned._term_for_channel(st)
             if type(other) is type(term) and hasattr(term, "_preparations"):
                 other._preparations._entries.update(term._preparations._entries)
         return cloned
@@ -413,6 +414,7 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks=None,
         include_frozen_energy=True,
         _check_finite=True,
+        _precise_gradient=False,
     ):
         """Return an unjitted coords -> scores callable with frozen configuration."""
         channels = tuple(self.all_score_types())
@@ -436,9 +438,14 @@ class ScoreFunction(ScoreTermLifecycle):
                     soft_repulsive=fused_terms[0].soft_repulsive,
                 )
 
+        # Reweighting compares database identity without keeping the database alive.
+        param_db_ref = weakref.ref(self._param_db)
+        weight_dtype_snap = self.weight_dtype
+        has_fused_terms = bool(fused_terms)
+
         def put_w(sts, src):
             return jax.device_put(
-                np.asarray([src.get(st, 0) for st in sts], dtype=self.weight_dtype),
+                np.asarray([src.get(st, 0) for st in sts], dtype=weight_dtype_snap),
                 device=device,
             )
 
@@ -449,7 +456,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if movable_blocks is None
             else _normalized_movable_blocks(pose_stack, movable_blocks)
         )
-        n_spatial = int(bool(fused_terms)) + sum(t._is_spatial for t in terms)
+        n_spatial = int(has_fused_terms) + sum(t._is_spatial for t in terms)
         shared_reach = neighbor_topology = pose_block_neighbors = None
         if cache is not None and (
             (n_spatial >= 2 and pose_stack.block_type_ind.shape[1] > 1)
@@ -467,7 +474,7 @@ class ScoreFunction(ScoreTermLifecycle):
         plan = (
             pose_block_neighbors,
             shared_reach,
-            bool(fused_terms),
+            has_fused_terms,
             nonbonded_energy,
             tuple(_term_spec_entry(t, pose_stack) for t in terms),
             channels,
@@ -503,7 +510,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 channels,
                 s_terms,
                 a_weights,
-                bool(fused_terms),
+                has_fused_terms,
                 shared_reach,
                 movement is not None,
                 offsets is not None,
@@ -530,7 +537,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if whole_plan is not None:
                 fused_w = put_w(_PLAN_SCORE_TYPES, weights)
             else:
-                fused_w = put_w(_FUSED_PAIR_TYPES, weights) if fused_terms else None
+                fused_w = put_w(_FUSED_PAIR_TYPES, weights) if has_fused_terms else None
             if movable_blocks is None or not include_frozen_energy:
                 offset = None
             elif frozen_offset is not None:
@@ -572,6 +579,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 )
                 cfg = (
                     "whole_pose_plan",
+                    _precise_gradient,
                     plan_mask,
                     run_flags,
                     reach,
@@ -581,7 +589,9 @@ class ScoreFunction(ScoreTermLifecycle):
                 return render_execution(
                     cache,
                     cfg,
-                    lambda c, p: _evaluate_whole_pose_plan(c, p, meta),
+                    lambda c, p: _evaluate_whole_pose_plan(
+                        c, p, meta, _precise_gradient
+                    ),
                     (fused_w, args, extras),
                     shape,
                     native_only=native_only,
@@ -597,15 +607,13 @@ class ScoreFunction(ScoreTermLifecycle):
             )
 
         options_snap = copy.deepcopy(self.term_options)
-        param_db_snap = self._param_db
-        weight_dtype_snap = self.weight_dtype
 
         def reweight(other_sfxn, s_terms, a_weights):
             if (
                 tuple(other_sfxn.all_score_types()) != channels
-                or bool(other_sfxn._fused_nonbonded_terms()) != bool(fused_terms)
+                or bool(other_sfxn._fused_nonbonded_terms()) != has_fused_terms
                 or other_sfxn.term_options != options_snap
-                or other_sfxn._param_db is not param_db_snap
+                or other_sfxn._param_db is not param_db_ref()
                 or other_sfxn.weight_dtype != weight_dtype_snap
             ):
                 return other_sfxn.render_whole_pose_scoring_module(
@@ -616,6 +624,7 @@ class ScoreFunction(ScoreTermLifecycle):
                     movable_blocks=movable_blocks,
                     include_frozen_energy=include_frozen_energy,
                     _check_finite=False,
+                    _precise_gradient=_precise_gradient,
                 )
             ow = {st: other_sfxn.get_weight(st) for st in channels}
             return make_scorer(ow, s_terms, a_weights)

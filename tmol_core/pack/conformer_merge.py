@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from tmol_core.runtime import to_numpy
+
 
 @dataclass(frozen=True)
 class ConformerMerge:
@@ -66,7 +68,8 @@ def conformer_destinations(offsets, choices, source_rows):
 
 
 def prepare_conformer_merge(samples):
-    """Assemble a complete host plan for host-resident conformer metadata."""
+    """Merge count and index columns on the host without copying payloads."""
+    samples = [(to_numpy(c), to_numpy(i)) for c, i, *_ in samples]
     if not samples:
         raise ValueError("At least one conformer sampler is required")
     if any(

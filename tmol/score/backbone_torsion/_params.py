@@ -13,25 +13,12 @@ from tmol.numeric._bspline import BSplineInterpolation
 from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
-    _mirror_grid as _host_mirror_grid,
 )
 
 from tmol.database.scoring import (
     RamaDatabase,
     OmegaBBDepDatabase,
 )
-
-
-def _mirror_grid(table, bbstart, bbstep):
-    """Reflect a periodic 2-D torsion grid through the origin.
-
-    Bin k covers start + k*step, so the bin holding -x is (c - k) modulo the
-    number of bins, with c = -2*start/step. The two backbone grids are
-    registered differently -- rama starts at -180 and omega at -175 -- so the
-    reflection is derived from the grid rather than assumed.
-    """
-    mirrored = _host_mirror_grid(table.detach().cpu().numpy(), bbstart, bbstep)
-    return torch.from_numpy(numpy.ascontiguousarray(mirrored)).to(device=table.device)
 
 
 # the rama database packed into a single tensor
@@ -92,18 +79,7 @@ class BackboneTorsionParamResolver(ValidateAttrs):
             tensor = torch.from_numpy(numpy.ascontiguousarray(raw))
             return BSplineInterpolation._coefficients_from_coordinates(tensor).numpy()
 
-        rama, omega = prepare_backbone_tables(
-            [attr.evolve(r, table=r.table.detach().cpu().numpy()) for r in rama_rows],
-            [
-                attr.evolve(
-                    r,
-                    mu=r.mu.detach().cpu().numpy(),
-                    sigma=r.sigma.detach().cpu().numpy(),
-                )
-                for r in omega_rows
-            ],
-            fit,
-        )
+        rama, omega = prepare_backbone_tables(rama_rows, omega_rows, fit)
 
         def on_device(data, cls):
             return cls(

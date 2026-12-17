@@ -25,13 +25,15 @@ def _jax_x64_ctx(backend):
     return backend.module.enable_x64() if backend.framework == "jax" else nullcontext()
 
 
+@pytest.mark.jax_only
 def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
-    pytest.importorskip("jax")
     import tmol_jax
+    from tmol_jax.database import default_directory
 
     pkg_root = str(Path(tmol_jax.__file__).parents[1])
-    env = os.environ.copy()
-    env.update(JAX_PLATFORMS="cpu")
+    env = dict(
+        os.environ, JAX_PLATFORMS="cpu", TMOL_JAX_DATABASE=str(default_directory())
+    )
     code = textwrap.dedent(f"""
         import sys
 
@@ -53,6 +55,10 @@ def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
             ScoringTensorParameters,
         )
         import jax
+        from tmol_jax.io.structure import default_packed_block_types
+
+        db = tmol_jax.ParameterDatabase.get_default()
+        assert default_packed_block_types().chem_db is db.chemical
         with jax.enable_x64():
             pose = tmol_jax.pose_stack_from_file(
                 {str(UBQ)!r}, residue_start=0, residue_end=6, optimize_hydrogens=False
@@ -132,11 +138,25 @@ def _compare(result, reference):
         _close(actual, expected)
 
 
+def test_context_frame_degenerate_anchors(backend):
+    from tmol_core.io.context import context_frame_xyz
+
+    # An early coordinate prediction can collapse two frame anchors.
+    points = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.float32)
+
+    def place(xs):
+        return context_frame_xyz(xs[0], (0, 1, 2), 1.0, 1.2, 0.4, backend.xp)
+
+    xyz, (grad,) = _value_and_grad(backend.module, backend.device, place, [points])
+    np.testing.assert_array_equal(xyz, points[2])
+    assert np.isfinite(grad).all()
+
+
 def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend), backend.device_ctx():
+    with _jax_x64_ctx(backend):
         poses = _poses(api, dev, split=True)
         store_cls = api.score.EnergyTensorStore
         store_cls.from_poses(tmp_path, poses, seal=False)
@@ -186,6 +206,34 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                 batch, (energies, [g * w for g, w in zip(grads, weights, strict=True)])
             )
 
+            # Swap VAL 5 in just one replica. The store may cache its rows,
+            # but has to choose the permutation from each live set of coordinates.
+            pose = poses["ubq_a"]
+            val = pose.packed_block_types.active_block_types[
+                int(pose.block_type_ind[0, 4])
+            ]
+            offset = int(pose.block_coord_offset[0, 4])
+            ids = tuple(offset + val.atom_to_idx[n] for n in ("CB", "CA", "CG1", "CG2"))
+            packed = backend.numpy(bound.source_heavy_to_packed).tolist()
+            rows = [packed.index(i) for i in ids]
+            x = inputs[0][rows]
+            sign = int(np.sign(np.linalg.det(x[1:] - x[0])))
+            plan = (api.io.MethylBranch("VAL", ids, sign),)
+            swap = np.arange(len(packed))
+            swap[rows[2:]] = rows[2:][::-1]
+            named = _value_and_grad(
+                mod,
+                dev,
+                lambda xs: store.score_batch(
+                    keys[:2] + keys[:1],
+                    xs,
+                    seed=seeds[:2] + seeds[:1],
+                    methyl_branches={keys[0]: plan, keys[1]: ()},
+                ),
+                [inputs[0], inputs[1], inputs[0][swap]],
+            )
+            _compare(named, (energies[:2] + energies[:1], grads[:2] + [grads[0][swap]]))
+
             if backend.framework == "torch":
                 xs = [mod.tensor(h, device=dev) for h in inputs[:2]]
             else:
@@ -222,7 +270,7 @@ def test_heavy_gradient_includes_hydrogen_motion(backend, optimize):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend), backend.device_ctx():
+    with _jax_x64_ctx(backend):
         pose = api.pose_stack_from_file(
             UBQ, residue_end=10, device=dev, optimize_hydrogens=False
         )
@@ -262,9 +310,10 @@ def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
         )
 
 
-def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path):
+@pytest.mark.cross_backend
+def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path, pytestconfig):
     """Include NA torsions in OptH as well as in the final energy."""
-    torch, tm, t_dev, jax, tj, j_dev = both_backends()
+    torch, tm, t_dev, jax, tj, j_dev = both_backends(pytestconfig.getoption("backend"))
     backends = ((torch, tm, t_dev), (jax, tj, j_dev))
     with jax.enable_x64():
         for module, api, device in backends:
@@ -301,9 +350,13 @@ def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path):
                 plan.bind()
 
 
-def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
-    torch, t_api, t_dev, jax, j_api, j_dev = both_backends()
+@pytest.mark.cross_backend
+def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestconfig):
+    torch, t_api, t_dev, jax, j_api, j_dev = both_backends(
+        pytestconfig.getoption("backend")
+    )
     import tmol.score
+    from tmol_core.runtime import backend_for_device
 
     with jax.enable_x64():
         assert (
@@ -345,10 +398,11 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
                     return store.score_batch(keys, xs, seed=7)
 
                 many = _value_and_grad(module, device, score, batch)
-                if module is jax:
-                    _close(
-                        np.asarray(score(jax.device_put(tuple(batch), device))), many[0]
-                    )
+                backend = backend_for_device(device)
+                xs = [backend.from_numpy(x, device=device) for x in batch]
+                _close(backend.to_numpy(score(xs)), many[0])
+                terms = store.score_batch(keys, xs, seed=7, sum_terms=False)
+                _close(backend.to_numpy(terms).sum(axis=1), many[0])
             return one, many
 
         one, many = read(t_api, torch, t_dev, torch_root)

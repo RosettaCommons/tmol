@@ -6,270 +6,25 @@
 #include <type_traits>
 #include <vector>
 
+#include <tmol/backends/torch/neighbor_dispatch.hh>
+#include <tmol/backends/torch/nonbonded_inputs.hh>
 #include <tmol/backends/torch/torch_common.hh>
 #include <tmol/backends/torch/water_gen.hh>
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
-#include <tmol/score/common/sphere_overlap.impl.hh>
 #include <tmol/score/common/tview_binder.hh>
-#include <tmol/score/elec/potentials/elec_ctx.hh>
 #include <tmol/score/elec/potentials/elec_pose_kernels.hh>
-#include <tmol/score/elec/potentials/params.hh>
-#include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
-#include <tmol/score/hbond/potentials/params.hh>
-#include <tmol/score/ljlk/potentials/ljlk_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
 #include <tmol/score/ljlk/potentials/ljlk_pose_kernels.hh>
-#include <tmol/score/ljlk/potentials/params.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
-#include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_pose_kernels.hh>
 #include <tmol/score/lk_ball/potentials/native_lk_ball_score_water.hh>
-#include <tmol/score/lk_ball/potentials/params.hh>
 
 namespace tmol::torch_bridge {
-
-enum NonbondedOp : int64_t {
-  NB_ELEC = 0,
-  NB_LJLK = 1,
-  NB_HBOND = 2,
-};
-
-template <Device D, typename Real>
-TPack<int32_t, 1, D> resolve_pose_nb(
-    ContextManager& mgr,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
-    const Tensor& n_atoms_t,
-    const Tensor& shared_nb,
-    Real reach) {
-  TPack<int32_t, 1, D> nb(shared_nb);
-  if (nb.view.size(0) == 0) {
-    nb = score::common::sphere_overlap::
-        build_block_neighbor_indices<KernelOps, D, Real, int32_t>::f(
-            mgr,
-            TCAST(rot_coords),
-            TCAST(a[0]),
-            TCAST(a[3]),
-            TCAST(a[4]),
-            TCAST(a[5]),
-            TCAST(a[6]),
-            TCAST(n_atoms_t),
-            TPack<int32_t, 2, D>::empty({0, 0}).view,
-            reach);
-  }
-  return nb;
-}
-
-template <Device D, typename Real>
-std::pair<TPack<Real, 2, D>, TPack<Real, 3, D>> compute_rot_and_block_spheres(
-    ContextManager& mgr,
-    const Tensor& rot_coords,
-    const Tensor& coord_offset,
-    const Tensor& first_bt,
-    const Tensor& rot_bt,
-    const Tensor& n_rots_blk,
-    const Tensor& rot_off_blk,
-    const Tensor& n_atoms_t) {
-  int64_t n_rots = coord_offset.size(0);
-  int64_t n_poses = first_bt.size(0), max_blocks = first_bt.size(1);
-  auto rs = D == Device::CPU ? TPack<Real, 2, D>::zeros({n_rots, 4})
-                             : TPack<Real, 2, D>::empty({n_rots, 4});
-  auto bs = D == Device::CPU
-                ? TPack<Real, 3, D>::zeros({n_poses, max_blocks, 4})
-                : TPack<Real, 3, D>::empty({n_poses, max_blocks, 4});
-  score::common::sphere_overlap::
-      compute_rot_spheres<KernelOps, D, Real, int32_t>::f(
-          mgr,
-          TCAST(rot_coords),
-          TCAST(coord_offset),
-          TCAST(rot_bt),
-          TCAST(n_atoms_t),
-          rs.view);
-  score::common::sphere_overlap::
-      compute_block_spheres_from_rot_spheres<KernelOps, D, Real, int32_t>::f(
-          mgr, rs.view, TCAST(n_rots_blk), TCAST(rot_off_blk), bs.view);
-  return {std::move(rs), std::move(bs)};
-}
-
-template <Device D, typename Real>
-TPack<int32_t, 2, D> resolve_rot_dispatch(
-    ContextManager& mgr,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
-    const Tensor& n_atoms_t,
-    const Tensor& shared_disp,
-    Real reach,
-    int64_t cand_begin = 0,
-    int64_t cand_count = -1) {
-  if (shared_disp.defined() && shared_disp.size(0) == 3)
-    return TPack<int32_t, 2, D>(shared_disp);
-  auto [rot_sph, blk_sph] = compute_rot_and_block_spheres<D, Real>(
-      mgr, rot_coords, a[0], a[3], a[6], a[9], a[10], n_atoms_t);
-  return score::common::sphere_overlap::
-      rot_neighbor_indices_from_block_neighbors<KernelOps, D, Real, int32_t>::f(
-          mgr,
-          TCAST(a[3]),
-          blk_sph.view,
-          TCAST(a[9]),
-          TCAST(a[10]),
-          rot_sph.view,
-          TCAST(a[11]),
-          reach,
-          cand_begin,
-          cand_count);
-}
-
-template <Device D, typename Real, int OutRank, typename GradReal = Real>
-score::elec::potentials::ElecCtx<Real, int32_t, D, OutRank, GradReal>
-bind_elec_ctx(
-    const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
-  score::elec::potentials::ElecCtx<Real, int32_t, D, OutRank, GradReal> c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.pose_stack_near_blocks = TCAST(a[o]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[o + 1]);
-  c.block_type_n_atoms = TCAST(a[o + 2]);
-  c.block_type_partial_charge = TCAST(a[o + 3]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  c.block_type_inter_repr_path_distance = TCAST(a[o + 6]);
-  c.block_type_intra_repr_path_distance = TCAST(a[o + 7]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[o + 8]);
-  c.global_params = TCAST(a[o + 9]);
-  c.max_n_blocks = int32_t(a[2].size(1));
-  return c;
-}
-
-template <Device D, typename Real, int OutRank>
-score::ljlk::potentials::LJLKCtx<Real, int32_t, D, OutRank> bind_ljlk_ctx(
-    const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
-  score::ljlk::potentials::LJLKCtx<Real, int32_t, D, OutRank> c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.first_rot_block_type = TCAST(a[3]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.pose_ind_for_rot = TCAST(a[5]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.pose_stack_near_blocks = TCAST(a[o]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[o + 1]);
-  c.block_type_n_atoms = TCAST(a[o + 2]);
-  // a[o+3], a[o+4] are legacy heavy-atom tile arrays (unused by kernel body).
-  c.block_type_atom_types = TCAST(a[o + 5]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 6]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 7]);
-  c.block_type_path_distance = TCAST(a[o + 8]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[o + 9]);
-  c.type_params = TCAST(a[o + 10]);
-  c.global_params = TCAST(a[o + 11]);
-  c.max_n_blocks = int32_t(a[2].size(1));
-  return c;
-}
-
-template <
-    Device D,
-    typename Real,
-    int OutRank,
-    int DispRank,
-    int DerivRank,
-    typename EnergyReal = Real,
-    typename GradReal = Real>
-score::hbond::potentials::HBondCtx<
-    Real,
-    int32_t,
-    D,
-    OutRank,
-    DispRank,
-    DerivRank,
-    EnergyReal,
-    GradReal>
-bind_hbond_ctx(
-    const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
-  score::hbond::potentials::HBondCtx<
-      Real,
-      int32_t,
-      D,
-      OutRank,
-      DispRank,
-      DerivRank,
-      EnergyReal,
-      GradReal>
-      c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  // a[o] is pose_stack_inter_residue_connections (unused by pairwise scorer).
-  c.pose_stack_near_blocks = TCAST(a[o + 1]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[o + 2]);
-  c.block_type_n_atoms = TCAST(a[o + 3]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  // a[o+6..o+8] are bond tables (unused by pairwise scorer).
-  c.block_type_path_distance = TCAST(a[o + 9]);
-  c.block_type_tile_n_donH = TCAST(a[o + 10]);
-  c.block_type_tile_n_acc = TCAST(a[o + 11]);
-  c.block_type_tile_donH_inds = TCAST(a[o + 12]);
-  c.block_type_tile_acc_inds = TCAST(a[o + 13]);
-  c.block_type_tile_donor_type = TCAST(a[o + 14]);
-  c.block_type_tile_acceptor_type = TCAST(a[o + 15]);
-  c.block_type_tile_hybridization = TCAST(a[o + 16]);
-  // a[o+17] is block_type_atom_is_hydrogen (unused by pairwise scorer).
-  c.pair_params = TCAST(a[o + 18]);
-  c.pair_polynomials = TCAST(a[o + 19]);
-  c.global_params = TCAST(a[o + 20]);
-  c.derived_coords = TCAST(a[o + 21]);
-  c.derived_atom_inds = TCAST(a[o + 22]);
-  c.max_n_blocks = int32_t(a[2].size(1));
-  return c;
-}
-
-template <
-    Device D,
-    typename Real,
-    int OutRank,
-    typename Accum = Real,
-    typename EnergyReal = Real>
-score::lk_ball::potentials::
-    LKBallCtx<Real, int32_t, D, OutRank, Accum, EnergyReal>
-    bind_lk_ball_ctx(
-        const Tensor& rot_coords,
-        const Tensor& water_coords,
-        const std::vector<Tensor>& a,
-        size_t o) {
-  score::lk_ball::potentials::
-      LKBallCtx<Real, int32_t, D, OutRank, Accum, EnergyReal>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.water_coords = TCAST(water_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.pose_stack_inter_residue_connections = TCAST(a[o]);
-  c.pose_stack_near_blocks = TCAST(a[o + 1]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[o + 2]);
-  c.block_type_n_atoms = TCAST(a[o + 3]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  c.block_type_tile_n_polar_atoms = TCAST(a[o + 6]);
-  c.block_type_tile_n_occluder_atoms = TCAST(a[o + 7]);
-  c.block_type_tile_pol_occ_inds = TCAST(a[o + 8]);
-  c.block_type_tile_lk_ball_params = TCAST(a[o + 9]);
-  c.block_type_path_distance = TCAST(a[o + 10]);
-  c.global_params = TCAST(a[o + 11]);
-  c.max_n_blocks = int32_t(a[2].size(1));
-  return c;
-}
 
 template <
     bool RequireGrad,
@@ -391,7 +146,7 @@ inline Tensor nb_pose_bwd_typed(
   TView<Int, 1, D> nb = TCAST(block_neighbors);
   if (op_id == NB_ELEC) {
     auto dV = TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms});
-    auto c = bind_elec_ctx<D, Real, 4>(rot_coords, a, 11);
+    auto c = detail::bind_elec_ctx<D, Real, 4>(rot_coords, a);
     c.dTdV = TCAST(dTdV);
     c.dV_dcoords = dV.view;
     c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
@@ -402,7 +157,7 @@ inline Tensor nb_pose_bwd_typed(
     out = dV.tensor;
   } else if (op_id == NB_LJLK) {
     auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-    auto c = bind_ljlk_ctx<D, Real, 4>(rot_coords, a, 11);
+    auto c = detail::bind_ljlk_ctx<D, Real, 4>(rot_coords, a);
     c.dTdV = TCAST(dTdV);
     int64_t gs[] = {1, n_atoms}, st[] = {n_atoms, 1};
     c.dV_dcoords = TView<Vec<Real, 3>, 2, D>(dV.view.data(), gs, st);
@@ -416,7 +171,7 @@ inline Tensor nb_pose_bwd_typed(
   } else if (op_id == NB_HBOND) {
     using namespace score::hbond::potentials;
     auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-    auto c = bind_hbond_ctx<D, Real, 4, 1, 1>(rot_coords, a, 11);
+    auto c = detail::bind_hbond_ctx<D, Real, 4, 1, 1>(rot_coords, a);
     c.dispatch_indices = nb;
     c.output = TCAST(dTdV);
     c.dTdV = c.output;
@@ -493,22 +248,6 @@ inline Tensor weighted_fused_sum_bwd_typed(
 
 template <Device D>
 struct NonbondedDispatch {
-  static Tensor build_compact_block_neighbors(
-      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach);
-  static std::vector<Tensor> rotamer_spheres(
-      const Tensor& rot_coords, const std::vector<Tensor>& a);
-  static Tensor rotamer_dispatch_page(
-      const Tensor& block_spheres,
-      const std::vector<Tensor>& a,
-      double reach,
-      int64_t cand_begin,
-      int64_t cand_end);
-  static Tensor ljlk_elec_rotamer_dispatch(
-      const Tensor& rot_coords,
-      const std::vector<Tensor>& a,
-      double max_dis,
-      int64_t cand_begin,
-      int64_t cand_count);
   static std::vector<Tensor> nb_pose_fwd(
       int64_t op_id,
       const Tensor& rot_coords,
@@ -591,95 +330,6 @@ struct NonbondedDispatch {
 };
 
 template <Device D>
-Tensor NonbondedDispatch<D>::build_compact_block_neighbors(
-    const Tensor& rot_coords, const std::vector<Tensor>& a, double reach) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(rot_coords, [&](auto r) {
-    return score::common::sphere_overlap::
-        build_block_neighbor_indices<KernelOps, D, decltype(r), int32_t>::f(
-               mgr,
-               TCAST(rot_coords),
-               TCAST(a[0]),
-               TCAST(a[1]),
-               TCAST(a[2]),
-               TCAST(a[3]),
-               TCAST(a[4]),
-               TCAST(a[5]),
-               TCAST(a[6]),
-               decltype(r)(reach))
-            .tensor;
-  });
-}
-
-template <Device D>
-std::vector<Tensor> NonbondedDispatch<D>::rotamer_spheres(
-    const Tensor& rot_coords, const std::vector<Tensor>& a) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(rot_coords, [&](auto r) -> std::vector<Tensor> {
-    auto [rs, bs] = compute_rot_and_block_spheres<D, decltype(r)>(
-        mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[5]);
-    return {rs.tensor, bs.tensor};
-  });
-}
-
-template <Device D>
-Tensor NonbondedDispatch<D>::rotamer_dispatch_page(
-    const Tensor& block_spheres,
-    const std::vector<Tensor>& a,
-    double reach,
-    int64_t cand_begin,
-    int64_t cand_end) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(block_spheres, [&](auto r) {
-    return score::common::sphere_overlap::
-        rot_neighbor_indices_from_block_neighbors<
-               KernelOps,
-               D,
-               decltype(r),
-               int32_t>::
-            f(mgr,
-              TCAST(a[0]),
-              TCAST(block_spheres),
-              TCAST(a[1]),
-              TCAST(a[2]),
-              TCAST(a[3]),
-              TCAST(a[4]),
-              decltype(r)(reach),
-              cand_begin,
-              cand_end < 0 ? int64_t(-1) : cand_end - cand_begin)
-                .tensor;
-  });
-}
-
-template <Device D>
-Tensor NonbondedDispatch<D>::ljlk_elec_rotamer_dispatch(
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
-    double max_dis,
-    int64_t cand_begin,
-    int64_t cand_count) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(rot_coords, [&](auto r) {
-    using Real = decltype(r);
-    auto [rs, bs] = compute_rot_and_block_spheres<D, Real>(
-        mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[6]);
-    return score::common::sphere_overlap::
-        rot_neighbor_indices_from_block_neighbors<KernelOps, D, Real, int32_t>::
-            f(mgr,
-              TCAST(a[1]),
-              bs.view,
-              TCAST(a[3]),
-              TCAST(a[4]),
-              rs.view,
-              TCAST(a[5]),
-              Real(max_dis),
-              cand_begin,
-              cand_count)
-                .tensor;
-  });
-}
-
-template <Device D>
 std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     int64_t op_id,
     const Tensor& rot_coords,
@@ -697,7 +347,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
     bool accum_derivs = compute_derivs && !output_block_pair;
     if (op_id == NB_ELEC) {
-      auto nb = resolve_pose_nb<D, Real>(
+      auto nb = detail::resolve_pose_nb<D, Real>(
           mgr, rot_coords, a, a[13], a[21], Real(max_dis));
       auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                              : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
@@ -705,7 +355,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
           output_block_pair
               ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
               : TPack<Real, 4, D>::zeros({1, n_poses, 1, 1});
-      auto c = bind_elec_ctx<D, Real, 4>(rot_coords, a, 11);
+      auto c = detail::bind_elec_ctx<D, Real, 4>(rot_coords, a);
       c.output = sc.view;
       c.dV_dcoords = dV.view;
       c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
@@ -717,7 +367,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
               mgr, c, nb.view, int(n_poses), compute_derivs);
       out = {sc.tensor, dV.tensor, nb.tensor};
     } else if (op_id == NB_LJLK) {
-      auto nb = resolve_pose_nb<D, Real>(
+      auto nb = detail::resolve_pose_nb<D, Real>(
           mgr, rot_coords, a, a[13], a[23], Real(max_dis));
       auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({3, n_atoms})
                              : TPack<Vec<Real, 3>, 2, D>::empty({3, 0});
@@ -728,7 +378,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
       std::vector<double> cpu_tot;
       if constexpr (D == Device::CPU)
         if (!output_block_pair) cpu_tot.resize(size_t(3) * n_poses, 0.0);
-      auto c = bind_ljlk_ctx<D, Real, 4>(rot_coords, a, 11);
+      auto c = detail::bind_ljlk_ctx<D, Real, 4>(rot_coords, a);
       c.shared_compact_block_neighbors = nb.view;
       c.output = sc.view;
       c.dV_dcoords = dV.view;
@@ -743,7 +393,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
       out = {sc.tensor, dV.tensor, nb.tensor};
     } else if (op_id == NB_HBOND) {
       using namespace score::hbond::potentials;
-      auto nb = resolve_pose_nb<D, Real>(
+      auto nb = detail::resolve_pose_nb<D, Real>(
           mgr, rot_coords, a, a[14], a[34], Real(hbond_neighbor_reach()));
       auto tup = score::common::with_pose_energy_accumulation<
           D,
@@ -755,8 +405,8 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
                       ? TPack<EReal, 4, D>::zeros(
                             {1, n_poses, max_blocks, max_blocks})
                       : TPack<EReal, 4, D>::zeros({1, n_poses, 1, 1});
-        auto c =
-            bind_hbond_ctx<D, Real, 4, 1, 2, EReal, EReal>(rot_coords, a, 11);
+        auto c = detail::bind_hbond_ctx<D, Real, 4, 1, 2, EReal, EReal>(
+            rot_coords, a);
         c.dispatch_indices = nb.view;
         c.output = sc.view;
         c.dV_dcoords = dV.view;
@@ -817,13 +467,13 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
     using Int = int32_t;
     int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
     if (op_id == NB_ELEC) {
-      auto disp = resolve_rot_dispatch<D, Real>(
+      auto disp = detail::resolve_rot_dispatch<D, Real>(
           mgr, rot_coords, a, a[14], a[22], Real(max_dis));
       auto dV = TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
       auto sc = output_block_pair
                     ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
                     : TPack<Real, 2, D>::zeros({1, n_poses});
-      auto c = bind_elec_ctx<D, Real, 2>(rot_coords, a, 12);
+      auto c = detail::bind_elec_ctx<D, Real, 2>(rot_coords, a);
       c.dispatch_indices = disp.view;
       c.output = sc.view;
       c.output_block_pair_energies = output_block_pair;
@@ -831,13 +481,13 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
           elec_rotamer_forward_native<KernelOps, D, Real, Int>(mgr, c);
       out = {sc.tensor, dV.tensor, disp.tensor};
     } else if (op_id == NB_LJLK) {
-      auto disp = resolve_rot_dispatch<D, Real>(
+      auto disp = detail::resolve_rot_dispatch<D, Real>(
           mgr, rot_coords, a, a[14], Tensor(), Real(max_dis));
       auto dV = TPack<Vec<Real, 3>, 2, D>::empty({3, 0});
       auto sc = output_block_pair
                     ? TPack<Real, 2, D>::zeros({3, disp.view.size(1)})
                     : TPack<Real, 2, D>::zeros({3, n_poses});
-      auto c = bind_ljlk_ctx<D, Real, 2>(rot_coords, a, 12);
+      auto c = detail::bind_ljlk_ctx<D, Real, 2>(rot_coords, a);
       c.dispatch_indices = disp.view;
       c.output = sc.view;
       c.output_block_pair_energies = true;
@@ -847,14 +497,14 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
       out = {sc.tensor, dV.tensor, disp.tensor};
     } else if (op_id == NB_HBOND) {
       using namespace score::hbond::potentials;
-      auto disp = resolve_rot_dispatch<D, Real>(
+      auto disp = detail::resolve_rot_dispatch<D, Real>(
           mgr, rot_coords, a, a[15], a[35], Real(hbond_neighbor_reach()));
       auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                                : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
       auto sc = output_block_pair
                     ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
                     : TPack<Real, 2, D>::zeros({1, n_poses});
-      auto c = bind_hbond_ctx<D, Real, 2, 2, 2>(rot_coords, a, 12);
+      auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 2>(rot_coords, a);
       c.dispatch_indices = disp.view;
       c.output = sc.view;
       c.dV_dcoords = dV.view;
@@ -889,7 +539,7 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
           double,
           Real>;
       auto dV = TPack<Vec<GReal, 3>, 2, D>::zeros({1, n_atoms});
-      auto c = bind_elec_ctx<D, Real, 2, GReal>(rot_coords, a, 12);
+      auto c = detail::bind_elec_ctx<D, Real, 2, GReal>(rot_coords, a);
       c.dispatch_indices = TCAST(dispatch_indices);
       c.dTdV = TCAST(dTdV);
       c.dV_dcoords = dV.view;
@@ -898,7 +548,7 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
       out = dV.template cast<Vec<Real, 3>>().tensor;
     } else if (op_id == NB_LJLK) {
       auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-      auto c = bind_ljlk_ctx<D, Real, 2>(rot_coords, a, 12);
+      auto c = detail::bind_ljlk_ctx<D, Real, 2>(rot_coords, a);
       c.dispatch_indices = TCAST(dispatch_indices);
       c.dTdV = TCAST(dTdV);
       int64_t gs[] = {1, n_atoms}, st[] = {n_atoms, 1};
@@ -910,7 +560,7 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
     } else if (op_id == NB_HBOND) {
       using namespace score::hbond::potentials;
       auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-      auto c = bind_hbond_ctx<D, Real, 2, 2, 1>(rot_coords, a, 12);
+      auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 1>(rot_coords, a);
       c.dispatch_indices = TCAST(dispatch_indices);
       c.output = TCAST(dTdV);
       c.dTdV = c.output;
@@ -987,7 +637,7 @@ std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_weighted_rot(
   auto& mgr = shared_ctx_mgr();
   dispatch_float_dev<D>(rot_coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    auto disp = resolve_rot_dispatch<D, Real>(
+    auto disp = detail::resolve_rot_dispatch<D, Real>(
         mgr, rot_coords, a, a[14], shared_dispatch_indices, Real(max_dis));
     auto empty_nb = TPack<int32_t, 1, D>::empty({0});
     TView<Real, 1, D> wv = TCAST(score_weights);
@@ -1048,15 +698,15 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_fwd(
         Real>;
     using namespace score::lk_ball::potentials;
     int64_t n_poses = a[7].size(0), max_blocks = a[2].size(1);
-    auto nb = resolve_pose_nb<D, Real>(
+    auto nb = detail::resolve_pose_nb<D, Real>(
         mgr, rot_coords, a, a[14], a[23], Real(max_dis));
     auto sc =
         output_block_pair
             ? TPack<Accum, 4, D>::zeros(
                   {n_lk_ball_score_types, n_poses, max_blocks, max_blocks})
             : TPack<Accum, 4, D>::zeros({n_lk_ball_score_types, n_poses, 1, 1});
-    auto c = bind_lk_ball_ctx<D, Real, 4, Real, Accum>(
-        rot_coords, water_coords, a, 11);
+    auto c = detail::bind_lk_ball_ctx<D, Real, 4, Real, Accum>(
+        rot_coords, water_coords, a);
     c.output = sc.view;
     c.n_block_pairs = score::common::checked_triangular_size(
         max_blocks, true, "LK-ball block-pair dispatch");
@@ -1098,8 +748,8 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_bwd(
     auto dP = TPack<Vec<Accum, 3>, 1, D>::zeros({n_atoms});
     auto dW = TPack<Vec<Accum, 3>, 2, D>::zeros({n_atoms, lk_max_n_water});
     TView<Int, 1, D> nb = TCAST(block_neighbors);
-    auto c =
-        bind_lk_ball_ctx<D, Real, 4, Accum>(rot_coords, water_coords, a, 11);
+    auto c = detail::bind_lk_ball_ctx<D, Real, 4, Accum>(
+        rot_coords, water_coords, a);
     c.block_neighbors = nb;
     c.dTdV = TCAST(dTdV);
     c.dV_d_pose_coords = dP.view;
@@ -1146,14 +796,14 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_rot_fwd(
         Real>;
     using namespace score::lk_ball::potentials;
     int64_t n_poses = a[7].size(0);
-    auto disp = resolve_rot_dispatch<D, Real>(
+    auto disp = detail::resolve_rot_dispatch<D, Real>(
         mgr, rot_coords, a, a[15], a[24], Real(max_dis));
     auto sc = output_block_pair
                   ? TPack<Accum, 2, D>::zeros(
                         {n_lk_ball_score_types, disp.view.size(1)})
                   : TPack<Accum, 2, D>::zeros({n_lk_ball_score_types, n_poses});
-    auto c = bind_lk_ball_ctx<D, Real, 2, Real, Accum>(
-        rot_coords, water_coords, a, 12);
+    auto c = detail::bind_lk_ball_ctx<D, Real, 2, Real, Accum>(
+        rot_coords, water_coords, a);
     c.dispatch_indices = disp.view;
     c.output = sc.view;
     c.output_block_pair_energies = output_block_pair;
@@ -1183,8 +833,8 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_rot_bwd(
     int64_t n_atoms = rot_coords.size(0);
     auto dP = TPack<Vec<Accum, 3>, 1, D>::zeros({n_atoms});
     auto dW = TPack<Vec<Accum, 3>, 2, D>::zeros({n_atoms, lk_max_n_water});
-    auto c =
-        bind_lk_ball_ctx<D, Real, 2, Accum>(rot_coords, water_coords, a, 12);
+    auto c = detail::bind_lk_ball_ctx<D, Real, 2, Accum>(
+        rot_coords, water_coords, a);
     c.dispatch_indices = TCAST(dispatch_indices);
     TView<Real, 2, D> dv = TCAST(dTdV);
     int64_t ws[] = {4, dv.size(1), 1, 1},

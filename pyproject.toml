@@ -69,6 +69,7 @@ dev = [
     "pre-commit>=4.0",
     "clang-format==23.1.2",
     # Testing
+    "pybind11>=2.12",  # Standalone C++ tests.
     "hypothesis>=5.35",
     "psutil>=5.9",
     "build>=1.2",  # Build real sdists in the packaging regression tests.

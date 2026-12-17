@@ -6,18 +6,12 @@ import torch
 
 from tmol import PackedBlockTypes
 from tmol.io.details import _canonical_details as selection
-from tmol.tests.ligand.test_fragmented_ligand_scoring import (
-    _load_fixture,
-    _annotate_at_bridge,
-    _build,
-)
+from tests.scientific.ligand.fragments import build_fragmented
 
 
 @pytest.fixture
 def fragment_case(torch_device):
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
+    pose, context, _ = build_fragmented(torch_device)
     return pose, context.canonical_ordering
 
 

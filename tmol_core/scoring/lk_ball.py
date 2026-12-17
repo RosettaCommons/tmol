@@ -186,13 +186,16 @@ def prepare_lk_ball_palette(
     ljlk_database,
     *,
     tile_size=32,
+    ordered_like=None,
     validate_atom_types=None,
 ):
     """Validate and pack LK-ball parameters for every block type in a palette."""
     from .atom_types import atom_type_parameters
     from .ljlk import ljlk_type_parameters
 
-    names, flags = atom_type_parameters(chemical_database.atom_types)
+    names, flags = atom_type_parameters(
+        chemical_database.atom_types, ordered_like=ordered_like
+    )
     if validate_atom_types is not None:
         validate_atom_types(names)
     lj = ljlk_type_parameters(names, ljlk_database)

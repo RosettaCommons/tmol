@@ -22,18 +22,15 @@ from tmol.score.gridscore.live_ligand_intra import (
     score_ligand_intra,
 )
 from tmol.score._score_types import ScoreType
-from tmol.tests.dock.test_ligand_dof_roundtrip import _load_cdk2_pose_on_device
 from tmol.tests.dock.test_flexible_sidechain_dofs import (
     _connected_chi_blocks,
-)
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
 )
 from tmol.score.gridscore._movable import (
     movable_block_mapping,
     movable_pose_stack,
     sidechain_context_blocks,
 )
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
 def _cdk2_sidechain_blocks(reference, ligand_block):
@@ -70,7 +67,7 @@ def test_movable_whole_pose_score_matches_exact_beta2016_fp64(
     cdk2_pose_and_db,
 ):
     reference, param_db = cdk2_pose_and_db
-    ligand_block = _ligand_block(reference)
+    ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
     movable, docking_dofs, layout = _movable_layout(
         reference, ligand_block, sidechain_blocks
@@ -99,7 +96,7 @@ def test_movable_block_pairs_match_full_connected_complex_fp64(
     cdk2_pose_and_db,
 ):
     reference, param_db = cdk2_pose_and_db
-    ligand_block = _ligand_block(reference)
+    ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
     movable, _, _ = _movable_layout(reference, ligand_block, sidechain_blocks)
     source_blocks, compact_sidechains, compact_context = movable_block_mapping(
@@ -187,7 +184,7 @@ def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
     cdk2_pose_and_db,
 ):
     reference, param_db = cdk2_pose_and_db
-    ligand_block = _ligand_block(reference)
+    ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
     backend = GridBackend.from_pose_stack(
         reference,
@@ -335,7 +332,7 @@ def test_flexible_grid_search_moves_sidechain_and_restores_full_complex(
     cdk2_pose_and_db,
 ):
     cpu_reference, param_db = cdk2_pose_and_db
-    ligand_block = _ligand_block(cpu_reference)
+    ligand_block = find_ligand_block(cpu_reference)
     sidechain_blocks = _cdk2_sidechain_blocks(cpu_reference, ligand_block)
     backend = GridBackend.from_pose_stack(
         cpu_reference,
@@ -367,7 +364,7 @@ def test_flexible_grid_search_moves_sidechain_and_restores_full_complex(
         cuda_gradient.cpu(), cpu_gradient, rtol=1.0e-6, atol=2.0e-7
     )
 
-    reference, _ = _load_cdk2_pose_on_device(torch.device("cuda"))
+    reference, _ = load_target_pose(device=torch.device("cuda"))
     movable, _, layout = _movable_layout(reference, ligand_block, sidechain_blocks)
     native_score = backend.for_ligand_block(0).score(movable)[0]
     torch.cuda.synchronize()
@@ -383,6 +380,8 @@ def test_flexible_grid_search_moves_sidechain_and_restores_full_complex(
             maxiter=10,
         ),
         seed=20260825,
+        # Keep the reference in the initial pool for the comparison to native_score.
+        initialization="jitter",
     )
     torch.cuda.synchronize()
     wall_seconds = time.perf_counter() - started

@@ -5,16 +5,13 @@ import torch
 
 from tmol.score.gridscore import GridScorer, build_grid
 from tmol.score.gridscore.grid import probe_atom_types_from_name3
-from tmol.tests.ligand.test_protein_ligand_ddg import LIGAND_RES_NAME
-from tmol.tests.score.gridscore.test_gridscore import (
-    _ligand_scoring_inputs,
-    _load_cdk2_pose,
-)
+from tests.scientific.ligand.interface import LIGAND_RES_NAME
+from tmol.tests.ligand.complexes import ligand_scoring_inputs, load_target_pose
 
 
 @pytest.fixture(scope="module")
 def cdk2_grid_and_ligand():
-    pose_stack, param_db = _load_cdk2_pose()
+    pose_stack, param_db = load_target_pose()
     probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     grids = build_grid(
         pose_stack,
@@ -22,7 +19,7 @@ def cdk2_grid_and_ligand():
         param_db,
         ligand_name3=LIGAND_RES_NAME,
     )
-    return grids, _ligand_scoring_inputs(pose_stack)
+    return grids, ligand_scoring_inputs(pose_stack)
 
 
 @pytest.mark.parametrize(

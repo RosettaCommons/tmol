@@ -7,18 +7,13 @@ import attr
 import pytest
 import torch
 
-
 import tmol.dock.ga as ga_module
 from tmol.dock import ExactBackend, GASchedule
 from tmol.dock._diversity import ligand_heavy_atom_rms
 from tmol.dock.ga import LigandGeneLayout, run_docking
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
 from tmol.dock.scoring_backend import MinimizationResult, ScoringBackend
-from tmol.tests.dock.test_ligand_dof_roundtrip import _load_cdk2_pose_on_device
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
-    _load_cdk2_pose,
-)
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 CUDA_AVAILABLE = torch.cuda.is_available()
 
@@ -160,8 +155,8 @@ class _TranslationImprovingBackend(ScoringBackend):
 
 
 def test_generation_loop_best_energy_is_monotone_and_strictly_improves():
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     backend = _TranslationImprovingBackend(reference, ligand_block)
     schedule = GASchedule(
         generations=2,
@@ -182,8 +177,8 @@ def test_generation_loop_best_energy_is_monotone_and_strictly_improves():
 
 
 def test_cpu_fp64_continuous_ga_smoke():
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     result = run_docking(
         reference,
         ExactBackend(ligand_block, param_db=param_db, kin_dtype=torch.float64),
@@ -207,8 +202,8 @@ def test_cpu_fp64_continuous_ga_smoke():
 @pytest.mark.skipif(not CUDA_AVAILABLE, reason="requires a CUDA device")
 def test_gpu_fp32_cdk2_default_vsx_schedule():
     device = torch.device("cuda")
-    reference, param_db = _load_cdk2_pose_on_device(device)
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose(device=device)
+    ligand_block = find_ligand_block(reference)
     schedule = GASchedule(npool=50)
     result = run_docking(
         reference,

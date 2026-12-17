@@ -13,17 +13,11 @@ the energy of the first. If gradients through loading are wrong, the line
 search stalls near the starting energy.
 """
 
-import os
-
 import torch
 
 from tmol import beta2016_score_function
-from tmol.io import ATOMWORKS_ATOM37_NAMES, pose_stack_from_canonical_aa_atom37
-from tmol.io._pose_stack_from_biotite import ATOMWORKS_NAME3S
-
-_FIXTURE_PATH = os.path.join(
-    os.path.dirname(__file__), "..", "data", "atomworks", "ubq_atomworks.pt"
-)
+from tmol.io import pose_stack_from_canonical_aa_atom37
+from tests.scientific.io.atom37 import protein_atom37_slots, ubiquitin_atomworks
 
 
 def _lbfgs(x, energy, max_iter):
@@ -48,18 +42,6 @@ def _lbfgs(x, energy, max_iter):
     optimizer.step(closure)
     with torch.no_grad():
         return float(energy(x))
-
-
-def _used_atom37_slots(atom37, residue_type, chain_iid):
-    """Given atom37 slots that loading reads: OXT only at a chain's C-terminus."""
-    used = (atom37 != 0).any(-1)
-    n_res = residue_type.shape[1]
-    for r in range(n_res):
-        names = ATOMWORKS_ATOM37_NAMES[ATOMWORKS_NAME3S[int(residue_type[0, r])]]
-        c_terminal = r == n_res - 1 or chain_iid[0, r] != chain_iid[0, r + 1]
-        if "OXT" in names and not c_terminal:
-            used[0, r, names.index("OXT")] = False
-    return used
 
 
 def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, optimize_hydrogens):
@@ -110,10 +92,9 @@ def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, optimize_hydro
 def test_minimizing_atom37_through_loading_matches_minimizing_the_pose(
     torch_device,
 ):
-    data = torch.load(_FIXTURE_PATH, weights_only=True)
-    atom37 = data["coords"].to(torch_device)
-    residue_type = data["residue_type"].to(torch_device)
-    chain_iid = data["chain_iid"].to(torch_device)
+    atom37, residue_type, chain_iid = (
+        torch.as_tensor(x, device=torch_device) for x in ubiquitin_atomworks()
+    )
 
     start, pose_min, atom37_min, grad = _load_and_minimize_both_ways(
         atom37, residue_type, chain_iid, optimize_hydrogens=True
@@ -129,8 +110,9 @@ def test_minimizing_atom37_through_loading_matches_minimizing_the_pose(
     )
 
     # the score backpropagates into every atom37 atom loading uses, and only those
+    used = protein_atom37_slots(residue_type.cpu().numpy())
     torch.testing.assert_close(
-        (grad != 0).any(-1), _used_atom37_slots(atom37, residue_type, chain_iid)
+        (grad != 0).any(-1), torch.as_tensor(used[None], device=torch_device)
     )
 
     assert pose_min < start, report
@@ -150,11 +132,8 @@ def test_minimizing_atom37_through_loading_matches_minimizing_the_pose(
 def test_tensor_plan_minimizes_like_all_atom_pose(torch_device):
     from tmol.score import EnergyTensorPlan
 
-    data = torch.load(_FIXTURE_PATH, weights_only=True, map_location=torch_device)
     pose = pose_stack_from_canonical_aa_atom37(
-        data["coords"],
-        data["residue_type"],
-        data["chain_iid"],
+        *(torch.as_tensor(t, device=torch_device) for t in ubiquitin_atomworks()),
         optimize_hydrogens=False,
     )
     bound = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)
