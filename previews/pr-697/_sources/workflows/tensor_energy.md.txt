@@ -58,8 +58,8 @@ with EnergyTensorStore(root, device=device) as store:
   change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
   Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
-- To normalize VAL/LEU labels in PyTorch, pass `methyl_branches` to `score_batch`.
-  Map each key to a tuple of `tmol.io.MethylBranch` entries, possibly empty.
+- To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
+  Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
 
 ## Prepare a dataset
 

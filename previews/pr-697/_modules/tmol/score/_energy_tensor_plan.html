@@ -1183,7 +1183,6 @@
 <span class="w">    </span><span class="sd">"""Callable fixed-topology completion, ``OptH``, and differentiable scorer."""</span>
 
     <span class="n">_float_dtypes</span> <span class="o">=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-    <span class="n">_methyl</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_make_hydrogen_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">):</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
