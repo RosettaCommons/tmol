@@ -462,6 +462,14 @@ def prepare_single_ligand(
             "recomputed here."
         )
 
+    reference = ligand_info.atom_array
+    invalid = ~np.isfinite(reference.coord).all(axis=1)
+    if invalid.any():
+        raise ValueError(
+            f"{ligand_info.res_name}: nonfinite reference coordinates for "
+            f"{', '.join(reference.atom_name[invalid])}"
+        )
+
     from tmol_core.ligand._atom_typing import _sanitize_tolerant
     from tmol_core.ligand._generated_geometry import _correct_generated_geometry
 
@@ -551,30 +559,29 @@ def prepare_single_ligand(
             )
         atom_type_elements[at.atom_type] = at.element
 
+    # Match the reference conformer and charges by atom index. Starting pose
+    # coordinates are loaded separately and never enter the parameter database.
+    conf = protonated.GetConformer()
+    table = Chem.GetPeriodicTable()
     restype_atom_names = {a.name for a in restype.atoms}
-    charges = {
-        at.atom_name: charge_by_index[at.index]
-        for at in atom_types
-        if at.atom_name in restype_atom_names
-    }
-    missing_names = sorted(restype_atom_names - set(charges))
+    charges, coords, radii = {}, {}, {}
+    for at in atom_types:
+        if at.atom_name in restype_atom_names:
+            charges[at.atom_name] = charge_by_index[at.index]
+            coords[at.atom_name] = tuple(conf.GetAtomPosition(at.index))
+            radii[at.atom_name] = table.GetRcovalent(at.element)
+    missing_names = sorted(restype_atom_names - charges.keys())
     if missing_names:
         raise RuntimeError(
             f"{ligand_info.res_name}: missing partial charges for atoms: {missing_names}"
         )
 
-    coords: dict[str, tuple[float, float, float]] = {}
-    if protonated.GetNumConformers() > 0:
-        conf = protonated.GetConformer()
-        for at in atom_types:
-            if at.atom_name in restype_atom_names:
-                p = conf.GetAtomPosition(at.index)
-                coords[at.atom_name] = (float(p.x), float(p.y), float(p.z))
-
     return LigandPreparation(
         residue_type=restype,
         partial_charges=charges,
-        cartbonded_params=_build_cartbonded_params(restype, coords=coords),
+        cartbonded_params=_build_cartbonded_params(
+            restype, coords=coords, covalent_radii=radii
+        ),
         atom_type_elements=atom_type_elements,
     )
 
@@ -2640,9 +2647,10 @@ def prepare_ligand_from_mol2(
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a Tripos mol2 file and inject it.
 
-    By default, preserve complete molecules with supported partial charges;
-    otherwise run shared protonation and charge generation. Use ``regenerate``
-    to apply the requested pH even to a neutralized, fully hydrogenated input.
+    A complete, charged MOL2 used by ``keep`` or ``auto`` supplies the equilibrium
+    bond lengths and angles. Use a trusted reference for this step and load
+    the starting pose separately with the returned database. To generate a
+    new conformer, protonation state and charges, use ``mode="regenerate"``.
 
     Args:
         mol2_path: Path to the ligand MOL2 or SDF file.

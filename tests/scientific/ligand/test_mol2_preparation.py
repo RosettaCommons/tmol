@@ -327,6 +327,91 @@ def test_neutralized_mol2_protonation_workflow(
         assert set(loaded.partial_charges) == {atom.name for atom in bt.atoms}
 
 
+def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
+    """Translate the terminal NH2 as a group to keep both N-H lengths intact."""
+    path = tmp_path / "amide.mol2"
+    path.write_text(
+        "@<TRIPOS>MOLECULE\nformamide\n6 5 0 0 0\nSMALL\nUSER_CHARGES\n"
+        "@<TRIPOS>ATOM\n"
+        f"1 C 0 0 0 C.2 1 LIG 0.4\n2 O {oxygen} 0 O.2 1 LIG -0.4\n"
+        f"3 H -0.55 -0.95 0 H 1 LIG 0\n4 N {cn} 0 0 N.am 1 LIG -0.6\n"
+        f"5 H1 {cn + 0.5} 0.87 0 H 1 LIG 0.3\n6 H2 {cn + 0.5} -0.87 0 H 1 LIG 0.3\n"
+        "@<TRIPOS>BOND\n1 1 2 2\n2 1 3 1\n3 1 4 am\n4 4 5 1\n5 4 6 1\n"
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "mode, geometry, error",
+    [
+        ("auto", {}, r"bond C-N.*5\.02"),
+        ("keep", {}, r"bond C-N.*5\.02"),
+        ("keep", {"cn": 0.2}, r"bond C-N.*0\.2"),
+        ("auto", {"cn": 1.35, "oxygen": "1.06 0.61"}, r"angle O-C-N.*29\.9"),
+    ],
+)
+def test_invalid_reference_cannot_be_registered_or_saved(
+    api, tmp_path, mode, geometry, error
+):
+    path = _amide_mol2(tmp_path, **geometry)
+    output = path.with_suffix(".tmol")
+    message = rf"amide\.mol2.*LIG.*{error}.*regenerate"
+    with pytest.raises(ValueError, match=message):
+        api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", mode=mode)
+    with pytest.raises(ValueError, match=message):
+        api.ligand.write_params_from_mol2(path, output, res_name="LIG", mode=mode)
+    assert not output.exists()
+
+
+def test_nonfinite_reference_rejected_before_coordinate_math(api, tmp_path):
+    source = api.ligand.nonstandard_residue_info_from_mol2(
+        _amide_mol2(tmp_path, cn=1.35), res_name="LIG"
+    )
+    source.atom_array.coord[:2, 0] = [np.nan, np.inf]
+    with (
+        np.errstate(invalid="raise"),
+        pytest.raises(
+            ValueError, match="LIG.*nonfinite reference coordinates for C, O"
+        ),
+    ):
+        api.ligand.prepare_single_ligand(source)
+
+
+def test_prepared_reference_is_separate_from_starting_pose(
+    api, backend, device, tmp_path
+):
+    from tmol_core.ligand import load_params_file
+
+    path = _amide_mol2(tmp_path)
+    source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LIG")
+    options = dict(res_name="LIG", mode="regenerate", seed=17)
+    database, _ = api.ligand.prepare_ligand_from_mol2(path, **options)
+    params = database.scoring.cartbonded.residue_params["LIG"]
+    output = path.with_suffix(".tmol")
+    api.ligand.write_params_from_mol2(path, output, **options)
+    assert load_params_file(output)[0].cartbonded_params == params
+    (length,) = (
+        p.x0 for p in params.length_parameters if {p.atm1, p.atm2} == {"C", "N"}
+    )
+    assert 1.2 < length < 1.5
+
+    pose = api.pose_stack_from_atom_array(
+        source.atom_array,
+        device=device,
+        param_db=database,
+        optimize_hydrogens=False,
+        ligand_hydrogens="input",
+    )
+    block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+    c, n = (block.atom_to_idx[name] for name in ("C", "N"))
+    xyz = backend.numpy(pose.coords[0])
+    assert np.linalg.norm(xyz[c] - xyz[n]) == pytest.approx(5.02)
+    sfxn = api.beta2016_score_function(database, device=device)
+    relaxed = api.run_cart_min(pose, sfxn, optimizer_kwargs={"max_iter": 50})
+    xyz = backend.numpy(relaxed.coords[0])
+    assert np.linalg.norm(xyz[c] - xyz[n]) == pytest.approx(length, abs=0.1)
+
+
 def test_mol2_rejects_undefined_bonds_and_unparameterized_chemistry(api, tmp_path):
     methane = tmp_path / "methane.mol2"
     methane.write_text(

@@ -88,6 +88,31 @@ MOL2 preparation and `write_params_from_mol2()` share three modes:
 
 A MOL2 charge-model label alone does not establish the intended protonation pH.
 
+### Choose a reference for minimization
+
+With `keep`, or when `auto` preserves a prepared molecule, TMol measures
+equilibrium bond lengths and angles from that conformer. A stretched bond in
+the reference can therefore have zero initial length penalty. After editing
+connectivity, check the geometry independently.
+
+Prepare a trusted reference once and load each starting pose with the same
+residue name, atom names and chemistry. Use `tmol_jax` in place of `tmol` for JAX.
+
+```python
+from tmol import pose_stack_from_file
+from tmol.ligand import prepare_ligand_from_mol2
+
+param_db, _ = prepare_ligand_from_mol2("reference.mol2", res_name="L_1", mode="keep")
+pose = pose_stack_from_file("start.pdb", param_db=param_db)
+```
+
+Preparation and parameter export require finite ligand reference coordinates,
+covalent bond lengths within 50% of the sum of the two covalent radii, and
+bond angles of at least 40°. These are checks for gross errors. Separate
+starting coordinates may be distorted. If the graph is
+correct and you want a new conformer, use `mode="regenerate"` and check the
+resulting protonation and charges, which TMol recalculates.
+
 <span id="loading-complexes"></span>
 
 ## Load a complex

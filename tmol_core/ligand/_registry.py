@@ -35,6 +35,8 @@ GENERATED_ANGLE_K = 80.0
 def _build_cartbonded_params(  # noqa: C901
     residue_type: RawResidueType,
     coords: Optional[dict[str, "tuple[float, float, float]"]] = None,
+    *,
+    covalent_radii: dict[str, float] | None = None,
 ) -> CartRes:
     """Build a CartRes from a ligand's bond topology and Cartesian geometry.
 
@@ -47,10 +49,12 @@ def _build_cartbonded_params(  # noqa: C901
     ring-closure bonds that the icoor tree omits. Otherwise we fall back to
     icoor-derived geometry, which only covers tree edges.
 
-    Does NOT generate proper torsions (Rosetta CartBonded sets K=0 for
-    non-protein proper torsions). Does NOT generate improper torsions
-    either — the gen_bonded scoring term covers sp2 planarity, and Frank's
-    reference .tmol files leave ``improper_parameters`` empty.
+    For a ligand reference, supply per-atom covalent radii to reject gross
+    outliers before they become equilibrium targets. Metal coordination is
+    handled separately from the ligand's covalent graph.
+
+    Rosetta CartBonded sets K=0 for non-protein proper torsions. The generic
+    bonded term covers sp2 planarity, so both torsion tables stay empty.
     """
     import numpy as np
 
@@ -63,31 +67,28 @@ def _build_cartbonded_params(  # noqa: C901
         else None
     )
 
+    def _invalid_reference(measurement):
+        raise ValueError(
+            f"{residue_type.name}: implausible reference {measurement}. "
+            "Check the bond table and supply a trusted reference conformer. "
+            'For prepared MOL2 inputs, mode="regenerate" rebuilds the geometry, '
+            "protonation and charges."
+        )
+
     def _dist_from_coords(a: str, b: str) -> Optional[float]:
-        """Measure distance between two atoms from coordinate annotations.
-
-        Args:
-            a: First atom name.
-            b: Second atom name.
-
-        Returns:
-            Distance in angstroms, or ``None`` if either atom is unavailable.
-        """
+        """Distance in angstroms, or None for a missing coordinate."""
         if np_coords is None or a not in np_coords or b not in np_coords:
             return None
-        return float(np.linalg.norm(np_coords[a] - np_coords[b]))
+        distance = float(np.linalg.norm(np_coords[a] - np_coords[b]))
+        if covalent_radii is not None:
+            # A broad envelope allows multiple bonds and strained rings.
+            scale = covalent_radii[a] + covalent_radii[b]
+            if not 0.5 * scale <= distance <= 1.5 * scale:
+                _invalid_reference(f"bond {a}-{b} ({distance:.3f} Å)")
+        return distance
 
     def _angle_from_coords(a: str, b: str, c: str) -> Optional[float]:
-        """Measure the angle ``a-b-c`` from coordinate annotations.
-
-        Args:
-            a: First atom name.
-            b: Vertex atom name.
-            c: Third atom name.
-
-        Returns:
-            Angle in degrees, or ``None`` when coordinates are unavailable.
-        """
+        """Angle in radians, or None for missing or coincident atoms."""
         if np_coords is None or any(x not in np_coords for x in (a, b, c)):
             return None
         v1 = np_coords[a] - np_coords[b]
@@ -98,7 +99,11 @@ def _build_cartbonded_params(  # noqa: C901
             return None
         cos = float(np.dot(v1, v2) / (n1 * n2))
         cos = max(-1.0, min(1.0, cos))
-        return math.acos(cos)
+        angle = math.acos(cos)
+        # Allow three-membered rings and genuinely linear centers.
+        if covalent_radii is not None and angle < math.radians(40):
+            _invalid_reference(f"angle {a}-{b}-{c} ({math.degrees(angle):.1f}°)")
+        return angle
 
     atom_neighbors: dict[str, list[str]] = {}
     for a, b, _order, *_ in residue_type.bonds:
