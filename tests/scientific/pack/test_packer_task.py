@@ -11,14 +11,6 @@ PADDED = 22
 
 
 @pytest.fixture
-def pbt(api, fresh_default_restype_set, device):
-    types = fresh_default_restype_set
-    return api.PackedBlockTypes.from_restype_list(
-        types.chem_db, types, types.residue_types, device=device
-    )
-
-
-@pytest.fixture
 def ubiquitin(api, device):
     def load(end=None):
         return api.pose_stack_from_file(

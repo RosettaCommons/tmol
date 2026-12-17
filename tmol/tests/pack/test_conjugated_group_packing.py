@@ -174,3 +174,27 @@ def test_constrained_group_packing_preserves_geometry_and_energy(
     # Ordinary samplers may idealize bonds elsewhere. Include every boundary
     # bond and angle in the comparison to the input.
     assert_geometry(pose, packed.coords, find_groups(pose)[0].blocks)
+
+
+def test_packing_uses_explicit_connection_parameters(
+    ubq_pdb, default_database, torch_device, dun_sampler
+):
+    from tmol import PackerPalette, PackerTask
+    import attr
+    from tests.scientific.score.cartbonded import peptide_record
+    from tmol_core.database.cartbonded import CartBondedDatabase
+    from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
+
+    pose = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(24, 26)])
+    record = peptide_record(pose)
+    cart = CartBondedDatabase.from_cartres_dict(
+        default_database.scoring.cartbonded.residue_params, (record,)
+    )
+    database = attr.evolve(
+        default_database, scoring=attr.evolve(default_database.scoring, cartbonded=cart)
+    )
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    task.set_chi_sample_budget(128, 64)
+    task.add_conformer_sampler(dun_sampler)
+    _pack_and_check_score(pose, database, torch_device, task=task)

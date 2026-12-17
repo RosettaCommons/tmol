@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from tmol_core.database.cartbonded import CartBondedDatabase
-from tmol_core.scoring.channels import TERM_CHANNELS
+from tests.scientific.score import single_term
+from tests.scientific.score.cartbonded import check_gradients
 from tmol_core.runtime import to_numpy
 from tmol_core.ligand._connection_params import _generate_conjugate_connection_params
 from tmol_core.ligand import (
@@ -279,9 +280,7 @@ def test_generated_attachment_energy_and_gradients(
             cartbonded=CartBondedDatabase.from_cartres_dict({}, records),
         ),
     )
-    score = api.ScoreFunction(isolated, device=device)
-    for channel in TERM_CHANNELS["cartbonded"]:
-        score.set_weight(api.ScoreType[channel], 1.0)
+    score = single_term(api, isolated, device, "cartbonded")
     module = (
         score.render_block_pair_scoring_module
         if block_pairs
@@ -312,15 +311,5 @@ def test_generated_attachment_energy_and_gradients(
         def reference(x):
             return _reference(backend, x, paths, weights)
 
-        term_weights = backend.array([0.7, 1.9])
-        actual, grad = backend.scorer_value_and_grad(
-            channels, coords, weights=term_weights
-        )
-        expected, expected_grad = backend.scorer_value_and_grad(
-            reference, coords, weights=term_weights
-        )
+        expected = check_gradients(backend, coords, channels, reference, [0.7, 1.9])
     assert np.all(expected > 0)
-    for got, want in ((actual, expected), (grad, expected_grad)):
-        np.testing.assert_allclose(
-            got, want, rtol=1e-7, atol=1e-7, strict=True, equal_nan=False
-        )

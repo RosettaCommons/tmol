@@ -77,6 +77,14 @@ def fresh_default_restype_set(api, default_database):
 
 
 @pytest.fixture
+def pbt(api, fresh_default_restype_set, device):
+    types = fresh_default_restype_set
+    return api.PackedBlockTypes.from_restype_list(
+        types.chem_db, types, types.residue_types, device=device
+    )
+
+
+@pytest.fixture
 def conformer_execution(api):
     """Supply the selected refinement adapter to direct calls into core chemistry."""
     from importlib import import_module

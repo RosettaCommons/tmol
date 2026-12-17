@@ -585,7 +585,9 @@ class Execution:
                 )
         return to_numpy(values), to_numpy(indices)
 
-    def rotamer_value_and_grad(self, scorer, coords, *, weight_end=1.7):
+    def rotamer_value_and_grad(
+        self, scorer, coords, *, weight_end=1.7, pair_weights=None
+    ):
         """Keep sparse pair identities while differentiating a weighted sum."""
         if self.framework == "torch":
             x = coords.detach().requires_grad_()
@@ -594,13 +596,16 @@ class Execution:
             values, pullback, indices = self.module.vjp(
                 scorer.prepare(coords), coords, has_aux=True
             )
-        weights = self.xp.linspace(
-            0.3,
-            weight_end,
-            int(np.prod(values.shape)),
-            dtype=self.xp.float32,
-            device=self.device,
-        ).reshape(values.shape)
+        if pair_weights is not None:
+            weights = self.array(pair_weights(to_numpy(indices), values.shape))
+        else:
+            weights = self.xp.linspace(
+                0.3,
+                weight_end,
+                int(np.prod(values.shape)),
+                dtype=self.xp.float32,
+                device=self.device,
+            ).reshape(values.shape)
         if self.framework == "torch":
             (grad,) = self.module.autograd.grad((values * weights).sum(), x)
         else:

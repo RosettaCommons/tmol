@@ -1,5 +1,8 @@
-"""Synthetic CartBonded inputs shared by scoring and parameter file checks."""
+"""Shared CartBonded parameters and double-precision reference checks."""
 
+import numpy as np
+
+from tmol_core.runtime import to_numpy
 from tmol_core.database.cartbonded import AngleGroup, ConnectionCartRes, LengthGroup
 
 
@@ -23,3 +26,26 @@ def peptide_record(pose):
         ),
         provenance="Synthetic harmonic constants for numerical validation; not a fitted force field",
     )
+
+
+def assert_close(actual, expected):
+    np.testing.assert_allclose(
+        to_numpy(actual),
+        to_numpy(expected),
+        rtol=1e-7,
+        atol=1e-7,
+        strict=True,
+        equal_nan=False,
+    )
+
+
+def check_gradients(backend, coords, score, reference, weights):
+    """Compare both channels and the coordinate gradient of their weighted sum."""
+    weights = backend.array(weights)
+    values, grad = backend.scorer_value_and_grad(score, coords, weights=weights)
+    expected, ref_grad = backend.scorer_value_and_grad(
+        reference, coords, weights=weights
+    )
+    assert_close(values, expected)
+    assert_close(grad, ref_grad)
+    return expected
