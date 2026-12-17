@@ -911,17 +911,10 @@
         <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_annotation_resolver"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">resolver</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">is_unique</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Dunbrack residue-to-library names must be unique"</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span> <span class="o">=</span> <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="p">[</span>
-                <span class="s2">"dun_table_name"</span>
-            <span class="p">]</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_nchi_for_table</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">resolver</span><span class="o">.</span><span class="n">scoring_db_aux</span><span class="o">.</span><span class="n">nchi_for_table_set</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-            <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_library_sizes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">n_rotamers_for_tableset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-            <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span> <span class="o">=</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nchi_for_table</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_sizes</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="p">[</span><span class="s2">"dun_table_name"</span><span class="p">]</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(),</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">scoring_db_aux</span><span class="o">.</span><span class="n">nchi_for_table_set</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">n_rotamers_for_tableset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
             <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_resolver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_settings</span> <span class="o">=</span> <span class="n">resolver</span><span class="p">,</span> <span class="kc">None</span>
         <span class="n">settings</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">)</span>
@@ -943,9 +936,11 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
         <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_library_index</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lib_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Host library names and sampling counts for the active resolver."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_library_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">lib_name</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerRTCache</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
@@ -1000,8 +995,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
@@ -1012,8 +1006,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
