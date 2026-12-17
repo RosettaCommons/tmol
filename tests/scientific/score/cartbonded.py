@@ -49,3 +49,19 @@ def check_gradients(backend, coords, score, reference, weights):
     assert_close(values, expected)
     assert_close(grad, ref_grad)
     return expected
+
+
+def harmonic(xp, xyz, row):
+    """Match the float32 parameter tables even with double coordinates."""
+
+    def norm(v):
+        return (v * v).sum(-1) ** 0.5
+
+    first = xyz(row.atm1) - xyz(row.atm2)
+    if hasattr(row, "atm3"):
+        second = xyz(row.atm3) - xyz(row.atm2)
+        value = xp.acos((first * second).sum(-1) / (norm(first) * norm(second)))
+    else:
+        value = norm(first)
+    target, force = float(np.float32(row.x0)), float(np.float32(row.K))
+    return 0.5 * force * (value - target) ** 2

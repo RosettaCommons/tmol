@@ -16,7 +16,7 @@ from tmol_core.database.context import _inject_residue_params
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded_connections import _compile_connection_parameters
 from . import pdb_pose, perturb_coords, repack_rotamers
-from .cartbonded import assert_close, check_gradients, peptide_record
+from .cartbonded import assert_close, check_gradients, harmonic, peptide_record
 
 
 @pytest.fixture
@@ -57,25 +57,12 @@ def reverse_record(record):
 
 
 def _harmonic(xp, xyz, record):
-    """Use float32 table parameters even when differentiating double coordinates."""
-
-    def norm(v):
-        return (v * v).sum(-1) ** 0.5
-
-    terms = []
-    for rows in (record.length_parameters, record.angle_parameters):
-        total = 0.0
-        for row in rows:
-            first = xyz(row.atm1) - xyz(row.atm2)
-            if hasattr(row, "atm3"):
-                second = xyz(row.atm3) - xyz(row.atm2)
-                value = xp.acos((first * second).sum(-1) / (norm(first) * norm(second)))
-            else:
-                value = norm(first)
-            target, force = float(np.float32(row.x0)), float(np.float32(row.K))
-            total = total + 0.5 * force * (value - target) ** 2
-        terms.append(total)
-    return xp.stack(terms)
+    return xp.stack(
+        [
+            sum(harmonic(xp, xyz, row) for row in rows)
+            for rows in (record.length_parameters, record.angle_parameters)
+        ]
+    )
 
 
 def _reference(backend, pose, coords, record):
