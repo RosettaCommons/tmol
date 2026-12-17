@@ -14,27 +14,33 @@ def score_function(api, default_database, device):
 
 
 @pytest.fixture
-def short_pose(api, device, ubq_pdb):
-    return api.pose_stack_from_file(
-        ubq_pdb,
-        device=device,
-        residue_end=4,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+def short_pose(ubiquitin):
+    return ubiquitin(4)
 
 
-def test_whole_pose_gradients_respect_per_pose_upstream_weights(
-    api, backend, device, short_pose, score_function
-):
-    stack = api.PoseStackBuilder.from_poses([short_pose] * 3, device=device)
+@pytest.fixture
+def ljlk(api, score_function):
     score_function.set_weight(api.ScoreType.fa_ljatr, 1.0)
     score_function.set_weight(api.ScoreType.fa_ljrep, 0.55)
     score_function.set_weight(api.ScoreType.fa_lk, 0.8)
 
-    _, single_grad = backend.score_and_grad(short_pose, score_function)
+    return score_function
+
+
+def test_pose_score_smoke(api, device, short_pose, ljlk):
+    batch = api.PoseStackBuilder.from_poses([short_pose] * 100, device=device)
+    scores = ljlk.render_whole_pose_scoring_module(batch)(batch.coords)
+    assert scores.shape == (100,)
+    assert np.isfinite(to_numpy(scores)).all()
+
+
+def test_whole_pose_gradients_respect_per_pose_upstream_weights(
+    api, backend, device, short_pose, ljlk
+):
+    stack = api.PoseStackBuilder.from_poses([short_pose] * 3, device=device)
+    _, single_grad = backend.score_and_grad(short_pose, ljlk)
     upstream = np.array([0.25, -1.5, 2.0], dtype=np.float32)
-    scorer = score_function.render_whole_pose_scoring_module(stack)
+    scorer = ljlk.render_whole_pose_scoring_module(stack)
     _, stack_grad = backend.scorer_value_and_grad(
         scorer, stack.coords, weights=backend.array(upstream)
     )
@@ -307,4 +313,160 @@ def test_direct_inference_preserves_values_and_later_gradients(
     for got, want in ((after, expected), (after_grad, expected_grad)):
         np.testing.assert_allclose(
             got, want, rtol=rtol, atol=atol, strict=True, equal_nan=False
+        )
+
+
+def test_block_pair_scoring_matches_whole_pose(
+    api, backend, device, default_database, ubiquitin
+):
+    score = api.beta2016_score_function(device=device, param_db=default_database)
+    score.set_weight(api.ScoreType.fa_ljrep, 3)
+    pose = api.PoseStackBuilder.from_poses(
+        [ubiquitin(n) for n in (10, 20, 30)], device=device
+    )
+    whole = score.render_whole_pose_scoring_module(pose)
+    pairs = score.render_block_pair_scoring_module(pose)
+    for summed in (False, True):
+        total = whole(pose.coords, sum_terms=summed)
+        matrix = pairs(pose.coords, sum_terms=summed)
+        if backend.framework == "torch":
+            assert not matrix.requires_grad
+        np.testing.assert_allclose(
+            to_numpy(total),
+            to_numpy(matrix.sum(axis=(-2, -1))),
+            atol=1e-3,
+            rtol=1e-3,
+            equal_nan=False,
+            strict=True,
+        )
+    if backend.framework == "torch" and device.type == "cpu":
+        with backend.module.no_grad():
+            parallel = pairs(pose.coords)
+            pairs._cpu_term_workers = 0
+            assert backend.module.equal(parallel, pairs(pose.coords))
+
+
+def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
+    api, backend, ubiquitin, device, default_database
+):
+    pose = ubiquitin(10)
+    score = api.beta2016_score_function(device=device, param_db=default_database)
+    full = score.render_block_pair_scoring_module(pose)
+    interaction = score.render_block_pair_scoring_module(pose, interaction_only=True)
+    mask = ~np.eye(pose.max_n_blocks, dtype=bool)
+    indices = backend.array(mask)
+    expected = full(pose.coords, sum_terms=False)[..., indices]
+    actual = interaction(pose.coords, sum_terms=False)[..., indices]
+    close = dict(rtol=1.3e-6, atol=1e-5, equal_nan=False, strict=True)
+    np.testing.assert_allclose(to_numpy(actual), to_numpy(expected), **close)
+    with backend.double_precision():
+        selected = interaction.score_interactions(
+            pose.coords, backend.array(np.argwhere(mask)), sum_terms=False
+        )
+    np.testing.assert_allclose(
+        to_numpy(selected), to_numpy(expected.sum(axis=-1)), **close
+    )
+
+    # Repeated and negative indices must follow ordinary matrix indexing.
+    pairs = backend.array([[0, -1], [0, -1], [3, 1]], np.int32)
+    for weighted in (False, True):
+
+        def select(coords):
+            return interaction.score_interactions(
+                coords, pairs, sum_terms=False, apply_weights=weighted
+            )
+
+        def reference(coords):
+            matrix = interaction(coords, sum_terms=False, apply_weights=weighted)
+            return matrix[..., pairs[:, 0], pairs[:, 1]].sum(axis=-1)
+
+        actual, gradient = backend.scorer_value_and_grad(select, pose.coords)
+        expected, expected_gradient = backend.scorer_value_and_grad(
+            reference, pose.coords
+        )
+        forward = backend.inference(select, pose.coords, optimized=False)
+        np.testing.assert_allclose(to_numpy(forward), expected, **close)
+        np.testing.assert_allclose(actual, expected, **close)
+        np.testing.assert_allclose(
+            gradient,
+            expected_gradient,
+            rtol=1e-4,
+            atol=1e-4,
+            equal_nan=False,
+            strict=True,
+        )
+    if backend.framework == "torch":
+        assert len(interaction._active_term_modules) < len(full._active_term_modules)
+
+
+def test_score_interactions_validates_block_pairs(api, backend, device, ubiquitin):
+    pose = ubiquitin(2)
+    scorer = api.beta2016_score_function(
+        device=device
+    ).render_block_pair_scoring_module(pose, interaction_only=True)
+    with pytest.raises(ValueError, match="shape"):
+        scorer.score_interactions(pose.coords, backend.array([0, 0], np.int64))
+    with pytest.raises(TypeError, match="integer"):
+        scorer.score_interactions(pose.coords, backend.array([[0, 0]], np.float32))
+
+
+def test_block_pair_gradients_respect_sparse_upstream_weights(
+    api, backend, device, default_database, ubiquitin
+):
+    pose = ubiquitin(10)
+    score = api.beta2016_score_function(device=device, param_db=default_database)
+    scorer = score.render_block_pair_scoring_module(pose)
+    half = np.arange(pose.max_n_blocks) < pose.max_n_blocks // 2
+    cross = (half[:, None] != half[None, :])[None]
+
+    def gradient(weights):
+        return backend.scorer_value_and_grad(
+            scorer, pose.coords, weights=backend.array(weights, np.float32)
+        )[1]
+
+    reference = gradient(np.ones_like(cross)) - gradient(~cross)
+    np.testing.assert_allclose(
+        gradient(cross), reference, atol=2e-3, rtol=2e-3, equal_nan=False, strict=True
+    )
+
+
+def virtual_pose(backend, ubq_pdb, count, include_virtual):
+    records = [
+        line
+        for line in ubq_pdb.splitlines()
+        if line.startswith("ATOM") and int(line[22:26]) <= count
+    ]
+    if include_virtual:
+        # Put the virtual frame in the middle of Ile3 on a separate chain.
+        for i, (x, y) in enumerate(
+            ((26.849, 29.656), (27.849, 29.656), (26.849, 30.656)), 1
+        ):
+            records.append(
+                f"ATOM  {len(records) + 1:5d}  A{i}  VRT V{count + 1:4d}"
+                f"    {x:8.3f}{y:8.3f}   6.217  1.00 30.00           C  "
+            )
+    pose = backend.canonical_pdb_pose("\n".join([*records, "END", ""]))
+    assert pose.max_n_blocks == count + int(include_virtual)
+    if include_virtual:
+        assert pose.block_type(0, count).name == "VRT"
+    return pose
+
+
+def test_virtual_residue_scoring(api, backend, device, ubq_pdb):
+    score = api.beta2016_score_function(device=device)
+
+    def evaluate(include_virtual):
+        poses = [virtual_pose(backend, ubq_pdb, n, include_virtual) for n in (4, 6, 5)]
+        batch = api.PoseStackBuilder.from_poses(poses, device=device)
+        scorer = score.render_whole_pose_scoring_module(batch)
+        return scorer(batch.coords), scorer.unweighted_scores(batch.coords)
+
+    for original, with_virtual in zip(evaluate(False), evaluate(True), strict=True):
+        np.testing.assert_allclose(
+            to_numpy(original),
+            to_numpy(with_virtual),
+            rtol=1.3e-6,
+            atol=1e-5,
+            equal_nan=False,
+            strict=True,
         )

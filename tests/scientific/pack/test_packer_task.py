@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tests.data import DATA
 from tests.scientific.score import single_term
 from tests.scientific.score.constraints import constrained_pose
 from tmol_core.pack.streaming import (
@@ -19,20 +18,6 @@ from . import get_packer_sfxn, setup_pose_stack_and_task
 
 # An AIB position offers all 21 canonical choices plus AIB itself.
 PADDED = 22
-
-
-@pytest.fixture
-def ubiquitin(api, device):
-    def load(end=None):
-        return api.pose_stack_from_file(
-            DATA / "pdb/1ubq.pdb",
-            device=device,
-            residue_end=end,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-
-    return load
 
 
 @pytest.fixture
