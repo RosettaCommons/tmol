@@ -33,7 +33,7 @@ retry() {
 BUILD_DEPS_TMP=$(mktemp -d)
 trap 'rm -rf "${BUILD_DEPS_TMP}"' EXIT
 retry uv pip install build 'setuptools>=77' wheel
-python scripts/build_core.py --no-isolation --outdir "${BUILD_DEPS_TMP}/core-dist"
+python scripts/build_packages.py core --no-isolation --outdir "${BUILD_DEPS_TMP}/core-dist"
 # CUDA extras are separate runtime distributions; build this checkout directly.
 retry uv pip compile --quiet --find-links "${BUILD_DEPS_TMP}/core-dist" \
   pyproject.toml --extra dev --extra docs \

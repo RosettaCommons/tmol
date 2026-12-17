@@ -272,7 +272,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify_release_version.outputs.version }}
           BUILD_SHA: ${{ needs.verify_release_version.outputs.build_sha }}
         run: |
-          python scripts/build_core.py --no-isolation --outdir core-dist --source-revision "$BUILD_SHA"
+          python scripts/build_packages.py core --no-isolation --outdir core-dist --source-revision "$BUILD_SHA"
           python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz
           python -m twine check --strict core-dist/tmol_core-*
           python - <<'PY'

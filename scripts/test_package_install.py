@@ -72,7 +72,7 @@ def main():
         ):
             parser.error("CUDA operators require --base-wheel at the same version")
         core_wheel = args.core_wheel
-        if core_wheel is None and (ROOT / "scripts/build_core.py").is_file():
+        if core_wheel is None and (ROOT / "scripts/build_packages.py").is_file():
             core_dist = work / "core-dist"
             if all(
                 importlib.util.find_spec(mod) is not None
@@ -95,7 +95,8 @@ def main():
                 )
             check(
                 builder,
-                ROOT / "scripts/build_core.py",
+                ROOT / "scripts/build_packages.py",
+                "core",
                 "--no-isolation",
                 "--outdir",
                 core_dist,

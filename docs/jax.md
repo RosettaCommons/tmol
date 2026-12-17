@@ -8,35 +8,40 @@ kernels are shared with PyTorch through [`tmol-core`](shared_core.md) and
 
 ## Install
 
-Requires Python 3.12+ and JAX 0.11.2+. Build from an editable TMol development
-environment with `build` installed. The exporter uses PyTorch to read legacy
-tables and builds both the core and JAX wheels. The installed JAX packages run
-without PyTorch.
+Build from a [PyTorch source installation](installation.md#build-from-source) with
+Python 3.12+ and a C++17 compiler. The exporter uses PyTorch to read the
+repository's tables. The resulting wheels run without PyTorch.
 
 ```sh
-python scripts/build_jax.py --outdir dist/jax
-python scripts/build_jax_native.py --outdir dist/jax
-pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
+python -m pip install build "setuptools>=77" wheel "jax>=0.11.2"
+python scripts/build_packages.py jax --outdir dist/jax
 ```
 
-For CUDA support:
+Install the three wheels together in a fresh environment for **JAX only**, or
+in your PyTorch environment for **both**. Use the same platform and Python
+version as the build environment.
 
 ```sh
-python scripts/build_jax_native.py --cuda --cuda-architectures "80;90" --outdir dist/jax
+python -m pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
 ```
 
-For source development without building wheels, export the scoring tables once
-and set `TMOL_JAX_DATABASE`:
+`tmol-core` and `tmol-jax` contain Python code and data. Scoring needs the
+compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
+command and install the matching JAX CUDA extra, such as `jax[cuda13]`.
+To target specific GPUs, pass `--cuda-architectures "80;90"` with `--cuda`.
+
+For source development with the native plugin already installed, you can
+refresh the tables separately.
 
 ```sh
-python scripts/build_jax.py --export-data .venv/jax-db
+python scripts/build_packages.py export --outdir .venv/jax-db
 export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 ```
 
 ## Switching between PyTorch and JAX
 
-A JAX-only install selects JAX automatically. When both frontends are
-installed, TMol defaults to PyTorch. You can switch frontends in a scope
+For JAX alone, use `import tmol_jax as tmol`. With both frontends installed,
+`import tmol` defaults to PyTorch. You can switch frontends in a scope
 or change the process default.
 
 ```python
