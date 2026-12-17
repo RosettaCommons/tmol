@@ -535,3 +535,123 @@ def test_last_pair_and_polynomial_definition_wins(default_database, backend):
     ]
     assert row[-1] == replacement.c_0
     np.testing.assert_array_equal(row[:2], [replacement.xmin, replacement.xmax])
+
+
+@pytest.mark.parametrize(
+    "term",
+    ["base", "hbond", "ljlk", "lk_ball"],
+    ids=[
+        "AtomTypeDependentTerm",
+        *(TERM_CLASSES[k] for k in ("hbond", "ljlk", "lk_ball")),
+    ],
+)
+def test_used_unregistered_chemical_type_rejected(
+    default_database, backend, ala, ala_pose, term
+):
+    chemical = default_database.chemical
+    atoms = tuple(a for a in chemical.atom_types if a.name != "CH3")
+    database = attr.evolve(
+        default_database, chemical=attr.evolve(chemical, atom_types=atoms)
+    )
+    with pytest.raises(ValueError, match="ALA.*CB.*CH3"):
+        if backend.framework == "torch":
+            from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
+
+            cls = (
+                AtomTypeDependentTerm
+                if term == "base"
+                else getattr(backend.term_classes(), TERM_CLASSES[term])
+            )
+            cls(database, device=backend.device).setup_block_type(ala)
+        elif term in ("base", "ljlk"):
+            # LJ/LK checks palette compatibility before mapping individual atoms.
+            from tmol_core.scoring.atom_types import (
+                atom_type_parameters,
+                block_type_indices,
+            )
+
+            names, _ = atom_type_parameters(atoms)
+            block_type_indices(names, ala)
+        else:
+            backend.prepare_term(term, database)(ala_pose)
+    if backend.framework == "jax" and term == "ljlk":
+        with pytest.raises(
+            ValueError, match="scoring database atom types differ from pose chemistry"
+        ):
+            backend.prepare_term(term, database)(ala_pose)
+
+
+def test_low_level_invalid_parameter_row_preserved(default_database, backend):
+    if backend.framework == "torch":
+        from tmol.score.ljlk._params import LJLKParamResolver
+
+        resolver = LJLKParamResolver.from_database(
+            default_database.chemical, default_database.scoring.ljlk, backend.device
+        )
+        assert resolver.atom_type_index.isna()[-1]
+        radius = resolver.type_params.lj_radius[-1].cpu().item()
+    else:
+        from tmol_core.scoring.atom_types import atom_type_parameters
+        from tmol_core.scoring.ljlk import ljlk_type_parameters
+
+        names, flags = atom_type_parameters(default_database.chemical.atom_types)
+        table = ljlk_type_parameters(names, default_database.scoring.ljlk)
+        assert table.names[-1] is None
+        radius = table.fields(flags)["lj_radius"][-1]
+    assert np.isnan(radius)
+
+
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_pose_total_matches_precise_sum_of_block_pairs(
+    api, backend, device, requires_grad
+):
+    pose, context = api.pose_stack_from_file(
+        data_path("covalent_fixtures", "nglycan_tree_1ax2.cif"),
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=20250828,
+        optimize_hydrogens=False,
+        return_context=True,
+    )
+    database = context.parameter_database
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+
+        term = setup_torch_term("LJLKEnergyTerm", database, pose)
+        whole = term.render_whole_pose_scoring_module(pose)
+        pairs = term.render_block_pair_scoring_module(pose)
+    else:
+        whole = backend.term_renderer("ljlk", database, pose)()
+        pairs = backend.term_renderer("ljlk", database, pose, block_pairs=True)()
+
+    def score(module, coords):
+        if backend.framework == "jax" and requires_grad:
+            return backend.module.vjp(module, coords)[0]
+        return module(coords)
+
+    # CPU accumulates in double and rounds once. CUDA float32 atomics can
+    # reorder partial sums, so also exercise its double path at the CPU bound.
+    cuda = backend.requested_device == "cuda"
+    with backend.double_precision():
+        for dtype in ([np.float32, np.float64] if cuda else [np.float32]):
+            coords = (
+                pose.coords
+                if dtype == np.float32
+                else backend.array(to_numpy(pose.coords), dtype)
+            )
+            if backend.framework == "torch":
+                coords = coords.detach().requires_grad_(requires_grad)
+            blocks = score(pairs, coords)
+            expected = (
+                blocks.double().sum(dim=(-1, -2))
+                if backend.framework == "torch"
+                else blocks.sum(axis=(-1, -2), dtype=np.float64)
+            )
+            actual = score(whole, coords)
+            rtol = 1e-5 if cuda and dtype == np.float32 else np.finfo(np.float32).eps
+            if backend.framework == "torch":
+                backend.module.testing.assert_close(
+                    actual, expected, rtol=rtol, atol=0, check_dtype=False
+                )
+            else:
+                backend.assert_close(actual.astype(np.float64), expected, rtol=rtol)

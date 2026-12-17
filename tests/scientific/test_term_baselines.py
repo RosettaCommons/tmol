@@ -294,3 +294,35 @@ def test_whole_pose_scoring_module_smoke(
         np.array(expected, dtype=np.float32)[:, None], pose.n_poses, axis=1
     )
     np.testing.assert_allclose(gold, values, atol=atol, rtol=rtol, strict=True)
+
+
+def test_pose_without_disulfides_uses_zero_term(ubiquitin, backend, default_database):
+    pose = ubiquitin(10)
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+        from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
+
+        term = setup_torch_term("DisulfideEnergyTerm", default_database, pose)
+        whole = term.render_whole_pose_scoring_module(pose)
+        pairs = term.render_block_pair_scoring_module(pose)
+        assert isinstance(whole, ZeroTermPoseScoringModule)
+        assert isinstance(pairs, ZeroTermPoseScoringModule)
+    else:
+        assert backend.prepare_term("disulfide", default_database)(pose) == ()
+        whole = backend.term_renderer("disulfide", default_database, pose)()
+        pairs = backend.term_renderer(
+            "disulfide", default_database, pose, block_pairs=True
+        )()
+    backend.assert_close(
+        whole(pose.coords), backend.array(np.zeros((1, 1), np.float32))
+    )
+    backend.assert_close(
+        pairs(pose.coords), backend.array(np.zeros((1, 1, 10, 10), np.float32))
+    )
+    # A coordinate-independent term still supports backward on its scalar output.
+    if backend.framework == "torch":
+        coords = pose.coords.detach().clone().requires_grad_(True)
+        whole(coords).sum().backward()
+    else:
+        _, gradient = backend.scorer_value_and_grad(whole, pose.coords)
+        assert not np.count_nonzero(gradient)

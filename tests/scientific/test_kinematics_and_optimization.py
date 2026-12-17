@@ -344,3 +344,25 @@ def test_jagged_reasonable_fold_forest(api, device, ubiquitin, pertuzumab):
         (EdgeType.root_jump, -1, 769),
     }
     _check_jump_indices(fold_forest, 1)
+
+
+def test_run_kin_min_smoke(api, device, jagged, ff_3_jagged_ubq_465res_H):
+    forest = api.FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
+    sfxn = api.beta2016_score_function(device=device)
+    moves = api.MoveMap.from_pose_stack(jagged)
+    moves.move_all_jumps = True
+    moves.move_all_named_torsions = True
+    score = sfxn.render_whole_pose_scoring_module(jagged)
+    initial = score(jagged.coords)
+    minimized = api.run_kin_min(jagged, sfxn, forest, moves)
+    assert bool((score(minimized.coords) < initial).all())
+
+
+def test_run_cart_min_smoke(api, backend, device, jagged):
+    sfxn = api.beta2016_score_function(device=device)
+    score = sfxn.render_whole_pose_scoring_module(jagged)
+    initial = score(jagged.coords)
+    minimized = api.run_cart_min(
+        jagged, sfxn, cuda_graph=backend.requested_device == "cuda"
+    )
+    assert bool((score(minimized.coords) < initial).all())

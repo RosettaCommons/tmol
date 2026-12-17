@@ -329,3 +329,17 @@ def test_block_pair_sums_to_whole_pose(api, backend, metal_fixture, default_data
 def test_beta2016_includes_metal_coordination(api, device):
     score = api.beta2016_score_function(device=device)
     assert float(score.get_weight(api.ScoreType.metal_coordination)) == 1.0
+
+
+def test_pose_without_metals_is_zero(ubiquitin, backend, default_database):
+    pose = ubiquitin()
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+
+        term = setup_torch_term("MetalCoordinationEnergyTerm", default_database, pose)
+        scorer = term.render_whole_pose_scoring_module(pose)
+        assert term.pose_score_term_is_invariant_zero(pose)
+    else:
+        assert backend.prepare_term("metal", default_database)(pose) == ()
+        scorer = backend.term_renderer("metal", default_database, pose)()
+    assert not np.count_nonzero(to_numpy(scorer(pose.coords)))

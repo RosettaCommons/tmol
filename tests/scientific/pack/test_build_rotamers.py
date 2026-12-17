@@ -673,3 +673,22 @@ def test_merge_fingerprints(
                     assert b == -1 and expected[k] not in target.atom_to_idx
                 else:
                     assert original.atoms[a].name == target.atoms[b].name == expected[k]
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "two_atom_residue_1gj2",  # O (O, HO) on a DNA phosphate: no grandchild
+        "glycine_ca_conjugate_5wrh",  # GLY:conj_CA has HA2 but no HA3
+        "unresolved_frozen_chi_6sm6",  # 4HH frozen chi beyond CM are unresolved
+    ],
+)
+def test_sweep_entry_builds_with_opth(fixture, api, device):
+    """A trimmed sweep entry builds and runs opt-H to finite coordinates."""
+    structure = api.atom_array_from_file(
+        data_path("sweep_regressions", f"{fixture}.cif.zst")
+    )
+    pose_stack = api.pose_stack_from_atom_array(
+        structure, device=device, prepare_ligands=True, optimize_hydrogens=True
+    )
+    assert np.isfinite(to_numpy(pose_stack.coords)).all()

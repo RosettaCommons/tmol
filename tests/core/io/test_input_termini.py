@@ -152,3 +152,28 @@ def test_dna_five_prime_phosphate_is_not_required():
         assert co.restypes_required_mainchain_atoms[name] == _NA_MAINCHAIN[1:]
     for name in ("ALA", "GLY", "PRO"):
         assert co.restypes_required_mainchain_atoms[name] == ("N", "CA", "C")
+
+
+@pytest.mark.parametrize("trade_heavy", [False, True])
+def test_terminal_selection_never_trades_a_supplied_atom(trade_heavy):
+    """More hydrogen-name matches cannot compensate for losing a supplied oxygen."""
+    from tmol_core.io.canonical_selection import canonical_atom_termini
+
+    # Supplied atoms are O, H, H2, H3 and OXT. Reject a patch that drops O.
+    absent = np.array(
+        [[False, True, True, True, True], [trade_heavy, True, False, False, False]]
+    )
+    candidates = np.zeros((1, 4, 1, 1), np.int64)
+    candidates[0, 3, 0, 0] = 1
+    result = canonical_atom_termini(
+        np.ones((1, 1, 5), bool),
+        np.zeros((1, 1), np.int64),
+        np.zeros((1, 1), np.int64),
+        np.zeros((1, 1), np.int64),
+        np.array([[[False, True]]]),
+        np.ones((1, 1), bool),
+        candidates,
+        np.ones_like(candidates, bool),
+        absent,
+    )
+    assert result.item() == (0 if trade_heavy else 3)

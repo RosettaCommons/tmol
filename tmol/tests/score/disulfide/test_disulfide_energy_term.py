@@ -1,9 +1,6 @@
 import torch
 
-from tests.scientific.execution import setup_torch_term
-from tmol import pose_stack_from_file
 from tmol.score import DisulfideEnergyTerm
-from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 
 def test_annotate_disulfide_conns(
@@ -28,35 +25,3 @@ def test_annotate_disulfide_conns(
     assert (
         pbt.disulfide_conns is disulfide_conns
     )  # Test to make sure the parameters remain the same instance
-
-
-def test_pose_without_disulfides_uses_zero_term(
-    ubq_pdb, default_database, torch_device: torch.device
-):
-    pose_stack = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-
-    term = setup_torch_term("DisulfideEnergyTerm", default_database, pose_stack)
-    whole_pose = term.render_whole_pose_scoring_module(pose_stack)
-    block_pair = term.render_block_pair_scoring_module(pose_stack)
-
-    assert isinstance(whole_pose, ZeroTermPoseScoringModule)
-    assert isinstance(block_pair, ZeroTermPoseScoringModule)
-    torch.testing.assert_close(
-        whole_pose(pose_stack.coords),
-        torch.zeros((1, 1), device=torch_device),
-    )
-    torch.testing.assert_close(
-        block_pair(pose_stack.coords),
-        torch.zeros((1, 1, 10, 10), device=torch_device),
-    )
-
-    # Coordinate-independent terms still support the single-term benchmark
-    # convention of calling backward() on their scalar output.
-    coords = pose_stack.coords.detach().clone().requires_grad_(True)
-    whole_pose(coords).sum().backward()
