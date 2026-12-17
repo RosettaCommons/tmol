@@ -9,6 +9,7 @@ from typing import Any
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _move_tensor_state
+from tmol.kinematics._kinematics import KinForest
 from tmol.pack._prepared_opth import PreparedOptHTask
 from tmol_core.io.tensor_plan import (
     conformer_record,
@@ -65,9 +66,8 @@ class _OptHConformerPlan:
         state.pop("rotamer_indices")
         st = _move_tensor_state(state, device)
         self.coordinate_shape = st["coordinate_shape"]
-        ids, types, parent, x, y, z = st["original_forest"]
-        self._original_ids = ids.long().clamp_min(0)  # forest root is -1
-        self._inverse = (parent, x, y, z, types)
+        self._original = KinForest(*st["original_forest"])
+        self._original_ids = self._original.id.clamp_min(0)  # forest root is -1
         forest = st["conformer_forest"]
         self._forward = (st["nodes"], st["scans"], generations, forest)
         self._conformer_ids = forest[1:, 0].long()
@@ -92,10 +92,7 @@ class _OptHConformerPlan:
             self._correction = (st["chi_intended"][sel].float()[None], layout)
 
     def build(self, coords: torch.Tensor) -> torch.Tensor:
-        from tmol.kinematics.compiled._compiled_ops import (
-            _forward_only_op,
-            _inverse_kin,
-        )
+        from tmol.kinematics.compiled._compiled_ops import _forward_only_op
 
         validate_opth_coords(
             coords, self.coordinate_shape, self.dof_source.device, torch.float32
@@ -108,7 +105,7 @@ class _OptHConformerPlan:
         )
         dofs[0].zero_()
         torch.index_select(
-            _inverse_kin(orig, *self._inverse), 0, self.dof_source, out=dofs[1:]
+            self._original.inverse(orig), 0, self.dof_source, out=dofs[1:]
         )
         dofs[self.chi_target, 3] = self.chi_initial
 

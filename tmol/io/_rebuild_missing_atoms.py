@@ -8,13 +8,12 @@ from typing import Any
 import torch
 
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
-from tmol.io._pose_stack_construction import _declared_metal_sites
 from tmol.io.details._canonical_details import _place_site_virtuals
 from tmol.io.details._missing_atoms import (
     _build_missing_by_context,
     _build_missing_leaf_atoms,
 )
-from tmol_core.io.metal_detection import find_metal_geometries
+from tmol_core.io.metal_detection import declared_metal_sites, find_metal_geometries
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 
@@ -30,7 +29,7 @@ def _block_type_flags(
     def _build() -> tuple[torch.Tensor, torch.Tensor]:
         max_atoms = int(pbt.max_n_atoms)
         virtual_rows = [
-            [bool(getattr(a, "is_virtual", False)) for a in bt.atoms]
+            [a.name in bt.properties.virtual for a in bt.atoms]
             + [False] * (max_atoms - int(bt.n_atoms))
             for bt in pbt.active_block_types
         ]
@@ -71,8 +70,11 @@ def _metal_topology_plan(
         # long as the canonical and packed indices remain paired.
         selected = torch.where(torch.isfinite(labels))[0]
         packed_indices = labels[selected].long()
-        declared, required = _declared_metal_sites(
-            canonical.res_types, canonical.metal_sites, canonical.metal_coordination
+        # Coordinates and connections already use the same packed residue indices.
+        sites, donors = canonical.metal_sites, canonical.metal_coordination
+        declared, required = declared_metal_sites(
+            None if sites is None else sites.cpu().numpy(),
+            None if donors is None else donors.cpu().numpy(),
         )
         return (
             tuple(canonical.coords.shape),

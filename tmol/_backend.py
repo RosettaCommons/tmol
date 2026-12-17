@@ -69,6 +69,7 @@ class TorchBackend(Backend):
     any = staticmethod(
         lambda arr, axis=None: arr.any() if axis is None else arr.any(dim=axis)
     )
+    isnan = staticmethod(torch.isnan)
     isfinite = staticmethod(torch.isfinite)
     argsort = staticmethod(
         lambda arr, axis=-1, *, stable=True: torch.argsort(arr, dim=axis, stable=stable)

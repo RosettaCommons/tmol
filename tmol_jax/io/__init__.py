@@ -25,6 +25,7 @@ _EXPORTS = {
             "atom_array_from_pose_stack",
             "atom_records_from_pose_stack",
             "build_context_from_atom_array",
+            "canonical_form_from_biotite",
             "canonical_form_from_pdb",
             "default_canonical_ordering",
             "default_packed_block_types",

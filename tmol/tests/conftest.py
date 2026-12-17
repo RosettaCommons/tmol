@@ -33,7 +33,6 @@ from .pack.rotamer.dunbrack import dun_sampler  # noqa: F401
 from .pose import (  # noqa: F401
     ubq_40_60_pose_stack,
     fresh_default_packed_block_types,
-    stack_of_two_six_res_ubqs,
     stack_of_two_six_res_ubqs_no_term,
     jagged_stack_of_465_res_ubqs,
     distinct_pose_stacks,

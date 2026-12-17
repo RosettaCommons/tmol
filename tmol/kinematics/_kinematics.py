@@ -78,6 +78,14 @@ class KinForest(TensorGroup, ConvertAttrs):
     frame_y: Tensor[torch.int32][...]
     frame_z: Tensor[torch.int32][...]
 
+    def inverse(self, coords: torch.Tensor) -> torch.Tensor:
+        """Return nine internal coordinates per node from Cartesian positions in tree order."""
+        from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+
+        return _inverse_kin(
+            coords, self.parent, self.frame_x, self.frame_y, self.frame_z, self.doftype
+        )
+
     def to_host_indices(self):
         """Snapshot and validate native indices outside tensor execution."""
         return prepare_kinematic_forest(
@@ -420,16 +428,7 @@ def inverseKin(
     requires_grad: bool = False,
 ) -> KinDOF:
     """Compute internal DOFs from Cartesian coordinates (inverse kinematics)."""
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
-    raw_dofs = _inverse_kin(
-        coords,
-        kinforest.parent,
-        kinforest.frame_x,
-        kinforest.frame_y,
-        kinforest.frame_z,
-        kinforest.doftype,
-    ).requires_grad_(requires_grad)
+    raw_dofs = kinforest.inverse(coords).requires_grad_(requires_grad)
     return KinDOF(raw=raw_dofs)
 
 
@@ -603,8 +602,6 @@ def torsion_labels(
 
 def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
     """Apply a set of torsion deltas to a PoseStack using inverse kinematics."""
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
     if fold_forest is None:
         fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
     kin_module = PoseStackKinematicsModule(pose_stack, fold_forest)
@@ -616,14 +613,7 @@ def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
         device=pose_stack.device,
     )
     kincoords[1:] = pose_stack.coords.view(-1, 3)[ids]
-    dofs = _inverse_kin(
-        kincoords,
-        kmd.forest.parent,
-        kmd.forest.frame_x,
-        kmd.forest.frame_y,
-        kmd.forest.frame_z,
-        kmd.forest.doftype,
-    )
+    dofs = kmd.forest.inverse(kincoords)
     kfo_for_atom = torch.full(
         (pose_stack.n_poses * pose_stack.max_n_pose_atoms,),
         -1,

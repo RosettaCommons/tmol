@@ -159,7 +159,7 @@ def _apply_polymer_breaks(cf, co):
     )
 
 
-def _canonical_form_from_plan(plan):
+def _canonical_form_from_plan(plan, coords=None):
     aliases = {
         "res_labels": "res_num",
         "residue_insertion_codes": "res_ins_codes",
@@ -173,7 +173,11 @@ def _canonical_form_from_plan(plan):
     fields["res_name"] = np.broadcast_to(
         np.asarray(plan.residue_names, dtype=object), fields["res_types"].shape
     ).copy()
-    fields["atom_is_present"] = np.isfinite(fields["coords"]).all(axis=-1)
+    if coords is not None:
+        fields["coords"] = coords
+        fields["atom_is_present"] = jax.numpy.isfinite(coords).all(-1)
+    else:
+        fields["atom_is_present"] = np.isfinite(fields["coords"]).all(-1)
     return fields
 
 
@@ -181,13 +185,22 @@ def canonical_form_from_biotite(
     atoms,
     *,
     canonical_ordering=None,
+    atom37_coords=None,
     missing_density_distance_threshold=2.4,
     prepare_input=False,
     cut_partners=frozenset(),
     filter_missing_mainchain=True,
 ):
+    """Convert a Biotite structure, optionally routing differentiable Atom37 coordinates."""
+    from tmol_core.io.atom37 import canonical_atom37_coords, validate_atom37_shape
+
     co = canonical_ordering or default_canonical_ordering()
-    if prepare_input:
+    if atom37_coords is not None:
+        validate_atom37_shape(atom37_coords)
+        if atom37_coords.dtype != np.float32:
+            raise TypeError("atom37_coords must have dtype float32")
+        atom37_coords = jax.numpy.asarray(atom37_coords)
+    if prepare_input or atom37_coords is not None:
         from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
 
         plan = prepare_canonical_atom_array(
@@ -196,8 +209,14 @@ def canonical_form_from_biotite(
             missing_density_distance_threshold=missing_density_distance_threshold,
             filter_missing_mainchain=filter_missing_mainchain,
             cut_partners=cut_partners,
+            atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
         )
-        return _canonical_form_from_plan(plan)
+        coords = (
+            None
+            if atom37_coords is None
+            else canonical_atom37_coords(plan, co, atom37_coords)
+        )
+        return _canonical_form_from_plan(plan, coords)
     return _core_cf_from_biotite(
         atoms, co, missing_density_distance_threshold=missing_density_distance_threshold
     )

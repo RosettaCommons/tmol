@@ -25,16 +25,15 @@ def constrain_closest_interchain_ca_pair(
     pose_stack: PoseStack, chain_a: str, chain_b: str, *, std_dev: float = 0.5
 ) -> PoseStack:
     """Restrain the closest CA-CA pair between two chains to its current distance."""
-    from tmol.ops import get_chain_mask
     from tmol.score._standard_terms import ConstraintEnergyTerm
 
     atoms_np, params_np = closest_interchain_ca_pairs(
         pose_stack.packed_block_types.active_block_types,
-        pose_stack.block_type_ind64.cpu().numpy(),
-        pose_stack.block_coord_offset64.cpu().numpy(),
-        pose_stack.coords.detach().cpu().numpy(),
-        get_chain_mask(pose_stack, chain_a).cpu().numpy(),
-        get_chain_mask(pose_stack, chain_b).cpu().numpy(),
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        pose_stack.coords,
+        pose_stack.pdb_info.chain_labels == chain_a,
+        pose_stack.pdb_info.chain_labels == chain_b,
         chain_a,
         chain_b,
         std_dev=std_dev,
@@ -55,8 +54,8 @@ def _add_coordinate_constraints(
 
     pose_inds, block_inds, local_atoms, flat_atoms = mainchain_atom_indices(
         pose_stack.packed_block_types.active_block_types,
-        pose_stack.block_type_ind64.cpu().numpy(),
-        pose_stack.block_coord_offset64.cpu().numpy(),
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
         atom_names=atom_names,
     )
     dev = pose_stack.device

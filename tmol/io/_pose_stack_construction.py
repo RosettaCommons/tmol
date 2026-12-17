@@ -12,7 +12,6 @@ from tmol.io.details._canonical_details import (
     _assign_block_types,
     _find_cyclic_closures,
     _left_justify_canonical_form,
-    _left_justify_residue_indices,
     _normalize_methyl_block_coords,
     _place_site_virtuals,
     _resolve_his_tautomerization,
@@ -26,6 +25,7 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
+from tmol_core.io.canonical_records import CanonicalResidueOrder
 from tmol_core.io.canonical_selection import (
     resolve_canonical_variants_host,
     validate_canonical_coordinate_shape,
@@ -83,33 +83,21 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         assert arr is None or arr.shape[:2] == shape
 
     atom_is_present = torch.all(torch.logical_not(torch.isnan(coords)), dim=3)
-    declared_metal_sites_map, required_metal_donors = _declared_metal_sites(
-        res_types, metal_sites, metal_coordination
-    )
-
-    real = res_types != -1
-    order = torch.argsort((~real).to(torch.int8), dim=1, stable=True)
-    kept = torch.gather(real, 1, order)
+    layout = CanonicalResidueOrder(res_types)
     if protonation_variants is not None:
-        protonation_variants = torch.where(
-            kept,
-            torch.gather(protonation_variants.to(res_types.device), 1, order),
-            -1,
+        protonation_variants = layout.take(
+            protonation_variants.to(res_types.device), -1
         )
-    if methyl_branch_is_equivalent is not None:
-        methyl_branch_is_equivalent = kept & torch.gather(
-            methyl_branch_is_equivalent, 1, order
-        )
-    if metal_origins is not None:
-        metal_origins = numpy.where(
-            kept.cpu().numpy(),
-            numpy.take_along_axis(metal_origins, order.cpu().numpy(), 1),
-            None,
-        )
-    if residue_annotations is not None:
-        residue_annotations = numpy.take_along_axis(
-            residue_annotations, order.cpu().numpy(), 1
-        )
+    methyl_branch_is_equivalent = layout.take(methyl_branch_is_equivalent, False)
+    metal_origins = layout.take(metal_origins, None)
+    residue_annotations = layout.take(residue_annotations)
+    declared_metal_sites_map, required_metal_donors = declared_metal_sites(
+        layout.remap(None if metal_sites is None else metal_sites.cpu().numpy(), (1,)),
+        layout.remap(
+            None if metal_coordination is None else metal_coordination.cpu().numpy(),
+            (1, 3),
+        ),
+    )
     if res_types.shape[1] != 1:
         (
             chain_id,
@@ -139,6 +127,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             chain_labels,
             atom_occupancy,
             atom_b_factor,
+            layout=layout,
         )
 
     validate_canonical_coordinate_shape(coords.shape)
@@ -327,20 +316,6 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     if return_block_has_missing_atoms:
         opt_return_vals["block_has_missing_atoms"] = block_has_missing_atoms
     return (ps, opt_return_vals) if opt_return_vals else ps
-
-
-def _declared_metal_sites(res_types, metal_sites, metal_coordination):
-    if res_types.shape[1] != 1:
-        if metal_sites is not None:
-            metal_sites = _left_justify_residue_indices(res_types, metal_sites, (1,))
-        if metal_coordination is not None:
-            metal_coordination = _left_justify_residue_indices(
-                res_types, metal_coordination, (1, 3)
-            )
-    return declared_metal_sites(
-        None if metal_sites is None else metal_sites.cpu().numpy(),
-        None if metal_coordination is None else metal_coordination.cpu().numpy(),
-    )
 
 
 # ---- Metal coordination editing ----

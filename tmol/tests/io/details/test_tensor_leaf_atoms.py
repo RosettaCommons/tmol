@@ -13,7 +13,7 @@ from tmol import (
     pose_stack_from_file,
 )
 from tmol_core.chemical import _metal_table
-from tmol.io import build_context_from_atom_array
+from tmol.io import build_context_from_atom_array, rebuild_missing_atoms
 from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 from tmol.io.details._canonical_details import (
     _declared_assignment,
@@ -211,6 +211,8 @@ def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
 
     packed = torch.full_like(pose.coords, float("nan"))
     packed[0, source] = heavy
+    rebuilt = rebuild_missing_atoms(pose.replace(coords=packed))
+    torch.testing.assert_close(actual[virtual_packed], rebuilt.coords[virtual_packed])
     packed[virtual_packed] = actual[virtual_packed]
     block = packed.new_zeros((*real.shape, 3))
     block[real] = packed[pose.real_atoms]

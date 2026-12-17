@@ -1265,8 +1265,6 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
         return cache[key]
 
     def group_coords(self, pose_stack: PoseStack, group, columns, conformers):
-        from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
         rot_kf, offsets = self._group_kinforest(pose_stack, group)
         dev, pbt = pose_stack.device, pose_stack.packed_block_types
 
@@ -1298,14 +1296,7 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
             [torch.zeros((1, 3), dtype=torch.float32, device=dev), group_coords]
         )[kinforest.id.to(torch.int64) + 1]
         kf_coords[0, :] = 0
-        dofs = _inverse_kin(
-            kf_coords,
-            kinforest.parent,
-            kinforest.frame_x,
-            kinforest.frame_y,
-            kinforest.frame_z,
-            kinforest.doftype,
-        )
+        dofs = kinforest.inverse(kf_coords)
         stacked = dofs.unsqueeze(0).repeat(conformers.shape[0], 1, 1)
         nodes = group_torsion_nodes(rot_kf, columns, int(offsets[-1]))
         if columns:

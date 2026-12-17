@@ -24,6 +24,7 @@ _EXPORTS = {
             "get_polymer_type_mask",
             "metal_blocks",
             "residue_label",
+            "select_blocks_from_pose_stack",
             "atom_label",
             "block_for_residue_label",
             "blocks_for_residue_labels",

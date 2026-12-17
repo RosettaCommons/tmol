@@ -14,8 +14,9 @@ from tmol.pose._packed_block_types import (
     PackedBlockTypes,
     _annotate_packed_block_types_w_dslf_conn_inds,
 )
-from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.score.common._stack_condense import _condense_torch_inds
+from tmol_core.io.canonical_records import (  # noqa: F401
+    left_justify_canonical_form as _left_justify_canonical_form,
+)
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
@@ -68,89 +69,6 @@ class HisTautomerResolution(AutoNumber):
 
 def __getattr__(name):
     return getattr(_metal_common, name)
-
-
-# ---- Left justification ----
-
-
-def _left_justify_residue_indices(res_types, rows, res_columns):
-    """Rewrite a pose-indexed table's residue columns to left-justified indices."""
-    is_real = res_types != -1
-    old_2_new = torch.full(
-        res_types.shape, -1, dtype=torch.int64, device=res_types.device
-    )
-    old_2_new[is_real] = torch.cumsum(is_real, dim=1)[is_real] - 1
-    pose_ind = rows[:, 0]
-    rewritten = rows.clone()
-    for column in res_columns:
-        rewritten[:, column] = old_2_new[pose_ind, rows[:, column]]
-        if not bool((rewritten[:, column] >= 0).all()):
-            missing = rows[rewritten[:, column] < 0][:20].tolist()
-            raise ValueError(
-                "bond endpoints name residues that are not present "
-                f"(pose, ...): {missing}"
-            )
-    return rewritten
-
-
-def _left_justify_canonical_form(
-    chain_id: Tensor[torch.int32][:, :],
-    res_types: Tensor[torch.int32][:, :],
-    coords: Tensor[torch.float32][:, :, :, 3],
-    atom_is_present: Optional[Tensor[torch.bool][:, :, :]] = None,
-    disulfides: Optional[Tensor[torch.int64][:, 3]] = None,
-    cyclic_bonds: Optional[Tensor[torch.int64][:, 3]] = None,
-    covalent_bonds: Optional[Tensor[torch.int64][:, 5]] = None,
-    res_not_connected: Optional[Tensor[torch.bool][:, :, 2]] = None,
-    res_labels: Optional[NDArray[int][:, :]] = None,
-    res_ins_codes: Optional[NDArray[str][:, :]] = None,
-    chain_labels: Optional[NDArray[str][:, :]] = None,
-    atom_occupancy: Optional[NDArray[float][:, :, :]] = None,
-    atom_b_factor: Optional[NDArray[float][:, :, :]] = None,
-):
-    old_res_types = res_types
-    cinds = _condense_torch_inds(res_types != -1, res_types.device)
-    good_cinds = cinds[cinds >= 0].view(-1)
-    nz_cinds = torch.nonzero(cinds >= 0, as_tuple=False)
-    np_nz = nz_cinds.cpu().numpy()
-    np_good = good_cinds.cpu().numpy()
-
-    def lj(x, fill):
-        if x is None:
-            return None
-        out = torch.full_like(x, fill)
-        out[nz_cinds[:, 0], nz_cinds[:, 1]] = x[nz_cinds[:, 0], good_cinds]
-        return out
-
-    def lj_np(x, fill):
-        if x is None:
-            return None
-        out = numpy.full_like(x, fill)
-        out[np_nz[:, 0], np_nz[:, 1]] = x[np_nz[:, 0], np_good]
-        return out
-
-    def lj_rows(rows, cols):
-        return (
-            None
-            if rows is None
-            else _left_justify_residue_indices(old_res_types, rows, cols)
-        )
-
-    return (
-        lj(chain_id, -1),
-        lj(res_types, -1),
-        lj(coords, float("nan")),
-        lj(atom_is_present, 0),
-        lj_rows(disulfides, (1, 2)),
-        lj_rows(cyclic_bonds, (1, 2)),
-        lj_rows(covalent_bonds, (1, 3)),
-        lj(res_not_connected, False),
-        lj_np(res_labels, 0),
-        lj_np(res_ins_codes, ""),
-        lj_np(chain_labels, ""),
-        lj_np(atom_occupancy, DEFAULT_ATOM_OCCUPANCY),
-        lj_np(atom_b_factor, DEFAULT_ATOM_B_FACTOR),
-    )
 
 
 # ---- Disulfides, cycles, histidine tautomers, protonation ----

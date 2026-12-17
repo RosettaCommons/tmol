@@ -18,7 +18,6 @@ from tmol.kinematics._kinematics import (
     NodeType,
     PoseStackKinematicsModule,
 )
-from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
@@ -395,19 +394,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 self.enable_cuda_graphs(mode)
 
     def _dofs_from_coords(self, coords: torch.Tensor) -> torch.Tensor:
-        kmd = self.kin_module.kmd
+        forest = self.kin_module.kmd.forest
         kincoords = torch.zeros(
-            (kmd.forest.id.shape[0], 3), dtype=self.kin_dtype, device=coords.device
+            (forest.id.shape[0], 3), dtype=self.kin_dtype, device=coords.device
         )
         kincoords[1:] = coords.view(-1, 3)[self._atom_idx].to(self.kin_dtype)
-        return _inverse_kin(
-            kincoords,
-            kmd.forest.parent,
-            kmd.forest.frame_x,
-            kmd.forest.frame_y,
-            kmd.forest.frame_z,
-            kmd.forest.doftype,
-        )
+        return forest.inverse(kincoords)
 
     def _direct_eval_body(
         self, masked_dofs: torch.Tensor, *, for_graph_capture: bool = False

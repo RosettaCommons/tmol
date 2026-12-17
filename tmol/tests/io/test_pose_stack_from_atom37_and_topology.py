@@ -1,70 +1,17 @@
 from operator import attrgetter
 
-import biotite.structure as struc
 import numpy as np
 import pytest
 import torch
 
-from tmol.io._pose_stack_from_biotite import (
-    Atom37MappingError,
-    _canonical_ordering_for_biotite,
-)
 from tmol.io import (
     prepare_atom37_pose_builder,
     build_context_from_atom_array,
-    canonical_form_from_biotite,
     pose_stack_from_atom37_and_topology,
 )
 from tmol import pose_stack_from_atom_array
 from tests.data import data_path
 from tests.scientific.io.atom37 import atomized_atom37, first_residues
-
-
-def test_canonical_form_routes_batched_atom37_and_gradients(biotite_1ubq, torch_device):
-    structure, atom37 = atomized_atom37(
-        first_residues(biotite_1ubq, 2), torch_device, n_poses=2
-    )
-    atom37.requires_grad_(True)
-
-    cf = canonical_form_from_biotite(
-        structure,
-        device=torch_device,
-        atom37_coords=atom37,
-    )
-
-    assert cf.coords.shape[0] == 2
-    assert cf.atom_b_factor is not None
-    assert cf.atom_b_factor.shape[0] == 2
-    co = _canonical_ordering_for_biotite()
-    n_index = co.restypes_atom_index_mapping[structure.res_name[0]]["N"]
-    torch.testing.assert_close(cf.coords[:, 0, n_index], atom37[:, 0, 1])
-
-    torch.nan_to_num(cf.coords).sum().backward()
-    torch.testing.assert_close(
-        atom37.grad[:, 0, 1], torch.ones_like(atom37.grad[:, 0, 1])
-    )
-    assert torch.count_nonzero(atom37.grad[:, :, 0]) == 0
-
-
-def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(
-    biotite_1ubq, torch_device
-):
-    structure, atom37 = atomized_atom37(first_residues(biotite_1ubq, 1), torch_device)
-    oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
-    atom37[:, oxygen, 1] = torch.nan
-    atom37.requires_grad_(True)
-
-    cf = canonical_form_from_biotite(
-        structure,
-        device=torch_device,
-        atom37_coords=atom37,
-    )
-
-    co = _canonical_ordering_for_biotite()
-    oxygen_index = co.restypes_atom_index_mapping[structure.res_name[oxygen]]["O"]
-    assert torch.isnan(cf.coords[0, 0, oxygen_index]).all()
-    torch.nan_to_num(cf.coords).sum().backward()
-    assert torch.count_nonzero(atom37.grad[:, oxygen, 1]) == 0
 
 
 def test_prepared_atom37_builder_is_reusable_and_differentiable(
@@ -433,69 +380,3 @@ def test_atom37_pose_uses_ligand_context(torch_device, prebuilt):
         (pose.coords.detach().double().requires_grad_(),),
         fast_mode=True,
     )
-
-
-@pytest.mark.parametrize(
-    ("mutate", "error", "message"),
-    [
-        (
-            lambda structure, atom37: structure.del_annotation("atom37_slot"),
-            ValueError,
-            "atom37_slot",
-        ),
-        (
-            lambda structure, atom37: structure.set_annotation(
-                "atom37_slot", np.full(structure.array_length(), 37, dtype=np.int64)
-            ),
-            ValueError,
-            "less than 37",
-        ),
-        (
-            lambda structure, atom37: structure.set_annotation(
-                "token_id",
-                np.full(structure.array_length(), atom37.shape[1], dtype=np.int64),
-            ),
-            ValueError,
-            "exceeds atom37_coords token count",
-        ),
-        (
-            lambda structure, atom37: structure.set_annotation(
-                "token_id", np.zeros(structure.array_length(), dtype=np.int64)
-            ),
-            ValueError,
-            "unique",
-        ),
-    ],
-)
-def test_atom37_coordinate_mapping_validation(
-    biotite_1ubq, torch_device, mutate, error, message
-):
-    structure, atom37 = atomized_atom37(first_residues(biotite_1ubq, 1), torch_device)
-    mutate(structure, atom37)
-
-    with pytest.raises(error, match=message) as exc_info:
-        canonical_form_from_biotite(
-            structure,
-            device=torch_device,
-            atom37_coords=atom37,
-        )
-    assert isinstance(exc_info.value, Atom37MappingError)
-
-
-def test_atom37_coordinate_shape_and_pose_count_validation(biotite_1ubq, torch_device):
-    structure, atom37 = atomized_atom37(first_residues(biotite_1ubq, 1), torch_device)
-
-    with pytest.raises(ValueError, match="must have shape"):
-        canonical_form_from_biotite(
-            structure,
-            device=torch_device,
-            atom37_coords=atom37[:, :, :36],
-        )
-
-    stack = struc.stack([structure, structure, structure])
-    with pytest.raises(ValueError, match="has 3 poses.*has 1"):
-        canonical_form_from_biotite(
-            stack,
-            device=torch_device,
-            atom37_coords=atom37,
-        )

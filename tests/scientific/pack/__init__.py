@@ -12,12 +12,12 @@ from tmol_core.pose.builder import PoseStackBuilder
 from tmol_core.runtime import backend_for_device, to_numpy
 
 
-def setup_pose_stack_and_task(poses, device, dun_sampler):
+def setup_pose_stack_and_task(poses, device, sampler):
     pose_stack = PoseStackBuilder.from_poses(poses, device=device)
     task = PackerTask(pose_stack)
     task.restrict_to_repacking()
     task.add_conformer_sampler(IncludeCurrentSampler())
-    task.add_conformer_sampler(dun_sampler)
+    task.add_conformer_sampler(sampler)
     task.add_conformer_sampler(FixedAAChiSampler())
     return pose_stack, task
 
@@ -60,7 +60,9 @@ def packing_driver(backend):
     return driver
 
 
-def pack_and_check_score(backend, pose, score, task, *, grouped=False):
+def pack_and_check_score(
+    backend, pose, score, task, *, grouped=False, double_on_cuda=True, chunk_size=None
+):
     """Observe the actual graph and winning trajectory without replaying the packer."""
     driver = packing_driver(backend)
     cuda = backend.requested_device == "cuda"
@@ -78,6 +80,10 @@ def pack_and_check_score(backend, pose, score, task, *, grouped=False):
         return results
 
     with pytest.MonkeyPatch.context() as patch:
+        if chunk_size is not None:
+            patch.setattr(
+                driver, "interaction_graph_chunk_size", lambda kind: chunk_size
+            )
         if backend.framework == "torch":
             graphs = record("_calculate_packer_energies")
             trials = record("_anneal_on")
@@ -89,23 +95,35 @@ def pack_and_check_score(backend, pose, score, task, *, grouped=False):
     (graph,) = graphs
     ((energies, _),) = trials
     if backend.framework == "torch":
-        *_, collapse, background, _, _ = graph
+        tables, *_, collapse, background, _, _ = graph
+        width = tables.chunk_size
     else:
         collapse = graph["retained"].get("group_collapse")
         background = graph["background"]
+        width = graph["chunk_size"]
+    if chunk_size is not None:
+        assert width == chunk_size
     if grouped:
         assert collapse is not None, "the connected group must be folded together"
     # The annealer omits interactions between background blocks.
     best = to_numpy(energies[:, 0] + background)
     with backend.double_precision():
         coords = packed.coords
-        if cuda:
+        if cuda and double_on_cuda:
             coords = backend.xp.asarray(coords, dtype=backend.xp.float64)
         actual = score.render_whole_pose_scoring_module(packed)(coords)
         np.testing.assert_allclose(
             best, to_numpy(actual), atol=1e-3, rtol=1e-5, equal_nan=False
         )
     return packed
+
+
+def check_bump_filtered_pack(backend, pose, score, task, chunk_size=16):
+    """Rescore the winning assignment in the original coordinate precision."""
+    task.or_bump_check()
+    pack_and_check_score(
+        backend, pose, score, task, double_on_cuda=False, chunk_size=chunk_size
+    )
 
 
 def graph_metadata(counts, device):
