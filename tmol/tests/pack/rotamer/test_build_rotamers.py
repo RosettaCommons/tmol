@@ -21,7 +21,7 @@ from tmol.pack.rotamer._build_rotamers import (
     _calculate_rotamer_coords,
     _get_rotamer_origin_data,
 )
-from tmol.pack import build_rotamers, FixedAAChiSampler
+from tmol.pack import FixedAAChiSampler
 from tmol.pack.rotamer._chi_sampler import (
     _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler,
 )
@@ -35,8 +35,6 @@ from tmol.kinematics.compiled._compiled_ops import _forward_only_op
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d, _stretch
 
 from tmol.tests.data import no_termini_pose_stack_from_pdb
-
-from tmol.score import HBondEnergyTerm
 
 
 def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler):
@@ -609,106 +607,6 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
     numpy.testing.assert_equal(dst0 - 1, dst2 - 1 - 2 * n_rot_ats_per_pose)
 
 
-def test_score_lots_of_rotamers(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):  # noqa: C901
-    n_poses = 2
-
-    p = no_termini_pose_stack_from_pdb(
-        ubq_pdb, torch_device, residue_start=1, residue_end=14
-    )
-
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    poses, rotamer_set = build_rotamers(poses, task, default_database.chemical)
-    numpy.testing.assert_array_less(
-        rotamer_set.block_type_ind_for_rot.cpu().numpy(),
-        len(poses.packed_block_types.active_block_types),
-    )
-
-    n_poses = rotamer_set.n_rots_for_pose.shape[0]
-
-    rot_coords = rotamer_set.coords
-    rot_coord_offset = rotamer_set.coord_offset_for_rot
-
-    energy_term = HBondEnergyTerm(default_database, device=torch_device)
-    for bt in poses.packed_block_types.active_block_types:
-        energy_term.setup_block_type(bt)
-    energy_term.setup_packed_block_types(poses.packed_block_types)
-    energy_term.setup_poses(poses)
-
-    rotamer_scorer = energy_term.render_rotamer_scoring_module(poses, rotamer_set)
-
-    coords = torch.nn.Parameter(rotamer_set.coords.clone())
-    sparse_scores = rotamer_scorer.forward_split(rot_coords).coalesce()
-
-    def copy_rot_xyz(
-        pose_stack,
-        rotamer_set,
-        rotamer_ind,
-        TEMP_ROT_COORDS,
-        TEMP_ROT_COORD_OFFSET,
-        pose_block_inds,
-    ):  # TODO
-        block_ind = rotamer_set.block_ind_for_rot[rotamer_ind]
-        pose_ind = rotamer_set.pose_for_rot[rotamer_ind]
-        coord_offset = pose_stack.block_coord_offset[pose_ind, block_ind]
-        block_type = pose_stack.block_type_ind[pose_ind, block_ind]
-        n_atoms = pose_stack.packed_block_types.n_atoms[block_type]
-        for i in range(n_atoms):
-            pose_stack.coords[pose_ind, coord_offset + i] = TEMP_ROT_COORDS[
-                TEMP_ROT_COORD_OFFSET[rotamer_ind] + i
-            ]
-        pose_block_inds.append((int(pose_ind), int(block_ind)))
-
-    torch.set_printoptions(threshold=10000)
-    nz_vals = sparse_scores.values() != 0
-    rot_scores = sparse_scores.values()[nz_vals]
-    rot_inds = sparse_scores.indices()[:, nz_vals]
-
-    rots_to_sub = [16, 35, 56, 63, 67, 84]
-    pbs = []
-    for rot in rots_to_sub:
-        copy_rot_xyz(poses, rotamer_set, rot, rot_coords, rot_coord_offset, pbs)
-    rots_to_pb = {rot: (pose, block) for rot, (pose, block) in zip(rots_to_sub, pbs)}
-
-    # now let's keep track of the scores we expect to see in the output pose
-    rot_scores_for_pose = {}
-    for i in range(rot_scores.shape[0]):
-        rot1_ind = int(rot_inds[1, i].item())
-        rot2_ind = int(rot_inds[2, i].item())
-        if rot1_ind in rots_to_pb and rot2_ind in rots_to_pb:
-            p1, b1 = rots_to_pb[rot1_ind]
-            p2, b2 = rots_to_pb[rot2_ind]
-            assert p1 == p2
-            rot_scores_for_pose[(p1, b1, b2)] = float(rot_scores[i].item())
-
-    pose_scorer = energy_term.render_block_pair_scoring_module(poses)
-    coords = torch.nn.Parameter(poses.coords.clone())
-    block_scores = pose_scorer(coords).sum(dim=0)
-
-    for i in range(block_scores.shape[0]):
-        for j in range(block_scores.shape[1]):
-            for k in range(block_scores.shape[2]):
-                pose_ind = i
-                block1_ind = j
-                block2_ind = k
-                if (pose_ind, block1_ind, block2_ind) in rot_scores_for_pose:
-                    numpy.testing.assert_allclose(
-                        rot_scores_for_pose[(pose_ind, block1_ind, block2_ind)],
-                        float(block_scores[0, i, j, k].item()),
-                    )
-
-
 def test_create_dofs_for_many_rotamers(
     default_database, ubq_pdb, torch_device, dun_sampler
 ):
@@ -986,104 +884,3 @@ def test_new_rotamer_building_logic1(
     ) = _get_rotamer_origin_data(task, gbt_for_conformer_torch)
 
     assert rotamer_coords is not None
-
-
-def test_new_rotamer_building_logic2(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    chem_db = default_database.chemical
-    ###########################################
-
-    poses, rotamer_set = build_rotamers(poses, task, chem_db)
-
-
-def test_new_rotamer_building_logic3(
-    default_database, ubq_pdb, torch_device, dun_sampler
-):
-    n_poses = 6
-    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    residues_to_fix = [
-        (0, 0),
-        (0, 1),
-        (0, 2),
-        (0, 3),
-        (0, 7),
-        (0, 8),
-        (0, 9),
-        (0, 10),
-        (0, 11),
-        (0, 12),
-        (0, 15),
-        (0, 16),
-        (0, 17),
-        (0, 18),
-        (0, 20),
-        (0, 21),
-        (0, 22),
-        (0, 23),
-        (0, 24),
-        (0, 25),
-        (0, 26),
-        (0, 27),
-        (1, 18),
-        (1, 31),
-        (1, 52),
-    ]
-    for pose, res in residues_to_fix:
-        task.per_block_is_block_type_allowed[pose, res, :] = False
-
-    fixed_sampler = FixedAAChiSampler()
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(fixed_sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    chem_db = default_database.chemical
-    ###########################################
-
-    poses, rotamer_set = build_rotamers(poses, task, chem_db)
-
-    for p, r in residues_to_fix:
-        # first rotamer for block will also be the block's only rotamer
-        current_rot = rotamer_set.rot_offset_for_block[p][r]
-        current_rot_offset = rotamer_set.coord_offset_for_rot[current_rot]
-        current_rot_blocktype = rotamer_set.block_type_ind_for_rot[current_rot]
-        current_rot_pose = rotamer_set.pose_for_rot[current_rot]
-        assert current_rot_pose == p
-        current_rot_block = rotamer_set.block_ind_for_rot[current_rot]
-        assert current_rot_block == r
-        current_rot_n_atoms = poses.packed_block_types.n_atoms[current_rot_blocktype]
-        assert current_rot_blocktype == poses.block_type_ind[p, r]
-
-        pose_stack_coord_offset = poses.block_coord_offset64[p, r]
-
-        torch.testing.assert_close(
-            poses.coords[
-                p,
-                pose_stack_coord_offset : (
-                    pose_stack_coord_offset + current_rot_n_atoms
-                ),
-            ],
-            rotamer_set.coords[
-                (current_rot_offset) : (current_rot_offset + current_rot_n_atoms), :
-            ],
-            atol=1e-3,
-            rtol=1e-5,
-        )

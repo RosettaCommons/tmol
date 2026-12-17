@@ -39,10 +39,12 @@ def samplers(default_database, device):
     )
 
 
-def rotamer_task(poses, samplers, *, repack=True, masks=None):
+def rotamer_task(poses, samplers, *, repack=True, masks=None, fixed=None):
     task = PackerTask(poses, PackerPalette())
     if repack:
         task.restrict_to_repacking()
+    if fixed is not None:
+        task.disable_packing_by_block_mask(fixed)
     if masks is None:
         masks = [None] * len(samplers)
     for sampler, mask in zip(samplers, masks, strict=True):
@@ -326,6 +328,99 @@ def test_build_lots_of_rotamers(api, ubiquitin, device, default_database, sample
     assert len(coords) > 0 and len(coords) % 2 == 0
     first, second = np.split(coords, 2)
     np.testing.assert_almost_equal(first, second, decimal=4)
+
+
+@pytest.mark.parametrize("fix_blocks", [False, True], ids=["all", "fixed"])
+def test_batched_repacking(
+    api, backend, ubiquitin, device, default_database, samplers, fix_blocks
+):
+    """Fixed blocks contribute their original residue and every input atom."""
+    poses = api.PoseStackBuilder.from_poses([ubiquitin(76)] * 6, device=device)
+    fixed = np.zeros(poses.block_type_ind.shape, dtype=bool)
+    if fix_blocks:
+        fixed[0, :4] = fixed[0, 7:13] = fixed[0, 15:19] = fixed[0, 20:28] = True
+        fixed[1, [18, 31, 52]] = True
+    task = rotamer_task(
+        poses, samplers, fixed=backend.array(fixed) if fix_blocks else None
+    )
+    poses, rotamers = api.pack.build_rotamers(poses, task, default_database.chemical)
+    assert rotamers.n_rots_for_pose.shape == (6,)
+    assert np.all(to_numpy(rotamers.n_rots_for_pose) > 0)
+
+    if fix_blocks:
+        p, block = np.nonzero(fixed)
+        np.testing.assert_array_equal(to_numpy(rotamers.n_rots_for_block)[fixed], 1)
+        rot = to_numpy(rotamers.rot_offset_for_block)[fixed]
+        np.testing.assert_array_equal(to_numpy(rotamers.pose_for_rot)[rot], p)
+        np.testing.assert_array_equal(to_numpy(rotamers.block_ind_for_rot)[rot], block)
+        kinds = to_numpy(rotamers.block_type_ind_for_rot)[rot]
+        np.testing.assert_array_equal(kinds, to_numpy(poses.block_type_ind)[fixed])
+        counts = to_numpy(poses.packed_block_types.n_atoms)[kinds]
+        starts = to_numpy(poses.block_coord_offset64)[fixed]
+        offsets = to_numpy(rotamers.coord_offset_for_rot)[rot]
+        for i, start, offset, count in zip(p, starts, offsets, counts, strict=True):
+            backend.assert_close(
+                poses.coords[i, start : start + count],
+                rotamers.coords[offset : offset + count],
+                atol=1e-3,
+                rtol=1e-5,
+            )
+
+
+def test_hbond_rotamer_scores_match_block_pairs(
+    api, backend, device, ubq_pdb, default_database, samplers
+):
+    """Compare sparse hydrogen bonds with block scores after rotamer substitution."""
+    breaks = np.zeros((1, 13, 2), dtype=bool)
+    breaks[0, 0, 0] = breaks[0, -1, 1] = True
+    part = api.pose_stack_from_file(
+        ubq_pdb,
+        device=device,
+        residue_start=1,
+        residue_end=14,
+        res_not_connected=backend.array(breaks),
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    pose = api.PoseStackBuilder.from_poses([part] * 2, device=device)
+    pose, rotamers = api.pack.build_rotamers(
+        pose, rotamer_task(pose, samplers), default_database.chemical
+    )
+    types = to_numpy(rotamers.block_type_ind_for_rot)
+    np.testing.assert_array_less(types, len(pose.packed_block_types.active_block_types))
+    values, (owners, left, right) = backend.single_channel_rotamer_scores(
+        "hbond", default_database, pose, rotamers
+    )
+    score = backend.term_renderer("hbond", default_database, pose, block_pairs=True)()
+    coords = to_numpy(pose.coords).copy()
+    rot_coords = to_numpy(rotamers.coords)
+    poses = to_numpy(rotamers.pose_for_rot)
+    blocks = to_numpy(rotamers.block_ind_for_rot)
+    starts = to_numpy(pose.block_coord_offset)
+    offsets = to_numpy(rotamers.coord_offset_for_rot)
+    counts = to_numpy(pose.packed_block_types.n_atoms)[to_numpy(pose.block_type_ind)]
+
+    # Several of the original choices are alternatives at the same position.
+    # Check each in turn, then verify both a self energy and a nonzero pair.
+    for rot in (16, 35, 56, 63, 67, 84, 41, 88, 434):
+        p, b = poses[rot], blocks[rot]
+        start, offset, count = starts[p, b], offsets[rot], counts[p, b]
+        coords[p, start : start + count] = rot_coords[offset : offset + count]
+        x = backend.array(coords)
+        if backend.framework == "torch":
+            x.requires_grad_()
+        scores = to_numpy(score(x))[0]
+        diagonal = (left == rot) & (right == rot)
+        assert np.all(owners[diagonal] == p)
+        np.testing.assert_allclose(values[diagonal].sum(), scores[p, b, b])
+
+    for i, j in ((41, 41), (88, 434)):
+        pair = (left == i) & (right == j)
+        assert poses[i] == poses[j]
+        assert np.all(owners[pair] == poses[i])
+        energy = values[pair].sum()
+        assert energy != 0
+        np.testing.assert_allclose(energy, scores[poses[i], blocks[i], blocks[j]])
 
 
 @pytest.fixture(params=[False, True])

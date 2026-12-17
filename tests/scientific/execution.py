@@ -821,6 +821,19 @@ class Execution:
                 )
         return to_numpy(values), to_numpy(indices)
 
+    def single_channel_rotamer_scores(self, term, database, pose, rotamers):
+        """Return one value per sparse (pose, rotamer, rotamer) entry."""
+        scorer = self.term_renderer(term, database, pose, rotamers=rotamers)()
+        values, indices = self.sparse_scores(scorer, rotamers.coords, split=True)
+        if self.framework == "torch":
+            # forward_split stacks the channel index above the pose index.
+            assert np.all(indices[0] == 0)
+            indices = indices[1:]
+        else:
+            (values,) = values
+        assert indices.shape == (3, len(values))
+        return values, indices
+
     def rotamer_channels(self, score, pose, rotamers):
         """Iterate unweighted sparse entries from the full rotamer scorer."""
         render = score.render_rotamer_scoring_module
