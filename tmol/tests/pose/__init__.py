@@ -1,7 +1,9 @@
 import pytest
 import torch
 
-from tmol import PackedBlockTypes, PoseStackBuilder, pose_stack_from_file
+import tmol
+from tests.scientific.pose import ragged_ubiquitin
+from tmol import PackedBlockTypes, PoseStackBuilder
 from tmol.io._canonical_ordering import (
     _default_canonical_ordering,
     _default_packed_block_types,
@@ -12,24 +14,7 @@ from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 
 @pytest.fixture
 def ubq_40_60_pose_stack(ubq_pdb, torch_device):
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=40,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=60,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
-    return poses
+    return ragged_ubiquitin(tmol, ubq_pdb, torch_device)
 
 
 @pytest.fixture

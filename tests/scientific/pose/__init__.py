@@ -16,6 +16,21 @@ def real_coords(pose, index=0):
     return to_numpy(pose.coords[index])[to_numpy(pose.real_atoms[index])]
 
 
+def pdb_fragment(api, pdb, device, end):
+    return api.pose_stack_from_file(
+        pdb,
+        device=device,
+        residue_end=end,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+
+
+def ragged_ubiquitin(api, pdb, device):
+    poses = [pdb_fragment(api, pdb, device, end) for end in (40, 60)]
+    return api.PoseStackBuilder.from_poses(poses, device=device)
+
+
 def distinct_proteins(api, systems_bysize, device):
     """Single-pose PoseStacks for three unrelated proteins (40, 75, 150 res)."""
     return [

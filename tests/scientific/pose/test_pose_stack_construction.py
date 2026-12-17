@@ -10,16 +10,7 @@ from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.pose.builder import _assert_connections_are_well_formed
 from tmol_core.runtime import get_runtime, to_numpy
 from tests.scientific.score import single_term
-
-
-def _pose(api, pdb, device, end):
-    return api.pose_stack_from_file(
-        pdb,
-        device=device,
-        residue_end=end,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+from . import pdb_fragment
 
 
 @pytest.mark.parametrize("target_on_cpu", [False, True])
@@ -32,7 +23,7 @@ def test_concatenate_pose_stacks_moves_metadata(
     (term,) = single_term(api, default_database, device, "constraint").all_terms()
     inputs = []
     for source, end in [(device, 3), (cpu, 2)]:
-        pose = _pose(api, ubq_pdb, source, end)
+        pose = pdb_fragment(api, ubq_pdb, source, end)
         atoms = np.array([[[0, 0, 0], [0, 1, 0]]], dtype=np.int32)
         params = np.array([[1.5, 0.1]], dtype=np.float32)
         constraints = api.ConstraintSet.create_empty(
@@ -71,7 +62,7 @@ def test_concatenate_pose_stacks_moves_metadata(
 
 def test_concatenate_pose_stacks_ctor(ubq_pdb, api, device):
     poses = api.PoseStackBuilder.from_poses(
-        [_pose(api, ubq_pdb, device, end) for end in (40, 60)],
+        [pdb_fragment(api, ubq_pdb, device, end) for end in (40, 60)],
         device=get_runtime().device_kind(device),
     )
     assert poses.block_type_ind.shape == (2, 60)
@@ -285,7 +276,10 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
 ):
     if structure == "ubq_and_pertuzumab_stack":
         pose = api.PoseStackBuilder.from_poses(
-            [_pose(api, ubq_pdb, device, 9), _pose(api, pertuzumab_pdb, device, 100)],
+            [
+                pdb_fragment(api, ubq_pdb, device, 9),
+                pdb_fragment(api, pertuzumab_pdb, device, 100),
+            ],
             device=device,
         )
     elif structure == "oex_5xnl":
