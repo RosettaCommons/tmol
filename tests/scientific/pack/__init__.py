@@ -111,9 +111,8 @@ def pack_and_check_score(
         coords = packed.coords
         if cuda and double_on_cuda:
             coords = backend.xp.asarray(coords, dtype=backend.xp.float64)
-        actual = score.render_whole_pose_scoring_module(packed)(coords)
-        if cuda and double_on_cuda:
             best = backend.xp.asarray(best, dtype=backend.xp.float64)
+        actual = score.render_whole_pose_scoring_module(packed)(coords)
         backend.assert_close(best, actual, atol=1e-3, rtol=1e-5)
     return packed
 

@@ -315,7 +315,9 @@ class Execution:
             atom_ids = forest.id
 
             def refold(x):
-                return kin(forest.inverse(x))
+                dofs = forest.inverse(x)
+                assert dofs is not None
+                return kin(dofs)
 
         else:
             forest = kin.forest._indices
@@ -969,6 +971,8 @@ class Execution:
         else:
             val, pullback = self.module.vjp(scorer, coords)
             (grad,) = pullback(self.xp.ones_like(val) if weights is None else weights)
+        assert val.device == grad.device == coords.device
+        assert grad.shape == coords.shape and grad.dtype == coords.dtype
         return to_numpy(val), to_numpy(grad)
 
     def assert_ligand_minimizes(self, pose, database):

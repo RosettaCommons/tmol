@@ -325,10 +325,9 @@ def test_build_pose_stack_from_canonical_form_ubq(backend, device, ubq_pdb):
     _check_device(pose, device)
     info = pose.pdb_info
     assert info.chain_labels.dtype.type is np.object_
-    assert (
-        info.residue_labels.dtype
-        == fields.get("res_labels", fields.get("res_num")).dtype
-    )
+    labels = fields.get("res_labels", fields.get("res_num"))
+    label_type = np.int_ if backend.framework == "torch" else np.int32
+    assert info.residue_labels.dtype == labels.dtype == label_type
     assert info.residue_insertion_codes.dtype.type is np.object_
     for table in (info.atom_occupancy, info.atom_b_factor):
         assert table.shape == pose.coords.shape[:2]
@@ -354,7 +353,10 @@ def _check_residue_gap(backend, pdb, index, *, bonds=None, segments=None):
     fields, _ = backend.canonical_pdb_input(pdb)
     if bonds is None and segments is None:
         declared = fields.get("disulfides")
-        assert declared is None or declared.shape == (0, 3)
+        if backend.framework == "torch":
+            assert declared is None
+        else:
+            assert declared.shape == (0, 3)
         assert fields.get("res_not_connected") is None
     coords = to_numpy(fields["coords"])
 

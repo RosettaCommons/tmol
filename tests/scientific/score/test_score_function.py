@@ -331,14 +331,7 @@ def test_block_pair_scoring_matches_whole_pose(
         matrix = pairs(pose.coords, sum_terms=summed)
         if backend.framework == "torch":
             assert not matrix.requires_grad
-        np.testing.assert_allclose(
-            to_numpy(total),
-            to_numpy(matrix.sum(axis=(-2, -1))),
-            atol=1e-3,
-            rtol=1e-3,
-            equal_nan=False,
-            strict=True,
-        )
+        backend.assert_close(total, matrix.sum(axis=(-2, -1)), atol=1e-3, rtol=1e-3)
     if backend.framework == "torch" and device.type == "cpu":
         with backend.module.no_grad():
             parallel = pairs(pose.coords)
@@ -357,15 +350,13 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
     indices = backend.array(mask)
     expected = full(pose.coords, sum_terms=False)[..., indices]
     actual = interaction(pose.coords, sum_terms=False)[..., indices]
-    close = dict(rtol=1.3e-6, atol=1e-5, equal_nan=False, strict=True)
-    np.testing.assert_allclose(to_numpy(actual), to_numpy(expected), **close)
+    close = dict(rtol=1.3e-6, atol=1e-5)
+    backend.assert_close(actual, expected, **close)
     with backend.double_precision():
         selected = interaction.score_interactions(
             pose.coords, backend.array(np.argwhere(mask)), sum_terms=False
         )
-    np.testing.assert_allclose(
-        to_numpy(selected), to_numpy(expected.sum(axis=-1)), **close
-    )
+    backend.assert_close(selected, expected.sum(axis=-1), **close)
 
     # Repeated and negative indices must follow ordinary matrix indexing.
     pairs = backend.array([[0, -1], [0, -1], [3, 1]], np.int32)
@@ -385,8 +376,11 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
             reference, pose.coords
         )
         forward = backend.inference(select, pose.coords, optimized=False)
-        np.testing.assert_allclose(to_numpy(forward), expected, **close)
-        np.testing.assert_allclose(actual, expected, **close)
+        assert forward.device == device
+        for result in (to_numpy(forward), actual):
+            np.testing.assert_allclose(
+                result, expected, equal_nan=False, strict=True, **close
+            )
         np.testing.assert_allclose(
             gradient,
             expected_gradient,
@@ -462,11 +456,4 @@ def test_virtual_residue_scoring(api, backend, device, ubq_pdb):
         return scorer(batch.coords), scorer.unweighted_scores(batch.coords)
 
     for original, with_virtual in zip(evaluate(False), evaluate(True), strict=True):
-        np.testing.assert_allclose(
-            to_numpy(original),
-            to_numpy(with_virtual),
-            rtol=1.3e-6,
-            atol=1e-5,
-            equal_nan=False,
-            strict=True,
-        )
+        backend.assert_close(original, with_virtual, rtol=1.3e-6, atol=1e-5)

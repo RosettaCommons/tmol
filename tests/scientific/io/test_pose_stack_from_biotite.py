@@ -192,6 +192,10 @@ def test_build_flips_and_maps_atoms(biotite_1ubq, backend, build_pose, build_con
         # Follow each input atom through the change of histidine tautomer.
         can = tuple(to_numpy(details["can_atom_mapping"]).T)
         ps = tuple(to_numpy(details["ps_atom_mapping"]).T)
+        np.testing.assert_array_equal(can[0], ps[0])
+        assert pose.coords.device == backend.device
+        if backend.framework == "torch":
+            assert fields["coords"].device == pose.device
         source = to_numpy(fields["coords"])[can]
         target = to_numpy(pose.coords)[ps]
         types = to_numpy(pose.block_type_ind)[can[:2]]
@@ -226,7 +230,7 @@ def test_loader_minimizes_optimized_hydrogens_on_request(api, biotite_1ubq, devi
 
 
 def test_loader_optimizes_input_hydrogens_as_master(
-    api, biotite_1ubq, build_pose, device
+    api, backend, biotite_1ubq, build_pose, device
 ):
     from tmol_core.pack.input_completion import prepare_input_completion_task
 
@@ -241,17 +245,10 @@ def test_loader_optimizes_input_hydrogens_as_master(
     )
     packed = api.pack_rotamers(given, score, task, seed=0)
     loaded = api.pose_stack_from_atom_array(biotite_1ubq, device=device, packer_seed=0)
-    np.testing.assert_array_equal(
-        to_numpy(loaded.block_type_ind), to_numpy(packed.block_type_ind), strict=True
-    )
-    np.testing.assert_allclose(
-        real_coords(loaded),
-        real_coords(packed),
-        atol=1e-3,
-        rtol=0,
-        equal_nan=False,
-        strict=True,
-    )
+    backend.assert_close(loaded.block_type_ind, packed.block_type_ind)
+    real = loaded.real_atoms
+    backend.assert_close(real, packed.real_atoms)
+    backend.assert_close(loaded.coords[real], packed.coords[real], atol=1e-3)
     hydrogen = hydrogen_mask(given)
     shift = np.linalg.norm(real_coords(loaded) - real_coords(given), axis=-1)
     assert (shift[hydrogen] > 0.1).any()
