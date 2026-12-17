@@ -560,7 +560,9 @@ rigid-body degrees of freedom. FastRelax alternates packing and minimization.</p
 <p>For the default L-BFGS/Armijo optimizer, <code class="docutils literal notranslate"><span class="pre">verbose=True</span></code> reports the largest
 absolute gradient component over movable variables across the batch
 (<code class="docutils literal notranslate"><span class="pre">max_grad</span></code>), the requested <code class="docutils literal notranslate"><span class="pre">gradtol</span></code>, and counts of converged and stalled
-segments. The default <code class="docutils literal notranslate"><span class="pre">gradtol=None</span></code> allows stopping on energy changes alone.
+segments. With <code class="docutils literal notranslate"><span class="pre">fixed_iterations=True</span></code> or zero iterations, the optimizer
+skips convergence checks and reports <code class="docutils literal notranslate"><span class="pre">converged=unchecked</span></code>.</p>
+<p>The default <code class="docutils literal notranslate"><span class="pre">gradtol=None</span></code> allows stopping on energy changes alone.
 To require a small gradient, set <code class="docutils literal notranslate"><span class="pre">gradtol</span></code> in <code class="docutils literal notranslate"><span class="pre">optimizer_kwargs</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">result</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="o">=</span><span class="n">coord_mask</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
