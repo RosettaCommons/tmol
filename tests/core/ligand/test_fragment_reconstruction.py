@@ -3,8 +3,11 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from tests.data import data_path
 from tmol_core.io.split_block_mapping import SplitBlockEntry, SplitBlockMapping
+from tmol_core.ligand import load_params_file
 from tmol_core.ligand.fragment_reconstruction import (
     _unsplit_group_entries,
     _unsplit_old_to_new,
@@ -111,3 +114,32 @@ def test_unsplit_old_to_new_first_fragment_mapped_rest_absorbed():
 def test_unsplit_old_to_new_padding_absent_from_result():
     _, mapping = _reconstruct([[5, -1, 8]])
     assert mapping == [{0: 0, 2: 1}]
+
+
+def test_fragment_validation_rejects_unsupported_layouts():
+    from tmol_core.ligand._fragmentation import (
+        _fragment_atom_tree,
+        _validate_bonded_cut_layout,
+        _validate_scoring_cut_layout,
+    )
+
+    with pytest.raises(ValueError, match="one connected component"):
+        _fragment_atom_tree(
+            ("A", "B"),
+            (),
+            {"A": np.zeros(3), "B": np.ones(3)},
+        )
+
+    params = data_path("protein_ligand_test", "ace.xtal-lig.mmff94.tmol")
+    preparation = load_params_file(params)[0]
+    with pytest.raises(ValueError, match="hbond/lk_ball acceptor geometry"):
+        _validate_scoring_cut_layout(preparation.residue_type, (("O1", "C1"),))
+
+    adjacency = {
+        "A": ("B",),
+        "B": ("A", "C"),
+        "C": ("B", "D"),
+        "D": ("C",),
+    }
+    with pytest.raises(ValueError, match="torsions spanning three blocks"):
+        _validate_bonded_cut_layout("LG1", adjacency, (("A", "B"), ("C", "D")))

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from collections import deque
-from pathlib import Path
-
-from tmol.tests.data import load_cif_structure
 import biotite.structure as struc
 import numpy as np
 import pytest
 import torch
 
-from tmol.ligand import FRAGMENT_ID_ANNOTATION, load_params_file
+from tests.scientific.ligand.fragments import (
+    annotate_at_bridge,
+    annotate_at_cuts,
+    build_complex,
+    build_fragmented,
+    load_fixture,
+)
+from tests.scientific.ligand.interface import LIGAND_RES_NAME
 from tmol.ligand._fragmentation import (
     _unsplit_pose_stack,
     _unsplit_build_coords,
@@ -23,122 +26,10 @@ from tmol.ligand._fragmentation import (
 )
 from tmol import PoseStackBuilder
 
-DATA_DIR = Path(__file__).parent.parent / "data" / "protein_ligand_test"
-TARGET = "ace"
-LIGAND_NAME = "LG1"
 MULTI_CUTS = {
     "ace": (("C1", "C2"), ("C3", "C4"), ("C5", "C9"), ("C11", "C12"), ("C15", "C16")),
     "egfr": (("C5", "N1"), ("C10", "C11"), ("C14", "C15")),
 }
-
-
-def _load_fixture(target=TARGET):
-    structure = load_cif_structure(
-        DATA_DIR / f"{target}.tmol.nomin.cif.zst", include_bonds=True
-    )
-    params_path = DATA_DIR / f"{target}.xtal-lig.mmff94.tmol"
-    preparation = load_params_file(params_path)[0]
-    return structure, params_path, preparation
-
-
-def _components_without_bonds(restype, removed):
-    adjacency = {atom.name: set() for atom in restype.atoms}
-    for bond in restype.bonds:
-        edge = frozenset(bond[:2])
-        if edge in removed:
-            continue
-        a, b = bond[:2]
-        adjacency[a].add(b)
-        adjacency[b].add(a)
-    components = []
-    unseen = set(adjacency)
-    while unseen:
-        queue = deque([next(iter(unseen))])
-        component = set()
-        while queue:
-            atom = queue.popleft()
-            if atom in component:
-                continue
-            component.add(atom)
-            queue.extend(adjacency[atom] - component)
-        unseen -= component
-        components.append(component)
-    return components
-
-
-def _annotate_at_bridge(structure, preparation):
-    result = structure.copy()
-    ligand_mask = result.res_name == LIGAND_NAME
-    input_ligand_names = set(str(name) for name in result.atom_name[ligand_mask])
-    atom_by_name = {atom.name: atom for atom in preparation.residue_type.atoms}
-    selected_components = None
-    for bond in preparation.residue_type.bonds:
-        components = _components_without_bonds(
-            preparation.residue_type, {frozenset(bond[:2])}
-        )
-        if len(components) != 2:
-            continue
-        input_counts = [
-            sum(name in input_ligand_names for name in component)
-            for component in components
-        ]
-        heavy_counts = [
-            sum(
-                not atom_by_name[name].atom_type.upper().startswith("H")
-                for name in component
-            )
-            for component in components
-        ]
-        if min(input_counts) > 0 and min(heavy_counts) >= 3:
-            selected_components = components
-            break
-    assert selected_components is not None, "fixture ligand has no suitable bridge cut"
-
-    fragment_ids = np.zeros(result.array_length(), dtype=np.int32)
-    first_component = selected_components[0]
-    for atom_index in np.flatnonzero(ligand_mask):
-        fragment_ids[atom_index] = (
-            1 if str(result.atom_name[atom_index]) in first_component else 2
-        )
-    result.set_annotation(FRAGMENT_ID_ANNOTATION, fragment_ids)
-    return result
-
-
-def _annotate_at_cuts(structure, preparation, cuts):
-    result = structure.copy()
-    ligand_mask = result.res_name == LIGAND_NAME
-    restype = preparation.residue_type
-    atom_order = {atom.name: index for index, atom in enumerate(restype.atoms)}
-    fragments = _components_without_bonds(restype, {frozenset(cut) for cut in cuts})
-    fragments.sort(key=lambda fragment: min(atom_order[name] for name in fragment))
-    fragment_for_atom = {
-        name: fragment_id
-        for fragment_id, fragment in enumerate(fragments, start=1)
-        for name in fragment
-    }
-    fragment_ids = np.zeros(result.array_length(), dtype=np.int32)
-    for atom_index in np.flatnonzero(ligand_mask):
-        fragment_ids[atom_index] = fragment_for_atom[str(result.atom_name[atom_index])]
-    result.set_annotation(FRAGMENT_ID_ANNOTATION, fragment_ids)
-    return result
-
-
-def _build(structure, params_path, torch_device, *, fragmented):
-    from tmol import ParameterDatabase
-    from tmol import pose_stack_from_atom_array
-
-    pose, context = pose_stack_from_atom_array(
-        structure,
-        device=torch_device,
-        prepare_ligands=True,
-        ligand_params_files=[str(params_path)],
-        optimize_hydrogens=False,
-        param_db=ParameterDatabase.get_default(),
-        return_context=True,
-    )
-    if fragmented:
-        return pose, context, pose.split_block_mapping
-    return pose, context, None
 
 
 def _fragment_block_mask(pose, mapping):
@@ -148,65 +39,6 @@ def _fragment_block_mask(pose, mapping):
     return mask
 
 
-def test_fragment_definition_connections_icoors_and_mapping(torch_device):
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, _, mapping = _build(annotated, params_path, torch_device, fragmented=True)
-
-    pbt = pose.packed_block_types
-    frag_names = sorted(
-        pbt.active_block_types[int(pose.block_type_ind[0, e.block_ind])].name
-        for e in mapping.entries
-        if e.pose_ind == 0
-    )
-    assert frag_names == ["LG1.1", "LG1.2"]
-    # Find the cut-bond connection between the two fragment blocks.
-    # After apply_fragment_connections the connection is encoded in inter_residue_connections.
-    block_a, block_b = sorted(e.block_ind for e in mapping.entries if e.pose_ind == 0)
-    # block_a connects to block_b via connection 0 (the first cut-bond connection)
-    block_a_conn = pose.inter_residue_connections[0, block_a]
-    connected = [
-        (int(block_a_conn[c, 0]), c)
-        for c in range(block_a_conn.shape[0])
-        if int(block_a_conn[c, 0]) == block_b
-    ]
-    assert len(connected) == 1
-    conn_a = (
-        pbt.active_block_types[int(pose.block_type_ind[0, block_a])]
-        .connections[connected[0][1]]
-        .name
-    )
-    block_b_conn = pose.inter_residue_connections[0, block_b]
-    connected_b = [
-        (int(block_b_conn[c, 0]), c)
-        for c in range(block_b_conn.shape[0])
-        if int(block_b_conn[c, 0]) == block_a
-    ]
-    conn_b = (
-        pbt.active_block_types[int(pose.block_type_ind[0, block_b])]
-        .connections[connected_b[0][1]]
-        .name
-    )
-    assert tuple(pose.inter_residue_connections[0, block_a, 0].tolist()) == (
-        block_b,
-        0,
-    )
-    assert tuple(pose.inter_residue_connections[0, block_b, 0].tolist()) == (
-        block_a,
-        0,
-    )
-    assert conn_a.startswith("conn_") and conn_b.startswith("conn_")
-    for block_index in (block_a, block_b):
-        block_type = pose.packed_block_types.active_block_types[
-            int(pose.block_type_ind[0, block_index])
-        ]
-        connection_names = {connection.name for connection in block_type.connections}
-        icoor_names = {icoor.name for icoor in block_type.icoors}
-        assert block_type.is_ligand_fragment
-        assert not block_type.hydrogens_regenerated
-        assert connection_names <= icoor_names
-
-
 def test_fragmented_ligand_export_restores_original_residue(torch_device):
     import attr
 
@@ -214,11 +46,7 @@ def test_fragmented_ligand_export_restores_original_residue(torch_device):
     from tmol.io._canonical import _atom_records_from_pose_stack
     from tmol import recombine_fragmented_ligands
 
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, context, mapping = _build(
-        annotated, params_path, torch_device, fragmented=True
-    )
+    pose, context, mapping = build_fragmented(torch_device)
     pose = attr.evolve(pose, coords=pose.coords.clone())
     assert pose.split_block_mapping is mapping
 
@@ -230,7 +58,7 @@ def test_fragmented_ligand_export_restores_original_residue(torch_device):
 
     np.testing.assert_array_equal(merged.res_name, restored.res_name)
     np.testing.assert_array_equal(merged.res_id, restored.res_id)
-    assert not np.any(np.char.startswith(merged.res_name, f"{LIGAND_NAME}."))
+    assert not np.any(np.char.startswith(merged.res_name, f"{LIGAND_RES_NAME}."))
     pbt = pose.packed_block_types
     expected_frag_res_ids = {
         (
@@ -245,7 +73,7 @@ def test_fragmented_ligand_export_restores_original_residue(torch_device):
     assert {
         (int(res_id), str(res_name))
         for res_id, res_name in zip(split.res_id, split.res_name)
-        if str(res_name).startswith(f"{LIGAND_NAME}.")
+        if str(res_name).startswith(f"{LIGAND_RES_NAME}.")
     } == expected_frag_res_ids
 
     split_records = _atom_records_from_pose_stack(pose, merge_fragments=False)
@@ -262,37 +90,13 @@ def test_fragmented_ligand_export_restores_original_residue(torch_device):
     )
 
 
-def test_fragmentation_uses_ligand_already_in_parameter_database(torch_device):
-    from tmol import pose_stack_from_atom_array
-
-    structure, params_path, preparation = _load_fixture()
-    _, whole_context, _ = _build(structure, params_path, torch_device, fragmented=False)
-    annotated = _annotate_at_bridge(structure, preparation)
-
-    pose = pose_stack_from_atom_array(
-        annotated,
-        device=torch_device,
-        param_db=whole_context.parameter_database,
-        prepare_ligands=True,
-        optimize_hydrogens=False,
-    )
-
-    pbt = pose.packed_block_types
-    frag_names = sorted(
-        pbt.active_block_types[int(pose.block_type_ind[e.pose_ind, e.block_ind])].name
-        for e in pose.split_block_mapping.entries
-        if e.pose_ind == 0
-    )
-    assert frag_names == ["LG1.1", "LG1.2"]
-
-
 def test_fragmented_ligand_preserves_atom37_routing(torch_device):
     from tmol.io import pose_stack_from_atom37_and_topology
     from tmol.io import prepare_atom37_pose_builder
 
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
+    structure, params_path, preparation = load_fixture()
+    annotated = annotate_at_bridge(structure, preparation)
+    _, context, _ = build_complex(annotated, params_path, torch_device)
 
     n_atoms = annotated.array_length()
     annotated.set_annotation("token_id", np.arange(n_atoms, dtype=np.int64))
@@ -329,162 +133,10 @@ def test_fragmented_ligand_preserves_atom37_routing(torch_device):
     torch.testing.assert_close(actual_shifted.coords, expected_shifted.coords)
 
 
-def test_fragment_interactions_validate_inputs(torch_device):
-    from tmol import calculate_fragment_interactions
-
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, _, mapping = _build(annotated, params_path, torch_device, fragmented=True)
-
-    with pytest.raises(TypeError, match="boolean"):
-        calculate_fragment_interactions(
-            pose,
-            torch.zeros_like(pose.block_type_ind),
-            sfxn=None,
-        )
-
-    partner_mask = ~_fragment_block_mask(pose, mapping) & (pose.block_type_ind >= 0)
-    with pytest.raises(ValueError, match="sfxn is required"):
-        calculate_fragment_interactions(
-            pose,
-            partner_mask,
-            sfxn=None,
-        )
-
-
-def test_duplicate_ligand_names_require_same_fragment_layout():
-    from tmol.ligand import LigandPreparationError
-    from tmol.ligand import prepare_ligands
-
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    ligand = annotated[annotated.res_name == LIGAND_NAME]
-    duplicate = ligand.copy()
-    duplicate.res_id[:] = ligand.res_id[0] + 1
-    duplicate.tmol_fragment_id[:] = 3 - duplicate.tmol_fragment_id
-
-    with pytest.raises(LigandPreparationError, match="same name"):
-        prepare_ligands(
-            ligand + duplicate,
-            params_files=[str(params_path)],
-            return_fragment_definitions=True,
-        )
-
-
-def test_prepare_ligands_rejects_too_small_fragment():
-    from tmol.ligand import LigandPreparationError
-    from tmol.ligand import prepare_ligands
-
-    structure, params_path, _ = _load_fixture("egfr")
-    annotated = structure.copy()
-    ligand_mask = annotated.res_name == LIGAND_NAME
-    fragment_ids = np.zeros(annotated.array_length(), dtype=np.int32)
-    fragment_ids[ligand_mask] = 2
-    fragment_ids[ligand_mask & np.isin(annotated.atom_name, ["C1", "C2", "H1"])] = 1
-    annotated.set_annotation(FRAGMENT_ID_ANNOTATION, fragment_ids)
-
-    with pytest.raises(
-        LigandPreparationError,
-        match=f"invalid {FRAGMENT_ID_ANNOTATION} annotation.*at least 3 heavy atoms",
-    ):
-        prepare_ligands(
-            annotated,
-            params_files=[str(params_path)],
-            return_fragment_definitions=True,
-        )
-
-
-def test_prepare_ligands_rejects_unassigned_fragment_atoms_public_path():
-    from tmol.ligand import LigandPreparationError
-    from tmol.ligand import prepare_ligands
-
-    structure, params_path, _ = _load_fixture("egfr")
-    annotated = structure.copy()
-    ligand_mask = annotated.res_name == LIGAND_NAME
-    fragment_ids = np.zeros(annotated.array_length(), dtype=np.int32)
-    fragment_ids[ligand_mask] = 1
-    fragment_ids[ligand_mask & np.isin(annotated.atom_name, ["C1", "C2", "C3"])] = 2
-    fragment_ids[ligand_mask & (annotated.atom_name == "H1")] = 0
-    annotated.set_annotation(FRAGMENT_ID_ANNOTATION, fragment_ids)
-
-    with pytest.raises(
-        LigandPreparationError,
-        match=f"invalid {FRAGMENT_ID_ANNOTATION} annotation.*positive",
-    ):
-        prepare_ligands(
-            annotated,
-            params_files=[str(params_path)],
-            return_fragment_definitions=True,
-        )
-
-
-def test_fragment_validation_rejects_unsupported_layouts():
-    from tmol.ligand._fragmentation import (
-        _fragment_atom_tree,
-        _validate_bonded_cut_layout,
-        _validate_scoring_cut_layout,
-    )
-
-    with pytest.raises(ValueError, match="one connected component"):
-        _fragment_atom_tree(
-            ("A", "B"),
-            (),
-            {"A": np.zeros(3), "B": np.ones(3)},
-        )
-
-    _, _, preparation = _load_fixture()
-    with pytest.raises(ValueError, match="hbond/lk_ball acceptor geometry"):
-        _validate_scoring_cut_layout(preparation.residue_type, (("O1", "C1"),))
-
-    adjacency = {
-        "A": ("B",),
-        "B": ("A", "C"),
-        "C": ("B", "D"),
-        "D": ("C",),
-    }
-    with pytest.raises(ValueError, match="torsions spanning three blocks"):
-        _validate_bonded_cut_layout("LG1", adjacency, (("A", "B"), ("C", "D")))
-
-
-def test_fragment_mapping_is_stable_for_atom_array_stack(torch_device):
-    from tmol import pose_stack_from_atom_array
-
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
-    stack = struc.stack([annotated, annotated])
-    pose = pose_stack_from_atom_array(
-        stack,
-        device=torch_device,
-        context=context,
-        optimize_hydrogens=False,
-    )
-    mapping = pose.split_block_mapping
-    assert pose.n_poses == 2
-    assert len(mapping.entries) == 4  # 2 poses × 2 fragments
-    # Each distinct fragment block index appears in both poses
-    pose0_block_inds = {e.block_ind for e in mapping.entries if e.pose_ind == 0}
-    assert len(pose0_block_inds) == 2
-    for block_ind in pose0_block_inds:
-        assert {e.pose_ind for e in mapping.entries if e.block_ind == block_ind} == {
-            0,
-            1,
-        }
-    assert pose.clone().split_block_mapping is mapping
-    split_mapping = pose.split(1).split_block_mapping
-    assert len(split_mapping.entries) == 2
-    assert {e.pose_ind for e in split_mapping.entries} == {0}
-    assert len({e.block_ind for e in split_mapping.entries}) == 2
-
-
 def test_pose_stack_builder_preserves_fragment_mapping(torch_device):
     from tmol import beta2016_score_function, calculate_fragment_interactions
 
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, context, mapping = _build(
-        annotated, params_path, torch_device, fragmented=True
-    )
+    pose, context, mapping = build_fragmented(torch_device)
 
     # A generic ``cuda`` request must still record the concrete tensor device.
     builder_device = torch.device(torch_device.type)
@@ -537,11 +189,7 @@ def test_fragmented_ligand_minimize_and_pack_e2e(torch_device):
     )
     from tmol import beta2016_score_function, calculate_fragment_interactions
 
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, context, mapping = _build(
-        annotated, params_path, torch_device, fragmented=True
-    )
+    pose, context, mapping = build_fragmented(torch_device)
     fragment_mask = _fragment_block_mask(pose, mapping)
     sfxn = beta2016_score_function(
         device=torch_device, param_db=context.parameter_database
@@ -598,17 +246,15 @@ def test_fragmented_ligand_ddg_and_total_pose_parity(
     from tmol.ops import calculate_block_pair_ddg
     from tmol import beta2016_score_function, calculate_fragment_interactions
 
-    structure, params_path, preparation = _load_fixture(target)
+    structure, params_path, preparation = load_fixture(target)
     annotated = (
-        _annotate_at_bridge(structure, preparation)
+        annotate_at_bridge(structure, preparation)
         if fragmentation == "bridge"
-        else _annotate_at_cuts(structure, preparation, MULTI_CUTS[target])
+        else annotate_at_cuts(structure, preparation, MULTI_CUTS[target])
     )
-    whole, whole_context, _ = _build(
-        structure, params_path, torch_device, fragmented=False
-    )
-    fragmented, fragment_context, mapping = _build(
-        annotated, params_path, torch_device, fragmented=True
+    whole, whole_context, _ = build_complex(structure, params_path, torch_device)
+    fragmented, fragment_context, mapping = build_complex(
+        annotated, params_path, torch_device
     )
     if fragmentation == "multi":
         pose0_entries = [e for e in mapping.entries if e.pose_ind == 0]
@@ -646,7 +292,7 @@ def test_fragmented_ligand_ddg_and_total_pose_parity(
         if block_type_index < 0:
             continue
         block_type = whole.packed_block_types.active_block_types[block_type_index]
-        whole_ligand[0, block_index] = block_type.name == LIGAND_NAME
+        whole_ligand[0, block_index] = block_type.name == LIGAND_RES_NAME
     fragment_ligand = _fragment_block_mask(fragmented, mapping)
     whole_partner = ~whole_ligand & (whole.block_type_ind >= 0)
     fragment_partner = ~fragment_ligand & (fragmented.block_type_ind >= 0)
@@ -767,14 +413,6 @@ def test_fragmented_ligand_ddg_and_total_pose_parity(
                 )
 
 
-def _build_fragmented(torch_device):
-    """Load the ACE fixture, annotate at the first bridge cut, and return the fragmented pose."""
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    pose, _ctx, mapping = _build(annotated, params_path, torch_device, fragmented=True)
-    return pose, mapping
-
-
 def _make_unsplit_intermediates(pose):
     """Compute the intermediate data structures that unsplit_pose_stack builds internally."""
     from tmol.utility.tensor._common_operations import _exclusive_cumsum2d
@@ -812,7 +450,7 @@ def _make_unsplit_intermediates(pose):
 
 def test_unsplit_build_coords_fragment_atoms_at_original_positions(torch_device):
     """split_to_orig_atom_inds correctly routes each fragment atom to its slot."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     groups, sbs, el, per_pose, _, new_bco, new_max_n_atoms, _ = (
         _make_unsplit_intermediates(pose)
     )
@@ -842,7 +480,7 @@ def test_unsplit_build_coords_fragment_atoms_at_original_positions(torch_device)
 
 def test_unsplit_build_coords_non_fragment_blocks_unchanged(torch_device):
     """Atoms from non-split blocks are copied verbatim."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     groups, sbs, el, per_pose, _, new_bco, new_max_n_atoms, _ = (
         _make_unsplit_intermediates(pose)
     )
@@ -874,7 +512,7 @@ def test_unsplit_build_coords_non_fragment_blocks_unchanged(torch_device):
 
 def test_unsplit_connections_intra_fragment_bond_removed(torch_device):
     """The inter-fragment cut bond is absent from the output connection tensor."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     groups, sbs, el, per_pose, _, _, _, old_to_new = _make_unsplit_intermediates(pose)
     pbt = pose.packed_block_types
     n_poses = len(pose)
@@ -904,7 +542,7 @@ def test_unsplit_connections_intra_fragment_bond_removed(torch_device):
 
 def test_unsplit_connections_non_fragment_block_connections_preserved(torch_device):
     """Connections between non-split blocks are unchanged after unsplitting."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     groups, sbs, el, per_pose, _, _, _, old_to_new = _make_unsplit_intermediates(pose)
     pbt = pose.packed_block_types
     n_poses = len(pose)
@@ -941,7 +579,7 @@ def test_unsplit_connections_non_fragment_block_connections_preserved(torch_devi
 
 def test_unsplit_chain_and_pdb_shape_and_metadata(torch_device):
     """Output tensors have the right shape; chain IDs and residue labels are preserved."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     groups, sbs, el, per_pose, _, new_bco, new_max_n_atoms, old_to_new = (
         _make_unsplit_intermediates(pose)
     )
@@ -985,8 +623,8 @@ def test_unsplit_chain_and_pdb_shape_and_metadata(torch_device):
 
 def test_unsplit_pose_stack_no_split_mapping_is_noop(torch_device):
     """With no split_block_mapping, unsplit_pose_stack is a near-identity."""
-    structure, params_path, _ = _load_fixture()
-    pose, _, _ = _build(structure, params_path, torch_device, fragmented=False)
+    structure, params_path, _ = load_fixture()
+    pose, _, _ = build_complex(structure, params_path, torch_device)
     assert pose.split_block_mapping is None
     result = _unsplit_pose_stack(pose)
     assert result.split_block_mapping is None
@@ -995,7 +633,7 @@ def test_unsplit_pose_stack_no_split_mapping_is_noop(torch_device):
 
 def test_unsplit_pose_stack_block_count_decreases_by_one(torch_device):
     """Two fragment blocks collapse into one original block, reducing the count by 1."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     n_before = int(torch.sum(pose.block_type_ind >= 0).item())
     result = _unsplit_pose_stack(pose)
     n_after = int(torch.sum(result.block_type_ind >= 0).item())
@@ -1004,7 +642,7 @@ def test_unsplit_pose_stack_block_count_decreases_by_one(torch_device):
 
 def test_unsplit_pose_stack_original_block_type_restored(torch_device):
     """The original ligand type (LG1) is present; fragment types (LG1.1, LG1.2) are gone."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     result = _unsplit_pose_stack(pose)
     pbt = result.packed_block_types
     names = {
@@ -1012,21 +650,21 @@ def test_unsplit_pose_stack_original_block_type_restored(torch_device):
         for b in range(result.max_n_blocks)
         if int(result.block_type_ind[0, b]) >= 0
     }
-    assert LIGAND_NAME in names
-    assert f"{LIGAND_NAME}.1" not in names
-    assert f"{LIGAND_NAME}.2" not in names
+    assert LIGAND_RES_NAME in names
+    assert f"{LIGAND_RES_NAME}.1" not in names
+    assert f"{LIGAND_RES_NAME}.2" not in names
 
 
 def test_unsplit_pose_stack_clears_split_block_mapping(torch_device):
     """The result always has split_block_mapping=None."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     result = _unsplit_pose_stack(pose)
     assert result.split_block_mapping is None
 
 
 def test_unsplit_pose_stack_fragment_atom_coords_preserved(torch_device):
     """Every atom in the unsplit ligand block carries coordinates from its fragment."""
-    pose, _ = _build_fragmented(torch_device)
+    pose, _, _ = build_fragmented(torch_device)
     result = _unsplit_pose_stack(pose)
 
     pbt_r = result.packed_block_types
@@ -1035,7 +673,7 @@ def test_unsplit_pose_stack_fragment_atom_coords_preserved(torch_device):
         for b in range(result.max_n_blocks)
         if int(result.block_type_ind[0, b]) >= 0
         and pbt_r.active_block_types[int(result.block_type_ind[0, b])].name
-        == LIGAND_NAME
+        == LIGAND_RES_NAME
     )
     lig_off = int(result.block_coord_offset[0, lig_block])
 
@@ -1060,9 +698,9 @@ def test_unsplit_pose_stack_two_pose_stack(torch_device):
     """A two-pose fragmented stack is correctly unsplit pose-independently."""
     from tmol import pose_stack_from_atom_array
 
-    structure, params_path, preparation = _load_fixture()
-    annotated = _annotate_at_bridge(structure, preparation)
-    _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
+    structure, params_path, preparation = load_fixture()
+    annotated = annotate_at_bridge(structure, preparation)
+    _, context, _ = build_complex(annotated, params_path, torch_device)
     stack = struc.stack([annotated, annotated])
     fragmented = pose_stack_from_atom_array(
         stack, device=torch_device, context=context, optimize_hydrogens=False
@@ -1078,4 +716,4 @@ def test_unsplit_pose_stack_two_pose_stack(torch_device):
             for b in range(result.max_n_blocks)
             if int(result.block_type_ind[p, b]) >= 0
         }
-        assert LIGAND_NAME in names, f"Ligand missing in pose {p} after unsplitting"
+        assert LIGAND_RES_NAME in names, f"Ligand missing in pose {p} after unsplitting"
