@@ -221,9 +221,10 @@ def test_kinematic_minimization_and_fast_relax(backend, relpath):
     assert np.isfinite(e_kin) and e_kin <= e0 + 1e-2
     if "1ubq" in relpath:
         rel = mod.fast_relax(pose, sfxn, seed=11, num_repeats=1, schedule=[0.5, 1.0])
-        assert np.isfinite(
-            float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
-        )
+        # Score the repacked topology with the original objective.
+        final = float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
+        assert np.isfinite(final) and final <= e0 + 1e-3
+        assert float(scorer(pose.coords).sum()) == pytest.approx(e0, abs=1e-3)
 
 
 def _check_armijo_settings(backend, **settings):
