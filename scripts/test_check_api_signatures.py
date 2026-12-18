@@ -707,6 +707,20 @@ def test_base_mode_flags_entries_for_no_break(git_repo, capsys):
     assert main(["--root", str(git_repo), "--base", head]) == 0
 
 
+def test_base_mode_flags_a_renamed_entry_for_no_break(git_repo, capsys):
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(git_repo)
+    base = _commit(git_repo, "an earlier pull request's break")
+    # Git would report this as a rename of the inherited entry.
+    old = git_repo / "changes/+tmol.Thing.inherited.breaking.md"
+    old.rename(git_repo / "changes/+tmol.Thing.size.breaking.md")
+    _commit(git_repo, "an entry for no break")
+    capsys.readouterr()
+    assert main(["--root", str(git_repo), "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "  tmol.Thing.size: changes/+tmol.Thing.size.breaking.md" in out
+
+
 def test_base_mode_accepts_a_revert_of_a_break_on_base(git_repo):
     _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
     _accept_breaks(git_repo)

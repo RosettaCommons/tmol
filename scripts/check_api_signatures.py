@@ -621,7 +621,18 @@ def _git_show(root: Path, ref: str, path: Path) -> str | None:
 def _changed_entries(root: Path, base: str) -> dict[str, str]:
     """{key: path} of entries added or changed since ``base``."""
     names = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=AM", base, "--", str(ENTRIES)],
+        # Without --no-renames, git pairs a deleted entry with a similar new
+        # one and reports a rename, which the filter would skip.
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=AM",
+            base,
+            "--",
+            str(ENTRIES),
+        ],
         cwd=root,
         check=True,
         capture_output=True,
