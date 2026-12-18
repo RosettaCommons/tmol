@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any, SupportsFloat
@@ -142,21 +143,32 @@ class ScoreTermLifecycle:
         )
         return (ljlk, elec) if ljlk is not None and elec is not None else ()
 
-    def set_weight(self, score_type: Enum, weight: float) -> None:
-        """Activate or release the whole term before writing a channel weight."""
+    def _weight_channel(self, score_type):
         channel = coerce_score_type(score_type, self._score_type)
         if channel is self._score_type.n_score_types:
             raise NotImplementedError(
                 "n_score_types is a sentinel, not a score channel"
             )
-        self.update_term_membership(channel, weight)
+        return channel
+
+    def set_weight(self, score_type: Enum, weight: float) -> None:
+        """Set a finite weight. Term membership follows the stored precision."""
+        channel = self._weight_channel(score_type)
+        weight, value = self._prepare_weight(weight)
+        if not math.isfinite(value):
+            raise ValueError("score weights must be finite")
+        self.update_term_membership(channel, value)
         self._store_weight(channel, weight)
+
+    def _prepare_weight(self, weight):
+        """Return the weight to store and its scalar value for membership checks."""
+        raise NotImplementedError
 
     def _store_weight(self, channel, weight):
         raise NotImplementedError
 
     def get_weight(self, score_type: Enum) -> SupportsFloat:
-        return self._read_weight(coerce_score_type(score_type, self._score_type))
+        return self._read_weight(self._weight_channel(score_type))
 
     def _read_weight(self, channel):
         raise NotImplementedError

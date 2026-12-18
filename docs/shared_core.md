@@ -34,8 +34,10 @@ formula and keep the precision of their input arrays.
 - For changes to term metadata, update `ScoreTerm` and the registry in
   `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
   to load weights, apply options and manage active terms. A single channel
-  index determines term order and body-count groups. Setting the last
-  nonzero weight of a term to zero removes it from the scorer.
+  index determines term order and body-count groups. Both frontends check
+  weights at storage precision before changing the active terms. Nonfinite
+  weights raise `ValueError`. Setting the last nonzero weight of a term to
+  zero removes it from the scorer.
 - For hydrogen bonds and water generation, `native_bond_inputs` in
   `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
   in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
