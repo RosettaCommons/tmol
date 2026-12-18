@@ -1,0 +1,234 @@
+#pragma once
+
+#include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/block_pair.hh>
+#include <tmol/score/common/count_pair.hh>
+#include <tmol/score/common/data_loading.hh>
+#include <tmol/score/common/diamond_macros.hh>
+#include <tmol/score/common/tile_atom_pair_evaluation.hh>
+#include <tmol/utility/portable/array.hh>
+#include <tmol/utility/portable/matrix.hh>
+
+namespace tmol {
+namespace score {
+namespace common {
+
+// A potential returns one value and radial derivative per channel. The
+// traversal handles distance cutoffs, count-pair separation and Cartesian
+// gradients for whole poses, block pairs and sparse rotamers.
+template <typename Real, int Channels>
+struct AtomPairResult {
+  tmol::portable::array<Real, Channels> energy;
+  tmol::portable::array<Real, Channels> derivative;
+};
+
+template <
+    bool Weighted,
+    bool Charged,
+    tmol::Device D,
+    typename GradReal,
+    typename Real,
+    int Channels,
+    typename Weights,
+    typename GradientView>
+TMOL_DEVICE_FUNC void add_pair_gradient(
+    int atom1,
+    int atom2,
+    Real dist,
+    TMOL_THREAD tmol::portable::Vec<Real, 3> const& delta,
+    TMOL_THREAD tmol::portable::array<Real, Channels> const& radial_derivatives,
+    TMOL_THREAD Weights const& weights,
+    GradientView gradients,
+    Real scale = Real(1)) {
+  tmol::portable::Vec<Real, 3> unit({0, 0, 0});
+  if (dist != 0) {
+    // Preserve the established rounding for each parameter layout.
+    if constexpr (Charged)
+      unit = delta * (Real(1) / dist);
+    else
+      unit = delta / dist;
+  }
+  // Backward contracts all channels into one atom gradient. The forward
+  // derivative path retains an independent gradient for each channel.
+#pragma unroll
+  for (int t = 0; t < (Weighted ? 1 : Channels); ++t) {
+    Real radial = radial_derivatives[t];
+    if constexpr (Weighted) {
+      radial *= weights[0];
+#pragma unroll
+      for (int k = 1; k < Channels; ++k)
+        radial += weights[k] * radial_derivatives[k];
+      radial *= scale;
+    }
+    // Skip all three components together to avoid a branch per atomic add.
+    if (radial == 0) continue;
+    auto const force = radial * unit;
+#pragma unroll
+    for (int axis = 0; axis < 3; ++axis) {
+      accumulate_grad<D, GradReal>::add(gradients[t][atom1][axis], force[axis]);
+      accumulate_grad<D, GradReal>::add(
+          gradients[t][atom2][axis], -force[axis]);
+    }
+  }
+}
+
+template <
+    PairEvaluationMode Mode,
+    template <tmol::Device> class DeviceDispatch,
+    tmol::Device D,
+    class Potential,
+    int TileSize,
+    typename Data,
+    typename Types,
+    typename Paths,
+    typename Load,
+    typename Ctx,
+    typename Shared,
+    typename PoseAccum>
+TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
+    TMOL_THREAD Ctx const& ctx,
+    TMOL_SHARED_REF(Shared) shared,
+    TMOL_THREAD Data& data,
+    Types type_params,
+    Paths intra_paths,
+    TMOL_THREAD Load const& load_tile,
+    int cta,
+    PoseAccum cpu_pose_accum,
+    WorkgroupLane<D> lane = {},
+    int pair_shard = 0,
+    int pair_shards = 1) {
+  using Real = typename Ctx::Scalar;
+  constexpr int nt = Shared::nt;
+  BlockPair pair;
+  constexpr int channels = Potential::channels;
+  constexpr bool derivatives = Mode != PairEvaluationMode::Energy;
+  constexpr bool weighted = Mode == PairEvaluationMode::Backward;
+  using Scores = tmol::portable::array<Real, channels>;
+  Scores weights{};
+  if (!pair.load<Mode>(ctx, cta, weights)) return;
+
+  auto const gradients = ctx.dV_dcoords;
+  bool const crossover_3full = pair.crossover_3full(ctx);
+  count_pair::prepare<DeviceDispatch, D, nt>(ctx, pair, data, shared.m, lane);
+  data.global_params = ctx.global_params[0];
+  data.r1.coords = shared.m.coords1;
+  data.r2.coords = shared.m.coords2;
+  data.r1.path_dist = shared.m.path_dist1;
+  data.r2.path_dist = shared.m.path_dist2;
+
+  // These local lambdas inherit the device context. Explicit CUDA lambda
+  // annotations cannot be used with a local tile loader as a template argument.
+  auto evaluate_tile = [=](TMOL_THREAD Data& tile,
+                           int start1,
+                           int start2,
+                           bool intra) {
+    auto score_in_range =
+        [&](int offset1,
+            int offset2,
+            int i,
+            int j,
+            TMOL_THREAD Data const& atoms,
+            Real dist2,
+            TMOL_THREAD tmol::portable::Vec<Real, 3> const& delta) {
+          int const separation =
+              intra ? intra_paths[atoms.r1.block_type][offset1 + i][offset2 + j]
+                    : count_pair::interres_separation<TileSize>(
+                          atoms, i, j, crossover_3full);
+          if (separation < 4) return Scores{};
+          Real const dist = tmol::portable::math::sqrt(dist2);
+          auto const result = Potential::template evaluate<derivatives, Real>(
+              dist,
+              separation,
+              atoms.r1.parameter(i, type_params),
+              atoms.r2.parameter(j, type_params),
+              atoms.global_params);
+          if (derivatives) {
+            add_pair_gradient<
+                weighted,
+                Data::charged,
+                D,
+                typename Ctx::GradientReal>(
+                atoms.r1.rot_coord_offset + offset1 + i,
+                atoms.r2.rot_coord_offset + offset2 + j,
+                dist,
+                delta,
+                result.derivative,
+                weights,
+                gradients);
+          }
+          return weighted ? Scores{} : result.energy;
+        };
+    auto score = [&](int offset1,
+                     int offset2,
+                     int i,
+                     int j,
+                     TMOL_THREAD Data const& atoms) {
+      // Keep the cutoff test in the inner loop even when the compiler
+      // chooses to call the potential and separation logic out of line.
+      auto const delta = coord_from_shared(atoms.r1.coords, i)
+                         - coord_from_shared(atoms.r2.coords, j);
+      Real const dist2 = delta.squaredNorm();
+      Real const cutoff = atoms.global_params.max_dis;
+      if (derivatives ? dist2 >= cutoff * cutoff : dist2 > cutoff * cutoff)
+        return Scores{};
+      return score_in_range(offset1, offset2, i, j, atoms, dist2, delta);
+    };
+    auto evaluate = [&](int tid) {
+      Scores sum = evaluate_atom_pairs<TileSize, Scores>(
+          tid + pair_shard * nt,
+          nt * pair_shards,
+          start1,
+          start2,
+          intra,
+          tile,
+          score);
+#pragma unroll
+      for (int t = 0; t < channels; ++t) tile.totals[t] += sum[t];
+    };
+    DeviceDispatch<D>::template for_each_in_workgroup<nt>(evaluate, lane);
+  };
+  auto inter = [=](TMOL_THREAD Data& tile, int i, int j) {
+    evaluate_tile(tile, i, j, false);
+  };
+  auto intra = [=](TMOL_THREAD Data& tile, int i, int j) {
+    evaluate_tile(tile, i, j, true);
+  };
+
+  tile_evaluate_rot_pair<DeviceDispatch, D, TileSize>(
+      pair, data, shared.m, load_tile, inter, intra, lane);
+
+  if constexpr (Mode != PairEvaluationMode::Backward) {
+    auto reduce_energies = [&](int tid) {
+      auto reduce = [&](Real value) {
+        return DeviceDispatch<D>::template reduce_in_workgroup<nt>(
+            value, shared, tmol::portable::plus_t<Real>(), lane);
+      };
+      Scores totals{};
+#pragma unroll
+      for (int term = 0; term < channels; ++term)
+        totals[term] = reduce(data.totals[term]);
+      if (tid != 0) return;
+#pragma unroll
+      for (int term = 0; term < channels; ++term) {
+        if constexpr (Ctx::is_rotamer) {
+          ctx.output[term][cta] = totals[term];
+        } else {
+          int const p = pair.pose;
+          if (ctx.output_block_pair_energies) {
+            ctx.output[term][p][pair.block1][pair.block2] = totals[term];
+          } else if constexpr (D == tmol::Device::CPU && !Data::charged) {
+            cpu_pose_accum[channels * p + term] += totals[term];
+          } else {
+            accumulate<D, Real>::add(ctx.output[term][p][0][0], totals[term]);
+          }
+        }
+      }
+    };
+    DeviceDispatch<D>::template for_each_in_workgroup<nt>(
+        reduce_energies, lane);
+  }
+}
+
+}  // namespace common
+}  // namespace score
+}  // namespace tmol

@@ -26,14 +26,16 @@ from tmol.score._annotation_cache import (
 )
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
-from tmol.score._energy_term import EnergyTerm
-from tmol_core.scoring.channels import bind_native_terms
+from tmol.score._chemical_database import AtomTypeParamResolver
+from tmol.score._energy_term import EnergyTerm, _score_bridge
+from tmol_core.scoring.channels import bind_score_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _iter_rotamer_dispatches,
     _pose_scoring_parameters,
+    _rotamer_scoring_parameters,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -66,8 +68,6 @@ from tmol_core.scoring.disulfide import (
     disulfide_parameter_columns,
     DisulfidePreparation,
     disulfide_connections,
-    disulfide_parameter_signs,
-    pack_disulfide_connections,
 )
 from tmol_core.scoring.dunbrack_topology import (  # noqa: F401
     DunbrackBlockAttrs,
@@ -80,6 +80,7 @@ from tmol_core.scoring.dunbrack_topology import (  # noqa: F401
 from tmol_core.scoring.elec import (  # noqa: F401
     ElecBlockGeometry as _BlockGeometry,
     ElecBlockParameters as _BlockParameters,
+    charge_override_settings,
     native_elec_global_parameters,
     pack_elec_parameters,
     prepare_elec_block,
@@ -87,6 +88,7 @@ from tmol_core.scoring.elec import (  # noqa: F401
 from tmol_core.scoring.genbonded import (  # noqa: F401
     MAX_HIER_DEPTH,
     GenBondedPreparation,
+    has_generic_atoms,
     _linear_centers,
 )
 from tmol_core.scoring.hbond import (
@@ -96,12 +98,13 @@ from tmol_core.scoring.hbond import (
 )
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
+    LJLKOptions,
     ljlk_global_columns,
     ljlk_type_columns,
+    ljlk_type_parameters,
 )
 from tmol_core.scoring.lk_ball import (
     LK_BALL_SCORING_FIELDS,
-    LK_BALL_TYPE_FIELDS,
     WATER_TORSION_FIELDS,
     native_lk_ball_global_parameters,
     native_lk_ball_type_parameters,
@@ -116,7 +119,7 @@ from tmol_core.scoring.metal import (  # noqa: F401
     MetalCoordinationPreparation,
     validate_donors,
 )
-from tmol_core.scoring.ref import reference_energies, reference_weight
+from tmol_core.scoring.ref import reference_energies
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
 _INTER_TABLE_CACHE = WeakIdentityLRU()
@@ -144,12 +147,18 @@ def _set_attrs(obj, mapping: dict[str, Any]):
         setattr(obj, k, v)
 
 
+def _scoring_annotation(term, pbt, name, key):
+    """Reuse the active tables without republishing every residue attribute."""
+    cached = _latest_annotation(pbt, name, key)
+    return term.setup_packed_block_types(pbt) if cached is None else cached
+
+
 # ---------------------------------------------------------------------------
 # LJLK
 # ---------------------------------------------------------------------------
 
 
-class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
+class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
     _term_key = "ljlk"
     _rotamer_dispatch_key = "sphere_overlap"
     type_params: LJLKTypeParams
@@ -171,7 +180,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
         self._max_dis = float(param_db.scoring.ljlk.global_parameters.max_dis)
         self.tile_size = LJLKEnergyTerm.tile_size
-        self.soft_repulsive = False
         self.rosetta_typed = frozenset(param_db.scoring.genbonded.rosetta_typed)
         self._ljlk_block_key = AnnotationKey.from_sources(
             param_db.chemical, settings=(self.tile_size,)
@@ -185,19 +193,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 self.rosetta_typed,
             ),
         )
-
-    def set_options(self, options: dict) -> None:
-        self.soft_repulsive = options.get("soft_rep", False)
-
-    def get_pose_score_term_function(self) -> Callable:
-        from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores
-
-        return _ljlk_pose_scores
-
-    def get_rotamer_score_term_function(self) -> Callable:
-        from tmol.score.ljlk.potentials._compiled import _ljlk_rotamer_scores
-
-        return _ljlk_rotamer_scores
 
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
@@ -278,7 +273,8 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | float]:
-        ann = self.setup_packed_block_types(pose_stack.packed_block_types)
+        pbt = pose_stack.packed_block_types
+        ann = _scoring_annotation(self, pbt, "_ljlk_annotation", self._ljlk_packed_key)
         fields = {
             name: getattr(self.type_params, name).to(torch.float32)
             for name in LJLK_NATIVE_TYPE_FIELDS
@@ -287,7 +283,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         global_params = torch.stack(
             ljlk_global_columns(self.global_params, self.soft_repulsive), dim=1
         )
-        pbt = pose_stack.packed_block_types
         return [
             pose_stack.inter_block_bondsep.near_blocks,
             pose_stack.inter_block_bondsep.bondsep,
@@ -318,6 +313,18 @@ class _PackedElecParameters:
     intra: torch.Tensor
     all_ligand_typed: torch.Tensor
     block_geometry: tuple
+
+
+_ELEC_FIELDS = (
+    "elec_partial_charge",
+    "elec_inter_repr_path_distance",
+    "elec_intra_repr_path_distance",
+)
+
+
+def _elec_key(key, block_types):
+    settings = charge_override_settings(block_types)
+    return AnnotationKey(key.sources, key.settings + settings) if settings else key
 
 
 class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
@@ -351,26 +358,11 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         self._scoring_global_params = None
         self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
 
-    def get_pose_score_term_function(self) -> Callable:
-        from tmol.score.elec.potentials._compiled import _elec_pose_scores
-
-        return _elec_pose_scores
-
-    def get_rotamer_score_term_function(self) -> Callable:
-        from tmol.score.elec.potentials._compiled import _elec_rotamer_scores_shared
-
-        return _elec_rotamer_scores_shared
-
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
     def setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters:
         super().setup_block_type(block_type)
-        fields = (
-            "elec_partial_charge",
-            "elec_inter_repr_path_distance",
-            "elec_intra_repr_path_distance",
-        )
 
         def build():
             prev = _latest_annotation(block_type, "_elec_annotation")
@@ -389,9 +381,9 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         return _get_or_store_annotation(
             block_type,
             "_elec_annotation",
-            self._block_annotation_key,
+            _elec_key(self._block_annotation_key, (block_type,)),
             build,
-            fields=fields,
+            fields=_ELEC_FIELDS,
         )
 
     def setup_packed_block_types(
@@ -399,11 +391,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     ) -> _PackedElecParameters:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        bt_fields = (
-            "elec_partial_charge",
-            "elec_inter_repr_path_distance",
-            "elec_intra_repr_path_distance",
-        )
 
         def build():
             prev = _latest_annotation(pbt, "_elec_annotation")
@@ -419,13 +406,12 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 and len(geom) == len(prev.block_geometry)
                 and all(a is b for a, b in zip(geom, prev.block_geometry))
             )
-            reuse_lig = prev is not None and prev.rosetta_typed == self.rosetta_typed
             packed = pack_elec_parameters(
                 pbt.active_block_types,
                 blocks,
                 pbt.max_n_atoms,
                 include_geometry=not reuse_geom,
-                include_ligand_flags=not reuse_lig,
+                include_ligand_flags=prev is None,
             )
             charges = torch.as_tensor(packed.charges, device=self.device)
             inter = (
@@ -440,7 +426,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             )
             all_lig = (
                 prev.all_ligand_typed
-                if reuse_lig
+                if prev is not None
                 else torch.as_tensor(packed.all_ligand_typed, device=self.device)
             )
             pbt.elec_partial_charge, pbt.elec_inter_repr_path_distance = charges, inter
@@ -455,10 +441,10 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         return _get_or_store_annotation(
             pbt,
             "_elec_annotation",
-            self._packed_annotation_key,
+            _elec_key(self._packed_annotation_key, pbt.active_block_types),
             build,
-            fields=(*bt_fields, "elec_all_atoms_ligand_typed"),
-            block_fields=bt_fields,
+            fields=(*_ELEC_FIELDS, "elec_all_atoms_ligand_typed"),
+            block_fields=_ELEC_FIELDS,
         )
 
     def get_score_term_attributes(
@@ -469,8 +455,9 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 native_elec_global_parameters(self.elec_database.global_parameters)
             ).to(pose_stack.device)
             self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
-        p = self.setup_packed_block_types(pose_stack.packed_block_types)
         pbt = pose_stack.packed_block_types
+        key = _elec_key(self._packed_annotation_key, pbt.active_block_types)
+        p = _scoring_annotation(self, pbt, "_elec_annotation", key)
         return [
             pose_stack.inter_block_bondsep.near_blocks,
             pose_stack.inter_block_bondsep.bondsep,
@@ -503,29 +490,20 @@ def _hbond_base_arguments(common_args, pose_stack, hb):
 
 
 def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
-    from tmol.score.hbond.potentials._compiled import _gen_hbond_base_indices
-
     if rotamer_set is None:
         common = (
             pose_stack.coords.reshape(-1, 3).contiguous(),
             *_pose_scoring_parameters(pose_stack),
         )
     else:
-        r = rotamer_set
         common = (
-            r.coords.reshape(-1, 3),
-            r.coord_offset_for_rot.to(torch.int32),
-            None,
-            r.rot_offset_for_block.to(torch.int32),
-            r.first_rot_block_type.to(torch.int32),
-            r.block_ind_for_rot.to(torch.int32),
-            r.pose_for_rot.to(torch.int32),
-            r.block_type_ind_for_rot.to(torch.int32),
+            rotamer_set.coords.reshape(-1, 3),
+            *(t.to(torch.int32) for t in _rotamer_scoring_parameters(rotamer_set)),
         )
     with torch.no_grad():
-        return _gen_hbond_base_indices(*_hbond_base_arguments(common, pose_stack, hb))[
-            1
-        ]
+        return _score_bridge("hbond_bases")(
+            False, _hbond_base_arguments(common, pose_stack, hb)
+        )[1]
 
 
 class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -545,11 +523,12 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             param_db.chemical, param_db.scoring.hbond, device
         )
         self._param_tables_by_dtype: dict = {}
+        self._max_dis = _score_bridge("hbond_neighbor_reach")()
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
 
     def get_block_neighbor_cutoff(self) -> float:
-        return 5.5
+        return self._max_dis
 
     def get_pose_score_term_function(self) -> Callable:
         return self.pose_score_hbond
@@ -584,13 +563,11 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def _hbond_score_args(
         self, common_args, pose_stack, hb, block_pair_scoring, base_indices
     ):
-        from tmol.score.hbond.potentials._compiled import _gen_hbond_bases
-
         pair_param, pair_poly, global_param = self._param_tables(common_args[0].dtype)
         with torch.no_grad():
             if base_indices is None:
-                derived_coords, derived_atom_inds = _gen_hbond_bases(
-                    *_hbond_base_arguments(common_args, pose_stack, hb)
+                derived_coords, derived_atom_inds = _score_bridge("hbond_bases")(
+                    True, _hbond_base_arguments(common_args, pose_stack, hb)
                 )
             else:
                 derived_atom_inds = base_indices
@@ -610,37 +587,32 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             global_param,
             derived_coords,
             derived_atom_inds,
+            self._max_dis,
             block_pair_scoring,
         )
 
     def pose_score_hbond(self, *args) -> list[torch.Tensor]:
-        from tmol.score.hbond.potentials._compiled import _hbond_pose_scores
-
         common, (pose_stack, hb, base_inds, block_pair, shared_nbrs) = (
             args[:-5],
             args[-5:],
         )
-        return _hbond_pose_scores(
+        return self._score_ops.pose(
             *self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds),
             shared_nbrs,
-            getattr(pose_stack, "_hbond_allow_split_pairs", False),
+            split_pairs=getattr(pose_stack, "_hbond_allow_split_pairs", False),
         )
 
     def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
-        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
         common, (pose_stack, hb, base_inds, block_pair, shared_idx) = (
             args[:-5],
             args[-5:],
         )
         sargs = self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
-        return _hbond_rotamer_scores_shared(*sargs, shared_idx)
+        return self._score_ops.rotamer(*sargs, shared_idx)
 
     def iter_packing_rotamer_scores(
         self, *args
     ) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]:
-        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
         common = args[:-5]
         pose_stack, hb, base_inds, block_pair, topology_only = args[-5:]
         prep = (
@@ -655,15 +627,15 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
         ):
             yield (
-                (None, idx)
-                if topology_only
-                else _hbond_rotamer_scores_shared(*prep, idx)
+                (None, idx) if topology_only else self._score_ops.rotamer(*prep, idx)
             )
 
     def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
         pbt = pose_stack.packed_block_types
-        self.setup_packed_block_types(pbt)
-        ann = pbt.hbpbt_params
+        ann = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
+        if ann is None:
+            self.setup_packed_block_types(pbt)
+            ann = pbt.hbpbt_params
         return [
             pose_stack,
             ann,
@@ -696,12 +668,15 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
-        self.ljlk_param_resolver = LJLKParamResolver.from_database(
-            param_db.chemical, param_db.scoring.ljlk, device=device
-        )
-        tp_cpu = self.ljlk_param_resolver.type_params.to(torch.device("cpu"))
+        # Block annotation uses the host rows. Keep the device tensors for
+        # water generation and the live grid without a device-to-host copy.
+        host = ljlk_type_parameters(self.atom_type_index, param_db.scoring.ljlk)
         self._lk_ball_type_params = native_lk_ball_type_parameters(
-            {n: getattr(tp_cpu, n).numpy() for n in LK_BALL_TYPE_FIELDS}
+            host.fields(attr.asdict(self.atom_type_resolver.params, recurse=False))
+        )
+        atoms = AtomTypeParamResolver.from_database(param_db.chemical, device=device)
+        self.ljlk_param_resolver = LJLKParamResolver._from_host(
+            atoms, param_db.scoring.ljlk, host
         )
         self.tile_size = LKBallEnergyTerm.tile_size
         srcs = (param_db.chemical, param_db.scoring.hbond, param_db.scoring.ljlk)
@@ -793,8 +768,9 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         self, common_args, pose_stack, hb, *, global_params=None
     ):
         gp = self.ljlk_param_resolver.global_params
+        # The last common argument is the scalar max_n_rots_per_pose.
         args = [
-            *common_args,
+            *common_args[:-1],
             pose_stack.inter_residue_connections,
             *native_bond_inputs(pose_stack.packed_block_types),
             *_lk_ball_tiles(hb),
@@ -810,9 +786,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             _convert_float64(args)
         return args
 
-    def _score_base_args(self, common_args, pose_stack, lk, water_coords, block_pair):
+    @staticmethod
+    def _generate_waters(args):
+        return _score_bridge("water_gen")(args[0], args[1:])
+
+    def _score_base_args(self, common_args, pose_stack, lk, block_pair):
         pbt = pose_stack.packed_block_types
-        return [
+        args = [
             *common_args,
             pose_stack.inter_residue_connections,
             pose_stack.inter_block_bondsep.near_blocks,
@@ -824,17 +804,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             pbt.bond_separation,
             self._lk_ball_global_params,
             self._max_dis,
-            water_coords,
             block_pair,
         ]
+        if common_args[0].dtype == torch.float64:
+            _convert_float64(args)
+        return args
 
     def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        from tmol.score.lk_ball.potentials._compiled import (
-            _gen_pose_waters,
-            _lk_ball_pose_score,
-            _lk_ball_pose_score_water,
-        )
-
         common, (pose_stack, hb, lk, block_pair, shared_nbrs) = args[:-5], args[-5:]
         wargs = self._water_generation_args(
             (*common[:12], pose_stack._lk_ball_no_lockstep, *common[12:]),
@@ -843,34 +819,19 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
         joint = common[0].is_cuda and common[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
-            waters = _gen_pose_waters(*wargs)
-        sargs = self._score_base_args(common, pose_stack, lk, waters, block_pair) + [
+            waters = self._generate_waters(wargs)
+        return self._score_ops.pose(
+            *self._score_base_args(common, pose_stack, lk, block_pair),
             shared_nbrs,
-            getattr(pose_stack, "_lk_ball_allow_split_backward", False),
-        ]
-        if common[0].dtype == torch.float64:
-            _convert_float64(sargs)
-        if joint:
-            return _lk_ball_pose_score_water(
-                sargs[0],
-                waters,
-                sargs[1:12] + sargs[13:25] + [sargs[28]],
-                wargs[:13] + wargs[14:],
-                sargs[12],
-                sargs[25],
-                sargs[27],
-                sargs[29],
-            )
-        return _lk_ball_pose_score(*sargs)
-
-    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        from tmol.score.lk_ball.potentials._compiled import (
-            _gen_pose_waters,
-            _lk_ball_rotamer_score_shared,
+            waters=waters,
+            water_meta=wargs if joint else (),
+            split_pairs=getattr(pose_stack, "_lk_ball_allow_split_backward", False),
         )
 
+    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
         common, (pose_stack, hb, lk, block_pair, shared_idx) = args[:-5], args[-5:]
         coords = common[0]
+        waters = key = None
         if not coords.is_inference() and not (
             torch.is_grad_enabled() and coords.requires_grad
         ):
@@ -886,24 +847,26 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             cached = getattr(self, "_rot_waters_cache", None)
             if cached is not None and cached[0] == key and cached[1]() is coords:
                 waters = cached[2]
-            else:
-                waters = _gen_pose_waters(
-                    *self._water_generation_args(common, pose_stack, hb)
-                )
-                self._rot_waters_cache = (key, weakref.ref(coords), waters)
-        else:
-            waters = _gen_pose_waters(
-                *self._water_generation_args(common, pose_stack, hb)
+        if waters is None:
+            waters = self._generate_waters(
+                self._water_generation_args(common, pose_stack, hb)
             )
-        sargs = self._score_base_args(common, pose_stack, lk, waters, block_pair)
-        if coords.dtype == torch.float64:
-            _convert_float64(sargs)
-        return _lk_ball_rotamer_score_shared(*sargs, shared_idx)
+            if key is not None:
+                self._rot_waters_cache = (key, weakref.ref(coords), waters)
+        return self._score_ops.rotamer(
+            *self._score_base_args(common, pose_stack, lk, block_pair),
+            shared_idx,
+            waters=waters,
+        )
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         pbt = pose_stack.packed_block_types
-        ann = self.setup_packed_block_types(pbt)
-        return [pose_stack, pbt.hbpbt_params, ann]
+        hb = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
+        lk = _latest_annotation(pbt, "_lk_ball_annotation", self._lk_ball_packed_key)
+        if hb is None or lk is None:
+            lk = self.setup_packed_block_types(pbt)
+            hb = pbt.hbpbt_params
+        return [pose_stack, hb, lk]
 
 
 # ---------------------------------------------------------------------------
@@ -997,7 +960,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
-        a = self.setup_packed_block_types(pbt)
+        a = _scoring_annotation(
+            self, pbt, "_cartbonded_annotation", self._packed_annotation_key
+        )
         return [
             pose_stack.inter_residue_connections,
             pbt.atom_paths_from_conn,
@@ -1103,12 +1068,21 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
             block_fields=_GENBONDED_BLOCK_FIELDS,
         )
 
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
+        return not has_generic_atoms(
+            pose_stack.packed_block_types.active_block_types,
+            pose_stack.block_type_ind.detach().cpu().numpy(),
+            self.gen_database.rosetta_typed,
+        )
+
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
         return [
             pose_stack.inter_residue_connections,
             pbt.atom_paths_from_conn,
-            *self.setup_packed_block_types(pbt),
+            *_scoring_annotation(
+                self, pbt, "_genbonded_annotation", self._packed_annotation_key
+            ),
         ]
 
 
@@ -1182,7 +1156,9 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
-        bp = pbt.backbone_torsion_params
+        bp = _scoring_annotation(
+            self, pbt, "_backbone_torsion_annotation", self._packed_annotation_key
+        )
         return [
             pose_stack.block_type_ind,
             pose_stack.inter_residue_connections,
@@ -1192,99 +1168,6 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             self.rama_table_params,
             self.omega_tables,
             self.omega_table_params,
-        ]
-
-
-class DisulfideEnergyTerm(EnergyTerm, DisulfidePreparation):
-    _term_key = "disulfide"
-    device: torch.device
-
-    def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
-    ):
-        device = resolve_device(device)
-        super().__init__(param_db=param_db, device=device)
-        self.global_params = DisulfideGlobalParams.from_database(
-            param_db.scoring.disulfide, device
-        )
-        self.device = device
-        self._block_annotation_key = AnnotationKey.from_sources()
-        self._packed_annotation_key = AnnotationKey.from_sources(
-            settings=(self.device,)
-        )
-
-    score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
-
-    def setup_block_type(self, block_type: RefinedResidueType) -> numpy.ndarray:
-        super().setup_block_type(block_type)
-        return _get_or_store_annotation(
-            block_type,
-            "_disulfide_annotation",
-            self._block_annotation_key,
-            lambda: disulfide_connections(block_type),
-            attr="disulfide_connections",
-        )
-
-    def setup_packed_block_types(
-        self, packed_block_types: PackedBlockTypes
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        super().setup_packed_block_types(packed_block_types)
-        pbt = packed_block_types
-
-        def build():
-            conns, mirrored = pack_disulfide_connections(
-                pbt.active_block_types,
-                pbt.max_n_conn,
-                [self.setup_block_type(bt) for bt in pbt.active_block_types],
-            )
-            pbt.disulfide_conns = dc = torch.tensor(conns, device=self.device)
-            pbt.disulfide_bt_is_mirrored = dm = torch.tensor(
-                mirrored, device=self.device
-            )
-            pbt._disulfide_parameter_signs = torch.tensor(
-                disulfide_parameter_signs(mirrored), device=self.device
-            )
-            return (dc, dm)
-
-        return _get_or_store_annotation(
-            pbt,
-            "_disulfide_annotation",
-            self._packed_annotation_key,
-            build,
-            fields=(
-                "disulfide_conns",
-                "disulfide_bt_is_mirrored",
-                "_disulfide_parameter_signs",
-            ),
-            block_fields=("disulfide_connections",),
-        )
-
-    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
-        return not self.active(
-            pose_stack.block_type_ind64,
-            pose_stack.inter_residue_connections,
-            {"disulfide_conns": pose_stack.packed_block_types.disulfide_conns},
-        )
-
-    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        values = torch.stack(
-            disulfide_parameter_columns(
-                self.global_params, torch.ones_like(self.global_params.shift)
-            ),
-            dim=1,
-        )
-        pbt = pose_stack.packed_block_types
-        return [
-            pose_stack.block_type_ind,
-            pose_stack.inter_residue_connections,
-            *self.native_inputs(
-                {
-                    "disulfide_conns": pbt.disulfide_conns,
-                    "disulfide_parameters": values * pbt._disulfide_parameter_signs,
-                },
-                connection_atoms=pbt.conn_atom,
-                downstream=lambda: pbt.atom_downstream_of_conn,
-            ),
         ]
 
 
@@ -1350,7 +1233,9 @@ class DunbrackEnergyTerm(EnergyTerm):
             pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
             *self.dunbrack_db,
-            *self.setup_packed_block_types(pbt),
+            *_scoring_annotation(
+                self, pbt, "_dunbrack_packed_annotation", self._annotation_key
+            ),
         ]
 
     def pack_data_keyed_on_block_type(
@@ -1379,31 +1264,29 @@ class _PaletteEnergyTerm(EnergyTerm):
         self.device = resolve_device(device)
         self._init_preparations(param_db)
         self.setup_native(param_db)
-        self._packed_annotation_key = AnnotationKey.from_sources(
-            param_db, settings=(self.device,)
-        )
         name = self._native.pose_name or self._term_key
         self._annotation = f"_{name}_annotation"
         self._host = f"{name}_host"
 
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
         pbt = packed_block_types
-        cached = _cached_annotation(pbt, self._annotation, self._packed_annotation_key)
+        key = AnnotationKey.from_sources(
+            self.param_db, settings=(self.device, *self.preparation_settings)
+        )
+        cached = _cached_annotation(pbt, self._annotation, key)
         if cached is not None:
             return cached
         host = self.prepare_native(pbt)
         if self._native.family == "bonded":
             arrays = tuple(_dev_tensor(v, self.device) for v in host)
-            return _store_annotation(
-                pbt, self._annotation, self._packed_annotation_key, arrays
-            )
+            return _store_annotation(pbt, self._annotation, key, arrays)
         fields = {k: _dev_tensor(v, self.device) for k, v in host.items()}
         _set_attrs(pbt, fields)
         setattr(pbt, self._host, host)
         return _store_annotation(
             pbt,
             self._annotation,
-            self._packed_annotation_key,
+            key,
             tuple(fields.values()),
             fields=(*fields, self._host),
         )
@@ -1413,6 +1296,10 @@ class _PaletteEnergyTerm(EnergyTerm):
         return dict(zip(getattr(pbt, self._host), arrays, strict=True))
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
+        if not self.applies_to_pose(
+            pose_stack.packed_block_types, pose_stack.block_type_ind
+        ):
+            return True
         if self._native.family == "bonded":
             return False
         return not self.active(
@@ -1447,123 +1334,161 @@ class _PaletteEnergyTerm(EnergyTerm):
         return [pose_stack.inter_residue_connections, *inputs]
 
 
-class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparation):
-    _term_key = "metal"
-    check_donors = _PaletteEnergyTerm._validate_pose
-
-
-bind_native_terms(globals(), _PaletteEnergyTerm)
-
-
-class _RefAnnotationSource:
-    pass
-
-
-class RefEnergyTerm(EnergyTerm):
-    _term_key = "ref"
+class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
+    _term_key = "disulfide"
     device: torch.device
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
-        device = resolve_device(device)
-        super().__init__(param_db=param_db, device=device)
-        self.ref_weights = param_db.scoring.ref.weights
-        self.weights_override = None
-        self.device = device
-        self._default_annotation_source = param_db.scoring.ref
-        self._override_annotation_source = None
-
-    def set_options(self, options: dict) -> None:
-        override = options.get("ref_weights")
-        if override is not self.weights_override:
-            self._override_annotation_source = (
-                _RefAnnotationSource() if override else None
-            )
-        self.weights_override = override
-
-    def _resolved_weights(self) -> dict:
-        return self.weights_override if self.weights_override else self.ref_weights
-
-    def _annotation_key(self, *, packed: bool = False):
-        src = self._override_annotation_source or self._default_annotation_source
-        sig = tuple(sorted(self._resolved_weights().items()))
-        if not packed:
-            c = getattr(self, "_block_annotation_key", None)
-            if c is not None and c.sources[0]() is src and c.settings == (sig,):
-                return c
-        key = AnnotationKey.from_sources(
-            src, settings=(sig, self.device) if packed else (sig,)
+        super().__init__(param_db, device=device)
+        self.global_params = DisulfideGlobalParams.from_database(
+            param_db.scoring.disulfide, self.device
         )
-        if not packed:
-            self._block_annotation_key = key
-        return key
+        self._block_annotation_key = AnnotationKey.from_sources()
+        self._packed_annotation_key = AnnotationKey.from_sources(
+            settings=(self.device,)
+        )
 
-    def setup_block_type(self, block_type: RefinedResidueType) -> float:
+    score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
+
+    def setup_block_type(self, block_type: RefinedResidueType) -> numpy.ndarray:
         super().setup_block_type(block_type)
         return _get_or_store_annotation(
             block_type,
-            "_ref_annotation",
-            self._annotation_key(),
-            lambda: reference_weight(block_type, self._resolved_weights()),
-            attr="ref_weight",
+            "_disulfide_annotation",
+            self._block_annotation_key,
+            lambda: disulfide_connections(block_type),
+            attr="disulfide_connections",
         )
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        pbt = packed_block_types
+
+        def build():
+            host = self._connection_tables(
+                pbt, map(self.setup_block_type, pbt.active_block_types)
+            )
+            _set_attrs(pbt, {k: _dev_tensor(v, self.device) for k, v in host.items()})
+            return pbt.disulfide_conns, pbt.disulfide_bt_is_mirrored
+
+        return _get_or_store_annotation(
+            pbt,
+            self._annotation,
+            self._packed_annotation_key,
+            build,
+            fields=(
+                "disulfide_conns",
+                "disulfide_bt_is_mirrored",
+                "_disulfide_parameter_signs",
+            ),
+            block_fields=("disulfide_connections",),
+        )
+
+    def _tables(self, pbt):
+        return {
+            "disulfide_conns": pbt.disulfide_conns,
+            "_disulfide_parameter_signs": pbt._disulfide_parameter_signs,
+        }
+
+    def _parameter_values(self, tables):
+        # Keep edits to the live Torch parameters visible at render time.
+        return torch.stack(
+            disulfide_parameter_columns(
+                self.global_params, torch.ones_like(self.global_params.shift)
+            ),
+            dim=1,
+        )
+
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
+        # Preserve the leading block-type tensor in the original Torch layout.
+        return [
+            pose_stack.block_type_ind,
+            *super().get_score_term_attributes(pose_stack),
+        ]
+
+
+class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparation):
+    _term_key = "metal"
+    check_donors = _PaletteEnergyTerm._validate_pose
+
+
+class _ResidueEnergyTerm(EnergyTerm):
+    """Materialize one shared residue value per type and preserve annotation identity."""
+
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        self.device = resolve_device(device)
+        self.setup_residue(param_db)
+        self._annotation = f"_{self._term_key}_annotation"
+        self._field = f"{self._term_key}_weight"
+        self._packed_field = self._field + "s"
+
+    def setup_block_type(self, block_type: RefinedResidueType) -> float:
+        value = self.block_type_value(block_type)
+        setattr(block_type, self._field, value)
+        return value
+
+    @torch.inference_mode(False)
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
     ) -> torch.Tensor:
-        super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
         return _get_or_store_annotation(
             pbt,
-            "_ref_annotation",
-            self._annotation_key(packed=True),
+            self._annotation,
+            self._annotation_key(self.device),
             lambda: torch.as_tensor(
                 [self.setup_block_type(bt) for bt in pbt.active_block_types],
                 dtype=torch.float32,
                 device=self.device,
             ),
-            attr="ref_weights",
-            block_fields=("ref_weight",),
+            attr=self._packed_field,
+            block_fields=(self._field,),
         )
 
     def get_pose_score_term_function(self) -> Callable:
-        return _eval_ref_energy_for_pose
+        return _eval_residue_energy_for_pose
 
     def get_rotamer_score_term_function(self) -> Callable:
-        return _eval_ref_energy_for_rotamers
+        return _eval_residue_energy_for_rotamers
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        ref_w = pose_stack.packed_block_types.ref_weights
-        block_ref, pose_ref = reference_energies(
+        values = _scoring_annotation(
+            self,
+            pose_stack.packed_block_types,
+            self._annotation,
+            self._annotation_key(self.device),
+        )
+        block_values, pose_values = reference_energies(
             pose_stack.block_type_ind.detach().cpu().numpy(),
-            ref_w.detach().cpu().numpy(),
+            values.detach().cpu().numpy(),
         )
         return [
-            torch.as_tensor(block_ref, device=self.device),
-            torch.as_tensor(pose_ref, device=self.device).unsqueeze(0),
-            ref_w,
+            torch.as_tensor(block_values, device=self.device),
+            torch.as_tensor(pose_values, device=self.device).unsqueeze(0),
+            values,
         ]
 
 
-def _eval_ref_energy_for_pose(*args):
-    coords, block_ref, pose_ref, _, output_bp = (
-        args[0],
-        args[13],
-        args[14],
-        args[15],
-        args[16],
-    )
-    score = torch.diag_embed(block_ref).unsqueeze(0) if output_bp else pose_ref
-    return _coordinate_independent_score(coords, score), None
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)
 
 
-def _eval_ref_energy_for_rotamers(*args):
+def _eval_residue_energy_for_pose(*args):
+    block_values, pose_values, _, output_bp = args[13:17]
+    score = torch.diag_embed(block_values).unsqueeze(0) if output_bp else pose_values
+    return _coordinate_independent_score(args[0], score), None
+
+
+def _eval_residue_energy_for_rotamers(*args):
     rot_coords, pose_ind, bt_ind, n_rots = args[0], args[6], args[7], args[8]
-    ref_w, output_bp = args[16], args[17]
+    values, output_bp = args[16:18]
     bt64 = bt_ind.to(torch.int64)
-    assert rot_coords.dtype == ref_w.dtype
-    rot_ref = ref_w[bt64.clamp_min(0)]
+    assert rot_coords.dtype == values.dtype
+    rot_ref = values[bt64.clamp_min(0)]
     rot_scores = torch.where(bt64 >= 0, rot_ref, torch.zeros_like(rot_ref))
     dev = rot_coords.device
     if output_bp:
@@ -1571,7 +1496,7 @@ def _eval_ref_energy_for_rotamers(*args):
         return _coordinate_independent_score(
             rot_coords, rot_scores.unsqueeze(0)
         ), torch.stack((pose_ind, r, r))
-    out = torch.zeros_like(n_rots, dtype=ref_w.dtype)
+    out = torch.zeros_like(n_rots, dtype=values.dtype)
     out.index_add_(0, pose_ind.to(torch.int64), rot_scores)
     return _coordinate_independent_score(rot_coords, out.unsqueeze(0)), torch.zeros(
         (0,), dtype=torch.int32, device=dev

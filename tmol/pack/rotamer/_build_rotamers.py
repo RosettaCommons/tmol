@@ -42,6 +42,7 @@ from tmol_core.pack.conformer_layout import (  # noqa: F401
 from tmol_core.pack.conformer_merge import (
     conformer_destinations,
     conformer_merge_prefixes,
+    ConformerOrigins,
     conformer_origin_prefixes,
     conformer_rows_are_ordered,
     prepare_conformer_merge,
@@ -69,24 +70,20 @@ def copy_conformer_rows(
 ):
     if sizes.numel() == 0:
         return
-    from ._conformer_compiled import (
-        conformer_row_indices,
-        copy_conformer_rows as native_copy,
-    )
+    if target_values.device.type not in ("cpu", "cuda"):
+        owner = torch.repeat_interleave(sizes)
+        rows = torch.arange(root_shift, owner.numel() + root_shift, device=sizes.device)
+        local = rows - (sizes.cumsum(0) - sizes)[owner]
+        target_values[target_offsets[owner] + local] = source_values[
+            source_offsets[owner] + local
+        ]
+        return
+
+    from ._conformer_compiled import copy_conformer_rows as native_copy
 
     ends = sizes.to(torch.int64).cumsum(0)
     packed_offsets = torch.cat((ends.new_zeros(1), ends))
     n_rows = int(ends[-1])
-    if target_values.device.type not in ("cpu", "cuda"):
-        indices = conformer_row_indices(
-            source_offsets.cpu(),
-            target_offsets.cpu(),
-            packed_offsets.cpu(),
-            n_rows,
-            root_shift,
-        ).to(target_values.device)
-        target_values[indices[1]] = source_values[indices[0]]
-        return
     op = (
         _CopyConformerRows.apply
         if torch.is_grad_enabled()
@@ -731,19 +728,17 @@ def _calculate_rotamer_coords(
 def _get_rotamer_origin_data(task: SetPackerTask, gbt_for_rot: Tensor[torch.int32][:]):
     shape = task.per_block_orig_block_type.shape
     if gbt_for_rot.device.type == "cpu":
-        return tuple(
-            torch.from_numpy(v)
-            for v in prepare_conformer_origins(
-                shape,
-                task.cons_bt_pose.numpy(),
-                task.cons_bt_block.numpy(),
-                gbt_for_rot.numpy(),
-            )
+        origins = prepare_conformer_origins(
+            shape,
+            task.cons_bt_pose.numpy(),
+            task.cons_bt_block.numpy(),
+            gbt_for_rot.numpy(),
         )
+        return ConformerOrigins._make(map(torch.from_numpy, origins))
     poses = task.cons_bt_pose[gbt_for_rot.long()].long()
     blocks = task.cons_bt_block[gbt_for_rot.long()].int()
     counts = torch.bincount(poses * shape[1] + blocks, minlength=shape[0] * shape[1])
-    return (*conformer_origin_prefixes(counts, shape), poses, blocks)
+    return ConformerOrigins(*conformer_origin_prefixes(counts, shape), poses, blocks)
 
 
 def build_rotamers(
@@ -854,14 +849,7 @@ def build_rotamers(
     rotamer_coords = _calculate_rotamer_coords(
         pbt, layout.total, conformer_kinforest, nodes, scans, gens, conf_dofs_kto
     )
-    (
-        n_rots_for_pose,
-        rot_offset_for_pose,
-        n_rots_for_block,
-        rot_offset_for_block,
-        pose_for_rot,
-        block_ind_for_rot,
-    ) = _get_rotamer_origin_data(task, gbt_for_conformer_torch)
+    origins = _get_rotamer_origin_data(task, gbt_for_conformer_torch)
 
     copied = [
         indices
@@ -871,43 +859,26 @@ def build_rotamers(
     if copied:
         copied = torch.cat(copied)
         sizes = n_atoms_for_conformer[copied].long()
-        if pbt.device.type != "mps":
-            pose = pose_for_rot[copied]
-            source = (
-                pose_stack.block_coord_offset[pose, block_ind_for_rot[copied]].long()
-                + pose * pose_stack.max_n_pose_atoms
-            )
-            copy_conformer_rows(
-                sizes,
-                source,
-                n_atoms_offset_torch[copied],
-                pose_stack.coords.reshape(-1, 3),
-                rotamer_coords,
-            )
-        else:
-            owner = torch.repeat_interleave(sizes)
-            atom = (
-                torch.arange(owner.numel(), device=pbt.device)
-                - (torch.cumsum(sizes, 0) - sizes)[owner]
-            )
-            rot = copied[owner]
-            pose = pose_for_rot[rot]
-            source = pose_stack.block_coord_offset[pose, block_ind_for_rot[rot]] + atom
-            rotamer_coords[n_atoms_offset_torch[rot] + atom] = pose_stack.coords[
-                pose, source
-            ]
+        pose = origins.pose_for_rot[copied]
+        block = origins.block_ind_for_rot[copied]
+        source = (
+            pose_stack.block_coord_offset[pose, block].long()
+            + pose * pose_stack.max_n_pose_atoms
+        )
+        copy_conformer_rows(
+            sizes,
+            source,
+            n_atoms_offset_torch[copied],
+            pose_stack.coords.reshape(-1, 3),
+            rotamer_coords,
+        )
 
     return (
         orig_pose_stack,
         RotamerSet(
-            max_n_rots_per_pose=torch.max(n_rots_for_pose).item(),
-            n_rots_for_pose=n_rots_for_pose,
-            rot_offset_for_pose=rot_offset_for_pose,
-            n_rots_for_block=n_rots_for_block,
-            rot_offset_for_block=rot_offset_for_block,
-            pose_for_rot=pose_for_rot,
+            **origins._asdict(),
+            max_n_rots_per_pose=torch.max(origins.n_rots_for_pose).item(),
             block_type_ind_for_rot=bt_for_conf_torch,
-            block_ind_for_rot=block_ind_for_rot,
             coord_offset_for_rot=n_atoms_offset_torch.to(torch.int32),
             coords=rotamer_coords,
             correlated_groups=correlated_groups,

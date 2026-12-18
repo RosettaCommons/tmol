@@ -48,7 +48,7 @@ typedef ElecSharedMem<float, elec_tile_size, elec_max_n_conn, launch_t> ElecShar
 // PREAMBLE runs once the context is built and WORK is the index the body
 // decodes: the threadgroup itself for rotamer pairs, the candidate read from
 // the block-neighbor list for whole poses.
-#define TMOL_ELEC_ENTRY_AT(ENTRY_NAME, MODE, CTX_T, PREAMBLE, WORK)         \
+#define TMOL_ELEC_ENTRY_AT(ENTRY_NAME, POT, MODE, CTX_T, PREAMBLE, WORK)         \
   kernel void ENTRY_NAME(                                                   \
       device const int64_t* meta [[buffer(0)]],                             \
       TMOL_MPS_BIND_20,                                                     \
@@ -65,21 +65,24 @@ typedef ElecSharedMem<float, elec_tile_size, elec_max_n_conn, launch_t> ElecShar
     PREAMBLE;                                                               \
     Lane lane(tid, n_threads, reduce_scratch);                              \
     elec_evaluate_pair<                                                     \
-        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS>(     \
+        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS, POT>( \
         ctx, shared, WORK, lane);                                           \
   }
 
 // Whole-pose entries walk the compact block-neighbor list.
-#define TMOL_ELEC_POSE_ENTRY(ENTRY_NAME, MODE)                              \
+#define TMOL_ELEC_POSE_ENTRY(ENTRY_NAME, POT, MODE)                              \
   TMOL_ELEC_ENTRY_AT(                                                       \
-      ENTRY_NAME,                                                           \
+      ENTRY_NAME, POT,                                                      \
       MODE,                                                                 \
       PoseCtx,                                                              \
       TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                                    \
           candidate, ctx.block_neighbors, cta),                             \
       candidate)
 
-TMOL_ELEC_POSE_ENTRY(elec_eval_energies_by_block_2_f32, Energy)
-TMOL_ELEC_POSE_ENTRY(elec_eval_energies_f32, EnergyAndDerivatives)
-TMOL_ELEC_ENTRY_AT(
-    elec_eval_energies_by_block_f32, Energy, RotCtx, (void)0, int(cta))
+#define TMOL_CHARGE_ENTRIES(name, type, id)                                   \
+  TMOL_ELEC_POSE_ENTRY(name##_eval_energies_by_block_2_f32, type, Energy)     \
+  TMOL_ELEC_POSE_ENTRY(name##_eval_energies_f32, type, EnergyAndDerivatives)  \
+  TMOL_ELEC_ENTRY_AT(                                                         \
+      name##_eval_energies_by_block_f32, type, Energy, RotCtx, (void)0, int(cta))
+TMOL_CHARGE_PAIR_SCORES(TMOL_CHARGE_ENTRIES)
+#undef TMOL_CHARGE_ENTRIES

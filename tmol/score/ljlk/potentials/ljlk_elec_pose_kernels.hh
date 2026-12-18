@@ -13,8 +13,6 @@
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
 #include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/common/upper_triangle_indices.hh>
-#include <tmol/score/elec/potentials/potentials.hh>
-#include <tmol/score/ljlk/potentials/ljlk.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_tile.hh>
 #include <type_traits>
 
@@ -76,154 +74,6 @@ struct ScoringData {
   Real total_elec;
   Real total_weighted;
 };
-
-template <
-    bool require_gradient,
-    bool weighted,
-    bool compute_scores,
-    typename Real,
-    tmol::Device D,
-    typename GradReal = Real>
-TMOL_DEVICE_FUNC tmol::portable::array<Real, compute_scores ? 4 : 0>
-score_atom_pair(
-    int atom1,
-    int atom2,
-    int start1,
-    int start2,
-    ScoringData<Real> const& data,
-    tmol::portable::Vec<Real, 3> const& delta,
-    Real dist2,
-    int ljlk_separation,
-    int elec_separation,
-    TView<LJLKTypeParams<Real>, 1, D> ljlk_type_params,
-    TView<tmol::portable::Vec<GradReal, 3>, 2, D> dV_dcoords,
-    TView<Real, 1, D> score_weights,
-    Real derivative_scale) {
-  if (ljlk_separation < 4 && elec_separation < 4) {
-    return {};
-  }
-  using Real3 = tmol::portable::Vec<Real, 3>;
-  Real const dist = tmol::portable::math::sqrt(dist2);
-  int32_t const t1 = data.r1.atom_types[atom1];
-  int32_t const t2 = data.r2.atom_types[atom2];
-
-  Real ljatr = 0;
-  Real ljrep = 0;
-  Real lk_value = 0;
-  Real ljatr_deriv = 0;
-  Real ljrep_deriv = 0;
-  Real lk_deriv = 0;
-  if (t1 >= 0 && t2 >= 0
-      && dist2 < data.ljlk_global_params.max_dis
-                     * data.ljlk_global_params.max_dis) {
-    auto const p1 = ljlk_type_params[t1];
-    auto const p2 = ljlk_type_params[t2];
-    if (require_gradient) {
-      auto const lj = lj_score<Real>::V_dV(
-          dist,
-          ljlk_separation,
-          p1.lj_params(),
-          p2.lj_params(),
-          data.ljlk_global_params);
-      ljatr = lj.Vatr;
-      ljrep = lj.Vrep;
-      ljatr_deriv = lj.dVatr_ddist;
-      ljrep_deriv = lj.dVrep_ddist;
-      if (!p1.is_hydrogen && !p2.is_hydrogen) {
-        auto const lk = lk_isotropic_score<Real>::V_dV(
-            dist,
-            ljlk_separation,
-            p1.lk_params(),
-            p2.lk_params(),
-            data.ljlk_global_params);
-        lk_value = lk.V;
-        lk_deriv = lk.dV_ddist;
-      }
-    } else {
-      auto const lj = lj_score<Real>::V(
-          dist,
-          ljlk_separation,
-          p1.lj_params(),
-          p2.lj_params(),
-          data.ljlk_global_params);
-      ljatr = lj[0];
-      ljrep = lj[1];
-      if (!p1.is_hydrogen && !p2.is_hydrogen) {
-        lk_value = lk_isotropic_score<Real>::V(
-            dist,
-            ljlk_separation,
-            p1.lk_params(),
-            p2.lk_params(),
-            data.ljlk_global_params);
-      }
-    }
-  }
-
-  Real elec_value = 0;
-  Real elec_deriv = 0;
-  if (require_gradient) {
-    common::tie(elec_value, elec_deriv) =
-        tmol::score::elec::potentials::elec_delec_ddist(
-            dist,
-            data.r1.charges[atom1],
-            data.r2.charges[atom2],
-            Real(elec_separation),
-            data.elec_global_params);
-  } else {
-    elec_value = tmol::score::elec::potentials::elec(
-        dist,
-        data.r1.charges[atom1],
-        data.r2.charges[atom2],
-        Real(elec_separation),
-        data.elec_global_params);
-  }
-
-  if (require_gradient && dist != 0) {
-    Real3 const unit_delta = delta / dist;
-    Real const radial_derivs[4] = {
-        ljatr_deriv, ljrep_deriv, lk_deriv, elec_deriv};
-    if constexpr (weighted) {
-      Real const weighted_deriv = derivative_scale
-                                  * (score_weights[0] * radial_derivs[0]
-                                     + score_weights[1] * radial_derivs[1]
-                                     + score_weights[2] * radial_derivs[2]
-                                     + score_weights[3] * radial_derivs[3]);
-      Real3 const dxyz1 = weighted_deriv * unit_delta;
-#pragma unroll
-      for (int axis = 0; axis < 3; ++axis) {
-        if (dxyz1[axis] == 0) continue;
-        accumulate<D, GradReal>::add(
-            dV_dcoords[0][data.r1.rot_coord_offset + start1 + atom1][axis],
-            dxyz1[axis]);
-        accumulate<D, GradReal>::add(
-            dV_dcoords[0][data.r2.rot_coord_offset + start2 + atom2][axis],
-            -dxyz1[axis]);
-      }
-    } else {
-#pragma unroll
-      for (int score_type = 0; score_type < 4; ++score_type) {
-        Real3 const dxyz1 = radial_derivs[score_type] * unit_delta;
-#pragma unroll
-        for (int axis = 0; axis < 3; ++axis) {
-          if (dxyz1[axis] == 0) continue;
-          accumulate<D, GradReal>::add(
-              dV_dcoords[score_type][data.r1.rot_coord_offset + start1 + atom1]
-                        [axis],
-              dxyz1[axis]);
-          accumulate<D, GradReal>::add(
-              dV_dcoords[score_type][data.r2.rot_coord_offset + start2 + atom2]
-                        [axis],
-              -dxyz1[axis]);
-        }
-      }
-    }
-  }
-  if constexpr (compute_scores) {
-    return {ljatr, ljrep, lk_value, elec_value};
-  } else {
-    return {};
-  }
-}
 
 template <
     bool weighted,
@@ -509,87 +359,60 @@ auto ljlk_elec_native_forward(
       bool const crossover_3full =
           block_type_all_atoms_ligand_typed[data.r1.block_type]
           && block_type_all_atoms_ligand_typed[data.r2.block_type];
+      Real const cutoff2 = ljlk_elec_cutoff2(data);
       auto pair_score = ([=] TMOL_DEVICE_FUNC(
                              int pair_start1,
                              int pair_start2,
                              int atom1,
                              int atom2,
                              ScoringData<Real> const& pair_data) {
-        // Atom pairs in overlapping rotamer spheres can still be beyond the
-        // cutoff. Reject them before traversing either bond-path graph.
         Real3 const delta = coord_from_shared(pair_data.r1.coords, atom1)
                             - coord_from_shared(pair_data.r2.coords, atom2);
         Real const dist2 = delta.squaredNorm();
-        Real const max_dis =
-            max(pair_data.ljlk_global_params.max_dis,
-                pair_data.elec_global_params.max_dis);
-        if (dist2 >= max_dis * max_dis) return PairScores{};
-        int lj_sep;
-        int elec_sep;
-        if (intra) {
-          int const global_atom1 = pair_start1 + atom1;
-          int const global_atom2 = pair_start2 + atom2;
-          lj_sep = block_type_ljlk_path_distance[pair_data.r1.block_type]
-                                                [global_atom1][global_atom2];
-          elec_sep =
-              block_type_elec_intra_repr_path_distance[pair_data.r1.block_type]
-                                                      [global_atom1]
-                                                      [global_atom2];
-        } else {
-          ljlk_elec_separations<tile_size>(
-              pair_data, atom1, atom2, crossover_3full, lj_sep, elec_sep);
+        if (dist2 >= cutoff2) return PairScores{};
+        Real const dist = tmol::portable::math::sqrt(dist2);
+        auto const result =
+            evaluate_ljlk_elec_pair<require_gradient, tile_size>(
+                pair_start1,
+                pair_start2,
+                atom1,
+                atom2,
+                intra,
+                crossover_3full,
+                pair_data,
+                dist2,
+                dist,
+                ljlk_type_params,
+                block_type_ljlk_path_distance,
+                block_type_elec_intra_repr_path_distance);
+        if (require_gradient && dist != 0) {
+          common::add_pair_gradient<weighted, false, D, GradReal>(
+              pair_data.r1.rot_coord_offset + pair_start1 + atom1,
+              pair_data.r2.rot_coord_offset + pair_start2 + atom2,
+              dist,
+              delta,
+              result.derivative,
+              score_weights,
+              dV_dcoords,
+              derivative_scale);
         }
-        return score_atom_pair<
-            require_gradient,
-            weighted,
-            compute_scores,
-            Real,
-            D>(
-            atom1,
-            atom2,
-            pair_start1,
-            pair_start2,
-            pair_data,
-            delta,
-            dist2,
-            lj_sep,
-            elec_sep,
-            ljlk_type_params,
-            dV_dcoords,
-            score_weights,
-            derivative_scale);
+        if constexpr (compute_scores)
+          return result.energy;
+        else
+          return PairScores{};
       });
       auto evaluate = ([&](int tid) {
         int const score_tid = tid + pair_shard * score_nt;
         int const score_stride = score_nt * pair_shards;
-        PairScores scores = {};
-        if constexpr (D == tmol::Device::CPU) {
-          // The CPU workgroup has one lane. Traverse directly so GCC keeps
-          // score_atom_pair inline and avoids flattened-index division.
-          int const n_atoms1 =
-              min(int(tile_size), int(data.r1.n_atoms - start1));
-          int const n_atoms2 =
-              min(int(tile_size), int(data.r2.n_atoms - start2));
-          bool const same_tile = intra && start1 == start2;
-          for (int atom1 = 0; atom1 < n_atoms1; ++atom1) {
-            int const first_atom2 = same_tile ? atom1 + 1 : 0;
-            for (int atom2 = first_atom2; atom2 < n_atoms2; ++atom2) {
-              PairScores pair_scores;
-              if (cache && cache->reuse[atom2]) {
-                pair_scores = cache->scores[atom1][atom2];
-              } else {
-                pair_scores = pair_score(start1, start2, atom1, atom2, data);
-                if (cache) cache->scores[atom1][atom2] = pair_scores;
-              }
-              common::for_<PairScores::size()>([&](auto term) {
-                scores[term.value] += pair_scores[term.value];
-              });
-            }
-          }
-        } else {
-          scores = common::evaluate_atom_pairs<tile_size, PairScores>(
-              score_tid, score_stride, start1, start2, intra, data, pair_score);
-        }
+        auto score =
+            [&](int row, int col, int i, int j, ScoringData<Real> const& tile) {
+              if (cache && cache->reuse[j]) return cache->scores[i][j];
+              auto result = pair_score(row, col, i, j, tile);
+              if (cache) cache->scores[i][j] = result;
+              return result;
+            };
+        auto const scores = common::evaluate_atom_pairs<tile_size, PairScores>(
+            score_tid, score_stride, start1, start2, intra, data, score);
         if constexpr (!require_gradient || !rotamer_pairs) {
           if constexpr (weighted) {
             data.total_weighted +=

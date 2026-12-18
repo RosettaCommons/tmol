@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/connection.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
@@ -21,6 +22,18 @@ struct BondedBlock {
 };
 
 namespace detail {
+
+template <typename Tables, typename Int, Device D>
+TMOL_DEVICE_FUNC bool bonded_pair_is_frozen(
+    TView<Int, 2, D> movable,
+    TView<Vec<Int, 2>, 3, D> connections,
+    int pose,
+    int i,
+    int j) {
+  if constexpr (Tables::include_movable_neighbors)
+    return region_is_frozen(movable, connections, pose, i);
+  return movable.size(0) && !movable[pose][i] && !movable[pose][j];
+}
 
 // A workgroup owns one block or connection. Forward adds to zeroed
 // energies. Backward reads the same slot as an upstream weight. Fused
@@ -168,18 +181,8 @@ void bonded_pose(
     int const j = conn == ports ? i : connections[pose][i][conn][0];
     // The lower-indexed block owns the pair, skipping missing (-1) partners.
     if (j < i || first_type[pose][j] < 0) return;
-    if (movable.size(0) && !movable[pose][i] && !movable[pose][j]) {
-      if (!Tables::include_movable_neighbors) return;
-      bool frozen = true;
-      for (int c = 0; c < ports; ++c) {
-        int const nb = connections[pose][i][c][0];
-        if (nb >= 0 && movable[pose][nb]) {
-          frozen = false;
-          break;
-        }
-      }
-      if (frozen) return;
-    }
+    if (detail::bonded_pair_is_frozen<Tables>(movable, connections, pose, i, j))
+      return;
     auto& value = values[0][pose][pairs ? i : 0][pairs ? j : 0];
     if (Backward && Tables::channels == 1 && value == 0) return;
     BondedBlock a{type, conn == ports ? -1 : conn, offsets[first_rot[pose][i]]};
@@ -236,13 +239,22 @@ void bonded_rotamer(
     TView<Real, 2, D> values,
     TView<Vec<Real, 3>, 2, D> gradient,
     bool block_pairs,
-    bool compute_derivs) {
+    bool compute_derivs,
+    TView<Int, 2, D> movable = {}) {
   int const ports = connections.size(2);
   if (!indices.size(1)) return;
   auto score = [=] TMOL_DEVICE_FUNC(int entry) {
     int const owner = owners[entry];
     int const i = owner / (ports + 1);
     int const conn = owner % (ports + 1);
+    if (movable.size(0)
+        && detail::bonded_pair_is_frozen<Tables>(
+            movable,
+            connections,
+            poses[i],
+            blocks[i],
+            blocks[indices[2][entry]]))
+      return;
     BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
     BondedBlock b{};
     if (conn != ports) {

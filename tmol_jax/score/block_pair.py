@@ -6,10 +6,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.array import check_int32
-from tmol_core.pack.conformer_merge import prepare_conformer_origins
-from tmol_core.pack.correlation import correlation_indices
+from tmol_core.array import exclusive_cumsum
+from tmol_core.pack.conformer_merge import ConformerOrigins, conformer_origin_prefixes
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
+from tmol_core.pack.streaming import rotamer_pair_bound
+from tmol_core.scoring.score_function import normalized_movable_blocks
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax.pack.scoring import RotamerScorer
 
@@ -40,39 +41,78 @@ def _selected_pair_scores(values, indices, selected, *, block_shape, sum_terms):
     return scores.at[..., i, j].get(mode="fill").sum(axis=-1)
 
 
-def _current_conformers(pose):
-    types = np.asarray(pose.block_type_ind)
-    p, b = np.nonzero(types >= 0)
-    counts_pose, offsets_pose, counts, offsets, _, _ = prepare_conformer_origins(
-        types.shape, p, b, np.arange(len(p))
+def _current_indices(pose, types):
+    # A fixed pose has exactly one conformer per real block.
+    real = types >= 0
+    p, b = np.nonzero(real)
+    origins = ConformerOrigins(
+        *conformer_origin_prefixes(real.ravel(), types.shape), p, b
+    )
+    if rotamer_pair_bound(origins.n_rots_for_pose) > np.iinfo(np.int32).max:
+        raise OverflowError("dense block-pair count exceeds native int32 capacity")
+    host = origins.host_indices(
+        block_type_ind_for_rot=types[p, b],
+        coord_offset_for_rot=np.asarray(pose.block_coord_offset)[p, b]
+        + p * pose.coords.shape[1],
+        pose_ind_for_atom=np.repeat(np.arange(types.shape[0]), pose.coords.shape[1]),
+    )
+    return dict(
+        **jax.device_put(host, pose.device),
+        max_n_rots_per_pose=int(origins.n_rots_for_pose.max(initial=0)),
     )
 
-    def put_i32(v):
-        return jax.device_put(
-            check_int32(v, "block-pair identities exceed native int32 capacity"),
-            pose.device,
-        )
 
+def _current_conformers(pose, types):
     return RotamerSet(
-        n_rots_for_pose=put_i32(counts_pose),
-        rot_offset_for_pose=put_i32(offsets_pose),
-        n_rots_for_block=put_i32(counts),
-        rot_offset_for_block=put_i32(offsets),
-        pose_for_rot=put_i32(p),
-        block_type_ind_for_rot=put_i32(types[p, b]),
-        block_ind_for_rot=put_i32(b),
-        coord_offset_for_rot=put_i32(
-            np.asarray(pose.block_coord_offset)[p, b] + p * pose.coords.shape[1]
-        ),
+        **pose._cached("current_indices", lambda: _current_indices(pose, types)),
         coords=pose.coords.reshape(-1, 3),
-        group_for_block=put_i32(correlation_indices(types.shape, (), counts)),
         first_rot_block_type=pose.block_type_ind,
-        pose_ind_for_atom=put_i32(
-            np.repeat(np.arange(types.shape[0]), pose.coords.shape[1])
-        ),
-        max_n_rots_per_pose=int(counts_pose.max(initial=0)),
         context=ConformerContext(pose),
     )
+
+
+def _spatial_pairs(types, mask, partner, fragments):
+    movable = None if mask is None else np.asarray(mask, dtype=bool)
+    rows, offset = [], 0
+    for p, row in enumerate(types):
+        blocks = np.flatnonzero(row >= 0)
+        if partner is not None:
+            left, right = np.meshgrid(
+                np.searchsorted(blocks, fragments),
+                np.flatnonzero(partner[p, blocks]),
+                indexing="ij",
+            )
+            i, j = np.unique(
+                np.sort(np.stack((left.ravel(), right.ravel())), axis=0), axis=1
+            )
+        elif movable is None:
+            i, j = np.triu_indices(len(blocks))
+        else:
+            i, j = _movable_pairs(movable[p, blocks])
+        pairs = np.empty((3, i.size), np.int32)
+        pairs[0], pairs[1], pairs[2] = p, i, j
+        pairs[1:] += offset
+        rows.append(pairs)
+        offset += len(blocks)
+    if len(rows) == 1:
+        return rows[0]
+    return np.concatenate(rows, axis=1) if rows else np.empty((3, 0), np.int32)
+
+
+def _movable_pairs(movable):
+    # Upper-triangular rows include all partners for a movable block,
+    # and only movable partners for a frozen block.
+    blocks = np.arange(len(movable))
+    active = blocks[movable]
+    first = exclusive_cumsum(movable.astype(np.intp))
+    sizes = np.where(movable, len(blocks) - blocks, len(active) - first)
+    i = np.repeat(blocks, sizes)
+    # Map each flat position into either all blocks or the active subset.
+    starts = np.where(movable, blocks, first)
+    j = np.arange(i.size) + (starts - exclusive_cumsum(sizes))[i]
+    frozen = ~movable[i]
+    j[frozen] = active[j[frozen]]
+    return i, j
 
 
 class BlockPairScorer:
@@ -94,48 +134,20 @@ class BlockPairScorer:
             interaction_only,
         )
         with jax.default_device(pose.device):
-            rotamers = _current_conformers(pose)
-            sparse = RotamerScorer(sfxn, pose, rotamers, False, False)
-            counts = np.asarray(rotamers.n_rots_for_pose, dtype=np.int64)
-            if sum(int(n) * (int(n) + 1) // 2 for n in counts) > np.iinfo(np.int32).max:
-                raise OverflowError(
-                    "dense block-pair count exceeds native int32 capacity"
-                )
-            movable = None
-            if movable_blocks is not None:
-                from .score_function import _normalized_movable_blocks
-
-                mask = _normalized_movable_blocks(pose, movable_blocks)
-                if mask is not None:
-                    movable = np.asarray(mask, dtype=bool)
-            host_bti, rows = np.asarray(pose.block_type_ind), []
-            for p, (count, offset) in enumerate(
-                zip(counts, np.asarray(rotamers.rot_offset_for_pose))
-            ):
-                blocks = np.flatnonzero(host_bti[p] >= 0)
-                if _partner_mask is None:
-                    i, j = np.triu_indices(int(count))
-                    if movable is not None and i.size:
-                        keep = movable[p, blocks[i]] | movable[p, blocks[j]]
-                        i, j = i[keep], j[keep]
-                else:
-                    left, right = np.meshgrid(
-                        np.searchsorted(blocks, _fragment_blocks),
-                        np.flatnonzero(_partner_mask[p, blocks]),
-                        indexing="ij",
-                    )
-                    i, j = np.unique(
-                        np.sort(np.stack((left.ravel(), right.ravel())), axis=0), axis=1
-                    )
-                rows.append(np.stack((np.full(i.size, p), i + offset, j + offset)))
-            host_pairs = (
-                np.concatenate(rows, axis=1) if rows else np.empty((3, 0), np.int32)
+            types = np.asarray(pose.block_type_ind)
+            rotamers = _current_conformers(pose, types)
+            mask = normalized_movable_blocks(
+                pose, movable_blocks, collapse_all_movable=True
             )
-            pairs = jax.device_put(host_pairs.astype(np.int32), pose.device)
-        self.sparse = sparse
-        self.candidates = tuple(pairs for _ in sparse._reaches)
+            self.sparse = RotamerScorer(
+                sfxn, pose, rotamers, False, False, fixed_pose=True, movable_blocks=mask
+            )
+            self.candidates = ()
+            if self.sparse._reaches:
+                pairs = _spatial_pairs(types, mask, _partner_mask, _fragment_blocks)
+                self.candidates = (jax.device_put(pairs, pose.device),)
         self.blocks = rotamers.block_ind_for_rot
-        self.weights = tuple(sfxn.get_weight(st) for st in sparse.score_types)
+        self.weights = tuple(sfxn.get_weight(st) for st in self.sparse.score_types)
 
     def pair_values(self, coords, apply_weights=True):
         if coords.shape != self.shape:

@@ -2,6 +2,8 @@
 
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/workgroup_lane.hh>
+#include <tmol/score/elec/potentials/elec.hh>
+#include <tmol/score/ljlk/potentials/ljlk.hh>
 #include <tmol/utility/portable/metal_view.hh>
 
 namespace tmol {
@@ -125,6 +127,69 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_separations(
       data.r1.elec_path_dist,
       data.r2.elec_path_dist,
       crossover_3full);
+}
+
+// Keep the cutoff in the inner loop before either bond-path lookup.
+template <typename Data>
+TMOL_DEVICE_FUNC auto ljlk_elec_cutoff2(TMOL_THREAD Data const& data) {
+  auto const reach =
+      max(data.ljlk_global_params.max_dis, data.elec_global_params.max_dis);
+  return reach * reach;
+}
+
+// The fused path shares a distance and tile across two different bond
+// graphs. Each potential still owns its formula and radial derivatives.
+template <
+    bool Derivatives,
+    int Tile,
+    typename Real,
+    typename Data,
+    typename Types,
+    typename LJPaths,
+    typename ElecPaths>
+TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
+    int start1,
+    int start2,
+    int i,
+    int j,
+    bool intra,
+    bool crossover_3full,
+    TMOL_THREAD Data const& data,
+    Real dist2,
+    Real dist,
+    TMOL_THREAD Types const& types,
+    TMOL_THREAD LJPaths const& lj_paths,
+    TMOL_THREAD ElecPaths const& elec_paths) {
+  Real const lj_cutoff = data.ljlk_global_params.max_dis;
+  int lj_sep, elec_sep;
+  if (intra) {
+    int const type = data.r1.block_type;
+    lj_sep = lj_paths[type][start1 + i][start2 + j];
+    elec_sep = elec_paths[type][start1 + i][start2 + j];
+  } else {
+    ljlk_elec_separations<Tile>(data, i, j, crossover_3full, lj_sep, elec_sep);
+  }
+  if (lj_sep < 4 && elec_sep < 4) return {};
+
+  int const t1 = data.r1.atom_types[i], t2 = data.r2.atom_types[j];
+  common::AtomPairResult<Real, 3> lj{};
+  if (t1 >= 0 && t2 >= 0 && dist2 < lj_cutoff * lj_cutoff) {
+    lj = LJLKPotential::evaluate<Derivatives, Real>(
+        dist, lj_sep, types[t1], types[t2], data.ljlk_global_params);
+  }
+  auto const elec =
+      score::elec::potentials::ElecPotential::evaluate<Derivatives, Real>(
+          dist,
+          elec_sep,
+          data.r1.charges[i],
+          data.r2.charges[j],
+          data.elec_global_params);
+  return {
+      {lj.energy[0], lj.energy[1], lj.energy[2], elec.energy[0]},
+      {lj.derivative[0],
+       lj.derivative[1],
+       lj.derivative[2],
+       elec.derivative[0]}};
 }
 
 }  // namespace potentials

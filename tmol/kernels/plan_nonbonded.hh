@@ -10,7 +10,7 @@
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/tensor_ref.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
-#include <tmol/score/elec/potentials/elec_pose_kernels.hh>
+#include <tmol/kernels/atom_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
@@ -404,6 +404,7 @@ void plan_run_lk_ball_score_impl(
 
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
+  using Potential = lk_ball_score<Real, lk_max_n_water>;
   if (run_water_gen)
     water_gen_forward<Ops, D, Real, I>(ctx, water, score.water_coords);
 
@@ -416,18 +417,10 @@ void plan_run_lk_ball_score_impl(
         lk_water_grad, {h.natoms, lk_max_n_water});
     score.dV_d_pose_coords = accum_grad;
     if (shard.count == 1) {
-      lk_ball_score_water_backward<
-          false,
-          Ops,
-          D,
-          Real,
-          I,
-          4,
-          AccumReal,
-          double,
-          true>(ctx, score, water, neighbors, I(h.poses), allow_split);
+      lk_ball_score_water_backward<Potential, false, Ops, D, Real, I, true>(
+          ctx, score, water, neighbors, I(h.poses), allow_split);
     } else {
-      lk_ball_pose_native<true, Ops, D, Real, I, AccumReal, double, true>(
+      lk_ball_pose_native<Potential, true, Ops, D, Real, I, true>(
           ctx, score, neighbors, I(h.poses), allow_split, shard);
     }
     return;
@@ -435,7 +428,7 @@ void plan_run_lk_ball_score_impl(
 
   score.output =
       contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
-  lk_ball_pose_native<false, Ops, D, Real, I>(
+  lk_ball_pose_native<Potential, false, Ops, D, Real, I>(
       ctx, score, neighbors, I(h.poses), allow_split, shard);
 
   // Fold 4 LKBall energy channels into shared accum_energy.
@@ -520,7 +513,7 @@ void plan_run_hbond_impl(
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   LAUNCH_BOX_32;
-  launch_hbond_pose<Ops, D>(
+  launch_hbond_pose<hbond_score<Real, I>, Ops, D>(
       score, I(h.poses), I(neighbors.size(0)) - 1, allow_split, [&](auto eval) {
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(

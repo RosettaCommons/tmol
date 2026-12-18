@@ -2,6 +2,7 @@ import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.plan import rotamer_indices
 
 
 @torch.inference_mode(False)
@@ -11,41 +12,32 @@ def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
-    """Attach a no-op coordinate edge without launching a device kernel."""
+    """Preserve the score gradient and optionally return a zero coordinate derivative."""
 
     @staticmethod
-    def forward(ctx, coords, score):
+    def forward(ctx, coords, score, materialize):
+        ctx.shape = coords.shape if materialize else None
         return score
 
     @staticmethod
     def backward(ctx, grad_output):
-        return None, grad_output
+        grad = None if ctx.shape is None else grad_output.new_zeros(ctx.shape)
+        return grad, grad_output, None
 
 
 def _coordinate_independent_score(
-    coords: torch.Tensor, score: torch.Tensor
+    coords: torch.Tensor, score: torch.Tensor, *, materialize=False
 ) -> torch.Tensor:
-    """Preserve backward compatibility for a coordinate-independent score.
-
-    Args:
-        coords: Coordinates accepted by the score term.
-        score: A score with no mathematical dependence on ``coords``.
-
-    Returns:
-        ``score`` with a no-op autograd edge only when ``coords`` requires one.
-    """
+    """Absent terms need a zero derivative even when scored on their own."""
     if torch.is_grad_enabled() and coords.requires_grad:
-        return _CoordinateIndependentScore.apply(coords, score)
+        return _CoordinateIndependentScore.apply(coords, score, materialize)
     return score
 
 
 class ZeroTermPoseScoringModule(torch.nn.Module):
-    """A zero-cost placeholder for a score term absent from a pose topology.
+    """Keep absent terms in channel order without running the native scorer.
 
-    The scalar buffers expand to the requested output shape without allocating
-    or launching a device kernel. Keeping the module in the score-function
-    output preserves score-type ordering for callers requesting per-term
-    energies.
+    Inference expands a scalar buffer without allocating the output matrix.
     """
 
     def __init__(self, classname, n_score_types, n_poses, device, max_n_blocks=None):
@@ -69,11 +61,9 @@ class ZeroTermPoseScoringModule(torch.nn.Module):
 
     def forward(self, coords):
         zero = self._zero_f64 if coords.dtype == torch.float64 else self._zero_f32
-        # Some callers benchmark or inspect a single energy term by calling
-        # backward() even when that term has no coordinate dependence. Attach
-        # a custom no-op edge so that convention remains valid without a
-        # reduction kernel or a persistent leaf gradient.
-        return _coordinate_independent_score(coords, zero.expand(self.shape))
+        return _coordinate_independent_score(
+            coords, zero.expand(self.shape), materialize=True
+        )
 
 
 class TermScoringModule(torch.nn.Module):
@@ -303,6 +293,16 @@ def _shared_rotamer_tensors(coords, args, *, param_end):
     return [*args[:12], *args[13:param_end], shared]
 
 
+def _rotamer_scoring_parameters(rotamers):
+    offsets, *indices = rotamer_indices(rotamers)
+    return (
+        offsets,
+        rotamers.pose_ind_for_atom,
+        *indices,
+        rotamers.block_type_ind_for_rot,
+    )
+
+
 class TermRotamerScoringModule(TermScoringModule):
     def __init__(
         self,
@@ -322,13 +322,7 @@ class TermRotamerScoringModule(TermScoringModule):
         self.common_parameters = tuple(
             t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
             for t in (
-                rotamer_set.coord_offset_for_rot,
-                rotamer_set.pose_ind_for_atom,
-                rotamer_set.rot_offset_for_block,
-                rotamer_set.first_rot_block_type,
-                rotamer_set.block_ind_for_rot,
-                rotamer_set.pose_for_rot,
-                rotamer_set.block_type_ind_for_rot,
+                *_rotamer_scoring_parameters(rotamer_set),
                 rotamer_set.n_rots_for_pose,
                 rotamer_set.rot_offset_for_pose,
                 rotamer_set.n_rots_for_block,

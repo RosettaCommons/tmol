@@ -5,6 +5,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from .atom_types import atom_type_parameters
+
 LJLK_FIELDS = ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
 
 LJLK_TYPE_FLAGS = (
@@ -17,6 +19,13 @@ LJLK_TYPE_FLAGS = (
 LJLK_GRID_TYPE_FIELDS = LJLK_FIELDS + LJLK_TYPE_FLAGS
 LJLK_NATIVE_TYPE_FIELDS = (*LJLK_GRID_TYPE_FIELDS, "is_hydrogen")
 LJ_HBOND_FIELDS = ("lj_hbond_dis", "lj_hbond_OH_donor_dis", "lj_hbond_hdis")
+
+
+class LJLKOptions:
+    soft_repulsive = False
+
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
 
 
 @dataclass
@@ -40,6 +49,8 @@ class LJLKTypeData:
 
 
 def validate_block_type(block_type, invalid_type_parameters):
+    if not invalid_type_parameters:
+        return
     invalid = [
         f"{atom.name} ({atom.atom_type}): {', '.join(fields)}"
         for atom in block_type.atoms
@@ -79,6 +90,18 @@ def ljlk_type_parameters(names, database):
         np.asarray([name in ("CH1", "CH2", "CH3", "Caro") for name in names]),
         invalid,
     )
+
+
+def ljlk_palette_fields(pbt, database):
+    """Order the shared LJ/LK and LK-Ball rows for every possible rotamer."""
+    names, flags = atom_type_parameters(
+        database.chemical.atom_types, ordered_like=pbt.chem_db.atom_types
+    )
+    lj = ljlk_type_parameters(names, database.scoring.ljlk)
+    if lj.invalid_type_parameters:
+        for block in pbt.active_block_types:
+            lj.validate_block_type(block)
+    return lj.fields(flags)
 
 
 def lk_isotropic_coefficients(dgfree, lk_lambda):

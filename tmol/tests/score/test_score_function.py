@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import threading
+import weakref
 import attr
 import pytest
 
@@ -1304,6 +1305,14 @@ def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
         graphed(changed_coords.to(torch.float64))
     with pytest.raises(ValueError, match="must be on"):
         graphed(changed_coords.cpu())
+
+    # A pending backward owns the capture, never the enclosing scorer.
+    pending = graphed(graph_coords)
+    scorer = weakref.ref(graphed)
+    del graphed
+    assert scorer() is None
+    (grad,) = torch.autograd.grad(pending.sum(), graph_coords)
+    torch.testing.assert_close(grad, expected_reweighted_grad, rtol=1e-4, atol=1e-3)
 
 
 def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(

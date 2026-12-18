@@ -6,6 +6,7 @@ from collections import OrderedDict
 
 import torch
 
+from tmol.score.common._cuda_graph import capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
@@ -30,6 +31,7 @@ from tmol_core.scoring.plan import (
     PLAN_LK_BALL,
     PLAN_SPATIAL,
     PLAN_SPEC_BY_CLASSNAME,
+    PairTopology,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
     plan_weight_slots,
@@ -259,7 +261,7 @@ class WholePosePlan:
                 with torch.cuda.stream(stream):
                     run()
                     graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=stream):
+                    with capture_guard(), torch.cuda.graph(graph, stream=stream):
                         s_e, s_g = run()
                 torch.cuda.current_stream(coords.device).wait_stream(stream)
                 state = [
@@ -352,7 +354,8 @@ class WholePosePlan:
 
         anchor = next(iter(by_key.values()))[0]
         cp = anchor.common_parameters
-        device = cp[3].device
+        offsets, _, first, types, block, pose = cp[:6]
+        device = types.device
         conns = _i32(anchor._inter_residue_connections)
         poses, blocks, ports, _ = conns.shape
         if device.type not in ("cpu", "cuda") or ports > 12:
@@ -388,13 +391,13 @@ class WholePosePlan:
         except _UnsupportedPlan:
             return None
         head, tail, flags = assemble_plan_operands(
-            header=(
-                _i32(cp[0]),
-                _i32(cp[2]),
-                _i32(cp[3]),
+            header=PairTopology(
+                _i32(offsets),
+                _i32(first),
+                _i32(types),
                 conns,
-                _i32(cp[4]),
-                _i32(cp[5]),
+                _i32(block),
+                _i32(pose),
                 _i32(sep.near_blocks),
                 _c(sep.bondsep),
                 _i32(anchor._neighbor_block_type_n_atoms),

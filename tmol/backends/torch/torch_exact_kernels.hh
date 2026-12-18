@@ -1,6 +1,8 @@
 // Shared CPU/CUDA exact-math Torch kernel dispatch over portable TMol kernels.
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -39,8 +41,8 @@ namespace tmol::torch_bridge {
 template <typename T, size_t N, Device D>
 using TorchPack = TPack<T, N, D>;
 
-enum ExactScoreOp : int64_t {
-#define TMOL_OP(name, type, id, ...) OP_##type = id,
+enum class ExactScoreOp : int64_t {
+#define TMOL_OP(name, type, id, ...) name = id,
   TMOL_EXACT_SCORES(TMOL_OP)
 #undef TMOL_OP
 };
@@ -118,19 +120,21 @@ auto dispatch_exact(
     Bonded bonded,
     Dunbrack dunbrack,
     Connection connection) {
-  switch (id) {
-    case OP_BackboneTorsion:
+  auto const op = static_cast<ExactScoreOp>(id);
+  switch (op) {
+    case ExactScoreOp::backbone_torsion:
       return backbone();
-    case OP_Dunbrack:
+    case ExactScoreOp::dunbrack:
       return dunbrack();
 #define TMOL_BONDED(name, type, id) \
-  case OP_##type:                   \
+  case ExactScoreOp::name:          \
     return bonded(kernels::type{});
       TMOL_BONDED_SCORES(TMOL_BONDED)
 #undef TMOL_BONDED
+      // Only the original Torch disulfide op has an extra block-type tensor.
 #define TMOL_CONNECTION(name, type, id, pose) \
-  case OP_##type:                             \
-    return connection(kernels::type{});
+  case ExactScoreOp::name:                    \
+    return connection(kernels::type{}, op == ExactScoreOp::disulfide ? 12 : 11);
       TMOL_CONNECTION_SCORES(TMOL_CONNECTION)
 #undef TMOL_CONNECTION
     default:
@@ -271,9 +275,8 @@ auto exact_pose_typed(
               dterm.view);
         });
   };
-  auto connection = [&](auto spec) {
+  auto connection = [&](auto spec, size_t start) {
     using Term = decltype(spec);
-    constexpr size_t start = 11 + Term::connection_offset;
     auto views = detail::exact_views<Term, D, Real>(a, start);
     TView<I, 2, D> movable{};
     if constexpr (Term::movable)
@@ -528,10 +531,9 @@ std::vector<Tensor> exact_rotamer_forward_typed(
         detail::dunbrack_views<D, Real>(a));
     return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
   };
-  auto connection = [&](auto spec) -> std::vector<Tensor> {
+  auto connection = [&](auto spec, size_t start) -> std::vector<Tensor> {
     using Term = decltype(spec);
-    auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+    auto [conns, tables] = detail::exact_views<Term, D, Real>(a, start);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,
@@ -693,10 +695,9 @@ Tensor exact_rotamer_backward_typed(
         detail::dunbrack_views<D, Real>(a));
     return cast_to_real<Real>(dV.tensor);
   };
-  auto connection = [&](auto spec) {
+  auto connection = [&](auto spec, size_t start) {
     using Term = decltype(spec);
-    auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+    auto [conns, tables] = detail::exact_views<Term, D, Real>(a, start);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,
@@ -1644,24 +1645,18 @@ inline std::vector<Tensor> pack_build_ig_typed(
     const std::vector<Tensor>& a) {
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
-  TView<Int, 1, D> n_rots_for_pose = TCAST(a[0]);
-  int const n_poses = int(n_rots_for_pose.size(0));
   // Preserve native precision for bump-checked tables. Otherwise sum CUDA
   // duplicates in double and round once, without widening the input table.
   auto [ret, graph, bg_tp, e1_tp, e2_tp] =
       kernels::build_complete_ig<D, Real, Int, TorchPack>(
           mgr,
+          GraphViews<D>{a},
           int(chunk_size_in),
           bump_check,
           n_unique_entries,
-          !bump_check,
-          TCAST(a[1]),
-          TCAST(a[2]),
-          TCAST(a[3]),
-          TCAST(a[4]),
-          TCAST(a[5]),
-          TCAST(a[6]),
-          TCAST(a[7]));
+          /*wide_cuda=*/!bump_check,
+          /*validate_entries=*/false);
+  int const n_poses = int(ret.rotamer_pose_counts.view.size(0));
   int64_t const max_bc_pose = int64_t(
       KernelOps<D>::reduce(
           mgr,
@@ -1695,10 +1690,7 @@ inline std::vector<Tensor> pack_stream_ig_typed(
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
   using namespace pack::compiled;
-  using Ctx = InteractionGraphEntryCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      Int>;
+  GraphViews<D> in{a};
   int const cs = int(chunk_size_in);
   LAUNCH_BOX_32;
   if (op == 0) {
@@ -1711,18 +1703,8 @@ inline std::vector<Tensor> pack_stream_ig_typed(
     return {adj.tensor, o2m.tensor};
   }
   if (op == 1) {
-    Ctx c{};
-    c.block_ind_for_rot = TCAST(a[0]);
-    c.orig_block_to_molten = TCAST(a[1]);
-    c.block_adjacency = TCAST(a[2]);
-    c.sparse_inds = TCAST(a[3]);
-    c.max_n_molten_blocks = int(c.block_adjacency.size(1));
-    int n = score::common::checked_dispatch_size(
-        c.sparse_inds.size(1), "streaming interaction-graph topology");
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
-          ig_note_block_pair<KernelOps, D>(c, idx);
-        });
+    kernels::run_ig_note<D, launch_t, false>(
+        mgr, kernels::bind_ig_blocks<D, Int>(in));
     return {a[2]};
   }
   if (op == 2) {
@@ -1736,25 +1718,9 @@ inline std::vector<Tensor> pack_stream_ig_typed(
         r.ch_adj.tensor};
   }
   if (op == 3) {
-    Ctx c{};
-    c.rot_offset_for_block = TCAST(a[1]);
-    c.block_ind_for_rot = TCAST(a[2]);
-    c.orig_block_to_molten = TCAST(a[3]);
-    c.n_bc_rots_for_molten_block = TCAST(a[4]);
-    c.neighbor_row_offsets = TCAST(a[5]);
-    c.neighbor_blocks = TCAST(a[6]);
-    c.neighbor_chunk_bitset_offsets = TCAST(a[7]);
-    c.chunk_adjacency = TCAST(a[8]);
-    c.sparse_inds = TCAST(a[9]);
-    c.chunk_size = cs;
-    c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
-    int n = score::common::checked_dispatch_size(
-        c.sparse_inds.size(1), "streaming interaction-graph chunk topology");
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
-          ig_note_chunk_pair<KernelOps, D>(c, idx);
-        });
-    return {a[8]};
+    kernels::run_ig_note<D, launch_t, true>(
+        mgr, kernels::bind_ig_chunks<D, Int>(in, cs));
+    return {a[7]};
   }
   if (op == 4) {
     auto r = kernels::stream_ig_finalize_chunks<D, Int, TorchPack>(
@@ -1771,25 +1737,9 @@ inline std::vector<Tensor> pack_stream_ig_typed(
     return {r.ch_off.tensor, e2.tensor};
   }
   if (op == 5) {
-    kernels::run_ig_accumulate<D, Real, Real, Int>(
-        mgr,
-        cs,
-        TCAST(a[14]),
-        TCAST(a[15]),
-        TCAST(a[2]),
-        TCAST(a[3]),
-        TCAST(a[1]),
-        TCAST(a[4]),
-        TCAST(a[5]),
-        TCAST(a[6]),
-        TCAST(a[7]),
-        TCAST(a[8]),
-        TCAST(a[9]),
-        TCAST(a[10]),
-        TCAST(a[11]),
-        TCAST(a[12]),
-        TCAST(a[13]));
-    return {a[11], a[12], a[13]};
+    kernels::run_ig_accumulate<D>(
+        mgr, kernels::bind_ig_energies<D, Int, Real>(in, cs));
+    return {a[12], a[13], a[14]};
   }
   TORCH_CHECK(false, "invalid pack_stream_ig op");
 }
@@ -2175,6 +2125,16 @@ std::vector<Tensor> ExactDispatch<D>::dun_sample_chi(
   });
 }
 
+// The scan generation table stays on the host (checked by alloc_kin_ws).
+// Check the other inputs before TensorRef drops their device metadata.
+template <typename... Inputs>
+void check_kinematic_devices(const Tensor& anchor, const Inputs&... inputs) {
+  auto const device = anchor.device();
+  TORCH_CHECK(
+      ((inputs.device() == device) && ...),
+      "kinematic operands must share a device");
+}
+
 template <Device D>
 std::vector<Tensor> ExactDispatch<D>::kin_fwd(
     const Tensor& dofs,
@@ -2182,6 +2142,7 @@ std::vector<Tensor> ExactDispatch<D>::kin_fwd(
     const Tensor& scans,
     const Tensor& gens,
     const Tensor& kintree) {
+  check_kinematic_devices(dofs, nodes, scans, kintree);
   return dispatch_float_ret<D>(dofs, [&](auto r) {
     return kin_forward_typed<D, decltype(r)>(dofs, nodes, scans, gens, kintree);
   });
@@ -2196,6 +2157,7 @@ Tensor ExactDispatch<D>::kin_deriv(
     const Tensor& scans,
     const Tensor& gens,
     const Tensor& kintree) {
+  check_kinematic_devices(hts, dVdx, dofs, nodes, scans, kintree);
   return dispatch_float_ret<D>(hts, [&](auto r) {
     return kin_deriv_typed<D, decltype(r)>(
         dVdx, hts, dofs, nodes, scans, gens, kintree);
@@ -2210,6 +2172,7 @@ Tensor ExactDispatch<D>::kin_inv(
     const Tensor& fy,
     const Tensor& fz,
     const Tensor& doftype) {
+  check_kinematic_devices(coords, parent, fx, fy, fz, doftype);
   return dispatch_float_ret<D>(coords, [&](auto r) {
     return kin_inverse_typed<D, decltype(r)>(
         coords, parent, fx, fy, fz, doftype);
@@ -2335,7 +2298,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     Tensor seed_t;
     const uint64_t* cuda_seeds = nullptr;
     uint64_t cpu_seed = 0;
-    bool funnel = false;
+    int64_t cpu_threads = 1;
 #ifdef __CUDACC__
     if constexpr (D == Device::CUDA) {
       seed_t = native::random_seed_tensor({3}, native::Device(native::kCUDA));
@@ -2343,7 +2306,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     }
 #else
     if constexpr (D == Device::CPU) {
-      funnel = native::get_num_threads() >= pack::compiled::AnnealerTrajectoryCounts::min_cpu_threads;
+      cpu_threads = native::get_num_threads();
       seed_t = native::random_seed_tensor({}, native::Device(native::kCPU));
       cpu_seed = static_cast<uint64_t>(seed_t.item<int64_t>());
     }
@@ -2352,21 +2315,10 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         max_n_rots_per_pose,
         chunk_size_in,
         n_hitemp_traj,
-        TCAST(a[0]),
-        TCAST(a[1]),
-        TCAST(a[2]),
-        TCAST(a[3]),
-        TCAST(a[4]),
-        TCAST(a[5]),
-        TCAST(a[6]),
-        TCAST(a[7]),
-        TCAST(a[8]),
-        TCAST(a[9]),
-        TCAST(a[10]),
-        TCAST(a[11]),
+        GraphViews<D>{a},
         cuda_seeds,
         cpu_seed,
-        funnel,
+        cpu_threads,
         [](int64_t begin, int64_t end, int64_t grain, auto fn) {
           native::parallel_for(begin, end, grain, fn);
         });

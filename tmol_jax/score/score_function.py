@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import importlib
-import math
 import weakref
 
 import jax
@@ -15,6 +14,7 @@ from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     FUSED_PAIR_TERMS,
     NATIVE_CHANNEL_ORDER,
+    SCORE_OPTIONS,
     TERM_FOR_CHANNEL,
     TERM_CLASSES,
 )
@@ -47,12 +47,6 @@ _STOCK_EXECUTORS: dict = {}
 @jit_without_autotuning
 def _all_finite(x):
     return jnp.isfinite(x).all()
-
-
-def _normalized_movable_blocks(pose_stack, movable_blocks):
-    return normalized_movable_blocks(
-        pose_stack, movable_blocks, collapse_all_movable=True
-    )
 
 
 def _term_spec_entry(term, pose_stack):
@@ -167,10 +161,13 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     ]
     with jax.default_device(pose_stack.coords.device):
         topo = _pose_topology(pose_stack)
-        n_atoms = jax.device_put(
-            pose_stack.packed_block_types.n_atoms, device=pose_stack.coords.device
+        topology = (
+            topo.coord_offset_for_rot,
+            topo.block_ind_for_rot,
+            topo.pose_for_rot,
+            topo.first_rot_block_type,
+            topo.n_atoms,
         )
-        topology = (topo[0], topo[2], topo[3], topo[4], n_atoms)
     register("tmol_pose_block_neighbors")
     return float(max(reaches)), topology, pose_block_neighbors
 
@@ -178,7 +175,7 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
 _PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in FUSED_PAIR_TERMS)
 
 
-def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
+def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
     from tmol_jax.score.terms import _pose_topology
 
@@ -215,7 +212,6 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
         return None
 
     topo = _pose_topology(pose_stack, spatial=bool(term_mask & PLAN_SPATIAL))
-    n_atoms = jax.device_put(pose_stack.packed_block_types.n_atoms, device=device)
 
     payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
@@ -230,17 +226,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
             payloads[spec.bit] = by_key[spec.key][1].parameters[4:]
 
     head, tail, flags = assemble_plan_operands(
-        header=(
-            topo[0],
-            topo[1],
-            topo[4],
-            pose_stack.inter_residue_connections,
-            topo[2],
-            topo[3],
-            topo[5],
-            topo[6],
-            n_atoms,
-        ),
+        header=topo,
         term_mask=term_mask,
         movable=mask,
         ref=ref_state,
@@ -326,7 +312,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def clone(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
-        cloned.set_options(self.term_options)
+        cloned.set_options(copy.deepcopy(self.term_options))
         cloned._weights = self._weights.copy()
         for term in self.all_terms():
             st = term.score_types_provided()[0]
@@ -337,20 +323,18 @@ class ScoreFunction(ScoreTermLifecycle):
         return cloned
 
     def set_options(self, options):
-        unsupported = set(options) - {"ref_weights", "soft_rep"}
+        unsupported = set(options) - SCORE_OPTIONS
         if unsupported:
             raise NotImplementedError(
                 "JAX score options are not implemented: "
                 + ", ".join(sorted(unsupported))
             )
-        super().set_options(copy.deepcopy(dict(options)))
+        super().set_options(dict(options))
 
-    def set_weight(self, score_type, weight):
+    def _prepare_weight(self, weight):
         with np.errstate(over="ignore"):
-            weight = np.asarray(weight, dtype=self.weight_dtype).item()
-        if not math.isfinite(weight):
-            raise ValueError("score weights must be finite")
-        super().set_weight(score_type, weight)
+            value = np.asarray(weight, dtype=self.weight_dtype).item()
+        return value, value
 
     def _store_weight(self, channel, weight):
         self._weights[channel] = weight
@@ -451,10 +435,8 @@ class ScoreFunction(ScoreTermLifecycle):
 
         terms = tuple(t for t, _ in entries)
         cache = self._executors if all(t._is_stock for t in terms) else None
-        mask = (
-            None
-            if movable_blocks is None
-            else _normalized_movable_blocks(pose_stack, movable_blocks)
+        mask = normalized_movable_blocks(
+            pose_stack, movable_blocks, collapse_all_movable=True
         )
         n_spatial = int(has_fused_terms) + sum(t._is_spatial for t in terms)
         shared_reach = neighbor_topology = pose_block_neighbors = None
@@ -484,7 +466,7 @@ class ScoreFunction(ScoreTermLifecycle):
         term_classes = tuple(type(t) for t in terms)
 
         whole_plan = (
-            _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device)
+            _build_whole_pose_plan(pose_stack, entries, fused_state, mask)
             if cache is not None
             else None
         )

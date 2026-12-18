@@ -15,6 +15,7 @@ import numpy
 
 from tmol_core.scoring.channels import PalettePreparation
 
+from .torsion_ownership import proper_torsions, rosetta_atom_mask
 from .atom_ids import AtomNames, packed_atom_ids
 from .hash_util import _make_hashtable_keys_values, _add_to_hashtable
 from .cartbonded_connections import _compile_connection_parameters
@@ -104,19 +105,6 @@ class CartBondedPreparation(AtomNames):
         self.hash = cart_database.hash
         self._params_for_res_cache = {}
 
-    @staticmethod
-    def _find_torsions(bondmap):
-        torsions = []
-        for atom1, nbrs1 in bondmap.items():
-            for atom2 in nbrs1:
-                for atom3 in bondmap[atom2]:
-                    if atom1 == atom3:
-                        continue
-                    for atom4 in bondmap[atom3]:
-                        if atom2 != atom4 and atom1 < atom4:
-                            torsions.append((atom1, atom2, atom3, atom4))
-        return torsions
-
     def find_subgraphs(self, bonds: Any, block_type: Any) -> Any:
         bondmap = {}
         for a, b in bonds.tolist():
@@ -135,7 +123,7 @@ class CartBondedPreparation(AtomNames):
             for atom3 in bondmap[atom2]
             if atom1 < atom3
         ]
-        torsions = self._find_torsions(bondmap)
+        torsions = proper_torsions(bondmap)
         improper = [
             (atom1, atom2, block_type.atom_to_idx[root], atom4)
             for root in self.improper_roots
@@ -579,9 +567,4 @@ class CartBondedPreparation(AtomNames):
         )
 
     def ownership_mask(self, block_types: Any) -> numpy.ndarray:
-        max_atoms = max((bt.n_atoms for bt in block_types), default=1)
-        mask = numpy.zeros((len(block_types), max(max_atoms, 1)), dtype=numpy.int32)
-        for i, bt in enumerate(block_types):
-            for j, atom in enumerate(bt.atoms):
-                mask[i, j] = atom.atom_type in self.rosetta_typed
-        return mask
+        return rosetta_atom_mask(block_types, self.rosetta_typed)

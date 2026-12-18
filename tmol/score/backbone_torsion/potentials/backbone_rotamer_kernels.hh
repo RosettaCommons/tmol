@@ -148,7 +148,8 @@ void backbone_rotamer_score_native(
     TView<Real, 2, Dev> dTdV,
     bool output_block_pair_energies,
     bool accumulate_derivs,
-    TView<Int, 2, Dev> lockstep_group_for_block = {}) {
+    TView<Int, 2, Dev> lockstep_group_for_block = {},
+    TView<Int, 2, Dev> movable = {}) {
   using Output = detail::Term<Real, Real, GradReal, Dev>;
   detail::BackboneInputs<Real, Int, Dev> in{
       rot_coords,
@@ -183,6 +184,7 @@ void backbone_rotamer_score_native(
     auto direction = [&](detail::Block from, detail::Block to) {
       if (in.neighbor(pose, from.index, in.tables.upper[from.type]) != to.index)
         return;
+      if (in.frozen(movable, pose, from.index, to.index, from.type)) return;
       if (Backward || accumulate_derivs)
         in.template score<true>(pose, from, to, rama, omega);
       else

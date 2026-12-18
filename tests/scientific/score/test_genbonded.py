@@ -27,7 +27,15 @@ NCAA_FIXTURES = {
 def test_canonical_protein_scores_no_gen_torsions(ubq_pdb, default_database, backend):
     pose = pdb_pose(backend, ubq_pdb)
     score = single_term(backend.api(), default_database, backend.device, "genbonded")
-    assert float(score.render_whole_pose_scoring_module(pose)(pose.coords).sum()) == 0
+    for render in (
+        score.render_whole_pose_scoring_module,
+        score.render_block_pair_scoring_module,
+    ):
+        scorer = render(pose)
+        assert float(scorer(pose.coords).sum()) == 0
+        values, grad = backend.scorer_value_and_grad(scorer, pose.coords)
+        np.testing.assert_array_equal(values, 0)
+        np.testing.assert_array_equal(grad, 0)
 
 
 def _check_axis(backend, score, coords, gradient, atom, axis, eps, rtol, atol):

@@ -407,6 +407,7 @@ def pose_stack_from_atom_array(
     device = get_runtime("jax").same_device(
         ("device", device),
         ("context", context.packed_block_types if context is not None else None),
+        ("atom37_coords", atom37_coords),
     )
     with jax.default_device(device):
         structure, context = _structure_context.prepare_pose_input(

@@ -36,67 +36,16 @@ void execute_dlpack_build_ig_typed(
     int64_t chunk_size,
     bool i64_as_u8) {
   using I = int32_t;
-  Views<D> in{in_span};
-  auto n_rots_pose = in.template v<I, 1>(0, {-1});
-  int64_t poses = n_rots_pose.size(0);
-  auto rot_off_pose = in.template v<I, 1>(1, {poses});
-  auto n_rots_blk = in.template v<I, 2>(2, {poses, -1});
-  int64_t blocks = n_rots_blk.size(1);
-  auto rot_off_blk = in.template v<I, 2>(3, {poses, blocks});
-  auto pose_for_rot = in.template v<I, 1>(4, {-1});
-  int64_t rots = pose_for_rot.size(0);
-  auto blk_for_rot = in.template v<I, 1>(5, {rots});
-  auto sparse_inds = in.template v<I, 2>(6, {3, -1});
-  int64_t n_entries = sparse_inds.size(1);
-  auto sparse_e = in.template v<Real, 1>(7, {n_entries});
-  int n_entries_d = score::common::checked_dispatch_size(
-      n_entries, "build_ig sparse entries");
-
   ContextManager mgr;
-  if (n_entries_d > 0) {
-    auto flags = OwnedPack<int32_t, 1, D>::zeros({1});
-    auto fl_v = flags.view;
-    int64_t np_i = poses, nr_i = rots;
-    LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-              r2 = sparse_inds[2][idx];
-          Real v = sparse_e[idx];
-          if (!(v == v) || v - v != Real(0) || p < 0 || p >= np_i || r1 < 0
-              || r1 >= nr_i || r2 < 0 || r2 >= nr_i) {
-            KernelOps<D>::bitwise_or(fl_v[0], 1);
-            return;
-          }
-          if (pose_for_rot[r1] != p || pose_for_rot[r2] != p)
-            KernelOps<D>::bitwise_or(fl_v[0], 2);
-          if (r1 != r2 && blk_for_rot[r1] == blk_for_rot[r2])
-            KernelOps<D>::bitwise_or(fl_v[0], 4);
-        });
-    int32_t f = KernelOps<D>::reduce(
-        mgr, flags.view.data(), 1, tmol::portable::plus_t<int32_t>());
-    if (f & 1)
-      throw std::invalid_argument("invalid energy or sparse conformer index");
-    if (f & 2)
-      throw std::invalid_argument("sparse entries cannot join different poses");
-    if (f & 4)
-      throw std::invalid_argument(
-          "sparse entries cannot join distinct alternatives of one block");
-  }
-  // Arbitrary sparse entries can contain duplicate pairs in either order.
+  // Public entries can contain duplicate pairs in either order.
   auto [ret, graph, bg, e1b, e2b] = build_complete_ig<D, Real, I, OwnedPack>(
       mgr,
+      Views<D>{in_span},
       int(chunk_size),
       bump_check,
       0,
-      true,
-      rot_off_pose,
-      n_rots_blk,
-      rot_off_blk,
-      pose_for_rot,
-      blk_for_rot,
-      sparse_inds,
-      sparse_e);
+      /*wide_cuda=*/true,
+      /*validate_entries=*/true);
 
   detail::sync_dlpack_cuda();
   out_ptrs[0] = std::move(ret.block_pose_counts).release_dlpack(i64_as_u8);
@@ -220,23 +169,8 @@ void execute_dlpack_stream_ig(
   } else if (op == 2) {
     // note (in-place): (blk_for_rot, orig_to_molten, adj, sparse_inds)
     check(in_span.size() == 4, "stream_ig op=2 expects 4 inputs");
-    InteractionGraphEntryCtxT<
-        score::common::TViewBinder<D>::template View,
-        float,
-        I,
-        float>
-        c{};
-    c.block_ind_for_rot = in.template v<I, 1>(0, {-1});
-    c.orig_block_to_molten = in.template v<int64_t, 2>(1, {-1, -1});
-    c.block_adjacency = in.template v<I, 3>(2, {-1, -1, -1});
-    c.sparse_inds = in.template v<I, 2>(3, {3, -1});
-    c.max_n_molten_blocks = int(c.block_adjacency.size(1));
-    int n = score::common::checked_dispatch_size(c.sparse_inds.size(1), "note");
     LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int i) {
-          ig_note_block_pair<KernelOps, D>(c, i);
-        });
+    run_ig_note<D, launch_t, false>(mgr, bind_ig_blocks<D, I>(in));
     detail::sync_dlpack_cuda();
   } else if (op == 3) {
     // finalize: (n_bc_rots_m, adj), chunk_size -> 5 outputs
@@ -261,29 +195,9 @@ void execute_dlpack_stream_ig(
         in_span.size() == 9 && iattrs != nullptr && iattrs[0] >= 1
             && iattrs[0] <= INT32_MAX,
         "stream_ig op=4 expects 9 inputs and positive chunk_size");
-    InteractionGraphEntryCtxT<
-        score::common::TViewBinder<D>::template View,
-        float,
-        I,
-        float>
-        c{};
-    c.rot_offset_for_block = in.template v<I, 2>(0, {-1, -1});
-    c.block_ind_for_rot = in.template v<I, 1>(1, {-1});
-    c.orig_block_to_molten = in.template v<int64_t, 2>(2, {-1, -1});
-    c.n_bc_rots_for_molten_block = in.template v<I, 2>(3, {-1, -1});
-    c.neighbor_row_offsets = in.template v<int64_t, 1>(4, {-1});
-    c.neighbor_blocks = in.template v<I, 1>(5, {-1});
-    c.neighbor_chunk_bitset_offsets = in.template v<int64_t, 1>(6, {-1});
-    c.chunk_adjacency = in.template v<I, 1>(7, {-1});
-    c.sparse_inds = in.template v<I, 2>(8, {3, -1});
-    c.chunk_size = int(iattrs[0]);
-    c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
-    int n = score::common::checked_dispatch_size(c.sparse_inds.size(1), "nc");
     LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int i) {
-          ig_note_chunk_pair<KernelOps, D>(c, i);
-        });
+    run_ig_note<D, launch_t, true>(
+        mgr, bind_ig_chunks<D, I>(in, int(iattrs[0])));
     detail::sync_dlpack_cuda();
   } else if (op == 5) {
     // finalize_chunks: 6 inputs, (chunk_size, bits, n_kept, wide_f64)
@@ -336,17 +250,6 @@ void execute_dlpack_stream_ig(
         "stream_ig op=6 requires positive chunk_size");
     int cs = int(iattrs[0]);
     bool wide_f64 = iattrs[1] != 0;
-    auto sp_i = in.template v<I, 2>(0, {3, -1});
-    auto blk_r = in.template v<I, 1>(2, {-1});
-    auto o2m = in.template v<int64_t, 2>(3, {-1, -1});
-    auto ro_b = in.template v<I, 2>(4, {-1, -1});
-    auto fix = in.template v<int64_t, 2>(5, {-1, -1});
-    auto nr_m = in.template v<I, 2>(6, {-1, -1});
-    auto ro_m = in.template v<I, 2>(7, {-1, -1});
-    auto nb_r = in.template v<int64_t, 1>(8, {-1});
-    auto nb_b = in.template v<I, 1>(9, {-1});
-    auto nb_c = in.template v<int64_t, 1>(10, {-1});
-    auto ch_o = in.template v<int64_t, 1>(11, {-1});
     if (wide_f64) {
       check(in_span.size() == 13, "stream_ig wide accum expects 13 inputs");
       int64_t np = iattrs[2], nk = iattrs[3], n2 = iattrs[4];
@@ -354,7 +257,8 @@ void execute_dlpack_stream_ig(
           np >= 0 && nk >= 0 && n2 >= 0 && nk <= INT32_MAX - np
               && n2 <= INT32_MAX - np - nk,
           "stream_ig op=6 invalid wide dimensions");
-      auto sp_e = in.template v<float, 1>(1, {sp_i.size(1)});
+      auto c = bind_ig_energies<D, I, float, double>(in, cs);
+      check(np == c.orig_block_to_molten.size(0), "invalid IG wide pose count");
       auto wbytes = in.template v<uint8_t, 2>(12, {np + nk + n2, 8});
       check(
           wbytes.data() == nullptr
@@ -362,53 +266,15 @@ void execute_dlpack_stream_ig(
                      == 0,
           "stream_ig wide buffer misaligned for double");
       double* wptr = reinterpret_cast<double*>(wbytes.data());
-      auto w_bg = contiguous_view<double, 1, D>(wptr, {np});
-      auto w_1b = contiguous_view<double, 1, D>(wptr + np, {nk});
-      auto w_2b = contiguous_view<double, 1, D>(wptr + np + nk, {n2});
-      run_ig_accumulate<D, float, double, I>(
-          mgr,
-          cs,
-          sp_i,
-          sp_e,
-          blk_r,
-          o2m,
-          ro_b,
-          fix,
-          nr_m,
-          ro_m,
-          nb_r,
-          nb_b,
-          nb_c,
-          ch_o,
-          w_bg,
-          w_1b,
-          w_2b);
+      c.bg_bg_energies = contiguous_view<double, 1, D>(wptr, {np});
+      c.energy1b = contiguous_view<double, 1, D>(wptr + np, {nk});
+      c.energy2b = contiguous_view<double, 1, D>(wptr + np + nk, {n2});
+      run_ig_accumulate<D>(mgr, c);
     } else {
       check(in_span.size() == 15, "stream_ig direct accum expects 15 inputs");
       dispatch_real(in_span[1].dtype, [&](auto real_tag) {
         using Real = decltype(real_tag);
-        auto sp_e = in.template v<Real, 1>(1, {sp_i.size(1)});
-        auto bg = in.template v<Real, 1>(12, {-1});
-        auto e1 = in.template v<Real, 1>(13, {-1});
-        auto e2 = in.template v<Real, 1>(14, {-1});
-        run_ig_accumulate<D, Real, Real, I>(
-            mgr,
-            cs,
-            sp_i,
-            sp_e,
-            blk_r,
-            o2m,
-            ro_b,
-            fix,
-            nr_m,
-            ro_m,
-            nb_r,
-            nb_b,
-            nb_c,
-            ch_o,
-            bg,
-            e1,
-            e2);
+        run_ig_accumulate<D>(mgr, bind_ig_energies<D, I, Real>(in, cs));
       });
     }
     detail::sync_dlpack_cuda();
@@ -470,38 +336,15 @@ void execute_dlpack_anneal(
     int64_t max_rotamers,
     int64_t n_trajectories,
     int64_t threads) {
-  using namespace pack::compiled;
-  using I = int32_t;
   check(
       in_span.size() == 13 && chunk_size >= 1 && chunk_size <= INT32_MAX
           && max_rotamers >= 0 && max_rotamers <= INT32_MAX
           && n_trajectories >= 4 && n_trajectories <= INT32_MAX,
       "anneal expects 13 inputs and valid positive parameters");
-  Views<D> in{in_span};
-  auto pose_n = in.template v<I, 1>(0, {-1});
-  int64_t poses = pose_n.size(0);
-  auto n_rot_p = in.template v<I, 1>(1, {poses});
-  auto off_p = in.template v<I, 1>(2, {poses});
-  auto n_rot_r = in.template v<I, 2>(3, {poses, -1});
-  int64_t res = n_rot_r.size(1);
-  auto oneb = in.template v<I, 2>(4, {poses, res});
-  auto res_rot = in.template v<I, 1>(5, {-1});
-  int64_t rots = res_rot.size(0);
-  int64_t const pose_res = int64_t(
-      score::common::checked_dispatch_product(poses, res, "anneal poses*res"));
-  auto nb_row = in.template v<int64_t, 1>(6, {pose_res + 1});
-  auto nb_blk = in.template v<I, 1>(7, {-1});
-  auto nb_coff = in.template v<int64_t, 1>(8, {nb_blk.size(0)});
-  auto coff = in.template v<int64_t, 1>(9, {-1});
-  auto e1b = in.template v<float, 1>(10, {rots});
-  auto e2b = in.template v<float, 1>(11, {-1});
-
   const uint64_t* cuda_seeds = nullptr;
   uint64_t cpu_seed = 0;
-  bool funnel = false;
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
-    (void)threads;
     check(
         in_span[12].data != nullptr
             && in_span[12].size_bytes() >= 3 * sizeof(uint64_t)
@@ -517,28 +360,16 @@ void execute_dlpack_anneal(
         in_span[12].data != nullptr
             && in_span[12].size_bytes() >= sizeof(uint64_t),
         "anneal CPU requires 8-byte seed buffer");
-    funnel = threads >= AnnealerTrajectoryCounts::min_cpu_threads;
     std::memcpy(&cpu_seed, in_span[12].data, sizeof(cpu_seed));
   }
   auto [scores, assign] = run_anneal_core<D, OwnedPack>(
       max_rotamers,
       chunk_size,
       n_trajectories,
-      pose_n,
-      n_rot_p,
-      off_p,
-      n_rot_r,
-      oneb,
-      res_rot,
-      nb_row,
-      nb_blk,
-      nb_coff,
-      coff,
-      e1b,
-      e2b,
+      Views<D>{in_span},
       cuda_seeds,
       cpu_seed,
-      funnel,
+      threads,
       detail::ThreadExecutor{threads});
   detail::sync_dlpack_cuda();
   out_ptrs[0] = std::move(scores).release_dlpack(false);

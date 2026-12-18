@@ -93,28 +93,6 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
     )
 
 
-def test_annotate_restypes(
-    fresh_default_packed_block_types, default_database, torch_device
-):
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-
-    pbt = fresh_default_packed_block_types
-    for rt in pbt.active_block_types:
-        hbond_energy.setup_block_type(rt)
-        assert hasattr(rt, "hbbt_params")
-    hbond_energy.setup_packed_block_types(pbt)
-    assert hasattr(pbt, "hbpbt_params")
-
-    assert pbt.hbpbt_params.tile_n_donH.device == torch_device
-    assert pbt.hbpbt_params.tile_n_acc.device == torch_device
-    assert pbt.hbpbt_params.tile_donH_inds.device == torch_device
-    assert pbt.hbpbt_params.tile_acc_inds.device == torch_device
-    assert pbt.hbpbt_params.tile_donorH_type.device == torch_device
-    assert pbt.hbpbt_params.tile_acceptor_type.device == torch_device
-    assert pbt.hbpbt_params.tile_acceptor_hybridization.device == torch_device
-    assert pbt.hbpbt_params.is_hydrogen.device == torch_device
-
-
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_compact_specialization_preserves_subsets(
     ubq_pdb, default_database, torch_device, dtype

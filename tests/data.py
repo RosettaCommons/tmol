@@ -44,6 +44,7 @@ def tile_examples(first_tile):
     head = first_tile + [-1] * (8 - n)
     args = head + [n, n + 1, n + 2] + [-1] * 5
     local = [0, 1, 2, 3, 4, 5, -1, -1, 0, 2, 3, 4, 5, -1, -1, -1]
+    mixed = [1, 4] + [-1] * 6 + [0, 3] + [-1] * 6
     positions = [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, -1, -1, -1]
     return pytest.mark.parametrize(
         "indices, return_args, limit, padded, counts",
@@ -53,8 +54,9 @@ def tile_examples(first_tile):
             (dense, True, None, positions, [6, 5]),
             (sparse, True, None, args, [n, 3]),
             (sparse, True, 20, args + [-1] * 8, [n, 3, 0]),
+            ([10, 5, -1, 8, 2], True, None, mixed, [2, 2]),
         ],
-        ids=["local", "local-sparse", "args", "args-sparse", "args-trailing"],
+        ids=["local", "local-sparse", "args", "args-sparse", "args-trailing", "mixed"],
     )
 
 

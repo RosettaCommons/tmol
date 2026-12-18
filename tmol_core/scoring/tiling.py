@@ -25,18 +25,19 @@ def tile_subset_indices(indices, tile_size, return_args=False, max_entry=None):
     if max_entry is None:
         max_entry = int(indices.max()) if indices.size else -1
     n_tiles = max_entry // tile_size + 1
-    tiled_indices = numpy.full_like(indices, -1, shape=(n_tiles * tile_size,))
-    n_in_tile = numpy.full_like(indices, 0, shape=(n_tiles,))
-    if return_args:
-        ind_arange = numpy.arange(indices.shape[0], dtype=indices.dtype)
-    for i in range(n_tiles):
-        subset = (indices >= i * tile_size) & (indices < (i + 1) * tile_size)
-        subset_size = numpy.sum(subset)
-        target = slice(i * tile_size, i * tile_size + subset_size)
-        tiled_indices[target] = (
-            ind_arange[subset] if return_args else indices[subset] - i * tile_size
-        )
-        n_in_tile[i] = subset_size
+    tiled_indices = numpy.full(n_tiles * tile_size, -1, dtype=indices.dtype)
+    counts = [0] * n_tiles
+    # Visit each selected atom once and preserve input order within a tile.
+    for pos, index in enumerate(indices.tolist()):
+        tile, offset = divmod(index, tile_size)
+        if not 0 <= tile < n_tiles:
+            continue
+        slot = counts[tile]
+        if slot == tile_size:
+            raise ValueError("Too many indices in one tile")
+        tiled_indices[tile * tile_size + slot] = pos if return_args else offset
+        counts[tile] += 1
+    n_in_tile = numpy.asarray(counts, dtype=indices.dtype)
     if name is not None:
         return runtime.from_numpy(tiled_indices, device=device), runtime.from_numpy(
             n_in_tile, device=device

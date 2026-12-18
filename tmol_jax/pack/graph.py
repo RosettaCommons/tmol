@@ -229,7 +229,7 @@ class _GraphExecution:
     def _finalize_interaction_graph_topology(self, width, counts, adj, _empty):
         return dlpack_stream_ig(3, (counts, adj), n_outputs=5, iattrs=(int(width),))
 
-    def _note_interaction_graph_chunk_topology(self, width, _orig, *rest):
+    def _note_interaction_graph_chunk_topology(self, width, *rest):
         # rest: offsets..adjacency (8), indices, values
         dlpack_stream_ig(4, rest[:9], n_outputs=0, iattrs=(int(width),))
         return (rest[7],)
@@ -256,23 +256,16 @@ class _GraphExecution:
             return ch_off, empty
         return ch_off, energy_or_wide
 
-    def _accumulate_interaction_graph_entries(self, width, _orig, *rest):
-        # rest: offsets(0), blocks(1), mapping(2), fixed(3), counts(4), compact_offsets(5),
-        #       rows(6), neighbors(7), pair_offsets(8), chunk_offsets(9),
-        #       background(10), one_body(11), two_body(12), indices(13), values(14)
-        args = (rest[13], rest[14], rest[1], rest[2], rest[0], *rest[3:10])
-        if self._wide is not None:
-            dlpack_stream_ig(
-                6,
-                (*args, self._wide),
-                n_outputs=0,
-                iattrs=(int(width), 1, *self._wide_shapes),
-            )
-        else:
-            dlpack_stream_ig(
-                6, (*args, *rest[10:13]), n_outputs=0, iattrs=(int(width), 0, 0, 0, 0)
-            )
-        return rest[10:13]
+    def _accumulate_interaction_graph_entries(self, width, *args):
+        # The wide buffer replaces the three direct energy outputs.
+        wide = self._wide is not None
+        dlpack_stream_ig(
+            6,
+            (*args[:-3], self._wide) if wide else args,
+            n_outputs=0,
+            iattrs=(int(width), int(wide), *(self._wide_shapes or (0, 0, 0))),
+        )
+        return args[-3:]
 
     def _finalize_wide(self, result):
         if self._wide is None:
@@ -301,7 +294,7 @@ def streaming_interaction_graph(
     execution = _GraphExecution()
     spheres_cache = (
         precompute_rotamer_spheres(rotamers, scorer.packed_block_types, coords=coords)
-        if any(e[5] for e in scorer.entries)
+        if scorer._reaches
         else None
     )
 
@@ -331,13 +324,6 @@ def streaming_interaction_graph(
     graph = _graph_from_arrays(result[1:], chunk_size)
     graph.update(bump_check=False, correlated_groups=())
     return graph
-
-
-def _nonspatial_entry_count(entry, n_rots):
-    state = entry[4]
-    if isinstance(state, tuple) and len(state) == 2 and hasattr(state[1], "shape"):
-        return int(state[1].shape[-1])
-    return n_rots
 
 
 def complete_table_bound(
@@ -393,14 +379,14 @@ def complete_table_bound(
         else [pair_bound] * len(reaches)
     )
     score_count = temporary = 0
-    for entry, slot in zip(scorer.entries, scorer._candidate_slots):
-        n = (
-            per_reach[slot]
-            if slot is not None
-            else _nonspatial_entry_count(entry, n_rots)
-        )
+    for entry in scorer.entries:
+        if entry.candidate is not None:
+            n = per_reach[entry.candidate]
+        else:
+            indices = entry.indices
+            n = n_rots if indices is None else int(indices.shape[-1])
         score_count += n
-        temporary += n * (len(entry[1]) * itemsize + 2 * itemsize + 12)
+        temporary += n * (len(entry.channels) * itemsize + 2 * itemsize + 12)
     temporary += 8 * itemsize * (n_rots + poses * blocks)
     temporary += len(reaches) * 64 * (block_pairs + 1) + 12 * pair_count
     if (
