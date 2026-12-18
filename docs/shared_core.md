@@ -58,9 +58,11 @@ Append a single entry to `_TERMS`. Reference scoring uses this pattern.
 Both frontends use the values for whole poses, block diagonals and
 rotamers. Coordinate derivatives are zero. This pattern needs no native
 code. For configurable values, declare the option names, implement
-`set_options` and include the settings in `value_source`. Disable pose
-caching with `cache_values = False` while overrides are active. See
-`ReferenceEnergy` in `ref.py` for mutable weight maps.
+`set_options` and include the settings in `value_source`. Both frontends check
+these settings when rendering. For mutable weights, return an immutable
+tuple of entries as in `ReferenceEnergy` in `ref.py`. After editing the
+`ref_weights` mapping passed to `set_options`, render again to pick up the
+new weights. Previously rendered scorers keep their original values.
 
 ### Registering a native score
 

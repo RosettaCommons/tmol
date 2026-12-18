@@ -220,10 +220,10 @@ class _AnnotationLRU:
             del self._by_source[entry.key._source_ids]
 
 
-def _cached_annotation(owner, attribute, key):
+def _cached_annotation(owner, attribute, key, *, restore=True):
     cache = getattr(owner, attribute, None)
     return (
-        cache.get(key, restore_owner=owner)
+        cache.get(key, restore_owner=owner if restore else None)
         if isinstance(cache, _AnnotationLRU)
         else None
     )

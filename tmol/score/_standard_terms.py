@@ -1406,36 +1406,19 @@ class _ResidueEnergyTerm(EnergyTerm):
         self._field = f"{self._term_key}_weight"
         self._packed_field = self._field + "s"
 
-    def _annotation_key(self, *, packed=False):
-        source, settings = self.value_source()
-        if packed:
-            return AnnotationKey.from_sources(source, settings=(*settings, self.device))
-        key = getattr(self, "_block_annotation_key", None)
-        if key is None or key.sources[0]() is not source or key.settings != settings:
-            self._block_annotation_key = AnnotationKey.from_sources(
-                source, settings=settings
-            )
-        return self._block_annotation_key
-
     def setup_block_type(self, block_type: RefinedResidueType) -> float:
-        super().setup_block_type(block_type)
-        return _get_or_store_annotation(
-            block_type,
-            self._annotation,
-            self._annotation_key(),
-            lambda: self.block_type_value(block_type),
-            attr=self._field,
-        )
+        value = self.block_type_value(block_type)
+        setattr(block_type, self._field, value)
+        return value
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
     ) -> torch.Tensor:
-        super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
         return _get_or_store_annotation(
             pbt,
             self._annotation,
-            self._annotation_key(packed=True),
+            self._annotation_key(self.device),
             lambda: torch.as_tensor(
                 [self.setup_block_type(bt) for bt in pbt.active_block_types],
                 dtype=torch.float32,
@@ -1444,6 +1427,15 @@ class _ResidueEnergyTerm(EnergyTerm):
             attr=self._packed_field,
             block_fields=(self._field,),
         )
+
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        pbt = pose_stack.packed_block_types
+        # Check for in-place edits without rebinding every residue on a hit.
+        values = _cached_annotation(
+            pbt, self._annotation, self._annotation_key(self.device), restore=False
+        )
+        if values is None or values is not getattr(pbt, self._packed_field, None):
+            self.setup_packed_block_types(pbt)
 
     def get_pose_score_term_function(self) -> Callable:
         return _eval_residue_energy_for_pose

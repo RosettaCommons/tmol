@@ -313,7 +313,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def clone(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
-        cloned.set_options(self.term_options)
+        cloned.set_options(copy.deepcopy(self.term_options))
         cloned._weights = self._weights.copy()
         for term in self.all_terms():
             st = term.score_types_provided()[0]
@@ -330,7 +330,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 "JAX score options are not implemented: "
                 + ", ".join(sorted(unsupported))
             )
-        super().set_options(copy.deepcopy(dict(options)))
+        super().set_options(dict(options))
 
     def set_weight(self, score_type, weight):
         with np.errstate(over="ignore"):
