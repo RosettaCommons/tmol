@@ -1239,31 +1239,29 @@ class _PaletteEnergyTerm(EnergyTerm):
         self.device = resolve_device(device)
         self._init_preparations(param_db)
         self.setup_native(param_db)
-        self._packed_annotation_key = AnnotationKey.from_sources(
-            param_db, settings=(self.device,)
-        )
         name = self._native.pose_name or self._term_key
         self._annotation = f"_{name}_annotation"
         self._host = f"{name}_host"
 
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
         pbt = packed_block_types
-        cached = _cached_annotation(pbt, self._annotation, self._packed_annotation_key)
+        key = AnnotationKey.from_sources(
+            self.param_db, settings=(self.device, *self.preparation_settings)
+        )
+        cached = _cached_annotation(pbt, self._annotation, key)
         if cached is not None:
             return cached
         host = self.prepare_native(pbt)
         if self._native.family == "bonded":
             arrays = tuple(_dev_tensor(v, self.device) for v in host)
-            return _store_annotation(
-                pbt, self._annotation, self._packed_annotation_key, arrays
-            )
+            return _store_annotation(pbt, self._annotation, key, arrays)
         fields = {k: _dev_tensor(v, self.device) for k, v in host.items()}
         _set_attrs(pbt, fields)
         setattr(pbt, self._host, host)
         return _store_annotation(
             pbt,
             self._annotation,
-            self._packed_annotation_key,
+            key,
             tuple(fields.values()),
             fields=(*fields, self._host),
         )

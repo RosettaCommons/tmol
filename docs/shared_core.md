@@ -143,6 +143,19 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
+For configurable bonded or connection tables, declare the option names
+in `TermSpec.options`. Implement `set_options` on your `PalettePreparation`
+subclass and store the resolved values in `self.preparation_settings` as
+a tuple of immutable scalars. Both frontends include this tuple in their
+table and pose cache keys. For example, a term with an optional energy
+shift can use the following method.
+
+```python
+def set_options(self, options):
+    self.shift = float(options.get("shift", 0.0))
+    self.preparation_settings = (self.shift,)
+```
+
 `bind_score_terms` supplies the public classes. Existing Torch overrides
 preserve annotation identity and mutable parameters. The C++ lists emit
 the Torch operators and JAX FFI targets. A new execution family still

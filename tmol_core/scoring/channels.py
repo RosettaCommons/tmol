@@ -169,27 +169,6 @@ def term_name(key):
     return TERM_CLASSES[key].removesuffix("EnergyTerm")
 
 
-class PalettePreparation:
-    """Host hooks for a native score whose tables depend on residue types."""
-
-    # Optional cheap host check before allocating a palette.
-    applies = None
-    validate = None
-
-    def setup_native(self, database):
-        pass
-
-    def prepare_native(self, pbt):
-        """Return a tuple of bonded arrays or named connection arrays in kernel order."""
-        raise NotImplementedError
-
-    def native_inputs(self, tables, *, connection_atoms, downstream):
-        return tuple(tables.values())
-
-    def active(self, types, connections, tables):
-        return True
-
-
 class ResidueValue:
     """One coordinate-independent scalar per block type, shared by scoring and packing."""
 
@@ -239,6 +218,7 @@ class ScoreTerm:
     _class_name: str | None = None
     _n_bodies: int | None = None
     _takes_movable_blocks: bool | None = None
+    preparation_settings: tuple = ()
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -255,7 +235,9 @@ class ScoreTerm:
         self._preparations = PreparationCache()
 
     def _prepared(self, name, prepare, *sources, settings=()):
-        key = AnnotationKey.from_sources(self.param_db, *sources, settings=settings)
+        key = AnnotationKey.from_sources(
+            self.param_db, *sources, settings=self.preparation_settings + settings
+        )
         return self._preparations.get_or_create(name, key, prepare)
 
     @classmethod
@@ -286,6 +268,27 @@ class ScoreTerm:
 
     def set_options(self, options: dict) -> None:
         """Terms with configurable parameters override this hook."""
+
+
+class PalettePreparation(ScoreTerm):
+    """Host hooks for a native score whose tables depend on residue types."""
+
+    # Optional cheap host check before allocating a palette.
+    applies = None
+    validate = None
+
+    def setup_native(self, database):
+        pass
+
+    def prepare_native(self, pbt):
+        """Return a tuple of bonded arrays or named connection arrays in kernel order."""
+        raise NotImplementedError
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return tuple(tables.values())
+
+    def active(self, types, connections, tables):
+        return True
 
 
 # Kernel argument order for fused nonbonded scoring and packing.

@@ -749,7 +749,12 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
                 if not self.applies(pbt.active_block_types, indices):
                     return ()
             host, chem = prepared_palette(
-                pbt, self.param_db, self._term_key, prepare, device=dev
+                pbt,
+                self.param_db,
+                self._term_key,
+                prepare,
+                device=dev,
+                settings=self.preparation_settings,
             )
             if not bonded and (not include_empty or self.validate is not None):
                 if indices is None:
