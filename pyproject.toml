@@ -186,6 +186,9 @@ title_format = "# TMol {version}"
 underlines = ["", "", ""]
 issue_format = "[#{issue}](https://github.com/RosettaCommons/tmol/pull/{issue})"
 ignore = ["README.md", "template.md.jinja"]
+# Anything else before the type would be linked as a pull request; "+" names
+# (orphans) are exempt.
+issue_pattern = '\d+'
 
 [[tool.towncrier.type]]
 directory = "breaking"

@@ -102,9 +102,11 @@ Release notes are built from fragments with
 [towncrier](https://towncrier.readthedocs.io/). A pull request that changes
 what users see adds one fragment to `changes/`, named
 `+<short-name>.<type>.md`, for example `+ligand-logging.feature.md`, or
-`<pull request>.<type>.md` if you already know the number. At release, each `+`
-fragment is renamed after the pull request that added it, so the notes link to
-it; you don't need to rename it. Write one or two sentences for users, in
+`<pull request>.<type>.md` if you already know the number; CI checks that a
+numbered fragment uses its pull request's number. At release, each `+` fragment
+is renamed after the pull request that added it, so the notes link to it; you
+don't need to rename it. A number written in the name is kept even when the
+change reaches the main branch inside another pull request, as in a stack. Write one or two sentences for users, in
 Markdown.
 
 | Type | For |
@@ -143,7 +145,9 @@ towncrier build --draft --version NEXT
 2. Run `python scripts/name_release_fragments.py`. It renames each
    `+<name>.<type>.md` fragment after the pull request whose commit added it,
    read from the `(#N)` in the squash-merge subject, and lists any it can't
-   name, which keep no link. Use `--dry-run` to preview.
+   name, such as fragments from rebase-merged pull requests; rename those by
+   hand if you know the number, or they keep no link. Use `--dry-run` to
+   preview.
 3. Run `towncrier build --version X.Y.Z --yes`. It writes
    `docs/release_notes/X.Y.Z.md` from the fragments and removes them.
 4. Add a short introduction under the title of the new notes, edit the

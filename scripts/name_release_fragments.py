@@ -8,10 +8,12 @@ commit on the current branch that added the file, reads the pull request number
 from that commit's subject, and renames the fragment ``<number>.<type>.md``
 with ``git mv``, so the release notes link the pull request.
 
-TMol squash-merges pull requests, so the commit's subject ends with ``(#N)``;
-a merge commit's ``Merge pull request #N`` subject also works. A fragment whose
-commit names no pull request, such as one committed directly to the branch,
-keeps its name and is listed. When the pull request already has a fragment of
+TMol squash-merges pull requests, so the commit's subject ends with ``(#N)``.
+Renames are followed, so a fragment renamed by a later pull request keeps the
+one that wrote it. A fragment whose commit names no pull request, such as one
+from a rebase merge or committed directly to the branch, keeps its name and is
+listed. A fragment that reached the branch inside another pull request, as in a
+stack merged into its base branch, is named after that pull request. When the pull request already has a fragment of
 the same type, the new name gets a counter, ``<number>.<type>.<k>.md``, as
 towncrier allows.
 
@@ -30,7 +32,7 @@ import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PULL_REQUEST = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b")
+PULL_REQUEST = re.compile(r"\(#(\d+)\)\s*$")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -40,12 +42,18 @@ def _git(root: Path, *args: str) -> str:
 
 
 def pull_request_of(root: Path, path: Path) -> int | None:
-    """The pull request whose commit last added ``path``, from its subject."""
+    """The pull request whose commit first added ``path``, from its subject."""
     subjects = _git(
-        root, "log", "--diff-filter=A", "--format=%s", "--", str(path.relative_to(root))
+        root,
+        "log",
+        "--follow",
+        "--diff-filter=A",
+        "--format=%s",
+        "--",
+        str(path.relative_to(root)),
     ).splitlines()
-    match = PULL_REQUEST.search(subjects[0]) if subjects else None
-    return int(match.group(1) or match.group(2)) if match else None
+    match = PULL_REQUEST.search(subjects[-1]) if subjects else None
+    return int(match.group(1)) if match else None
 
 
 def _type_of(name: str, types: set[str]) -> str | None:

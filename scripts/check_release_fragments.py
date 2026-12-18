@@ -16,14 +16,20 @@ places in the migration table. This script rejects, for each fragment:
   ``| existing call | updated call | change |``, with every cell filled in and
   no ``TODO`` left, after an optional ``<!-- ... -->`` comment.
 
+With ``--pull-request N --compare-with REF``, as CI runs it, it also rejects a
+fragment the pull request adds whose name starts with another pull request's
+number, such as one copied from another pull request.
+
 Usage:
   python scripts/check_release_fragments.py
+  python scripts/check_release_fragments.py --pull-request 725 --compare-with origin/master
 """
 
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -82,11 +88,39 @@ def fragment_problems(path: Path, types: set[str]) -> list[str]:
     return problems
 
 
+def misnumbered(root: Path, directory: str, base: str, number: int) -> list[str]:
+    """Problems with fragments added since ``base`` named for another number."""
+    added = subprocess.run(
+        # Three dots: what the pull request adds since it left ``base``.
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A"]
+        + [f"{base}...HEAD", "--", directory],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    problems = []
+    for name in added:
+        fragment = Path(name).name
+        first, _, rest = fragment.partition(".")
+        if first.isdigit() and int(first) != number:
+            problems.append(
+                f"{name}: this is pull request #{number}; name it "
+                f"{number}.{rest}, or +<name>.{rest} to have it named at release"
+            )
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("filenames", nargs="*", help=argparse.SUPPRESS)
-    root = parser.parse_args(argv).root.resolve()
+    parser.add_argument("--pull-request", type=int, metavar="N")
+    parser.add_argument("--compare-with", metavar="REF")
+    args = parser.parse_args(argv)
+    if (args.pull_request is None) != (args.compare_with is None):
+        parser.error("--pull-request and --compare-with go together")
+    root = args.root.resolve()
 
     config = _config(root)
     directory = root / config["directory"]
@@ -98,6 +132,12 @@ def main(argv: list[str] | None = None) -> int:
             continue
         for problem in fragment_problems(path, types):
             print(f"{path.relative_to(root)}: {problem}")
+            failed = True
+    if args.pull_request is not None:
+        for problem in misnumbered(
+            root, config["directory"], args.compare_with, args.pull_request
+        ):
+            print(problem)
             failed = True
     if failed:
         print('\nSee "Release notes" in docs/contributor_guide.md.')

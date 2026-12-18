@@ -203,8 +203,12 @@ def test_fragments_are_named_after_the_pull_request_that_added_them(project, cap
     _fragment(project, "+tmol.sub.score.breaking.md", "| `d` | `e` | f |\n")
     _fragment(project, "+logger.feature.md", "Added a logger.\n")
     _commit(project, "Record ligand failures (#699)")
-    _fragment(project, "+merged.bugfix.md", "Fixed it.\n")
-    _commit(project, "Merge pull request #700 from someone/fix")
+    _fragment(project, "+rebased.bugfix.md", "Fixed it.\n")
+    _commit(project, "Fix it, rebase-merged without a number")
+    _fragment(project, "+typo.bugfix.md", "Fixed a crash.\n")
+    _commit(project, "Fix a crash (#700)")
+    (project / "changes/+typo.bugfix.md").rename(project / "changes/+crash.bugfix.md")
+    _commit(project, "Rename a fragment (#702)")
     _fragment(project, "+direct.docs.md", "Documented it.\n")
     _fragment(project, "701.feature.md", "Already numbered.\n")
     _commit(project, "Edit the docs on master")
@@ -218,6 +222,7 @@ def test_fragments_are_named_after_the_pull_request_that_added_them(project, cap
     # Two entries of one type from one pull request get a counter.
     assert _names(project) == [
         "+direct.docs.md",
+        "+rebased.bugfix.md",
         "699.breaking.1.md",
         "699.breaking.md",
         "699.feature.md",
@@ -226,6 +231,8 @@ def test_fragments_are_named_after_the_pull_request_that_added_them(project, cap
         "README.md",
     ]
     assert "changes/+direct.docs.md: no pull request found; it keeps no link" in out
+    # A renamed fragment keeps the pull request that wrote it.
+    assert "changes/+crash.bugfix.md -> changes/700.bugfix.md" in out
     assert (
         "699.breaking.md"
         in subprocess.run(
@@ -239,5 +246,39 @@ def test_fragments_are_named_after_the_pull_request_that_added_them(project, cap
 
     notes = _towncrier(project, "--draft")
     assert "| `a` | `b` | c ([#699](" in notes
-    assert "- Fixed it. ([#700](" in notes
+    assert "- Fixed a crash. ([#700](" in notes
+    assert "- Fixed it.\n" in notes
     assert "- Documented it.\n" in notes
+
+
+def test_build_refuses_a_name_it_would_link_wrongly(project):
+    _fragment(project, "fixtypo.feature.md", "Added it.\n")
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        _towncrier(project, "--draft")
+    assert "does not match the configured pattern" in raised.value.stderr
+
+
+def test_numbered_fragments_must_name_their_pull_request(project, capsys):
+    _commit(project, "Set up the project")
+    subprocess.run(["git", "branch", "-q", "base"], cwd=project, check=True)
+    _fragment(project, "+own.feature.md", "Added one.\n")
+    _fragment(project, "725.bugfix.md", "Fixed one.\n")
+    _fragment(project, "720.feature.1.md", "Copied from #720.\n")
+    _commit(project, "Work on the pull request")
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    import check_release_fragments
+
+    capsys.readouterr()
+    args = ["--root", str(project), "--compare-with", "base", "--pull-request"]
+    assert check_release_fragments.main([*args, "725"]) == 1
+    out = capsys.readouterr().out
+    assert (
+        "changes/720.feature.1.md: this is pull request #725; name it "
+        "725.feature.1.md, or +<name>.feature.1.md to have it named at release"
+    ) in out
+    assert "725.bugfix.md" not in out and "+own" not in out
+
+    # Fragments already on the base branch are not this pull request's.
+    subprocess.run(["git", "branch", "-qf", "base"], cwd=project, check=True)
+    assert check_release_fragments.main([*args, "725"]) == 0
