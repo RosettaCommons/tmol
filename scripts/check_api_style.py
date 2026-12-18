@@ -1091,7 +1091,13 @@ def _generated_constructor(path, node, root):
     for source, parent in reversed(_class_mro(path, node, root)):
         parent_config = _record_options(source, parent)
         if parent_config is not None:
-            fields.update(_record_fields(source, parent, parent_config))
+            own = _record_fields(source, parent, parent_config)
+            if not parent_config[0]:
+                # attrs moves a redeclared field to its new place; a
+                # dataclass keeps it where the base declared it.
+                for name in own:
+                    fields.pop(name, None)
+            fields.update(own)
 
     arguments = ast.arguments(
         posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]

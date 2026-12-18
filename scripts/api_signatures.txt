@@ -1,0 +1,801 @@
+# Public TMol signatures, checked by scripts/check_api_signatures.py.
+# Regenerate with: python scripts/check_api_signatures.py --update
+tmol.CanonicalOrdering.__init__(max_n_canonical_atoms: int, restype_io_equiv_classes: Tuple[str, ...], restypes_ordered_atom_names: Mapping[str, Tuple[str, ...]], restypes_atom_elements: Mapping[str, Mapping[str, str]], restypes_atom_index_mapping: Mapping[str, Mapping[str, int]], restypes_mainchain_atoms: Mapping[str, Optional[Tuple[str, ...]]], restypes_required_mainchain_atoms: Mapping[str, Optional[Tuple[str, ...]]], restypes_default_termini_mapping: Mapping[str, Tuple[Optional[str], Optional[str]]], down_termini_patches: Tuple[str, ...], up_termini_patches: Tuple[str, ...], termini_patch_added_atoms: Mapping[Tuple[str, str], Tuple[str, ...]], termini_only_atoms: Mapping[Tuple[str, str], Tuple[str, ...]], termini_only_atoms_by_class: Mapping[str, Tuple[str, ...]], cys_inds: CysSpecialCaseIndices, his_inds: HisSpecialCaseIndices, polymer_conn_inds: PolymerConnectionIndices, *, name3_aliases: Mapping[str, str]=_factory_default, restypes_virtual_atoms: Mapping[str, FrozenSet[str]]=_factory_default)
+tmol.CanonicalOrdering.create_src_2_tmol_mappings(self, src_aa_name3s: Sequence[str], src_atom_names_for_name3s: Mapping[str, Sequence[str]], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[classmethod] tmol.CanonicalOrdering.extra_atoms(cls, chemdb: PatchedChemicalDatabase=None) -> dict[str, list[str]]
+[classmethod] tmol.CanonicalOrdering.from_chemdb(cls, chemdb: PatchedChemicalDatabase) -> 'CanonicalOrdering'
+[property] tmol.CanonicalOrdering.n_restype_io_equiv_classes(self) -> int
+tmol.CanonicalOrdering.resolve_name3(self, name3: str) -> str
+tmol.CartesianMoveMap.__init__(*, coord_mask: torch.Tensor | None=None)
+tmol.CartesianRelaxMinimizer.__call__(self, pose_stack: PoseStack, sfxn: ScoreFunction, *, rtol: float | None=None, verbose: bool=False) -> PoseStack
+tmol.CartesianRelaxMinimizer.__init__(self, move_map: CartesianMoveMap | None=None, *, max_iter: int | None=None, cuda_graph: bool | None=None)
+tmol.CartesianRelaxMinimizer.release_retained_state(self) -> None
+tmol.ConstraintSet.__init__(n_poses: int, constraint_function_inds: Tensor[torch.int32][:], constraint_atoms: Tensor[torch.int32][:, 4, 3], constraint_params: Tensor[torch.float32][:, :], constraint_num_unique_blocks: Tensor[torch.int32][:], constraint_unique_blocks: Tensor[torch.int32][:, 3], constraint_functions: tuple[ConstraintFunction, ...], *, device: torch.device | None=None)
+tmol.ConstraintSet.add_constraints(self, constraint_function: ConstraintFunction, atom_indices: Tensor[torch.int32][:, :, :], params: Tensor[torch.float32][:, :] | None=None) -> 'ConstraintSet'
+tmol.ConstraintSet.add_constraints_to_all_poses(self, constraint_function: ConstraintFunction, atom_indices: Tensor[torch.int32][:, :, :], params: Tensor[torch.float32][:, :] | None=None) -> 'ConstraintSet'
+tmol.ConstraintSet.clone(self) -> 'ConstraintSet'
+[classmethod] tmol.ConstraintSet.concatenate(cls, constraint_sets: Sequence['ConstraintSet | None'], n_poses: int | None=None, pose_stack_offset: Tensor[torch.int64][:] | None=None, *, from_multiple_pose_stacks: bool=True) -> 'ConstraintSet | None'
+[staticmethod] tmol.ConstraintSet.count_unique_blocks(atom_indices: Tensor[torch.int32][:, :, 3]) -> Tensor[torch.int32][:]
+[classmethod] tmol.ConstraintSet.create_empty(cls, n_poses: int, *, device: torch.device | None=None) -> 'ConstraintSet'
+[staticmethod] tmol.ConstraintSet.replicate_constraints(n_poses: int, c_atms: Tensor[torch.int32][:, :, 3], c_params: Tensor[torch.float32][:, :] | None) -> tuple[Tensor[torch.int32][:, :, 3], Tensor[torch.float32][:, :] | None]
+tmol.ConstraintSet.split(self, index: int) -> 'ConstraintSet'
+tmol.ConstraintSet.to(self, device: torch.device) -> 'ConstraintSet'
+tmol.FoldForest.__init__(max_n_edges: int, n_edges: NDArray[int][:], edges: NDArray[int][:, :, 4])
+[classmethod] tmol.FoldForest.from_edges(cls, edges: NDArray[int][:, :, 4]) -> 'FoldForest'
+[classmethod] tmol.FoldForest.reasonable_fold_forest(cls, pose_stack: PoseStack) -> 'FoldForest'
+tmol.KinematicRelaxMinimizer.__call__(self, pose_stack: PoseStack, sfxn: ScoreFunction, *, rtol: float | None=None, verbose: bool=False) -> PoseStack
+tmol.KinematicRelaxMinimizer.__init__(self, fold_forest: FoldForest | None=None, move_map: MoveMap | None=None, *, cuda_graph: bool | None=None)
+tmol.KinematicRelaxMinimizer.release_retained_state(self) -> None
+tmol.LigandFragmentDefinition.__init__(ligand_name: str, atom_to_fragment: Mapping[str, int], fragment_ids: tuple[int, ...], fragment_preparations: tuple[LigandPreparation, ...], connections: tuple[FragmentConnection, ...])
+tmol.LigandFragmentDefinition.fragment_name(self, fragment_id: int) -> str
+tmol.MoveMap.__init__(self, n_poses: int, max_n_blocks: int, max_n_named_torsions: int, max_n_atoms_per_block: int, *, device: torch.device | None=None) -> None
+[property] tmol.MoveMap.device(self) -> torch.device
+[classmethod] tmol.MoveMap.from_pose_stack(cls, pose_stack: PoseStack) -> 'MoveMap'
+[property] tmol.MoveMap.max_n_atoms_per_block(self) -> int
+[property] tmol.MoveMap.max_n_blocks(self) -> int
+[property] tmol.MoveMap.max_n_jumps(self) -> int
+[property] tmol.MoveMap.max_n_named_torsions(self) -> int
+[property] tmol.MoveMap.n_poses(self) -> int
+tmol.MoveMap.set_move_all_jump_dofs_for_jump(self, pose_selection: TensorSelection, jump_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_all_jump_dofs_for_root_jump(self, pose_selection: TensorSelection, root_jump_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_all_mc_tors_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_all_named_torsions_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_all_sc_tors_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_atom_dof_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, atom_selection: TensorSelection | None=None, dof_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_jump_dof_for_jumps(self, pose_selection: TensorSelection, jump_selection: TensorSelection | None=None, dof_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_jump_dof_for_root_jumps(self, pose_selection: TensorSelection, root_jump_selection: TensorSelection | None=None, dof_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_mc_tor_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, tor_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_named_torsion_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, tor_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.MoveMap.set_move_sc_tor_for_blocks(self, pose_selection: TensorSelection, block_selection: TensorSelection | None=None, dof_selection: TensorSelection | None=None, value: bool=True) -> None
+tmol.PDBInfo.__init__(residue_labels: NDArray[int][:, :], residue_insertion_codes: NDArray[object][:, :], chain_labels: NDArray[object][:, :], atom_occupancy: NDArray[numpy.float32][:, :], atom_b_factor: NDArray[numpy.float32][:, :], *, metal_origins: Optional[NDArray[object][:, :]]=None, residue_annotations: Optional[numpy.ndarray]=None)
+tmol.PDBInfo.sliced(self, start: int | None, stop: int | None) -> 'PDBInfo'
+tmol.PDBInfo.split(self, index: int) -> 'PDBInfo'
+tmol.PackedBlockTypes.__init__(chem_db: PatchedChemicalDatabase, restype_set: ResidueTypeSet, active_block_types: Sequence[RefinedResidueType], restype_index: pandas.Index, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], atom_is_real: Tensor[torch.uint8][:, :], atom_is_hydrogen: Tensor[torch.int32][:, :], atom_downstream_of_conn: Tensor[torch.int32][:, :, :], atom_paths_from_conn: Tensor[torch.int32][:, :, MAX_PATHS_FROM_CONNECTION, 3], max_n_torsions: int, n_torsions: Tensor[torch.int32][:], torsion_is_real: Tensor[torch.uint8][:, :], torsion_uaids: Tensor[torch.int32][:, :, 3], is_torsion_mc: Tensor[torch.bool][:, :], n_mc_torsions: Tensor[torch.int32][:], mc_torsion_is_real: Tensor[torch.uint8][:, :], mc_torsions: Tensor[torch.int32][:, :], n_sc_torsions: Tensor[torch.int32][:], sc_torsion_is_real: Tensor[torch.uint8][:, :], sc_torsions: Tensor[torch.int32][:, :], which_mcsc_torsions: Tensor[torch.int32][:, :], max_n_bonds: int, n_bonds: Tensor[torch.int32][:], bond_is_real: Tensor[torch.bool][:, :], bond_indices: Tensor[torch.int32][:, :, 2], max_n_conn: int, n_conn: Tensor[torch.int32][:], conn_is_real: Tensor[torch.bool][:, :], conn_atom: Tensor[torch.int32][:, :], down_conn_inds: Tensor[torch.int32][:], up_conn_inds: Tensor[torch.int32][:], polymeric_conn_inds: Tensor[torch.int32][:, 2], default_jump_connection_atom_inds: Tensor[torch.int32][:], *, device: torch.device | None=None)
+[classmethod] tmol.PackedBlockTypes.count_max_n_atoms(cls, active_block_types: Sequence[RefinedResidueType]) -> int
+[classmethod] tmol.PackedBlockTypes.count_n_atoms(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+tmol.PackedBlockTypes.cpu(self) -> 'PackedBlockTypes'
+[classmethod] tmol.PackedBlockTypes.determine_h_atoms(cls, chem_db: PatchedChemicalDatabase, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.determine_real_atoms(cls, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.from_restype_list(cls, chem_db: PatchedChemicalDatabase, restype_set: ResidueTypeSet, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> 'PackedBlockTypes'
+tmol.PackedBlockTypes.inds_for_restypes(self, res_types: Sequence[RefinedResidueType]) -> numpy.ndarray
+[classmethod] tmol.PackedBlockTypes.join_atom_downstream_of_conn(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.join_atom_paths_from_conn(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.join_bond_indices(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[classmethod] tmol.PackedBlockTypes.join_conn_indices(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[classmethod] tmol.PackedBlockTypes.join_default_jump_connection_atom_inds(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.join_is_torsion_mcs(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.join_mc_torsion_inds(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[classmethod] tmol.PackedBlockTypes.join_mcsc_torsion_inds(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> torch.Tensor
+[classmethod] tmol.PackedBlockTypes.join_polymeric_connections(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor]
+[classmethod] tmol.PackedBlockTypes.join_sc_torsion_inds(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[classmethod] tmol.PackedBlockTypes.join_torsion_uaids(cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device | None=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+[property] tmol.PackedBlockTypes.n_types(self) -> int
+tmol.PackedBlockTypes.to(self, device: torch.device) -> 'PackedBlockTypes'
+tmol.PackerPalette.__init__(self, *, noncanonical_design: bool=False)
+tmol.PackerPalette.block_types_from_original(self, pbt: PackedBlockTypes, orig: Tensor[torch.int64][:, :]) -> tuple[Tensor[torch.int64][:, :], Tensor[torch.int64][:, :, :], Tensor[torch.bool][:, :, :]]
+tmol.PackerPalette.create_restrict_to_repacking_mask(self, pbt: PackedBlockTypes, orig: Tensor[torch.int64][:, :]) -> Tensor[torch.bool][:, :, :]
+tmol.PackerPalette.default_conformer_samplers(self) -> list[ConformerSampler]
+tmol.PackerTask.__init__(self, pose_stack: PoseStack, palette: PackerPalette)
+tmol.PackerTask.add_conformer_sampler(self, sampler: ConformerSampler | _SamplerBundle) -> None
+tmol.PackerTask.add_conformer_sampler_by_block_mask(self, sampler: ConformerSampler, block_type_mask: Tensor[torch.bool][:, :]) -> None
+[property] tmol.PackerTask.bump_check(self) -> bool
+tmol.PackerTask.disable_packing_by_block_mask(self, block_type_mask: Tensor[torch.bool][:, :]) -> None
+tmol.PackerTask.disable_sampler_by_block_mask(self, sampler: ConformerSampler, block_mask: Tensor[torch.bool][:, :]) -> None
+tmol.PackerTask.or_bump_check(self, setting: bool=True) -> None
+tmol.PackerTask.or_expand_chi(self, chi_ind: int) -> None
+tmol.PackerTask.or_expand_chi_to(self, chi_ind: int, sample_level: int) -> None
+tmol.PackerTask.restrict_absent_name3s(self, name3s: Collection[str], block_mask: Tensor[torch.bool][:, :] | None=None) -> None
+tmol.PackerTask.restrict_to_repacking(self, block_mask: Tensor[torch.bool][:, :] | None=None) -> None
+tmol.PackerTask.set_chi_sample_budget(self, expanded_limit: int, limit: int) -> None
+tmol.ParameterDatabase.__init__(scoring: ScoringDatabase, chemical: PatchedChemicalDatabase)
+tmol.ParameterDatabase.create_stable_subset(self, desired_names: list[str], desired_variants: list[str]) -> 'ParameterDatabase'
+[classmethod] tmol.ParameterDatabase.from_file(cls, path: str) -> 'ParameterDatabase'
+[classmethod] tmol.ParameterDatabase.get_default(cls) -> 'ParameterDatabase'
+tmol.ParameterDatabase.with_symmetric_gly(self) -> 'ParameterDatabase'
+tmol.PatchedChemicalDatabase.__init__(element_types: Tuple[Element, ...], atom_types: Tuple[AtomType, ...], residues: Tuple[RawResidueType, ...], variants: Tuple[VariantType, ...], *, name3_aliases: Tuple[Name3Alias, ...]=())
+[classmethod] tmol.PatchedChemicalDatabase.from_chem_db(cls, chemdb: ChemicalDatabase) -> 'PatchedChemicalDatabase'
+tmol.PatchedChemicalDatabase.with_added_residues(self, residues: Iterable[RawResidueType], atom_types: Iterable[AtomType] | None=None, variants: Iterable[VariantType] | None=None) -> 'PatchedChemicalDatabase'
+tmol.PatchedChemicalDatabase.with_variants_applied(self, variants: Iterable[VariantType]) -> 'PatchedChemicalDatabase'
+tmol.PoseStack.__init__(packed_block_types: PackedBlockTypes, coords: Tensor[torch.float32][:, :, 3], block_coord_offset: Tensor[torch.int32][:, :], block_coord_offset64: Tensor[torch.int64][:, :], inter_residue_connections: Tensor[torch.int32][:, :, :, 2], inter_residue_connections64: Tensor[torch.int64][:, :, :, 2], inter_block_bondsep: InterBlockBondsep, block_type_ind: Tensor[torch.int32][:, :], block_type_ind64: Tensor[torch.int64][:, :], chain_id: Tensor[torch.int32][:, :], chain_id64: Tensor[torch.int64][:, :], pdb_info: PDBInfo, constraint_set: ConstraintSet | None, *, split_block_mapping: 'SplitBlockMapping | None'=None, device: torch.device | None=None)
+tmol.PoseStack.block_identity_map(self) -> Tensor[torch.int32][:, :]
+tmol.PoseStack.block_type(self, pose_ind: int, block_ind: int) -> RefinedResidueType
+tmol.PoseStack.clone(self) -> 'PoseStack'
+tmol.PoseStack.clone_sharing_topology(self) -> 'PoseStack'
+tmol.PoseStack.expand_coords(self) -> tuple[Tensor[torch.float32][:, :, :, 3], Tensor[torch.bool][:, :, :]]
+tmol.PoseStack.get_constraint_set(self) -> ConstraintSet | None
+tmol.PoseStack.is_real_block(self, pose_ind: int, block_ind: int) -> torch.Tensor
+[property] tmol.PoseStack.max_n_atoms(self) -> int
+[property] tmol.PoseStack.max_n_block_atoms(self) -> int
+[property] tmol.PoseStack.max_n_blocks(self) -> int
+[property] tmol.PoseStack.max_n_pose_atoms(self) -> int
+[property] tmol.PoseStack.n_ats_per_block(self) -> Tensor[torch.int64][:, :]
+[property] tmol.PoseStack.n_poses(self) -> int
+[property] tmol.PoseStack.n_res_per_pose(self) -> Tensor[torch.int64][:]
+[property] tmol.PoseStack.real_atoms(self) -> Tensor[torch.bool][:, :]
+tmol.PoseStack.split(self, index: int) -> 'PoseStack'
+tmol.PoseStack.to(self, device: torch.device) -> 'PoseStack'
+[classmethod] tmol.PoseStackBuilder.from_block_type_names(cls, packed_block_types: PackedBlockTypes, sequences: Sequence[Sequence[str]], chain_lengths: Sequence[Sequence[int]]) -> PoseStack
+[classmethod] tmol.PoseStackBuilder.from_poses(cls, pose_stacks: List[PoseStack], *, device: torch.device | None=None) -> PoseStack
+tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.ScoreFunction.all_score_types(self) -> list[ScoreType]
+tmol.ScoreFunction.all_terms(self) -> list[EnergyTerm]
+[property] tmol.ScoreFunction.device(self) -> torch.device
+[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'ScoreFunction'
+[staticmethod] tmol.ScoreFunction.get_sorted_terms(term_list: Sequence[EnergyTerm]) -> tuple[list[EnergyTerm], list[ScoreType]]
+tmol.ScoreFunction.get_weight(self, score_type: ScoreType) -> torch.Tensor
+tmol.ScoreFunction.multi_body_terms(self) -> list[EnergyTerm]
+tmol.ScoreFunction.one_body_terms(self) -> list[EnergyTerm]
+tmol.ScoreFunction.pre_work_initialization(self, pose_stack: PoseStack) -> None
+tmol.ScoreFunction.remove_term_for_score_type(self, score_type: ScoreType) -> None
+tmol.ScoreFunction.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, movable_blocks: torch.Tensor | None=None, interaction_only: bool=False) -> 'BlockPairScoringModule'
+tmol.ScoreFunction.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: 'RotamerSet') -> 'RotamerScoringModule'
+tmol.ScoreFunction.render_whole_pose_scoring_module(self, pose_stack: PoseStack, cuda_graph: bool | str=False, movable_blocks: torch.Tensor | None=None, *, include_frozen_energy: bool=True) -> 'WholePoseScoringModule'
+tmol.ScoreFunction.retrieve_term_for_score_type(self, score_type: ScoreType) -> None
+tmol.ScoreFunction.score_type_covered_by_contained_term(self, score_type: ScoreType) -> bool
+tmol.ScoreFunction.set_option(self, key: str, value: object) -> None
+tmol.ScoreFunction.set_options(self, options: Dict) -> None
+tmol.ScoreFunction.set_weight(self, score_type: ScoreType, weight: float) -> None
+tmol.ScoreFunction.term_for_score_type_has_no_other_non_zero_weights(self, score_type: ScoreType) -> bool
+tmol.ScoreFunction.two_body_terms(self) -> list[EnergyTerm]
+tmol.ScoreFunction.weights_tensor(self) -> Tensor[torch.float32][:]
+tmol.atom_array_from_file(source: StructureSource, file_format: Optional[StructureFormat]=None, *, model: int=1, assembly_id: Optional[str]=None, res_name: Optional[str]=None) -> struc.AtomArray
+tmol.atom_array_from_pose_stack(pose_stack: PoseStack, canonical_ordering: CanonicalOrdering | None=None, *, merge_fragments: bool=True, include_virtual_atoms: bool=False) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack
+tmol.atom_for_residue_label(pose_stack: PoseStack, pose_ind: int, chain_id: str, res_id: str, atom_id: str) -> torch.Tensor
+tmol.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.block_for_residue_label(pose_stack: PoseStack, pose_index: int, chain: str, residue_id: str) -> int
+tmol.blocks_for_residue_labels(pose_stack: PoseStack, pose_index: int, chain: str, residue_numbers: torch.Tensor) -> torch.Tensor
+tmol.calculate_fragment_interactions(pose_stack: PoseStack, partner_mask: Tensor[torch.bool][:, :], sfxn: ScoreFunction, *, mapping: SplitBlockMapping | _LegacyFragmentMapping | None=None, sum_terms: bool=False) -> FragmentInteractionScores
+tmol.chemical.RefinedResidueType.__init__(name: str, base_name: str, name3: str, io_equiv_class: str, atoms: Tuple[Atom, ...], atom_aliases: Tuple[AtomAlias, ...], bonds: Tuple[tuple, ...], connections: Tuple[Connection, ...], torsions: Tuple[Torsion, ...], icoors: Tuple[Icoor, ...], properties: ChemicalProperties, chi_samples: Tuple[ChiSamples, ...], default_jump_connection_atom: str, *, hydrogens_regenerated: bool=False, is_ligand_fragment: bool=False, rama_reference: Optional[str]=None, dunbrack_reference: Optional[str]=None, na_base_reference: Optional[str]=None, reference_mirrored: bool=False, one_letter_code: Optional[str]=None, conjugation_context: Tuple[Tuple[str, str, str], ...]=(), metal_sites: Tuple[MetalSite, ...]=(), io_bond_orders: Tuple[Tuple[str, str, str], ...]=(), atom_names_set: Set[str]=_factory_default, atom_to_idx: Mapping[str, AtomIndex]=_factory_default, aliases_map: Mapping[str, str]=_factory_default, coord_dtype: numpy.dtype=_factory_default, bond_indices: numpy.ndarray=_factory_default, bond_to_type: Mapping=_factory_default, bond_to_ringness: Mapping=_factory_default, connection_to_idx: Mapping[str, AtomIndex]=_factory_default, connection_to_cidx: Mapping[Optional[str], ConnectionIndex]=_factory_default, ordered_connection_atoms: numpy.ndarray=_factory_default, connection_bond_types: numpy.ndarray=_factory_default, connection_bond_in_ring: numpy.ndarray=_factory_default, all_bonds: numpy.ndarray=_factory_default, down_connection_ind: int=_factory_default, up_connection_ind: int=_factory_default, torsion_to_uaids: Mapping[str, Tuple[UnresolvedAtomID]]=_factory_default, ordered_torsions: numpy.ndarray=_factory_default, is_torsion_mc: numpy.ndarray=_factory_default, mc_torsions: numpy.ndarray=_factory_default, sc_torsions: numpy.ndarray=_factory_default, which_mcsc_torsion: numpy.ndarray=_factory_default, path_distance: numpy.ndarray=_factory_default, atom_paths_from_conn: numpy.ndarray=_factory_default, atom_downstream_of_conn: numpy.ndarray=_factory_default, icoors_index: Mapping[str, IcoorIndex]=_factory_default, at_to_icoor_ind: numpy.ndarray=_factory_default, icoors_ancestors: numpy.ndarray=_factory_default, icoors_geom: numpy.ndarray=_factory_default, ideal_coords: numpy.ndarray=_factory_default, default_jump_connection_atom_index: int=_factory_default)
+tmol.chemical.RefinedResidueType.atom_name(self, index: int) -> str
+tmol.chemical.RefinedResidueType.compute_ideal_coords(self) -> numpy.ndarray
+tmol.chemical.RefinedResidueType.get_default_jump_connection_atom_index(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_atoms(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_conn(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_icoors(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_mc_torsions(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_sc_torsions(self) -> int
+[property] tmol.chemical.RefinedResidueType.n_torsions(self) -> int
+tmol.chemical.ResidueTypeSet.__init__(residue_types: Sequence[RefinedResidueType], restype_map: Mapping[ResName3, Sequence[RefinedResidueType]], chem_db: PatchedChemicalDatabase)
+tmol.chemical.ResidueTypeSet.extended(self, chemical_db: PatchedChemicalDatabase) -> 'ResidueTypeSet'
+[classmethod] tmol.chemical.ResidueTypeSet.from_database(cls, chemical_db: PatchedChemicalDatabase) -> 'ResidueTypeSet'
+[classmethod] tmol.chemical.ResidueTypeSet.from_restype_list(cls, chemical_db: PatchedChemicalDatabase, restypes: List[RefinedResidueType]) -> 'ResidueTypeSet'
+[classmethod] tmol.chemical.ResidueTypeSet.get_default(cls) -> 'ResidueTypeSet'
+tmol.constraint_atoms_for_labels(pose_stack: PoseStack, atoms: Sequence[tuple[int, str, str, str]]) -> torch.Tensor
+tmol.database.ParameterDatabase.__init__(scoring: ScoringDatabase, chemical: PatchedChemicalDatabase)
+tmol.database.ParameterDatabase.create_stable_subset(self, desired_names: list[str], desired_variants: list[str]) -> 'ParameterDatabase'
+[classmethod] tmol.database.ParameterDatabase.from_file(cls, path: str) -> 'ParameterDatabase'
+[classmethod] tmol.database.ParameterDatabase.get_default(cls) -> 'ParameterDatabase'
+tmol.database.ParameterDatabase.with_symmetric_gly(self) -> 'ParameterDatabase'
+tmol.database.scoring.CartBondedDatabase.__init__(residue_params: dict[str, CartRes], database_hash: str, *, connection_params: Tuple[ConnectionCartRes, ...]=())
+[classmethod] tmol.database.scoring.CartBondedDatabase.from_cartres_dict(cls, cartres_dict: dict[str, CartRes], connection_params: Iterable[ConnectionCartRes]=()) -> 'CartBondedDatabase'
+[classmethod] tmol.database.scoring.CartBondedDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'CartBondedDatabase'
+[property] tmol.database.scoring.CartBondedDatabase.hash(self) -> str
+tmol.database.scoring.DunbrackRotamerLibrary.__init__(dun_lookup: Tuple[DunMappingParams, ...], rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...], semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...])
+[classmethod] tmol.database.scoring.DunbrackRotamerLibrary.from_file(cls, fname: str, lookup: Optional[str]=None) -> 'DunbrackRotamerLibrary'
+tmol.database.scoring.ElecDatabase.__init__(global_parameters: GlobalParams, atom_cp_reps_parameters: Tuple[CountPairReps, ...], atom_charge_parameters: Tuple[PartialCharges, ...])
+[classmethod] tmol.database.scoring.ElecDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'ElecDatabase'
+tmol.database.scoring.GenBondedDatabase.__init__(atom_hierarchy: Dict[str, List[str]], rosetta_typed: FrozenSet[str], torsions: Tuple[GenBondedTorsionEntry, ...], impropers: Tuple[GenBondedImproperEntry, ...], coverage: Dict[str, int], multi_max: int)
+tmol.database.scoring.GenBondedDatabase.all_type_names(self) -> List[str]
+tmol.database.scoring.GenBondedDatabase.find_improper_params(self, center: str, n1: str, n2: str, n3: str) -> Optional[GenBondedImproperEntry]
+tmol.database.scoring.GenBondedDatabase.find_torsion_params(self, type1: str, type2: str, type3: str, type4: str, bond_type_int: int, is_ring: bool) -> Optional[GenBondedTorsionEntry]
+[classmethod] tmol.database.scoring.GenBondedDatabase.from_file(cls, path: str) -> 'GenBondedDatabase'
+tmol.database.scoring.GenBondedDatabase.hierarchy_for(self, atom_type: str) -> List[str]
+tmol.database.scoring.GenBondedDatabase.make_type_to_idx(self) -> Dict[str, int]
+tmol.database.scoring.HBondDatabase.__init__(global_parameters: GlobalParams, donor_atom_types: Tuple[DonorAtomType, ...], donor_type_params: Tuple[DonorTypeParam, ...], donor_type_mapper: pandas.DataFrame, acceptor_atom_types: Tuple[AcceptorAtomType, ...], acceptor_type_params: Tuple[AcceptorTypeParam, ...], acceptor_type_mapper: pandas.DataFrame, pair_parameters: Tuple[PairParameters, ...], polynomial_parameters: Tuple[PolynomialParameters, ...])
+[classmethod] tmol.database.scoring.HBondDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'HBondDatabase'
+[classmethod] tmol.database.scoring.HBondDatabase.from_raw_hbond_db(cls, hbr: HBondDatabaseRaw) -> 'HBondDatabase'
+tmol.database.scoring.LJLKDatabase.__init__(global_parameters: LJLKGlobalParameters, atom_type_parameters: Tuple[LJLKAtomTypeParameters, ...])
+[classmethod] tmol.database.scoring.LJLKDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'LJLKDatabase'
+tmol.database.scoring.MetalCoordinationDatabase.__init__(global_parameters: MetalCoordinationGlobalParameters, *, ions: Tuple[MetalIonWidths, ...]=(), well_depths: Tuple[MetalWellDepth, ...]=(), bridge_floors: Tuple[MetalBridgeFloor, ...]=())
+tmol.database.scoring.MetalCoordinationDatabase.bridge_floor(self, donor: str) -> Optional[float]
+[classmethod] tmol.database.scoring.MetalCoordinationDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'MetalCoordinationDatabase'
+tmol.database.scoring.MetalCoordinationDatabase.well_depth(self, atom_type: str, donor: str) -> float
+tmol.database.scoring.MetalCoordinationDatabase.widths(self, atom_type: str) -> Tuple[float, float]
+tmol.database.scoring.NaTorsionDatabase.__init__(global_parameters: Dict[str, NaTorsionGlobalParams], backbone_means: Dict[str, Dict[str, Tuple[float, ...]]], sugar_means: Dict[str, Dict[str, Dict[str, Tuple[float, ...]]]], well_energies: Dict[str, NaTorsionWells])
+[classmethod] tmol.database.scoring.NaTorsionDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'NaTorsionDatabase'
+tmol.database.scoring.OmegaBBDepDatabase.__init__(uniq_id: str, bbdep_omega_lookup: Tuple[OmegaBBDepMappingParams, ...], bbdep_omega_tables: Tuple[OmegaBBDepTables, ...])
+tmol.database.scoring.OmegaBBDepDatabase.content_id(self) -> str
+[classmethod] tmol.database.scoring.OmegaBBDepDatabase.from_file(cls, fname: str) -> 'OmegaBBDepDatabase'
+tmol.database.scoring.RamaDatabase.__init__(uniq_id: str, rama_lookup: Tuple[RamaMappingParams, ...], rama_tables: Tuple[RamaTables, ...])
+tmol.database.scoring.RamaDatabase.content_id(self) -> str
+[classmethod] tmol.database.scoring.RamaDatabase.from_file(cls, fname: str) -> 'RamaDatabase'
+tmol.dock.DockingResult.__init__(best_pose_stack: PoseStack, best_energies: torch.Tensor, best_genes: torch.Tensor, ranked_energies: torch.Tensor, ranked_genes: torch.Tensor, ga_result: GAResult, *, finalization: DockingFinalization | None=None)
+tmol.dock.ExactBackend.__init__(self, ligand_block: int, *, sidechain_blocks: Sequence[int]=(), metal_blocks: Sequence[int]=(), complete_block_types: PackedBlockTypes | None=None, kin_dtype: Optional[torch.dtype]=None, param_db: Optional[ParameterDatabase]=None, value_only_line_search: bool=False) -> None
+tmol.dock.ExactBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
+[classmethod] tmol.dock.ExactBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, metal_context: bool=True, value_only_line_search: bool=False) -> 'ExactBackend'
+tmol.dock.ExactBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
+[contextmanager] tmol.dock.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
+tmol.dock.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
+tmol.dock.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
+tmol.dock.ExactBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.GASchedule.__init__(*, generations: int=10, npool: int=800, rmsdthreshold: float=2.0, pmut: float=0.2, detect_metal: bool=True, metal_tolerance: float=0.55, metal_weight: float=1.0, maxiter: int=50, initial_perturbation: DockingPerturbation=DockingPerturbation(), pack_outer_scale: float=0.5, pack_inner_scale: float=1.0, ramp: tuple[float, ...]=(0.1, 1.0))
+[property] tmol.dock.GASchedule.pack_inner_mult(self) -> float
+[property] tmol.dock.GASchedule.pack_outer(self) -> int
+tmol.dock.GridBackend.__init__(self, grids: GridSet, ligand_block: int, ligand_atom_types: tuple[str, ...], ligand_charges: torch.Tensor, *, score_function: Optional[ScoreFunction]=None, kin_dtype: Optional[torch.dtype]=None, live_hbond: Optional[LiveHBondData]=None, live_ligand_intra: Optional[LiveLigandIntraData]=None, live_lk_ball: Optional[LiveLKBallData]=None, sidechain_blocks: tuple[int, ...]=(), context_blocks: tuple[int, ...]=(), metal_blocks: tuple[int, ...]=(), complete_block_types: PackedBlockTypes | None=None, grid_atom_indices: Optional[torch.Tensor]=None, movable_n_atoms: Optional[int]=None, param_db: Optional[ParameterDatabase]=None, lk_ball_grid: bool=False, cuda_graph: bool=True) -> None
+tmol.dock.GridBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
+tmol.dock.GridBackend.block_pair_energies(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.GridBackend.for_ligand_block(self, ligand_block: int) -> 'GridBackend'
+[classmethod, inference_mode] tmol.dock.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
+tmol.dock.GridBackend.ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]
+tmol.dock.GridBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
+[staticmethod] tmol.dock.GridBackend.pocket_grids(pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, atom_types: Sequence[str] | None=None, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, extra_excluded_blocks: Sequence[int]=(), lk_ball_grid: bool=True, device: str | torch.device | None=None) -> GridSet
+[contextmanager] tmol.dock.GridBackend.receptor_terms_only(self) -> Iterator[None]
+[contextmanager] tmol.dock.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
+tmol.dock.GridBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.GridBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'GridBackend', tuple[int, ...]]
+tmol.dock.GridBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
+tmol.dock.GridBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.LigandAligner.__init__(*, n_candidates: int=4000, seed_fraction: float=0.5, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096)
+tmol.dock.LigandAligner.align(self, layout: 'LigandGeneLayout', backend: 'GridBackend', n_placements: int, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> LigandAlignment
+tmol.dock.LigandAligner.seed_genes(self, layout: 'LigandGeneLayout', backend: 'GridBackend', random_genes: torch.Tensor, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> torch.Tensor
+tmol.dock.RandomPlacement.__init__(*, pocket_padding_angstrom: float=2.0)
+tmol.dock.RefineProtocol.__init__(steps: tuple[dict[str, float], ...], *, cycles: int=1, max_iter: int=50, top_k: int=20, space: str='cartesian', opt_h: bool=False, backbone_neighbors: int=0, sidechains: str | tuple[int, ...]='backend', repack: bool=False, redetect_metal: bool=True)
+tmol.dock.RefineProtocol.ramp(self) -> tuple[tuple[float, float, int], ...]
+tmol.dock.finalization.RefineProtocol.__init__(steps: tuple[dict[str, float], ...], *, cycles: int=1, max_iter: int=50, top_k: int=20, space: str='cartesian', opt_h: bool=False, backbone_neighbors: int=0, sidechains: str | tuple[int, ...]='backend', repack: bool=False, redetect_metal: bool=True)
+tmol.dock.finalization.RefineProtocol.ramp(self) -> tuple[tuple[float, float, int], ...]
+tmol.dock.ga.DockingResult.__init__(best_pose_stack: PoseStack, best_energies: torch.Tensor, best_genes: torch.Tensor, ranked_energies: torch.Tensor, ranked_genes: torch.Tensor, ga_result: GAResult, *, finalization: DockingFinalization | None=None)
+tmol.dock.ga.GASchedule.__init__(*, generations: int=10, npool: int=800, rmsdthreshold: float=2.0, pmut: float=0.2, detect_metal: bool=True, metal_tolerance: float=0.55, metal_weight: float=1.0, maxiter: int=50, initial_perturbation: DockingPerturbation=DockingPerturbation(), pack_outer_scale: float=0.5, pack_inner_scale: float=1.0, ramp: tuple[float, ...]=(0.1, 1.0))
+[property] tmol.dock.ga.GASchedule.pack_inner_mult(self) -> float
+[property] tmol.dock.ga.GASchedule.pack_outer(self) -> int
+tmol.dock.ga.RandomPlacement.__init__(*, pocket_padding_angstrom: float=2.0)
+tmol.dock.ga.run_docking(pose_stack: PoseStack, backend: ScoringBackend, *, schedule: GASchedule=GASchedule(), seed: int=0, initialization: Literal['random', 'jitter', 'conformer', 'aligner']='random', pocket_bounds: torch.Tensor | None=None, random_placement: RandomPlacement=RandomPlacement(), ligand_mol2: str | Path | None=None, n_conformers: int=200, seed_fraction: float=0.5, energy_window: float=20.0, cluster_rmsd: float=0.5, ligand_aligner: LigandAligner=LigandAligner(), finalize: bool | 'RefineProtocol'=False, top_k: int | None=None) -> DockingResult
+tmol.dock.ga.select_pocket_residues(pose_stack: PoseStack, ligand: int | str | torch.Tensor, cutoff: float=4.0) -> torch.Tensor
+tmol.dock.ligand_aligner.LigandAligner.__init__(*, n_candidates: int=4000, seed_fraction: float=0.5, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096)
+tmol.dock.ligand_aligner.LigandAligner.align(self, layout: 'LigandGeneLayout', backend: 'GridBackend', n_placements: int, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> LigandAlignment
+tmol.dock.ligand_aligner.LigandAligner.seed_genes(self, layout: 'LigandGeneLayout', backend: 'GridBackend', random_genes: torch.Tensor, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> torch.Tensor
+tmol.dock.run_docking(pose_stack: PoseStack, backend: ScoringBackend, *, schedule: GASchedule=GASchedule(), seed: int=0, initialization: Literal['random', 'jitter', 'conformer', 'aligner']='random', pocket_bounds: torch.Tensor | None=None, random_placement: RandomPlacement=RandomPlacement(), ligand_mol2: str | Path | None=None, n_conformers: int=200, seed_fraction: float=0.5, energy_window: float=20.0, cluster_rmsd: float=0.5, ligand_aligner: LigandAligner=LigandAligner(), finalize: bool | 'RefineProtocol'=False, top_k: int | None=None) -> DockingResult
+tmol.dock.scoring_backend.ExactBackend.__init__(self, ligand_block: int, *, sidechain_blocks: Sequence[int]=(), metal_blocks: Sequence[int]=(), complete_block_types: PackedBlockTypes | None=None, kin_dtype: Optional[torch.dtype]=None, param_db: Optional[ParameterDatabase]=None, value_only_line_search: bool=False) -> None
+tmol.dock.scoring_backend.ExactBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
+[classmethod] tmol.dock.scoring_backend.ExactBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, metal_context: bool=True, value_only_line_search: bool=False) -> 'ExactBackend'
+tmol.dock.scoring_backend.ExactBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
+[contextmanager] tmol.dock.scoring_backend.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
+tmol.dock.scoring_backend.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.scoring_backend.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
+tmol.dock.scoring_backend.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
+tmol.dock.scoring_backend.ExactBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.scoring_backend.GridBackend.__init__(self, grids: GridSet, ligand_block: int, ligand_atom_types: tuple[str, ...], ligand_charges: torch.Tensor, *, score_function: Optional[ScoreFunction]=None, kin_dtype: Optional[torch.dtype]=None, live_hbond: Optional[LiveHBondData]=None, live_ligand_intra: Optional[LiveLigandIntraData]=None, live_lk_ball: Optional[LiveLKBallData]=None, sidechain_blocks: tuple[int, ...]=(), context_blocks: tuple[int, ...]=(), metal_blocks: tuple[int, ...]=(), complete_block_types: PackedBlockTypes | None=None, grid_atom_indices: Optional[torch.Tensor]=None, movable_n_atoms: Optional[int]=None, param_db: Optional[ParameterDatabase]=None, lk_ball_grid: bool=False, cuda_graph: bool=True) -> None
+tmol.dock.scoring_backend.GridBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
+tmol.dock.scoring_backend.GridBackend.block_pair_energies(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.scoring_backend.GridBackend.for_ligand_block(self, ligand_block: int) -> 'GridBackend'
+[classmethod, inference_mode] tmol.dock.scoring_backend.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
+tmol.dock.scoring_backend.GridBackend.ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]
+tmol.dock.scoring_backend.GridBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
+[staticmethod] tmol.dock.scoring_backend.GridBackend.pocket_grids(pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, atom_types: Sequence[str] | None=None, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, extra_excluded_blocks: Sequence[int]=(), lk_ball_grid: bool=True, device: str | torch.device | None=None) -> GridSet
+[contextmanager] tmol.dock.scoring_backend.GridBackend.receptor_terms_only(self) -> Iterator[None]
+[contextmanager] tmol.dock.scoring_backend.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
+tmol.dock.scoring_backend.GridBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
+tmol.dock.scoring_backend.GridBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'GridBackend', tuple[int, ...]]
+tmol.dock.scoring_backend.GridBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
+tmol.dock.scoring_backend.GridBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.select_pocket_residues(pose_stack: PoseStack, ligand: int | str | torch.Tensor, cutoff: float=4.0) -> torch.Tensor
+tmol.extended_pose_stack_from_sequences(seqs: str | Sequence[str], context: PoseBuildContext | None=None, param_db: ParameterDatabase | None=None, *, termini: bool=True, return_context: bool=False, device: Optional[torch.device]=None) -> PoseStack | tuple[PoseStack, PoseBuildContext]
+tmol.fast_relax(pose_stack: PoseStack, sfxn: ScoreFunction, *, minimizer: RelaxMinimizer | None=None, packer_palette: PackerPalette | None=None, task_operations: Sequence[PackerTaskOperation] | None=None, schedule: Sequence[RelaxScheduleEntry] | None=None, num_repeats: int=2, ramp_constraints: bool | None=None, release_between_stages: bool=True, verbose: bool=False) -> PoseStack
+tmol.file_from_atom_array(atom_array: Union[struc.AtomArray, struc.AtomArrayStack], path: Optional[Union[str, Path]]=None, file_format: Optional[Literal['pdb', 'cif']]=None) -> Union[str, Path]
+tmol.file_from_pose_stack(pose_stack: PoseStack, path: Optional[Union[str, Path]]=None, file_format: Optional[Literal['pdb', 'cif']]=None, **kwargs) -> Union[str, Path]
+tmol.get_ligand_mask(pose_stack: PoseStack) -> torch.Tensor
+tmol.get_sequence(pose_stack: PoseStack, pose: int=0) -> str
+tmol.get_torsion_names(pose_stack: PoseStack, pose: int, block: int) -> List[str]
+tmol.has_cuda() -> bool
+tmol.io.MethylBranch.__init__(residue: str, packed_indices: tuple[int, int, int, int], desired_sign: int)
+tmol.io.PreparedMethylBranchIndices.__init__(rows: torch.Tensor, desired_sign: torch.Tensor, n_heavy: int, *, _plan: tuple[MethylBranch, ...] | None=None, _mapping_ref: weakref.ReferenceType[torch.Tensor] | None=None, _mapping_version: int | None=None, _packed_signature: tuple[int, ...] | None=None)
+tmol.io.atom37_slot_map_for_ordering(canonical_ordering: CanonicalOrdering, atom_names_by_slot: Mapping[str, Sequence[str]], *, device: torch.device | None=None) -> torch.Tensor
+tmol.io.atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple
+tmol.io.build_context_from_atom_array(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, ligand_ph: float=7.4, ligand_params_files: list[str] | None=None, ligand_params_output: str | None=None, chem_comp_types: dict | None=None, ligand_hydrogens: str='names', ligand_seed: int | None=None, param_db: ParameterDatabase | None=None, *, prepare_ligands: bool=False, strict_atom_types: bool=False, strict_ligands: bool=True, device: torch.device | None=None) -> PoseBuildContext
+tmol.io.build_methyl_branch_plan(native: Any, pose: Any, *, source: Any=None, diagnostics: dict | None=None) -> tuple[MethylBranch, ...]
+tmol.io.canonical_form_from_biotite(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, missing_density_distance_threshold: float=2.4, atom37_coords: torch.Tensor | None=None, canonical_ordering: CanonicalOrdering | None=None, *, device: torch.device | None=None, _filter_missing_mainchain: bool=True, _cut_covalent_partners: frozenset[str]=frozenset()) -> CanonicalForm
+tmol.io.fetch_cif(pdbid: str) -> str
+tmol.io.normalize_methyl_branches(heavy: torch.Tensor, source_heavy_to_packed: torch.Tensor, plan: tuple[MethylBranch, ...], *, prepared: PreparedMethylBranchIndices | None=None) -> tuple[torch.Tensor, torch.Tensor]
+tmol.io.pose_stack_from_atom37(atom37_coords: torch.Tensor, res_types: torch.Tensor, chain_id: torch.Tensor, context: PoseBuildContext, *, slot_map: Optional[torch.Tensor]=None, disulfides: Optional[torch.Tensor]=None, cyclic_bonds: Optional[torch.Tensor]=None, covalent_bonds: Optional[torch.Tensor]=None, res_not_connected: Optional[torch.Tensor]=None, optimize_hydrogens: bool=True, backprop_compatible_rebuild: bool=True, **kwargs: object) -> PoseStack
+tmol.io.pose_stack_from_atom37_and_topology(atom37_coords: torch.Tensor, biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, context: PoseBuildContext, *, optimize_hydrogens: bool=True, backprop_compatible_rebuild: bool=True, **kwargs) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]
+tmol.io.pose_stack_from_canonical_aa_atom37(coords: torch.Tensor, residue_type: torch.Tensor, chain_iid: torch.Tensor, *, optimize_hydrogens: bool=True, backprop_compatible_rebuild: bool=True, **kwargs) -> PoseStack
+tmol.io.prepare_atom37_pose_builder(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, context: PoseBuildContext) -> PreparedAtom37PoseBuilder
+tmol.io.prepare_methyl_branch_indices(source_heavy_to_packed: torch.Tensor, plan: tuple[MethylBranch, ...], *, device: torch.device | str | None=None) -> PreparedMethylBranchIndices
+tmol.kinematics.PoseStackKinematicsModule.__init__(self, pose_stack: PoseStack, fold_forest: FoldForest)
+tmol.kinematics.PoseStackKinematicsModule.forward(self, dofs: torch.Tensor) -> torch.Tensor
+tmol.kinematics.inverseKin(kinforest: KinForest, coords: CoordArray, *, requires_grad: bool=False) -> KinDOF
+tmol.kinematics.set_named_torsions(pose_stack: PoseStack, poses: _IndexSelection, blocks: _IndexSelection, names: str | Iterable[str] | None, values: ArrayLike, fold_forest: FoldForest | None=None, *, degrees: bool=True) -> PoseStack
+tmol.kinematics.torsion_labels(pose_stack: PoseStack, kin_module: PoseStackKinematicsModule, pose: int) -> tuple[list[str], torch.Tensor]
+tmol.ligand.NonStandardResidueInfo.__init__(res_name: str, component_type: str, atom_names: tuple[str, ...], elements: tuple[str, ...], coords: np.ndarray, atom_array: struc.AtomArray, *, covalently_linked: bool=False, partial_charges: Optional[dict[str, float]]=None, protonate: bool=True, original_single_bonds: Optional[frozenset[frozenset[str]]]=None, source_atom_order: Optional[tuple[int, ...]]=None, connection_atom_names: Optional[frozenset[str]]=None, in_polymer_entity: Optional[bool]=None, chemistry_problem: Optional[str]=None, connection_partners: Optional[dict]=None)
+tmol.ligand.inject_params_file(param_db: ParameterDatabase, path: str | Path, *, strict_atom_types: bool=False) -> ParameterDatabase
+tmol.ligand.inject_params_files(param_db: ParameterDatabase, paths: list[str | Path], *, strict_atom_types: bool=False) -> ParameterDatabase
+tmol.ligand.ligand_smiles_from_atom_array(atom_array: AtomArray, *, res_name: str | None=None, with_atom_map: bool=False, keep_hydrogens: bool=False) -> str
+tmol.ligand.load_params_file(path: str | Path) -> list['LigandPreparation']
+tmol.ligand.nonstandard_residue_info_from_mol2(mol2_path: str | Path, res_name: str | None=None) -> NonStandardResidueInfo
+tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2(smiles: str, res_name: str | None=None, *, ph: float=7.4, seed: int | None=None, protonate: bool=True) -> NonStandardResidueInfo
+tmol.ligand.prepare_ligand_from_cif(cif_path: str, *, ph: float=7.4, res_name: str | None=None, seed: int | None=None, param_db: Optional[ParameterDatabase]=None, strict_atom_types: bool=False) -> tuple[ParameterDatabase, CanonicalOrdering]
+tmol.ligand.prepare_ligand_from_mol2(mol2_path: str, *, ph: float=7.4, mode: str='auto', res_name: str | None=None, seed: int | None=None, param_db: Optional[ParameterDatabase]=None, strict_atom_types: bool=False) -> tuple[ParameterDatabase, CanonicalOrdering]
+tmol.ligand.prepare_ligand_from_smiles(smiles: str, *, ph: float=7.4, res_name: str | None=None, seed: int | None=None, param_db: Optional[ParameterDatabase]=None, strict_atom_types: bool=False, protonate: bool=True) -> tuple[ParameterDatabase, CanonicalOrdering]
+tmol.ligand.prepare_ligands(atom_array: struc.AtomArray, ph: float=7.4, params_files: list[str] | None=None, params_output: str | None=None, chem_comp_types: dict[str, str] | None=None, coordinating_atoms: dict[str, frozenset[str]] | None=None, seed: int | None=None, param_db: Optional[ParameterDatabase]=None, *, strict_atom_types: bool=False, strict_ligands: bool=True, input_hydrogen_names: bool=True, return_fragment_definitions: bool=False, return_cut_partners: bool=False) -> tuple
+tmol.ligand.prepare_single_ligand(ligand_info: NonStandardResidueInfo, name_source: Optional[NonStandardResidueInfo]=None, *, assign_ring_chis: bool=False, generate_heavy_chi_samples: bool=False, input_hydrogen_names: bool=True) -> LigandPreparation
+tmol.ligand.smiles_from_block_type(block_type: RefinedResidueType, chem_db: PatchedChemicalDatabase, *, hydrogens: bool=False, atom_map: bool=False) -> str
+tmol.ligand.smiles_from_pose_stack(pose_stack: PoseStack, pose_ind: int, block_ind: int, *, hydrogens: bool=False, atom_map: bool=False) -> str
+tmol.ligand.write_params_file(preparation: 'LigandPreparation | list[LigandPreparation]', path: str | Path) -> None
+tmol.ligand.write_params_from_mol2(mol2_path: str | Path, out_path: str | Path, *, res_name: str | None=None, ph: float=7.4, mode: str='auto', seed: int | None=None) -> None
+tmol.mutate_residue(pose_stack: PoseStack, pose_index: int, block: int, new_identity: str, score_function: ScoreFunction | None=None, *, seed: int | None=None, param_db: ParameterDatabase | None=None) -> PoseStack
+tmol.mutate_to_sequence(pose_stack: PoseStack, pose_index: int, sequence: str, score_function: ScoreFunction | None=None, *, seed: int | None=None, param_db: ParameterDatabase | None=None) -> PoseStack
+tmol.numeric.coord_dihedrals(a: Coord64Array, b: Coord64Array, c: Coord64Array, d: Coord64Array) -> Angles
+tmol.ops.block_energies(pose_stack: PoseStack, pose: int, blocks: list, score_function: ScoreFunction, score_type: ScoreType) -> list
+[no_grad] tmol.ops.build_coord_mask_for_mask_and_interacting_atoms(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :], interaction_distance: float=5.0, *, max_workspace_bytes: int | None=None) -> Tensor[torch.bool][:, :]
+tmol.ops.build_sidechain_coord_mask(pose_stack: PoseStack) -> Tensor[torch.bool][:, :]
+tmol.ops.calculate_block_pair_ddg(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :] | Tensor[torch.int64][:], mask2: Tensor[torch.bool][:, :] | None=None, sfxn: ScoreFunction | None=None, max_workspace_bytes: int | None=None, param_db: ParameterDatabase | None=None, *, minimize: bool=True, pack: bool=False, memory_efficient: bool=False, sum_terms: bool=True, return_pose_stack: bool=False) -> torch.Tensor | tuple[torch.Tensor, PoseStack]
+tmol.ops.compute_block_adjacency(block_centroids: Tensor[torch.float32][:, :, 3], block_furthest_dist: Tensor[torch.float32][:, :], constant: float=5.0) -> Tensor[torch.bool][:, :, :]
+tmol.ops.compute_block_centroids_and_furthest_dist(pose_stack: PoseStack) -> tuple[Tensor[torch.float32][:, :, 3], Tensor[torch.float32][:, :]]
+tmol.ops.get_chain_mask(pose_stack: PoseStack, chain: str) -> torch.Tensor
+tmol.ops.per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Tensor
+tmol.ops.res_mask_to_coord_mask(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :]) -> Tensor[torch.bool][:, :]
+tmol.ops.select_blocks_from_pose_stack(pose_stack: PoseStack, selection_string: str) -> Tensor[torch.bool][:, :]
+tmol.ops.select_from_pose_stack(pose_stack: PoseStack, selection_string: str) -> Tensor[torch.bool][:, :]
+tmol.optimization.KinForestSfxnNetwork.__init__(self, pose_stack: PoseStack, score_function: ScoreFunction, kin_module: PoseStackKinematicsModule, dof_mask: torch.Tensor | None=None, fold_forest: FoldForest | None=None, move_map: MoveMap | None=None, kin_dtype: torch.dtype=torch.float32, *, movable_blocks: torch.Tensor | None=None, cuda_graph: bool | str=False)
+tmol.optimization.KinForestSfxnNetwork.enable_cuda_graphs(self, mode: str='forward_backward') -> 'KinForestSfxnNetwork'
+[property] tmol.optimization.KinForestSfxnNetwork.flat_coords(self) -> torch.Tensor
+tmol.optimization.KinForestSfxnNetwork.forward(self) -> torch.Tensor
+[property] tmol.optimization.KinForestSfxnNetwork.full_coords(self) -> torch.Tensor
+[property] tmol.optimization.KinForestSfxnNetwork.full_dofs(self) -> torch.Tensor
+tmol.optimization.KinForestSfxnNetwork.pose_stack_from_dofs(self) -> PoseStack
+tmol.overlay_view(structures: Mapping[str, StructureInput], *, notes: Mapping[str, str] | None=None, colors: Mapping[str, str] | None=None, default: str='both', width: int=720, height: int=420) -> HTML
+tmol.pack.ChiSampler.__init__()
+tmol.pack.ChiSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.pack.ChiSampler.annotate_residue_type(self, residue_type: RefinedResidueType) -> None
+tmol.pack.ChiSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'PackerTask') -> ConformerSample
+tmol.pack.ChiSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.ChiSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.ChiSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict[str, Any], conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.ChiSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> tuple[str, ...]
+tmol.pack.ChiSampler.sample_chi_for_poses(self, pose_stack: PoseStack, task: 'PackerTask') -> tuple[Tensor[torch.int32][:, :, :], Tensor[torch.int32][:], Tensor[torch.int32][:, :], Tensor[torch.float32][:, :]]
+[classmethod] tmol.pack.ChiSampler.sampler_name(cls) -> str
+tmol.pack.ConjugatedSCSampler.__init__(sidechain: SidechainSampler)
+tmol.pack.ConjugatedSCSampler.expand_into_task(self, task: 'PackerTask') -> None
+tmol.pack.DunbrackChiSampler.__init__(dun_param_resolver: DunbrackParamResolver, *, chi_sample_expanded_limit: int=DEFAULT_CHI_SAMPLE_LIMIT, chi_sample_limit: int=DEFAULT_CHI_SAMPLE_LIMIT)
+tmol.pack.DunbrackChiSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> DunSamplerPBTCache
+tmol.pack.DunbrackChiSampler.annotate_residue_type(self, restype: RefinedResidueType) -> DunSamplerRTCache
+tmol.pack.DunbrackChiSampler.atom_indices_for_backbone_dihedral(self, pose_stack: PoseStack, bb_dihedral_ind: int) -> torch.Tensor
+tmol.pack.DunbrackChiSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'PackerTask') -> ConformerSample
+tmol.pack.DunbrackChiSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.DunbrackChiSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+[property] tmol.pack.DunbrackChiSampler.device(self) -> torch.device
+tmol.pack.DunbrackChiSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict[str, Any], conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.DunbrackChiSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+[classmethod] tmol.pack.DunbrackChiSampler.from_database(cls, param_resolver: DunbrackParamResolver) -> 'DunbrackChiSampler'
+tmol.pack.DunbrackChiSampler.launch_rotamer_building(self, coords: torch.Tensor, ndihe_for_res: torch.Tensor, dihedral_offset_for_res: torch.Tensor, dihedral_atom_inds: torch.Tensor, bubl_and_rottable_set_for_buildable_restype: torch.Tensor, chi_expansion_for_buildable_restype: torch.Tensor, non_dunbrack_expansion_for_buildable_restype: torch.Tensor, non_dunbrack_expansion_counts_for_buildable_restype: torch.Tensor, prob_cumsum_limit_for_buildable_restype: torch.Tensor, nchi_for_buildable_restype: torch.Tensor, max_samples_per_restype: int=0) -> list[torch.Tensor]
+tmol.pack.DunbrackChiSampler.package_samples_for_output(self, pbt: PackedBlockTypes, task: SetPackerTask, n_gbt_total: int, bbt_to_gbt: Tensor[torch.int64][:], block_type_ind_for_brt: Tensor[torch.int64][:], max_n_chi: int, sampled_chi: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+tmol.pack.DunbrackChiSampler.sample_chi_for_poses(self, pose_stack: PoseStack, task: SetPackerTask) -> Tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], Tensor[torch.int32][:, :], Tensor[torch.float32][:, :]]
+[classmethod] tmol.pack.DunbrackChiSampler.sampler_name(cls) -> str
+tmol.pack.FallbackSampler.__init__()
+tmol.pack.FallbackSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.pack.FallbackSampler.annotate_residue_type(self, residue_type: RefinedResidueType) -> None
+tmol.pack.FallbackSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'SetPackerTask', *, built_rotamer_counts: Tensor[torch.int32][:]=None) -> Tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], dict]
+tmol.pack.FallbackSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.FallbackSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.FallbackSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+[classmethod] tmol.pack.FallbackSampler.sampler_name(cls) -> str
+tmol.pack.FixedAAChiSampler.__init__()
+tmol.pack.FixedAAChiSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.pack.FixedAAChiSampler.annotate_residue_type(self, block_type: RefinedResidueType) -> None
+tmol.pack.FixedAAChiSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'PackerTask') -> ConformerSample
+tmol.pack.FixedAAChiSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.FixedAAChiSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.FixedAAChiSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict[str, Any], conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.FixedAAChiSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+tmol.pack.FixedAAChiSampler.sample_chi_for_poses(self, pose_stack: PoseStack, task: SetPackerTask) -> Tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], Tensor[torch.int32][:, :], Tensor[torch.float32][:, :]]
+[classmethod] tmol.pack.FixedAAChiSampler.sampler_name(cls) -> str
+tmol.pack.IncludeCurrentSampler.__init__()
+tmol.pack.IncludeCurrentSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.pack.IncludeCurrentSampler.annotate_residue_type(self, residue_type: RefinedResidueType) -> None
+tmol.pack.IncludeCurrentSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'SetPackerTask') -> Tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], dict]
+tmol.pack.IncludeCurrentSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.IncludeCurrentSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.IncludeCurrentSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict, conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+[classmethod] tmol.pack.IncludeCurrentSampler.sampler_name(cls) -> str
+tmol.pack.NaChiRotamerSampler.__init__(params: NaTorsionParams, element_for_atom_type: dict, *, chi_sample_level: int=0, sample_syn: bool=True, chi_sample_expanded_limit: int=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, chi_sample_limit: int=DEFAULT_CHI_SAMPLE_LIMIT, device: torch.device | None=None)
+tmol.pack.NaChiRotamerSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> dict[str, torch.Tensor | int]
+tmol.pack.NaChiRotamerSampler.annotate_residue_type(self, residue_type: RefinedResidueType) -> dict[str, int | numpy.ndarray | list[tuple[int, int, tuple[float, ...]]]]
+tmol.pack.NaChiRotamerSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'PackerTask') -> ConformerSample
+tmol.pack.NaChiRotamerSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.NaChiRotamerSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.NaChiRotamerSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict[str, Any], conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.NaChiRotamerSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+[classmethod] tmol.pack.NaChiRotamerSampler.from_database(cls, param_db: ParameterDatabase, chi_sample_level: int=0, *, sample_syn: bool=True, device: torch.device | None=None) -> 'NaChiRotamerSampler'
+tmol.pack.NaChiRotamerSampler.sample_chi_for_poses(self, pose_stack: PoseStack, task: SetPackerTask) -> Tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], Tensor[torch.int32][:, :], Tensor[torch.float32][:, :]]
+[classmethod] tmol.pack.NaChiRotamerSampler.sampler_name(cls) -> str
+tmol.pack.OptHSampler.__init__(*, flip_NHQ: bool=True, chi_sample_expanded_limit: int=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, chi_sample_limit: int=DEFAULT_CHI_SAMPLE_LIMIT)
+tmol.pack.OptHSampler.annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.pack.OptHSampler.annotate_residue_type(self, residue_type: RefinedResidueType) -> None
+tmol.pack.OptHSampler.create_samples_for_poses(self, pose_stack: PoseStack, task: 'SetPackerTask') -> tuple[Tensor[torch.int32][:], Tensor[torch.int32][:], dict[str, torch.Tensor]]
+tmol.pack.OptHSampler.defines_rotamers_for_block_types(self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]) -> Tensor[torch.bool]
+tmol.pack.OptHSampler.defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType) -> bool
+tmol.pack.OptHSampler.fill_dofs_for_samples(self, pose_stack: PoseStack, task: 'PackerTask', orig_kinforest: KinForest, orig_dofs_kto: Tensor[torch.float32][:, 9], gbt_for_conformer: Tensor[torch.int64][:], block_type_ind_for_conformer: Tensor[torch.int64][:], n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:], conformer_built_by_sampler: Tensor[torch.bool][:], conf_inds_for_sampler: Tensor[torch.int64][:], sampler_n_rots_for_gbt: Tensor[torch.int32][:], sampler_gbt_for_rotamer: Tensor[torch.int32][:], sample_dict: dict[str, torch.Tensor], conf_dofs_kto: Tensor[torch.float32][:, 9]) -> None
+tmol.pack.OptHSampler.first_sc_atoms_for_residue_type(self, residue_type: RefinedResidueType) -> Tuple[str, ...]
+[classmethod] tmol.pack.OptHSampler.sampler_name(cls) -> str
+tmol.pack.PreparedOptHTask.__init__(self, pose_stack: PoseStack, state: Mapping[str, Any] | None=None, *, flip_NHQ: bool=True) -> None
+tmol.pack.PreparedOptHTask.bind(self, pose_stack: PoseStack) -> SetPackerTask
+tmol.pack.PreparedOptHTask.snapshot(self) -> dict[str, Any]
+tmol.pack.RotamerSet.__init__(n_rots_for_pose: Tensor[torch.int64][:], rot_offset_for_pose: Tensor[torch.int64][:], n_rots_for_block: Tensor[torch.int64][:, :], rot_offset_for_block: Tensor[torch.int64][:, :], pose_for_rot: Tensor[torch.int64][:], block_type_ind_for_rot: Tensor[torch.int64][:], block_ind_for_rot: Tensor[torch.int32][:], coord_offset_for_rot: Tensor[torch.int32][:], coords: Tensor[torch.float32][:, 3], *, correlated_groups: tuple[CorrelatedBlockGroup, ...]=(), group_for_block: Tensor[torch.int32][:, :]=_factory_default, first_rot_block_type: Tensor[torch.int64][:, :]=_factory_default, max_n_rots_per_pose: int=_factory_default, pose_ind_for_atom: Tensor[torch.int64][:]=_factory_default)
+[property] tmol.pack.RotamerSet.n_rotamers_total(self) -> int
+tmol.pack.RotamerSet.to_atom_array(self, pbt: 'PackedBlockTypes') -> 'AtomArray'
+[classmethod] tmol.pack.SetPackerTask.from_packer_task(cls, task: PackerTask) -> 'SetPackerTask'
+tmol.pack.SidechainSampler.__init__(samplers: tuple[ConformerSampler, ...])
+tmol.pack.SidechainSampler.expand_into_task(self, task: 'PackerTask') -> None
+[classmethod] tmol.pack.SidechainSampler.from_database(cls, param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'SidechainSampler'
+tmol.pack.build_rotamers(pose_stack: PoseStack, task: SetPackerTask, chem_db: ChemicalDatabase, *, _annotation_plan: Any=None) -> tuple[PoseStack, RotamerSet]
+tmol.pack.create_dunbrack_sampler_from_database(param_db: ParameterDatabase, *, device: torch.device | None=None) -> DunbrackChiSampler
+tmol.pack_rotamers(pose_stack: PoseStack, sfxn: ScoreFunction, task: PackerTask | PreparedOptHTask, seed: int | None=None, anneal_device: torch.device | str | None=None, n_anneal_trajectories: int=DEFAULT_ANNEAL_TRAJECTORIES, *, verbose: bool=False) -> PoseStack
+tmol.pose.atom_label(pose_stack: PoseStack, pose: int, atom: int) -> str
+tmol.pose.get_named_torsions(pose_stack: PoseStack, poses: _IndexSelection=None, blocks: _IndexSelection=None, names: str | Iterable[str] | None=None, *, degrees: bool=True) -> float | dict[str, float] | list[list[dict[str, float]]]
+tmol.pose.get_polymer_type_mask(pose_stack: PoseStack, polymer_type: str | None) -> torch.Tensor
+tmol.pose.metal_blocks(pose_stack: PoseStack, pose: int) -> List[int]
+tmol.pose.repeat_pose_stack(pose_stack: PoseStack, n_poses: int) -> PoseStack
+tmol.pose.replace_poses(pose_stack: PoseStack, poses: torch.Tensor, replacement_pose_stack: PoseStack) -> PoseStack
+tmol.pose.residue_label(pose_stack: PoseStack, pose: int, block: int) -> str
+tmol.pose.select_blocks(pose_stack: PoseStack, blocks: Sequence[int]) -> PoseStack
+tmol.pose.select_poses(pose_stack: PoseStack, poses: torch.Tensor) -> PoseStack
+tmol.pose_stack_from_atom_array(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, missing_density_distance_threshold: float=2.4, atom37_coords: torch.Tensor | None=None, ligand_ph: float=7.4, ligand_params_files: list[str] | None=None, ligand_params_output: str | None=None, chem_comp_types: dict | None=None, ligand_hydrogens: str='names', ligand_seed: int | None=None, packer_seed: int | None=None, context: PoseBuildContext | None=None, param_db: ParameterDatabase | None=None, *, optimize_hydrogens: bool=True, optH_minimize: bool=False, backprop_compatible_rebuild: bool | None=None, prepare_ligands: bool=False, strict_atom_types: bool=False, strict_ligands: bool=True, return_context: bool=False, device: torch.device | None=None, **kwargs: object) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]
+tmol.pose_stack_from_file(source: StructureSource, file_format: Optional[StructureFormat]=None, *, model: int=1, assembly_id: Optional[str]=None, residue_start: Optional[int]=None, residue_end: Optional[int]=None, device: torch.device | None=None, **kwargs) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]
+tmol.recombine_fragmented_ligands(structure: struc.AtomArray | struc.AtomArrayStack, pose_stack: PoseStack) -> struc.AtomArray | struc.AtomArrayStack
+tmol.redetect_metal_coordination(pose_stack: PoseStack, *, protonated_donors: Optional[Tensor[torch.bool][:, :]]=None, tolerance: float=0.55, only_donor_blocks: Sequence[int] | None=None, drop_existing: bool | Sequence[int]=False, canonical_ordering: Optional[CanonicalOrdering]=None) -> PoseStack
+tmol.relax.CartesianRelaxMinimizer.__call__(self, pose_stack: PoseStack, sfxn: ScoreFunction, *, rtol: float | None=None, verbose: bool=False) -> PoseStack
+tmol.relax.CartesianRelaxMinimizer.__init__(self, move_map: CartesianMoveMap | None=None, *, max_iter: int | None=None, cuda_graph: bool | None=None)
+tmol.relax.CartesianRelaxMinimizer.release_retained_state(self) -> None
+tmol.relax.KinematicRelaxMinimizer.__call__(self, pose_stack: PoseStack, sfxn: ScoreFunction, *, rtol: float | None=None, verbose: bool=False) -> PoseStack
+tmol.relax.KinematicRelaxMinimizer.__init__(self, fold_forest: FoldForest | None=None, move_map: MoveMap | None=None, *, cuda_graph: bool | None=None)
+tmol.relax.KinematicRelaxMinimizer.release_retained_state(self) -> None
+tmol.relax.RelaxMinimizer.__call__(self, pose_stack: PoseStack, sfxn: ScoreFunction, *, rtol: float | None=None, verbose: bool=False) -> PoseStack
+tmol.relax.fast_relax(pose_stack: PoseStack, sfxn: ScoreFunction, *, minimizer: RelaxMinimizer | None=None, packer_palette: PackerPalette | None=None, task_operations: Sequence[PackerTaskOperation] | None=None, schedule: Sequence[RelaxScheduleEntry] | None=None, num_repeats: int=2, ramp_constraints: bool | None=None, release_between_stages: bool=True, verbose: bool=False) -> PoseStack
+tmol.run_cart_min(pose_stack: PoseStack, sfxn: ScoreFunction, coord_mask: Tensor[torch.bool][:, :] | None=None, optimizer_cls: type[torch.optim.Optimizer]=LBFGS_Armijo, optimizer_kwargs: dict[str, object] | None=None, *, verbose: bool=False, cuda_graph: bool=False) -> PoseStack
+tmol.run_kin_min(pose_stack: PoseStack, sfxn: ScoreFunction, fold_forest: FoldForest, move_map: MoveMap, optimizer_cls: type[torch.optim.Optimizer]=LBFGS_Armijo, optimizer_kwargs: dict[str, object] | None=None, kin_dtype: torch.dtype=torch.float32, *, movable_blocks: torch.Tensor | None=None, verbose: bool=False, cuda_graph: bool=False) -> PoseStack
+tmol.score.BackboneTorsionEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.BackboneTorsionEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.BackboneTorsionEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.BackboneTorsionEnergyTerm.class_name(cls) -> str
+tmol.score.BackboneTorsionEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.BackboneTorsionEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]
+tmol.score.BackboneTorsionEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.BackboneTorsionEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.BackboneTorsionEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.BackboneTorsionEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.BackboneTorsionEnergyTerm.n_bodies(self) -> int
+tmol.score.BackboneTorsionEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.BackboneTorsionEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.BackboneTorsionEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.BackboneTorsionEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.BackboneTorsionEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.BackboneTorsionEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.BackboneTorsionEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.BackboneTorsionEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> BackboneTorsionBlockTypeParams
+tmol.score.BackboneTorsionEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> BackboneTorsionPackedBlockTypesParams
+tmol.score.BackboneTorsionEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.BackboneTorsionEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.CartBondedEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.CartBondedEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.CartBondedEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.CartBondedEnergyTerm.class_name(cls) -> str
+tmol.score.CartBondedEnergyTerm.find_subgraphs(self, bonds: numpy.ndarray, block_type: RefinedResidueType) -> tuple[list[tuple[int, int, int, int]], ...]
+tmol.score.CartBondedEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.CartBondedEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.CartBondedEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.CartBondedEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.CartBondedEnergyTerm.get_formatted_atoms_and_params(self, raw_params: LengthGroup | AngleGroup | TorsionGroup) -> tuple[list[str], list[int | float]]
+tmol.score.CartBondedEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]
+tmol.score.CartBondedEnergyTerm.get_params_for_res(self, res: str) -> dict[tuple[str, ...], list[int | float]]
+tmol.score.CartBondedEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.CartBondedEnergyTerm.get_raw_params_for_res(self, res: str) -> Sequence[LengthGroup | AngleGroup | TorsionGroup]
+tmol.score.CartBondedEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.CartBondedEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.CartBondedEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.CartBondedEnergyTerm.n_bodies(self) -> int
+tmol.score.CartBondedEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.CartBondedEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.CartBondedEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.CartBondedEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.CartBondedEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.CartBondedEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.CartBondedEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.CartBondedEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> CartBondedBlockAnnotations
+tmol.score.CartBondedEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> CartBondedPackedBlockTypesAnnotations
+tmol.score.CartBondedEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.CartBondedEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.ConstraintEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.ConstraintEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.ConstraintEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.ConstraintEnergyTerm.bounded(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor
+[classmethod] tmol.score.ConstraintEnergyTerm.circularharmonic(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor
+[classmethod] tmol.score.ConstraintEnergyTerm.class_name(cls) -> str
+tmol.score.ConstraintEnergyTerm.constraint_pose_scores(self, coords: torch.Tensor, rot_coord_offset: torch.Tensor, pose_ind_for_atom: torch.Tensor, rot_offset_for_block: torch.Tensor, first_rot_block_type: torch.Tensor, block_ind_for_rot: torch.Tensor, pose_for_rot: torch.Tensor, block_type_ind_for_rot: torch.Tensor, n_rots_for_pose: torch.Tensor, rot_offset_for_pose: torch.Tensor, n_rots_for_block: torch.Tensor, rot_offset_for_block______2: torch.Tensor, max_n_rots_per_pose: int, constraint_set: ConstraintSet | None, plan: _ConstraintScoringPlan | None, *, output_block_pair_energies: bool=False) -> tuple[torch.Tensor, torch.Tensor]
+tmol.score.ConstraintEnergyTerm.constraint_rotamer_scores(self, *args) -> tuple[torch.Tensor, torch.Tensor]
+tmol.score.ConstraintEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.ConstraintEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.ConstraintEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.ConstraintEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.ConstraintEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.ConstraintEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[ConstraintSet | _ConstraintScoringPlan | None]
+[classmethod] tmol.score.ConstraintEnergyTerm.get_torsion_angle_test(cls, tensor: torch.Tensor) -> torch.Tensor
+[classmethod] tmol.score.ConstraintEnergyTerm.harmonic(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor
+[classmethod] tmol.score.ConstraintEnergyTerm.harmonic_coordinate(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor
+tmol.score.ConstraintEnergyTerm.n_bodies(self) -> int
+tmol.score.ConstraintEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.ConstraintEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.ConstraintEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.ConstraintEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.ConstraintEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.ConstraintEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.ConstraintEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.ConstraintEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> None
+tmol.score.ConstraintEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.score.ConstraintEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.ConstraintEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.DisulfideEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.DisulfideEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.DisulfideEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.DisulfideEnergyTerm.class_name(cls) -> str
+tmol.score.DisulfideEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.DisulfideEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.DisulfideEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.DisulfideEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.DisulfideEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.DisulfideEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.DisulfideEnergyTerm.n_bodies(self) -> int
+tmol.score.DisulfideEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.DisulfideEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.DisulfideEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.DisulfideEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.DisulfideEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[property] tmol.score.DisulfideEnergyTerm.score_only_in_no_grad(self) -> bool
+[classmethod] tmol.score.DisulfideEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.DisulfideEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.DisulfideEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> numpy.ndarray
+tmol.score.DisulfideEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> tuple[torch.Tensor, torch.Tensor]
+tmol.score.DisulfideEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.DisulfideEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.DunbrackEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.DunbrackEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.DunbrackEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.DunbrackEnergyTerm.class_name(cls) -> str
+tmol.score.DunbrackEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.DunbrackEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.DunbrackEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.DunbrackEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.DunbrackEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.DunbrackEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.DunbrackEnergyTerm.get_torsion(self, name: str, block_type: RefinedResidueType) -> numpy.ndarray | None
+tmol.score.DunbrackEnergyTerm.n_bodies(self) -> int
+tmol.score.DunbrackEnergyTerm.pack_data_keyed_on_block_type(self, active_block_types: Sequence[RefinedResidueType], field_getter: Callable[[RefinedResidueType], numpy.ndarray | int | None], default_fill: int=-1, *, device: torch.device | None=None) -> torch.Tensor
+tmol.score.DunbrackEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.DunbrackEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.DunbrackEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.DunbrackEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.DunbrackEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.DunbrackEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.DunbrackEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.DunbrackEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs
+tmol.score.DunbrackEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> list[torch.Tensor]
+tmol.score.DunbrackEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.DunbrackEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.ElecEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.ElecEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.ElecEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.ElecEnergyTerm.class_name(cls) -> str
+tmol.score.ElecEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.ElecEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.ElecEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.ElecEnergyTerm.get_block_neighbor_cutoff(self) -> float
+tmol.score.ElecEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.ElecEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.ElecEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.ElecEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.ElecEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor | float]
+tmol.score.ElecEnergyTerm.n_bodies(self) -> int
+tmol.score.ElecEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.ElecEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.ElecEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.ElecEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.ElecEnergyTerm.rotamer_dispatch_key(self) -> str
+[classmethod] tmol.score.ElecEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.ElecEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.ElecEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters
+tmol.score.ElecEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> _PackedParameters
+tmol.score.ElecEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.ElecEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.GenBondedEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.GenBondedEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.GenBondedEnergyTerm.atom_hierarchy_indices(self, atom_type: str) -> List[int]
+tmol.score.GenBondedEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.GenBondedEnergyTerm.class_name(cls) -> str
+tmol.score.GenBondedEnergyTerm.find_improper_subgraphs(self, bonds: numpy.ndarray) -> list[tuple[int, int, int, int]]
+tmol.score.GenBondedEnergyTerm.find_torsion_subgraphs(self, bonds: numpy.ndarray) -> list[tuple[int, int, int, int]]
+tmol.score.GenBondedEnergyTerm.get_atom_chem_type(self, block_type: RefinedResidueType, atom_idx: int) -> str
+tmol.score.GenBondedEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.GenBondedEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.GenBondedEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.GenBondedEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.GenBondedEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]
+tmol.score.GenBondedEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.GenBondedEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.GenBondedEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.GenBondedEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.GenBondedEnergyTerm.n_bodies(self) -> int
+tmol.score.GenBondedEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.GenBondedEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.GenBondedEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.GenBondedEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.GenBondedEnergyTerm.resolve_improper_params(self, block_type: RefinedResidueType, impropers: list[tuple[int, int, int, int]]) -> tuple[list[tuple[int, int, int, int]], numpy.ndarray]
+tmol.score.GenBondedEnergyTerm.resolve_torsion_params(self, block_type: RefinedResidueType, torsions: list[tuple[int, int, int, int]]) -> tuple[list[tuple[int, int, int, int]], numpy.ndarray]
+tmol.score.GenBondedEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.GenBondedEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.GenBondedEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.GenBondedEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
+tmol.score.GenBondedEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> tuple[torch.Tensor, ...]
+tmol.score.GenBondedEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.GenBondedEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.HBondEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.HBondEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.HBondEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.HBondEnergyTerm.class_name(cls) -> str
+tmol.score.HBondEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.HBondEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.HBondEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.HBondEnergyTerm.get_block_neighbor_cutoff(self) -> float
+tmol.score.HBondEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]
+tmol.score.HBondEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.HBondEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.HBondEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.HBondEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[PoseStack | HBondPackedBlockTypesParams]
+tmol.score.HBondEnergyTerm.iter_packing_rotamer_scores(self, *args) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]
+tmol.score.HBondEnergyTerm.n_bodies(self) -> int
+tmol.score.HBondEnergyTerm.pose_score_hbond(self, *args) -> list[torch.Tensor]
+tmol.score.HBondEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.HBondEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.HBondEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.HBondEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.HBondEnergyTerm.rotamer_dispatch_key(self) -> str
+tmol.score.HBondEnergyTerm.rotamer_score_hbond(self, *args) -> list[torch.Tensor]
+[property] tmol.score.HBondEnergyTerm.score_only_in_no_grad(self) -> bool
+[classmethod] tmol.score.HBondEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.HBondEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.HBondEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> None
+tmol.score.HBondEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
+tmol.score.HBondEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.HBondEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.LJLKEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.LJLKEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.LJLKEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.LJLKEnergyTerm.class_name(cls) -> str
+tmol.score.LJLKEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.LJLKEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.LJLKEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.LJLKEnergyTerm.get_block_neighbor_cutoff(self) -> float
+tmol.score.LJLKEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.LJLKEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.LJLKEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.LJLKEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.LJLKEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor | float]
+tmol.score.LJLKEnergyTerm.n_bodies(self) -> int
+tmol.score.LJLKEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.LJLKEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.LJLKEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.LJLKEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.LJLKEnergyTerm.rotamer_dispatch_key(self) -> str
+[classmethod] tmol.score.LJLKEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.LJLKEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.LJLKEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> tuple[numpy.ndarray, numpy.ndarray]
+tmol.score.LJLKEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> tuple[torch.Tensor, ...]
+tmol.score.LJLKEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.LJLKEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.LKBallEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.LKBallEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.LKBallEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.LKBallEnergyTerm.class_name(cls) -> str
+tmol.score.LKBallEnergyTerm.get_atom_cross_id_name(self, atom_name: str) -> str
+tmol.score.LKBallEnergyTerm.get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str
+tmol.score.LKBallEnergyTerm.get_atom_wildcard_id_name(self, atom_name: str) -> str
+tmol.score.LKBallEnergyTerm.get_block_neighbor_cutoff(self) -> float
+tmol.score.LKBallEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.LKBallEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.LKBallEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.LKBallEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.LKBallEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[PoseStack | HBondPackedBlockTypesParams | LKBallPackedBlockTypesParams]
+tmol.score.LKBallEnergyTerm.n_bodies(self) -> int
+tmol.score.LKBallEnergyTerm.pose_score_lk_ball(self, *args) -> list[torch.Tensor]
+tmol.score.LKBallEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.LKBallEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.LKBallEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.LKBallEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.LKBallEnergyTerm.rotamer_dispatch_key(self) -> str
+tmol.score.LKBallEnergyTerm.rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]
+[classmethod] tmol.score.LKBallEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.LKBallEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.LKBallEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> LKBallBlockTypeParams
+tmol.score.LKBallEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> LKBallPackedBlockTypesParams
+tmol.score.LKBallEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.LKBallEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.NaTorsionEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.NaTorsionEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.NaTorsionEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.NaTorsionEnergyTerm.class_name(cls) -> str
+tmol.score.NaTorsionEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.NaTorsionEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.NaTorsionEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.NaTorsionEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: 'RotamerSet') -> list[torch.Tensor | bool]
+tmol.score.NaTorsionEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.NaTorsionEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor | bool]
+tmol.score.NaTorsionEnergyTerm.n_bodies(self) -> int
+tmol.score.NaTorsionEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.NaTorsionEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.NaTorsionEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.NaTorsionEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.NaTorsionEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.NaTorsionEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.NaTorsionEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.NaTorsionEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> dict[str, int | numpy.ndarray]
+tmol.score.NaTorsionEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> tuple[torch.Tensor, ...]
+tmol.score.NaTorsionEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> tuple[tuple[torch.Tensor, ...], bool]
+tmol.score.NaTorsionEnergyTerm.subterm_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.NaTorsionEnergyTerm.takes_movable_blocks(self) -> bool
+tmol.score.RefEnergyTerm.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.RefEnergyTerm.accepts_shared_rotamer_dispatch(self) -> bool
+tmol.score.RefEnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack: PoseStack) -> bool
+[classmethod] tmol.score.RefEnergyTerm.class_name(cls) -> str
+tmol.score.RefEnergyTerm.get_block_neighbor_cutoff(self) -> float | None
+tmol.score.RefEnergyTerm.get_packing_rotamer_score_term_function(self) -> Callable | None
+tmol.score.RefEnergyTerm.get_pose_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.RefEnergyTerm.get_rotamer_score_term_attributes(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> list[object]
+tmol.score.RefEnergyTerm.get_rotamer_score_term_function(self) -> Callable[..., Sequence[torch.Tensor | None]]
+tmol.score.RefEnergyTerm.get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]
+tmol.score.RefEnergyTerm.n_bodies(self) -> int
+tmol.score.RefEnergyTerm.pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool
+tmol.score.RefEnergyTerm.render_block_pair_scoring_module(self, pose_stack: PoseStack, *, interaction_only: bool=False) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule
+tmol.score.RefEnergyTerm.render_rotamer_scoring_module(self, pose_stack: PoseStack, rotamer_set: RotamerSet) -> TermRotamerScoringModule
+tmol.score.RefEnergyTerm.render_whole_pose_scoring_module(self, pose_stack: PoseStack) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule
+tmol.score.RefEnergyTerm.rotamer_dispatch_key(self) -> Hashable | None
+[classmethod] tmol.score.RefEnergyTerm.score_types(cls) -> list[ScoreType]
+tmol.score.RefEnergyTerm.set_options(self, options: dict) -> None
+tmol.score.RefEnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> float
+tmol.score.RefEnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> torch.Tensor
+tmol.score.RefEnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
+tmol.score.RefEnergyTerm.takes_movable_blocks(self) -> bool
+[classmethod] tmol.score.ScoreTermFactory.create_term_for_score_type(cls, score_type: ScoreType, param_db: ParameterDatabase, *, device: torch.device | None=None) -> EnergyTerm
+[classmethod] tmol.score.ScoreTermFactory.factory_register(cls, creator: 'TermCreator') -> None
+tmol.score.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.score.constrain_all_ca(pose_stack: PoseStack) -> PoseStack
+tmol.score.constrain_closest_interchain_ca_pair(pose_stack: PoseStack, chain_a: str, chain_b: str, *, std_dev: float=0.5) -> PoseStack
+tmol.score.create_mainchain_coordinate_constraints(pose_stack: PoseStack) -> PoseStack
+tmol.score.gridscore.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor
+[inference_mode, no_grad] tmol.score.gridscore.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
+tmol.score.gridscore.GridScorer.block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor
+[property] tmol.score.gridscore.GridScorer.device(self) -> torch.device
+tmol.score.gridscore.GridScorer.grid_channels(self, coords: torch.Tensor) -> torch.Tensor
+tmol.score.gridscore.GridScorer.set_intra_topology(self, block_types: torch.Tensor | None, connections: torch.Tensor | None=None, packed_index: torch.Tensor | None=None, present: torch.Tensor | None=None) -> None
+tmol.score.gridscore.GridScorer.set_pose_atom_state(self, grid_index: torch.Tensor | None, charges: torch.Tensor | None=None, present: torch.Tensor | None=None) -> None
+tmol.score.gridscore.GridScorer.set_rep_scale(self, scale: float) -> None
+tmol.score.gridscore.GridScorer.value_and_grad(self, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]
+tmol.score.gridscore.GridSet.__init__(geometry: GridGeometry, atom_type_names: tuple[str, ...], atom_type_indices: torch.Tensor, fa_atr: torch.Tensor, fa_rep: torch.Tensor, fa_sol: torch.Tensor, fa_elec: torch.Tensor, *, lk_ball: torch.Tensor | None=None, lk_ball_water: torch.Tensor | None=None, lk_bridge: torch.Tensor | None=None, lk_ball_enabled: bool=False, lk_bridge_enabled: bool=False, lk_ball_weights: torch.Tensor | None=None, fa_atr_coeffs: torch.Tensor | None=None, fa_rep_coeffs: torch.Tensor | None=None, fa_sol_coeffs: torch.Tensor | None=None, fa_elec_coeffs: torch.Tensor | None=None, lk_ball_coeffs: torch.Tensor | None=None, lk_ball_water_coeffs: torch.Tensor | None=None, lk_bridge_coeffs: torch.Tensor | None=None)
+[property] tmol.score.gridscore.GridSet.atom_type_to_grid(self) -> dict[str, int]
+[property] tmol.score.gridscore.GridSet.fa_lk(self) -> torch.Tensor
+[classmethod] tmol.score.gridscore.GridSet.load(cls, path: str | os.PathLike, *, device: str | torch.device | None=None) -> 'GridSet'
+tmol.score.gridscore.GridSet.on(self, *, dtype: torch.dtype | None=None, device: str | torch.device | None=None) -> 'GridSet'
+tmol.score.gridscore.GridSet.save(self, path: str | os.PathLike) -> None
+tmol.score.gridscore.GridSet.to(self, device: str | torch.device, dtype: torch.dtype | None=None) -> 'GridSet'
+tmol.score.gridscore.build_grid(pose_stack: PoseStack, probe_atom_types: Sequence[str], param_db: ParameterDatabase, *, score_function: ScoreFunction | None=None, ligand_name3: str='LG1', voxel_spacing: float=DEFAULT_VOXEL_SPACING, bbox_padding: float=DEFAULT_BBOX_PADDING, excluded_receptor_blocks: tuple[int, ...]=(), build_lk_ball: bool=False, device: str | torch.device | None=None) -> GridSet
+tmol.score.gridscore.grid.GridSet.__init__(geometry: GridGeometry, atom_type_names: tuple[str, ...], atom_type_indices: torch.Tensor, fa_atr: torch.Tensor, fa_rep: torch.Tensor, fa_sol: torch.Tensor, fa_elec: torch.Tensor, *, lk_ball: torch.Tensor | None=None, lk_ball_water: torch.Tensor | None=None, lk_bridge: torch.Tensor | None=None, lk_ball_enabled: bool=False, lk_bridge_enabled: bool=False, lk_ball_weights: torch.Tensor | None=None, fa_atr_coeffs: torch.Tensor | None=None, fa_rep_coeffs: torch.Tensor | None=None, fa_sol_coeffs: torch.Tensor | None=None, fa_elec_coeffs: torch.Tensor | None=None, lk_ball_coeffs: torch.Tensor | None=None, lk_ball_water_coeffs: torch.Tensor | None=None, lk_bridge_coeffs: torch.Tensor | None=None)
+[property] tmol.score.gridscore.grid.GridSet.atom_type_to_grid(self) -> dict[str, int]
+[property] tmol.score.gridscore.grid.GridSet.fa_lk(self) -> torch.Tensor
+[classmethod] tmol.score.gridscore.grid.GridSet.load(cls, path: str | os.PathLike, *, device: str | torch.device | None=None) -> 'GridSet'
+tmol.score.gridscore.grid.GridSet.on(self, *, dtype: torch.dtype | None=None, device: str | torch.device | None=None) -> 'GridSet'
+tmol.score.gridscore.grid.GridSet.save(self, path: str | os.PathLike) -> None
+tmol.score.gridscore.grid.GridSet.to(self, device: str | torch.device, dtype: torch.dtype | None=None) -> 'GridSet'
+tmol.score.gridscore.grid.build_grid(pose_stack: PoseStack, probe_atom_types: Sequence[str], param_db: ParameterDatabase, *, score_function: ScoreFunction | None=None, ligand_name3: str='LG1', voxel_spacing: float=DEFAULT_VOXEL_SPACING, bbox_padding: float=DEFAULT_BBOX_PADDING, excluded_receptor_blocks: tuple[int, ...]=(), build_lk_ball: bool=False, device: str | torch.device | None=None) -> GridSet
+tmol.score.gridscore.scorer.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor
+[inference_mode, no_grad] tmol.score.gridscore.scorer.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
+tmol.score.gridscore.scorer.GridScorer.block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor
+[property] tmol.score.gridscore.scorer.GridScorer.device(self) -> torch.device
+tmol.score.gridscore.scorer.GridScorer.grid_channels(self, coords: torch.Tensor) -> torch.Tensor
+tmol.score.gridscore.scorer.GridScorer.set_intra_topology(self, block_types: torch.Tensor | None, connections: torch.Tensor | None=None, packed_index: torch.Tensor | None=None, present: torch.Tensor | None=None) -> None
+tmol.score.gridscore.scorer.GridScorer.set_pose_atom_state(self, grid_index: torch.Tensor | None, charges: torch.Tensor | None=None, present: torch.Tensor | None=None) -> None
+tmol.score.gridscore.scorer.GridScorer.set_rep_scale(self, scale: float) -> None
+tmol.score.gridscore.scorer.GridScorer.value_and_grad(self, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]
+tmol.score.na_torsion.pucker_weights(ring: torch.Tensor, temperature: torch.Tensor | float) -> torch.Tensor
+tmol.score.na_torsion.sugar_ring_atoms(block_type: RefinedResidueType, element_for_atom_type: Mapping[str, str]) -> list[int] | None
+tmol.selection_gallery(atom_array: AtomArray, selections: Mapping[str, object], *, notes: Mapping[str, str] | None=None, width: int=720, height: int=420, highlight_color: str='#e83e8c') -> HTML
+tmol.switchable_view(structures: Mapping[str, StructureInput], *, notes: Mapping[str, str] | None=None, width: int=720, height: int=420) -> HTML
+tmol.utility.resolve_device(device: torch.device | str | None) -> torch.device
+tmol.view(model: StructureInput, *, width: int=720, height: int=420, style: Literal['cartoon', 'stick']='cartoon', background_color: str='white', cartoon_color: str='spectrum', zoom_to: dict | None=None, highlighted: object | None=None, highlight_color: str='#e83e8c', show_sidechains: bool=True, show_heteroatoms: bool=True, show_hover: bool=True) -> py3Dmol.view
