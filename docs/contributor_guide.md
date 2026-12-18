@@ -101,10 +101,11 @@ include the relevant GPU tests or explain why they were not run locally.
 Release notes are built from fragments with
 [towncrier](https://towncrier.readthedocs.io/). A pull request that changes
 what users see adds one fragment to `changes/`, named
-`<pull request>.<type>.md`, for example `712.feature.md`. Before the pull
-request has a number, name it `+<short-name>.<type>.md`; the number can be
-added once it exists, so the notes link to it. Write one or two sentences for
-users, in Markdown.
+`+<short-name>.<type>.md`, for example `+ligand-logging.feature.md`, or
+`<pull request>.<type>.md` if you already know the number. At release, each `+`
+fragment is renamed after the pull request that added it, so the notes link to
+it; you don't need to rename it. Write one or two sentences for users, in
+Markdown.
 
 | Type | For |
 |---|---|
@@ -122,8 +123,9 @@ call, its replacement and what changed:
 | `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` | `device` is keyword-only |
 ```
 
-Pre-commit rejects an empty fragment, a heading, and a `breaking` fragment that
-isn't one table row with every cell filled in. The "Release notes" check on each
+Pre-commit rejects a name that starts with neither a number nor `+`, an empty
+fragment, a heading, and a `breaking` fragment that isn't one table row with
+every cell filled in. The "Release notes" check on each
 pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
 the pull request `skip-release-notes` and the check is skipped. Preview the
 notes for the pending fragments with:
@@ -136,12 +138,16 @@ towncrier build --draft --version NEXT
 
 1. Set the new version in `pyproject.toml`, and the version and `tmol==` pin
    in `packages/cu12/pyproject.toml` and `packages/cu13/pyproject.toml`.
-2. Run `towncrier build --version X.Y.Z --yes`. It writes
+2. Run `python scripts/name_release_fragments.py`. It renames each
+   `+<name>.<type>.md` fragment after the pull request whose commit added it,
+   read from the `(#N)` in the squash-merge subject, and lists any it can't
+   name, which keep no link. Use `--dry-run` to preview.
+3. Run `towncrier build --version X.Y.Z --yes`. It writes
    `docs/release_notes/X.Y.Z.md` from the fragments and removes them.
-3. Add a short introduction under the title of the new notes, edit the
+4. Add a short introduction under the title of the new notes, edit the
    generated text where needed, and add the file to the release notes in
    `docs/index.rst`.
-4. Label the release pull request `skip-release-notes`, merge it, then push the
+5. Label the release pull request `skip-release-notes`, merge it, then push the
    tag `vX.Y.Z`. The publish workflow uses the notes file as the GitHub release
    text.
 

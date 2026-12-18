@@ -6,7 +6,8 @@ and any text in a ``breaking`` fragment, which the release notes template
 places in the migration table. This script rejects, for each fragment:
 
 - a name that isn't ``<pull request>.<type>.md`` or ``+<name>.<type>.md`` with
-  a type from ``[tool.towncrier]`` in pyproject.toml;
+  a type from ``[tool.towncrier]`` in pyproject.toml (towncrier would link any
+  other first part as a pull request number);
 - no text, once HTML comments are removed;
 - a Markdown heading, which would break the structure of the notes;
 - for ``breaking``: anything but one table row,
@@ -49,6 +50,13 @@ def fragment_problems(path: Path, types: set[str]) -> list[str]:
     fragment_type = parts[-2] if parts[-2] in types else parts[-3]
     if fragment_type not in types or not parts[0]:
         return [f"type must be one of {', '.join(sorted(types))}"]
+    # towncrier links anything else as a pull request number.
+    if not (parts[0].isdigit() or parts[0].startswith("+")):
+        return [
+            "name must start with the pull request number, e.g. "
+            f"712.{fragment_type}.md, or with + if it has none yet, e.g. "
+            f"+{parts[0]}.{fragment_type}.md"
+        ]
 
     text = COMMENT.sub("", path.read_text())
     lines = [line for line in text.splitlines() if line.strip()]

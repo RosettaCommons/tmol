@@ -130,6 +130,12 @@ def test_valid_fragments_pass(project, capsys, name, text):
         ("800.feature.md", "## Big news\nAdded it.\n", "contains a heading"),
         ("800.feature.txt", "Added it.\n", "name must be"),
         ("800.feat.md", "Added it.\n", "type must be one of"),
+        (
+            "fixtypo.feature.md",
+            "Added it.\n",
+            "name must start with the pull request number, e.g. 712.feature.md, "
+            "or with + if it has none yet, e.g. +fixtypo.feature.md",
+        ),
         ("800.breaking.md", "Renamed y to z.\n", "must be one table row"),
         ("800.breaking.md", "| `f(x)` | `g(x)` |\n", "must be one table row"),
         (
@@ -158,3 +164,70 @@ def test_readme_and_template_are_not_fragments(project, capsys):
 
 def test_repository_fragments_are_valid(capsys):
     assert _check(REPO, capsys)[0] == 0
+
+
+def _commit(project, subject):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "add", "-A"], cwd=project, check=True)
+    subprocess.run([*git, "commit", "-qm", subject], cwd=project, check=True)
+
+
+def _name_fragments(project, capsys, *args):
+    sys.path.insert(0, str(REPO / "scripts"))
+    import name_release_fragments
+
+    capsys.readouterr()
+    assert name_release_fragments.main(["--root", str(project), *args]) == 0
+    return capsys.readouterr().out
+
+
+def _names(project):
+    return sorted(
+        p.name for p in (project / "changes").iterdir() if p.name.endswith(".md")
+    )
+
+
+def test_fragments_are_named_after_the_pull_request_that_added_them(project, capsys):
+    _commit(project, "Set up the project")
+    _fragment(project, "+tmol.score.breaking.md", "| `a` | `b` | c |\n")
+    _fragment(project, "+tmol.sub.score.breaking.md", "| `d` | `e` | f |\n")
+    _fragment(project, "+logger.feature.md", "Added a logger.\n")
+    _commit(project, "Record ligand failures (#699)")
+    _fragment(project, "+merged.bugfix.md", "Fixed it.\n")
+    _commit(project, "Merge pull request #700 from someone/fix")
+    _fragment(project, "+direct.docs.md", "Documented it.\n")
+    _fragment(project, "701.feature.md", "Already numbered.\n")
+    _commit(project, "Edit the docs on master")
+
+    preview = _name_fragments(project, capsys, "--dry-run")
+    assert "changes/+logger.feature.md -> changes/699.feature.md" in preview
+    assert "+tmol.score.breaking.md" in _names(project)  # nothing moved yet
+
+    out = _name_fragments(project, capsys)
+    assert out == preview
+    # Two entries of one type from one pull request get a counter.
+    assert _names(project) == [
+        "+direct.docs.md",
+        "699.breaking.1.md",
+        "699.breaking.md",
+        "699.feature.md",
+        "700.bugfix.md",
+        "701.feature.md",
+        "README.md",
+    ]
+    assert "changes/+direct.docs.md: no pull request found; it keeps no link" in out
+    assert (
+        "699.breaking.md"
+        in subprocess.run(
+            ["git", "diff", "--cached", "--name-status"],
+            cwd=project,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )  # staged with git mv, ready for towncrier build
+
+    notes = _towncrier(project, "--draft")
+    assert "| `a` | `b` | c ([#699](" in notes
+    assert "- Fixed it. ([#700](" in notes
+    assert "- Documented it.\n" in notes
