@@ -84,8 +84,13 @@ def test_stock_term_contract(backend):
             from tmol_jax.score._native import register
 
             assert register(term._target)
-            if spec.family in ("bonded", "hbond") or spec.pair_layout == "ljlk":
+            if spec.family == "bonded" or (
+                spec.pair_layout and spec.pair_layout != "elec"
+            ):
                 assert register(term._target + "_precise")
+            if spec.family == "lk_ball":
+                assert register(term._target + "_weighted")
+                assert register(term._target + "_weighted_precise")
             if spec.pair_layout == "elec":
                 assert register(term._rotamer_target + "_precise")
             if spec.family == "connection":

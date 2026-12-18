@@ -71,9 +71,7 @@ PLAN_TERM_SPECS = (
     PlanTermSpec("genbonded", PLAN_GENBONDED),
     PlanTermSpec("ref", 0),
 )
-SPATIAL_TERMS = frozenset(PAIR_LAYOUTS).union(
-    spec.key for spec in PLAN_TERM_SPECS if spec.bit & PLAN_SPATIAL
-)
+SPATIAL_TERMS = frozenset(PAIR_LAYOUTS)
 PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
 PLAN_SPEC_BY_CLASSNAME = {term_name(spec.key): spec for spec in PLAN_TERM_SPECS}
 PLAN_BONDED_SPECS = tuple(

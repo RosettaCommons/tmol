@@ -35,6 +35,26 @@ using Int = int32_t;
 
 enum class PairLayout { AtomType, Charge, HBond };
 
+struct WaterShader {
+  const char* pose;
+  const char* backward;
+  const char* rotamers;
+};
+
+WaterShader water_shader(WaterScore op) {
+  switch (op) {
+#define TMOL_WATER_SHADER(name, type)        \
+  case WaterScore::name:                     \
+    return {                                 \
+        #name "_eval_energies_by_block_f32", \
+        #name "_eval_derivs_f32",            \
+        #name "_eval_rotamer_energies_by_block_f32"};
+    TMOL_WATER_PAIR_SCORES(TMOL_WATER_SHADER)
+#undef TMOL_WATER_SHADER
+  }
+  TORCH_CHECK(false, "unknown water score");
+}
+
 struct PairShader {
   PairLayout layout;
   int channels;
@@ -389,6 +409,7 @@ Tensor MpsDispatch::water_gen_bwd(
 }
 
 std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
+    WaterScore op,
     const Tensor& rot_coords,
     const Tensor& water_coords,
     const std::vector<Tensor>& a,
@@ -409,13 +430,14 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
   c.block_neighbors = nb.view;
   score::common::sphere_overlap::mps_launch_block_neighbors<D>(
       TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
-      "lk_ball_eval_energies_by_block_f32",
+      water_shader(op).pose,
       c,
       nb.view);
   return {sc.tensor, nb.tensor};
 }
 
 std::vector<Tensor> MpsDispatch::lk_ball_pose_bwd(
+    WaterScore op,
     const Tensor& rot_coords,
     const Tensor& water_coords,
     const std::vector<Tensor>& a,
@@ -442,13 +464,14 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_bwd(
   c.output_block_pair_energies = false;
   score::common::sphere_overlap::mps_launch_block_neighbors<D>(
       TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
-      "lk_ball_eval_derivs_f32",
+      water_shader(op).backward,
       c,
       nb);
   return {dP.tensor, dW.tensor};
 }
 
 std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
+    WaterScore op,
     const Tensor& rot_coords,
     const Tensor& water_coords,
     const std::vector<Tensor>& a,
@@ -467,7 +490,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
   c.n_block_pairs = 0;
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
-      "lk_ball_eval_rotamer_energies_by_block_f32",
+      water_shader(op).rotamers,
       c,
       disp.view.size(1),
       true);

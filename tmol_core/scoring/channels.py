@@ -69,6 +69,7 @@ class TermSpec(NamedTuple):
 LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
 CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
 HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
+WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
 
 
 # Each frontend uses the same class names and native lane order. The latter
@@ -118,6 +119,7 @@ _TERMS = {
         "LKBallEnergyTerm",
         2,
         ("lk_ball_iso", "lk_ball", "lk_bridge", "lk_bridge_uncpl"),
+        WATER_PAIR,
     ),
     "ref": TermSpec("RefEnergyTerm", 1, ("ref",)),
     "genbonded": TermSpec(

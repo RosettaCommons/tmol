@@ -924,8 +924,12 @@ struct LKBallWorkspace {
   }
 };
 
-template <bool Weighted = false, bool Sparse = false, bool Precise = false>
-struct LKBallKernelT : KernelBase {
+template <
+    template <class, int> class Score,
+    bool Weighted = false,
+    bool Sparse = false,
+    bool Precise = false>
+struct LKBallKernel : KernelBase {
   static constexpr bool has_workspace = true;
   static constexpr size_t base_operands = Sparse ? 37 : (Weighted ? 35 : 34);
   static constexpr uint8_t zero_mask(Device, DType real) {
@@ -948,6 +952,7 @@ struct LKBallKernelT : KernelBase {
     static_assert(!Precise || !Sparse);
     using AccumReal = std::conditional_t<precise, double, Real>;
     using namespace score::lk_ball::potentials;
+    using Potential = Score<Real, lk_max_n_water>;
     bool has_nb = !Sparse && a.size() == base_operands + 1;
     bool water_only = Sparse && sctx && sctx->op == 2;
     bool precomp_waters = Sparse && sctx && sctx->op == 3;
@@ -1072,7 +1077,7 @@ struct LKBallKernelT : KernelBase {
         score.n_block_pairs = entries;
         score.output = contiguous_view<Real, 2, D>(energy.data, {4, entries});
         ContextManager ctx;
-        lk_ball_rotamer_native<false, Ops, D, Real, I>(ctx, score);
+        lk_ball_rotamer_native<Potential, false, Ops, D, Real, I>(ctx, score);
         return;
       }
       if (gradient) {
@@ -1174,16 +1179,8 @@ struct LKBallKernelT : KernelBase {
             });
         score.dV_d_pose_coords = contiguous_view<Vec<AccumReal, 3>, 1, D>(
             precise ? static_cast<void*>(coord_grad) : gradient->data, {count});
-        lk_ball_score_water_backward<
-            false,
-            Ops,
-            D,
-            Real,
-            I,
-            4,
-            AccumReal,
-            AccumReal,
-            true>(ctx, score, water, neighbors, poses, !has_nb);
+        lk_ball_score_water_backward<Potential, false, Ops, D, Real, I, true>(
+            ctx, score, water, neighbors, poses, !has_nb);
         auto total = ref_view<Real, 1, D>(energy);
         auto* ce = work.channel_energy;
         Ops<D>::template forall_independent<launch_t>(
@@ -1201,7 +1198,8 @@ struct LKBallKernelT : KernelBase {
       score.n_block_pairs = score.dispatch_indices.size(1);
       score.output = contiguous_view<Real, 2, D>(
           gradient ? nullptr : energy.data, {4, score.n_block_pairs});
-      if (!gradient) lk_ball_rotamer_native<false, Ops, D, Real, I>(ctx, score);
+      if (!gradient)
+        lk_ball_rotamer_native<Potential, false, Ops, D, Real, I>(ctx, score);
     } else {
       score.output = contiguous_view<AccumReal, 4, D>(
           Weighted || precise ? static_cast<void*>(work.channel_energy)
@@ -1209,7 +1207,7 @@ struct LKBallKernelT : KernelBase {
           {4, poses, 1, 1});
       score.n_block_pairs = score::common::checked_triangular_size(
           blocks, true, "LK-ball block pairs");
-      lk_ball_pose_native<false, Ops, D, Real, I>(
+      lk_ball_pose_native<Potential, false, Ops, D, Real, I>(
           ctx, score, neighbors, poses, !has_nb);
     }
     if constexpr (Weighted) {
@@ -1255,7 +1253,7 @@ struct LKBallKernelT : KernelBase {
               : static_cast<void*>(
                     static_cast<Real*>(gradient->data) + channel * count * 3),
           {count});
-      lk_ball_score_water_backward<Sparse, Ops, D, Real, I>(
+      lk_ball_score_water_backward<Potential, Sparse, Ops, D, Real, I>(
           ctx, score, water, neighbors, poses, !has_nb);
       if constexpr (precise)
         downcast_buffer<Ops, D, Real>(
@@ -1273,11 +1271,12 @@ struct LKBallKernelT : KernelBase {
   }
 };
 
+template <template <class, int> class Score>
 struct RotamerLKBallStage : StageBase {
   static int fill(int64_t, size_t idx, bool) { return idx == 0 ? 0 : -1; }
   template <template <Device> class Ops, Device D, typename Real>
   static void run_typed(const StageCtx& s, double reach) {
-    LKBallKernelT<false, true>::template run_impl<Ops, D, Real>(
+    LKBallKernel<Score, false, true>::template run_impl<Ops, D, Real>(
         s.a,
         s.out[0],
         s.op == 1 ? &s.out[0] : nullptr,
@@ -1296,10 +1295,5 @@ struct RotamerLKBallStage : StageBase {
     });
   }
 };
-
-using LKBallKernel = LKBallKernelT<false>;
-using LKBallWeightedKernel = LKBallKernelT<true>;
-using LKBallPreciseKernel = LKBallKernelT<false, false, true>;
-using LKBallWeightedPreciseKernel = LKBallKernelT<true, false, true>;
 
 }  // namespace tmol::kernels

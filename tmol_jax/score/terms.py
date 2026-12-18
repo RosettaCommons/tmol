@@ -529,11 +529,6 @@ def prepare_lk_ball(pose, database):
         )
         return jax.device_put((prefix, suffix), device=device)
 
-    register("tmol_lk_ball")
-    precise = device.platform == "gpu"
-    if precise:
-        register("tmol_lk_ball_precise")
-        register("tmol_lk_ball_weighted_precise")
     chem = prepared_palette(pbt, database, "lk_ball", build_chem, device=device)
     t = (
         topo[0],
@@ -545,44 +540,44 @@ def prepare_lk_ball(pose, database):
         topo[5],
         topo[6],
     )
-    return ((*t[:6], *chem[0], *t[6:], *chem[1]), float(gp.max_dis), precise)
-
-
-def lk_ball_energy(coords, state, weights=None, *, neighbors=None):
-    params, reach, precise = state
-    target = "tmol_lk_ball" if weights is None else "tmol_lk_ball_weighted"
-    if weights is not None:
-        register(target)
-        params += (jnp.asarray(weights, dtype=coords.dtype),)
-    if neighbors is not None:
-        params += (jax.lax.stop_gradient(neighbors),)
-    return precise_coordinate_energy(
-        target,
-        coords,
-        params,
-        precise=precise,
-        channels=4 if weights is None else 1,
-        dimensions=(
-            coords.shape[0],
-            0 if neighbors is not None else params[3].shape[1],
-            coords.shape[1],
-        ),
-        attributes={"reach": np.float64(reach)},
+    return NonbondedState(
+        (*t[:6], *chem[0], *t[6:], *chem[1]),
+        float(gp.max_dis),
+        device.platform == "gpu",
     )
 
 
-class LKBallEnergyTerm(EnergyTerm):
+class LKBallEnergyTerm(_NativeEnergyTerm):
     _term_key = "lk_ball"
-    _is_stock = True
-    _reach = staticmethod(lambda state: state[1])
+    _reach = staticmethod(lambda state: state.reach)
+
+    def setup_for_pose_stack(self, pose_stack, pbt=None):
+        register(self._target)
+        return self._prepared_pose(
+            pose_stack, lambda: prepare_lk_ball(pose_stack, self.param_db)
+        )
 
     @classmethod
     def weighted_energy(cls, term_state, coords, weights, *, neighbors=None):
-        return lk_ball_energy(coords, term_state, weights, neighbors=neighbors)
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        return self._prepared_pose(
-            pose_stack, lambda: prepare_lk_ball(pose_stack, self.param_db)
+        params, reach, precise = term_state
+        target = cls._target if weights is None else cls._target + "_weighted"
+        if weights is not None:
+            register(target)
+            params += (jnp.asarray(weights, dtype=coords.dtype),)
+        if neighbors is not None:
+            params += (jax.lax.stop_gradient(neighbors),)
+        return precise_coordinate_energy(
+            target,
+            coords,
+            params,
+            precise=precise,
+            channels=4 if weights is None else 1,
+            dimensions=(
+                coords.shape[0],
+                0 if neighbors is not None else params[3].shape[1],
+                coords.shape[1],
+            ),
+            attributes={"reach": np.float64(reach)},
         )
 
     @classmethod
@@ -590,7 +585,7 @@ class LKBallEnergyTerm(EnergyTerm):
         return dict(
             zip(
                 cls.score_types_provided(),
-                lk_ball_energy(coords, term_state, neighbors=neighbors),
+                cls.weighted_energy(term_state, coords, None, neighbors=neighbors),
             )
         )
 

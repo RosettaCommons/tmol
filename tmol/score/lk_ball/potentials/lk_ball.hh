@@ -14,6 +14,10 @@
 
 #include "params_types.hh"
 
+// Four-channel potentials using the same polar atoms and generated waters.
+#define TMOL_WATER_PAIR_SCORES(V) \
+  V(lk_ball, tmol::score::lk_ball::potentials::lk_ball_score)
+
 namespace tmol {
 namespace score {
 namespace lk_ball {
@@ -704,7 +708,7 @@ struct LKBallBlockPairSharedData {
 
 #undef def
 
-template <int MaxNWater, typename Real>
+template <class Potential, int MaxNWater, typename Real>
 TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
     int polar_ind,               // in [0:n_polar)
     int occluder_ind,            // in [0:n_occluders)
@@ -746,7 +750,7 @@ TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
         MaxNWater * occluder_atom_tile_ind + wi);
   }
 
-  return lk_ball_score<Real, MaxNWater>::V(
+  return Potential::V(
       polar_xyz,
       occluder_xyz,
       wmat_polar,
@@ -765,6 +769,7 @@ TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
 // Calculate and write to global memory only the derivatives for the two
 // indicated atoms. Does not return the score
 template <
+    class Potential,
     int TileSize,
     int MaxNWater,
     typename Real,
@@ -822,17 +827,16 @@ TMOL_DEVICE_FUNC Real lk_ball_atom_derivs_full(
         MaxNWater * occluder_atom_tile_ind + wi);
   }
 
-  auto dV =
-      lk_ball_score<Real, MaxNWater>::template weighted_dV<UseSharedScratch>(
-          polar_xyz,
-          occluder_xyz,
-          wmat_polar,
-          wmat_occluder,
-          cp_separation,
-          polar_block_dat.lk_ball_params[polar_ind],
-          occluder_block_dat.lk_ball_params[occluder_ind],
-          block_pair_dat.global_params,
-          dTdV);
+  auto dV = Potential::template weighted_dV<UseSharedScratch>(
+      polar_xyz,
+      occluder_xyz,
+      wmat_polar,
+      wmat_occluder,
+      cp_separation,
+      polar_block_dat.lk_ball_params[polar_ind],
+      occluder_block_dat.lk_ball_params[occluder_ind],
+      block_pair_dat.global_params,
+      dTdV);
 
   auto accum_derivs =
       ([&] TMOL_DEVICE_FUNC(

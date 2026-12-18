@@ -284,7 +284,7 @@ def _prepare_hbond(pose, rotamers, term):
 def _prepare_lk_ball(pose, rotamers, term):
     params, reach, _ = term.setup_for_pose_stack(pose)
     return (
-        "tmol_rotamer_lk_ball",
+        term._rotamer_target,
         len(term.score_types()),
         (
             rotamers.coord_offset_for_rot,

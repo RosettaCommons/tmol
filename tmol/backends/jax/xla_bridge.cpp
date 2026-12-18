@@ -126,21 +126,24 @@ uint64_t tmol_workspace_bytes(
 #undef TMOL_PRECISE_SIZE
           if (eq("tmol_inverse_kinematics", 1))
             return InverseKinematicsKernel::workspace_bytes<Real>(a);
-          if (eq("tmol_lk_ball", 3))
-            return LKBallWorkspace<Real, false, false, false>(a, b, c, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_lk_ball_weighted", 3))
-            return LKBallWorkspace<Real, true, false, false>(a, b, c, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_lk_ball_precise", 3))
-            return LKBallWorkspace<Real, false, false, f32>(a, b, c, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_lk_ball_weighted_precise", 3))
-            return LKBallWorkspace<Real, true, false, f32>(a, b, c, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_rotamer_lk_ball", 3))
-            return LKBallWorkspace<Real, false, true, false>(a, b, c, deriv)
-                .storage.size_bytes();
+#define TMOL_WATER_PAIR_SIZE(name, type)                              \
+  if (eq("tmol_" #name, 3))                                           \
+    return LKBallWorkspace<Real, false, false, false>(a, b, c, deriv) \
+        .storage.size_bytes();                                        \
+  if (eq("tmol_" #name "_weighted", 3))                               \
+    return LKBallWorkspace<Real, true, false, false>(a, b, c, deriv)  \
+        .storage.size_bytes();                                        \
+  if (eq("tmol_" #name "_precise", 3))                                \
+    return LKBallWorkspace<Real, false, false, f32>(a, b, c, deriv)   \
+        .storage.size_bytes();                                        \
+  if (eq("tmol_" #name "_weighted_precise", 3))                       \
+    return LKBallWorkspace<Real, true, false, f32>(a, b, c, deriv)    \
+        .storage.size_bytes();                                        \
+  if (eq("tmol_rotamer_" #name, 3))                                   \
+    return LKBallWorkspace<Real, false, true, false>(a, b, c, deriv)  \
+        .storage.size_bytes();
+          TMOL_WATER_PAIR_SCORES(TMOL_WATER_PAIR_SIZE)
+#undef TMOL_WATER_PAIR_SIZE
 #define TMOL_HBOND_SIZE(name, type, id)                                \
   if (eq("tmol_" #name, 3))                                            \
     return HBondWorkspace<Real, false, false>(a, b, c, nullptr, deriv) \

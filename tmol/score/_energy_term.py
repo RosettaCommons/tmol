@@ -56,22 +56,27 @@ class _ExactScoreOps:
         yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
 
 
-def _pair_pose(key, coords, *args, split_pairs=False):
+def _pair_pose(key, coords, *args, split_pairs=False, waters=None, water_meta=()):
     # The last three arguments are the reach, block-pair flag and neighbors.
     tensors = [*args[:11], *args[12:-3], args[-1]]
-    return _score_bridge("pose_" + key)(
-        coords, tensors, float(args[-3]), bool(args[-2]), split_pairs
-    )
+    op = _score_bridge("pose_" + key)
+    reach, pairs = float(args[-3]), bool(args[-2])
+    if waters is not None:
+        return op(coords, waters, tensors, water_meta, reach, pairs, split_pairs)
+    return op(coords, tensors, reach, pairs, split_pairs)
 
 
-def _pair_rotamer(key, shared, coords, *args):
+def _pair_rotamer(key, shared, coords, *args, waters=None):
     if shared:
         tensors = _shared_rotamer_tensors(coords, args, param_end=-3)
         reach, pairs = args[-3:-1]
     else:
         tensors = [*args[:12], *args[13:-2]]
         reach, pairs = args[-2:]
-    return _score_bridge("rotamer_" + key)(coords, tensors, float(reach), bool(pairs))
+    op = _score_bridge("rotamer_" + key)
+    if waters is not None:
+        return op(coords, waters, tensors, float(reach), bool(pairs))
+    return op(coords, tensors, float(reach), bool(pairs))
 
 
 class _PairScoreOps:

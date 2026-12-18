@@ -761,8 +761,9 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         self, common_args, pose_stack, hb, *, global_params=None
     ):
         gp = self.ljlk_param_resolver.global_params
+        # The last common argument is the scalar max_n_rots_per_pose.
         args = [
-            *common_args,
+            *common_args[:-1],
             pose_stack.inter_residue_connections,
             *native_bond_inputs(pose_stack.packed_block_types),
             *_lk_ball_tiles(hb),
@@ -778,9 +779,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             _convert_float64(args)
         return args
 
-    def _score_base_args(self, common_args, pose_stack, lk, water_coords, block_pair):
+    @staticmethod
+    def _generate_waters(args):
+        return _score_bridge("water_gen")(args[0], args[1:])
+
+    def _score_base_args(self, common_args, pose_stack, lk, block_pair):
         pbt = pose_stack.packed_block_types
-        return [
+        args = [
             *common_args,
             pose_stack.inter_residue_connections,
             pose_stack.inter_block_bondsep.near_blocks,
@@ -792,17 +797,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             pbt.bond_separation,
             self._lk_ball_global_params,
             self._max_dis,
-            water_coords,
             block_pair,
         ]
+        if common_args[0].dtype == torch.float64:
+            _convert_float64(args)
+        return args
 
     def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        from tmol.score.lk_ball.potentials._compiled import (
-            _gen_pose_waters,
-            _lk_ball_pose_score,
-            _lk_ball_pose_score_water,
-        )
-
         common, (pose_stack, hb, lk, block_pair, shared_nbrs) = args[:-5], args[-5:]
         wargs = self._water_generation_args(
             (*common[:12], pose_stack._lk_ball_no_lockstep, *common[12:]),
@@ -811,34 +812,19 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
         joint = common[0].is_cuda and common[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
-            waters = _gen_pose_waters(*wargs)
-        sargs = self._score_base_args(common, pose_stack, lk, waters, block_pair) + [
+            waters = self._generate_waters(wargs)
+        return self._score_ops.pose(
+            *self._score_base_args(common, pose_stack, lk, block_pair),
             shared_nbrs,
-            getattr(pose_stack, "_lk_ball_allow_split_backward", False),
-        ]
-        if common[0].dtype == torch.float64:
-            _convert_float64(sargs)
-        if joint:
-            return _lk_ball_pose_score_water(
-                sargs[0],
-                waters,
-                sargs[1:12] + sargs[13:25] + [sargs[28]],
-                wargs[:13] + wargs[14:],
-                sargs[12],
-                sargs[25],
-                sargs[27],
-                sargs[29],
-            )
-        return _lk_ball_pose_score(*sargs)
-
-    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        from tmol.score.lk_ball.potentials._compiled import (
-            _gen_pose_waters,
-            _lk_ball_rotamer_score_shared,
+            waters=waters,
+            water_meta=wargs if joint else (),
+            split_pairs=getattr(pose_stack, "_lk_ball_allow_split_backward", False),
         )
 
+    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
         common, (pose_stack, hb, lk, block_pair, shared_idx) = args[:-5], args[-5:]
         coords = common[0]
+        waters = key = None
         if not coords.is_inference() and not (
             torch.is_grad_enabled() and coords.requires_grad
         ):
@@ -854,19 +840,17 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             cached = getattr(self, "_rot_waters_cache", None)
             if cached is not None and cached[0] == key and cached[1]() is coords:
                 waters = cached[2]
-            else:
-                waters = _gen_pose_waters(
-                    *self._water_generation_args(common, pose_stack, hb)
-                )
-                self._rot_waters_cache = (key, weakref.ref(coords), waters)
-        else:
-            waters = _gen_pose_waters(
-                *self._water_generation_args(common, pose_stack, hb)
+        if waters is None:
+            waters = self._generate_waters(
+                self._water_generation_args(common, pose_stack, hb)
             )
-        sargs = self._score_base_args(common, pose_stack, lk, waters, block_pair)
-        if coords.dtype == torch.float64:
-            _convert_float64(sargs)
-        return _lk_ball_rotamer_score_shared(*sargs, shared_idx)
+            if key is not None:
+                self._rot_waters_cache = (key, weakref.ref(coords), waters)
+        return self._score_ops.rotamer(
+            *self._score_base_args(common, pose_stack, lk, block_pair),
+            shared_idx,
+            waters=waters,
+        )
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         pbt = pose_stack.packed_block_types

@@ -41,7 +41,7 @@ WHOLE_POSE_SCORE_TYPES = frozenset(
     for lane in TERM_CHANNELS[key]
 )
 ROTAMER_SCORE_TYPES = frozenset(
-    ScoreType[lane] for key in (*PAIR_LAYOUTS, "lk_ball") for lane in TERM_CHANNELS[key]
+    ScoreType[lane] for key in PAIR_LAYOUTS for lane in TERM_CHANNELS[key]
 )
 
 _MPS = torch.device("mps")
