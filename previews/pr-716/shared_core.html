@@ -565,8 +565,10 @@ before <code class="docutils literal notranslate"><span class="pre">rama</span><
 <li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
 <code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
 to load weights, apply options and manage active terms. A single channel
-index determines term order and body-count groups. Setting the last
-nonzero weight of a term to zero removes it from the scorer.</p></li>
+index determines term order and body-count groups. Both frontends check
+weights at storage precision before changing the active terms. Nonfinite
+weights raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>. Setting the last nonzero weight of a term to
+zero removes it from the scorer.</p></li>
 <li><p>For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
 <code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
 in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
@@ -595,23 +597,24 @@ new weights. Previously rendered scorers keep their original values.</p>
 </section>
 <section id="registering-a-native-score">
 <h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
-<p>For an existing execution pattern, add one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> in
-<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the potential in its native list.
-The two declarations share a key. Both frontends get whole-pose,
-block-pair and rotamer scoring, including coordinate derivatives.</p>
+<p>For an existing execution pattern, register the potential once in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. Append a <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.
+The Torch build, Metal shaders, JIT extensions and JAX native wheel
+derive their entry points from that same row. Rebuild the native packages
+you use after changing it. Keep the existing order and <code class="docutils literal notranslate"><span class="pre">legacy_id</span></code> values
+for serialized graphs. Omit <code class="docutils literal notranslate"><span class="pre">legacy_id</span></code> for new terms. Terms can reuse
+a kernel with different parameters. Give each term its own key, class
+name and public channels.</p>
 <section id="radial-atom-pairs">
 <h4>Radial atom pairs<a class="headerlink" href="#radial-atom-pairs" title="Link to this heading">#</a></h4>
-<p>For example, to add a different solvation function with the existing
-LJ/LK parameters and bond paths, append this entry to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"sol"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span><span class="s2">"SolEnergyTerm"</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">,),</span> <span class="n">LJLK_PAIR</span><span class="p">),</span>
+<p>For example, implement a new solvation function beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/potentials/ljlk.hh</span></code> and add this row to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"sol"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span><span class="s2">"SolEnergyTerm"</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">,),</span> <span class="n">LJLK_PAIR</span><span class="p">,</span> <span class="n">kernel</span><span class="o">=</span><span class="s2">"SolPotential"</span><span class="p">),</span>
 </pre></div>
 </div>
-<p>Define the potential beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code> in
-<code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/potentials/ljlk.hh</span></code>. Add its key, fully qualified type
-and an unused ID to <code class="docutils literal notranslate"><span class="pre">TMOL_ATOM_PAIR_SCORES</span></code>. For partial charges and
-electrostatic bond paths, use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> and
-<code class="docutils literal notranslate"><span class="pre">TMOL_CHARGE_PAIR_SCORES</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.
-Both lists share an ID space with hydrogen bonds. Preserve IDs 0–2.</p>
+<p>The layout selects the existing chemistry, parameter tables, neighbor search
+and C++ namespace. Use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> for partial charges and electrostatic
+bond paths, with the potential in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.</p>
 <p>Set <code class="docutils literal notranslate"><span class="pre">channels</span></code> to the number of outputs. Implement
 <code class="docutils literal notranslate"><span class="pre">evaluate&lt;Derivatives,</span> <span class="pre">Real&gt;(distance,</span> <span class="pre">separation,</span> <span class="pre">first,</span> <span class="pre">second,</span> <span class="pre">globals)</span></code>
 with the layout’s atom parameters. Return an <code class="docutils literal notranslate"><span class="pre">AtomPairResult</span></code> with
@@ -620,14 +623,12 @@ the declared channel order. The shared traversal handles the cutoff,
 excludes paths shorter than four bonds, applies backward weights and
 converts radial derivatives to Cartesian gradients. The potential owns
 any further separation weighting and atom eligibility rules.</p>
-<p>The term inherits the layout’s chemistry, options and neighbor search.
-The lists generate the Torch operators, JAX targets and Metal entries.
-Only the original LJ/LK and electrostatic terms use their fused shortcut.</p>
+<p>Only the original LJ/LK and electrostatic terms use their fused shortcut.</p>
 </section>
 <section id="hydrogen-bonds">
 <h4>Hydrogen bonds<a class="headerlink" href="#hydrogen-bonds" title="Link to this heading">#</a></h4>
 <p>Use <code class="docutils literal notranslate"><span class="pre">HBOND_PAIR</span></code> for one channel over the existing donor and acceptor
-types. Register the potential in <code class="docutils literal notranslate"><span class="pre">TMOL_HBOND_SCORES</span></code> in
+types. Set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the name of the potential template in
 <code class="docutils literal notranslate"><span class="pre">tmol/score/hbond/potentials/hbond.hh</span></code>. Follow <code class="docutils literal notranslate"><span class="pre">hbond_score&lt;Real,</span> <span class="pre">Int&gt;</span></code>
 for the energy (<code class="docutils literal notranslate"><span class="pre">V</span></code>) and energy with derivatives (<code class="docutils literal notranslate"><span class="pre">V_dV</span></code>). The traversal
 finds the donor, hydrogen, acceptor and two base atoms and distributes
@@ -637,8 +638,7 @@ tables, base indices, neighbor cutoff and sparse rotamer search.</p>
 <section id="water-mediated-pairs">
 <h4>Water-mediated pairs<a class="headerlink" href="#water-mediated-pairs" title="Link to this heading">#</a></h4>
 <p>Use <code class="docutils literal notranslate"><span class="pre">WATER_PAIR</span></code> for four channels over LK-Ball’s polar atoms and
-generated waters. Register the key and potential template in
-<code class="docutils literal notranslate"><span class="pre">TMOL_WATER_PAIR_SCORES</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/lk_ball.hh</span></code>.
+generated waters. Set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the template name in <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/lk_ball.hh</span></code>.
 Follow <code class="docutils literal notranslate"><span class="pre">lk_ball_score&lt;Real,</span> <span class="pre">MAX_WATER&gt;</span></code> for the four energies (<code class="docutils literal notranslate"><span class="pre">V</span></code>)
 and weighted energy and gradients (<code class="docutils literal notranslate"><span class="pre">weighted_dV</span></code>). Return derivatives
 for both atoms and both sets of water positions. The shared traversal
@@ -648,16 +648,12 @@ sparse rotamers.</p>
 </section>
 <section id="bonded-and-single-channel-connection-scores">
 <h4>Bonded and single-channel connection scores<a class="headerlink" href="#bonded-and-single-channel-connection-scores" title="Link to this heading">#</a></h4>
-<ol class="arabic simple">
-<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>, append one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to
-<code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Its <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> names a family and a
-host preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example,
-generic bonded scoring uses <code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>.</p></li>
-<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>, add the same key, the native type
-and a fresh numeric ID to <code class="docutils literal notranslate"><span class="pre">TMOL_BONDED_SCORES</span></code> or <code class="docutils literal notranslate"><span class="pre">TMOL_CONNECTION_SCORES</span></code>.
-Connection rows also name the pose symbol stem. Use the key for new
-terms. Keep existing IDs and symbols stable.</p></li>
-</ol>
+<p>In the same <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> row, set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the C++ type in
+<code class="docutils literal notranslate"><span class="pre">tmol::kernels</span></code> and <code class="docutils literal notranslate"><span class="pre">native</span></code> to a <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> with the family and
+preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example, generic
+bonded scoring pairs <code class="docutils literal notranslate"><span class="pre">kernel=&quot;GenBonded&quot;</span></code> with
+<code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>. Connection terms
+use their term key for the pose symbol unless <code class="docutils literal notranslate"><span class="pre">pose_name</span></code> overrides it.</p>
 <p>For bonded terms, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns a tuple of host arrays.
 The adapters supply the connection paths. The native type declares the
 table and channel counts, accumulation policy and table binder. See
@@ -690,10 +686,14 @@ shift can use the following method.</p>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">bind_score_terms</span></code> supplies the public classes. Existing Torch overrides
-preserve annotation identity and mutable parameters. The C++ lists emit
-the Torch operators and JAX FFI targets. A new execution family still
-needs an adapter for its calling convention. Fused whole-pose plans have
-a separate, fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>.</p>
+preserve annotation identity and mutable parameters. A new execution
+family needs an adapter for its calling convention.</p>
+<p><a class="reference internal" href="workflows/tensor_energy.html"><span class="std std-doc">Tensor modules and plans</span></a> use the same registry.
+A term using an existing pattern works through the ordinary scorer, including
+when other terms are fused. The fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>
+only changes when extending fusion. The shared <code class="docutils literal notranslate"><span class="pre">test_individual_native_module</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_shared_tensor_energy_store.py</span></code> compares each registered
+native term’s energy and coordinate gradient with its portable module.</p>
 <p>Rebuild both native extensions and run the stock term contract in
 <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
 new term against independent energies and gradients, including empty
