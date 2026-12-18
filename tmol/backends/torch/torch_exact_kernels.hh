@@ -2199,6 +2199,16 @@ std::vector<Tensor> ExactDispatch<D>::dun_sample_chi(
   });
 }
 
+// The scan generation table stays on the host (checked by alloc_kin_ws).
+// Check the other inputs before TensorRef drops their device metadata.
+template <typename... Inputs>
+void check_kinematic_devices(const Tensor& anchor, const Inputs&... inputs) {
+  auto const device = anchor.device();
+  TORCH_CHECK(
+      ((inputs.device() == device) && ...),
+      "kinematic operands must share a device");
+}
+
 template <Device D>
 std::vector<Tensor> ExactDispatch<D>::kin_fwd(
     const Tensor& dofs,
@@ -2206,6 +2216,7 @@ std::vector<Tensor> ExactDispatch<D>::kin_fwd(
     const Tensor& scans,
     const Tensor& gens,
     const Tensor& kintree) {
+  check_kinematic_devices(dofs, nodes, scans, kintree);
   return dispatch_float_ret<D>(dofs, [&](auto r) {
     return kin_forward_typed<D, decltype(r)>(dofs, nodes, scans, gens, kintree);
   });
@@ -2220,6 +2231,7 @@ Tensor ExactDispatch<D>::kin_deriv(
     const Tensor& scans,
     const Tensor& gens,
     const Tensor& kintree) {
+  check_kinematic_devices(hts, dVdx, dofs, nodes, scans, kintree);
   return dispatch_float_ret<D>(hts, [&](auto r) {
     return kin_deriv_typed<D, decltype(r)>(
         dVdx, hts, dofs, nodes, scans, gens, kintree);
@@ -2234,6 +2246,7 @@ Tensor ExactDispatch<D>::kin_inv(
     const Tensor& fy,
     const Tensor& fz,
     const Tensor& doftype) {
+  check_kinematic_devices(coords, parent, fx, fy, fz, doftype);
   return dispatch_float_ret<D>(coords, [&](auto r) {
     return kin_inverse_typed<D, decltype(r)>(
         coords, parent, fx, fy, fz, doftype);

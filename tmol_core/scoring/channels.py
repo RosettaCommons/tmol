@@ -173,6 +173,7 @@ class ResidueValue:
     """One coordinate-independent scalar per block type, shared by scoring and packing."""
 
     cache_values = True
+    _value_key = None
 
     def setup_residue(self, database):
         self.param_db = database
@@ -180,6 +181,15 @@ class ResidueValue:
     def value_source(self):
         """Return the live owner and settings identifying this set of values."""
         return self.param_db, ()
+
+    def _annotation_key(self, *extra):
+        """Reuse one key until the source or its mutable settings change."""
+        source, settings = self.value_source()
+        settings = (*settings, *extra)
+        key = self._value_key
+        if key is None or key.sources[0]() is not source or key.settings != settings:
+            self._value_key = AnnotationKey.from_sources(source, settings=settings)
+        return self._value_key
 
     def block_type_value(self, block):
         raise NotImplementedError

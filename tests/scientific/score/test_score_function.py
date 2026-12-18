@@ -111,7 +111,21 @@ def test_replacing_options_restores_default_scores(
         for name, weight in default_database.scoring.ref.weights.items()
     }
     score_function.set_options({"ref_weights": override, "soft_rep": True})
-    assert not np.allclose(score(), original, rtol=1e-5, atol=1e-8)
+    updated = score()
+    assert not np.allclose(updated, original, rtol=1e-5, atol=1e-8)
+
+    if channel == "ref":
+        previous = score_function.render_whole_pose_scoring_module(short_pose)
+        changed = override.copy()
+        override.update(default_database.scoring.ref.weights)
+        np.testing.assert_array_equal(score(), original)
+        pairs = score_function.render_block_pair_scoring_module(short_pose)
+        np.testing.assert_allclose(
+            to_numpy(pairs(short_pose.coords)).sum(axis=(1, 2)), original, atol=1e-5
+        )
+        np.testing.assert_array_equal(to_numpy(previous(short_pose.coords)), updated)
+        override.update(changed)
+        np.testing.assert_array_equal(score(), updated)
 
     # Replacing options must also reset previously configured terms and annotations.
     score_function.set_options({})

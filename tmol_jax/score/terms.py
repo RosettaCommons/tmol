@@ -907,18 +907,22 @@ class _ResidueEnergyTerm(EnergyTerm):
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
+        indices, device = pose_stack.block_type_ind, pose_stack.coords.device
 
-        def prep():
-            return jax.device_put(
-                reference_energies(
-                    pose_stack.block_type_ind, self.block_type_values(pbt)
-                )[1],
-                device=pose_stack.coords.device,
-            )
+        def prepare():
+            values = self.block_type_values(pbt)
+            return jax.device_put(reference_energies(indices, values)[1], device)
 
-        if self.cache_values and pbt is pose_stack.packed_block_types:
-            return self._prepared_pose(pose_stack, prep)
-        return prep()
+        if not self.cache_values or not isinstance(indices, jax.Array):
+            return prepare()
+        return self._prepared(
+            "pose",
+            prepare,
+            pbt,
+            *pbt.scoring_sources,
+            indices,
+            settings=(self._annotation_key(), device),
+        )
 
     @classmethod
     def evaluate(cls, term_state, coords):

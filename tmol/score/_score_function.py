@@ -718,9 +718,12 @@ class ScoreFunction(ScoreTermLifecycle):
                 for name in self._prepared_packed_annotation_names:
                     setattr(pbt, name, getattr(prev, name))
             else:
-                for bt in pbt.active_block_types:
-                    for energy_term in terms:
-                        energy_term.setup_block_type(bt)
+                # Native terms prepare or restore their residue annotations in
+                # packed setup. Preserve the separate hook for legacy terms.
+                for term in terms:
+                    if getattr(term, "_native", None) is None:
+                        for bt in pbt.active_block_types:
+                            term.setup_block_type(bt)
 
             before = dict(vars(pbt))
             for energy_term in terms:

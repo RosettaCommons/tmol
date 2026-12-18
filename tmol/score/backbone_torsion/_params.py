@@ -4,7 +4,8 @@ import attr
 import numpy
 import torch
 
-import toolz.functoolz
+from tmol.utility import resolve_device
+from tmol.utility.weak_identity_cache import WeakIdentityLRU
 
 from tmol.types._torch import Tensor
 from tmol.types._attrs import ValidateAttrs, ConvertAttrs
@@ -39,7 +40,7 @@ class PackedOmegaDatabase(ConvertAttrs):
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
 class BackboneTorsionParamResolver(ValidateAttrs):
-    _from_rama_db_cache = {}
+    _from_rama_db_cache = WeakIdentityLRU()
 
     # rama tables (spline coeffs)
     rama_params: PackedRamaDatabase
@@ -54,21 +55,21 @@ class BackboneTorsionParamResolver(ValidateAttrs):
 
     @classmethod
     @_validate_args
-    @toolz.functoolz.memoize(
-        cache=_from_rama_db_cache,
-        key=lambda args, kwargs: (
-            args[1].uniq_id,
-            args[2].uniq_id,
-            args[3].type,
-            args[3].index,
-        ),
-    )
     def from_database(
         cls,
         rama_database: RamaDatabase,
         bbdep_omega_database: OmegaBBDepDatabase,
         device: torch.device,
     ):
+        device = resolve_device(device)
+        return cls._from_rama_db_cache.get_or_create_many(
+            (rama_database, bbdep_omega_database),
+            device,
+            lambda: cls._from_database(rama_database, bbdep_omega_database, device),
+        )
+
+    @classmethod
+    def _from_database(cls, rama_database, bbdep_omega_database, device):
         rama_rows = rama_database.rama_tables
         omega_rows = bbdep_omega_database.bbdep_omega_tables
         host = BackboneTorsionPreparation.from_database(

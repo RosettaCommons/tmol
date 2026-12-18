@@ -60,7 +60,3 @@ class ReferenceEnergy(ResidueValue):
 
     def block_type_value(self, block):
         return reference_weight(block, self._resolved_weights())
-
-    @property
-    def cache_values(self):
-        return self.weights_override is None
