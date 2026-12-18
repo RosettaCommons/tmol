@@ -45,6 +45,7 @@ from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_nam
 from tmol_core.scoring.score_function import (  # noqa: F401
     SFXN_FORMAT_VERSION,
     ScoreTermLifecycle,
+    normalized_movable_blocks,
 )
 
 _PAIR_NAMES = tuple(term_name(key) for key in FUSED_PAIR_TERMS)
@@ -542,11 +543,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if cuda_graph
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
-        mask = (
-            None
-            if movable_blocks is None
-            else _normalized_movable_blocks(pose_stack, movable_blocks)
-        )
+        mask = normalized_movable_blocks(pose_stack, movable_blocks)
         term_modules = self._render_terms(
             plan.host_terms if plan else self.all_terms(),
             lambda t: t.render_whole_pose_scoring_module(pose_stack),
@@ -610,11 +607,7 @@ class ScoreFunction(ScoreTermLifecycle):
             )
             for t in self.all_terms()
         ]
-        mask = (
-            None
-            if movable_blocks is None
-            else _normalized_movable_blocks(pose_stack, movable_blocks)
-        )
+        mask = normalized_movable_blocks(pose_stack, movable_blocks)
         _declare_movable_blocks(term_modules, mask)
         module = BlockPairScoringModule(self.weights_tensor(), term_modules, mask)
         if (
@@ -956,16 +949,6 @@ def _whole_pose_module(
     with torch.no_grad():
         offset = reference - masked.unweighted_scores(coords)
     return FrozenContextScoringModule(masked, offset)
-
-
-def _normalized_movable_blocks(
-    pose_stack: PoseStack, movable_blocks: torch.Tensor
-) -> torch.Tensor:
-    from tmol_core.scoring.score_function import normalized_movable_blocks
-
-    return normalized_movable_blocks(
-        pose_stack, movable_blocks, collapse_all_movable=False
-    )
 
 
 class _WholePoseValueAndGrad:
