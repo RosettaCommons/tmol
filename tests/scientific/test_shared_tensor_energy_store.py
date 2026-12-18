@@ -359,6 +359,34 @@ def test_individual_pair_module(backend, api, device, default_database, key):
         )
 
 
+def test_portable_charge_snapshot(
+    backend, api, device, default_database, monkeypatch, tmp_path
+):
+    if backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+    pose = api.extended_pose_stack_from_sequences("AAA", device=device)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    block = pose.block_type(0, 0)
+    charges = {atom.name: 0.0 for atom in block.atoms}
+    monkeypatch.setattr(block, "elec_partial_charges", charges, raising=False)
+
+    def evaluate(module):
+        return backend.scorer_value_and_grad(module, pose.coords)
+
+    path = tmp_path / "charge.bin"
+    api.score.render_scoring_module(pose, score).save(path)
+    original = evaluate(score.render_whole_pose_scoring_module(pose))
+    charges["CB"] = 0.75
+    updated = evaluate(score.render_whole_pose_scoring_module(pose))
+    assert not np.allclose(original[0], updated[0])
+    saved = api.score.TensorModule.load(path, device=device)
+    fresh = api.score.render_scoring_module(pose, score)
+    for module, expected in ((saved, original), (fresh, updated)):
+        for got, want in zip(evaluate(module), expected, strict=True):
+            np.testing.assert_allclose(got, want, rtol=2e-5, atol=2e-5, equal_nan=False)
+
+
 def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
     pose = api.extended_pose_stack_from_sequences("AGA", device=device)
     score = api.ScoreFunction(default_database, device=device)

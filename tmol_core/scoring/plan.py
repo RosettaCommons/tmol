@@ -1,6 +1,8 @@
 """Shared bitmasks, ABI layout, and canonical weight slots for WholePosePlan."""
 
 from dataclasses import dataclass
+from operator import attrgetter
+from typing import Any, NamedTuple
 
 from tmol_core.scoring.channels import (
     FUSED_PAIR_TERMS,
@@ -32,10 +34,35 @@ PLAN_FLAG_ORDER = (
     PLAN_HAS_DOWNSTREAM,
 )
 
+
 # Native WholePosePlan ABI layout matching tmol/kernels/plan_nonbonded.hh:
 #   operands[0] = coords, operands[1] = weights, operands[2..10] = 9 header arrays
 #   followed by optional flag arrays, then term payloads in PLAN_TERM_PAYLOAD_LEN order.
-PLAN_HEADER_ARRAYS = 9
+class PairTopology(NamedTuple):
+    """Shared whole-pose header. A fixed pose has one rotamer per block."""
+
+    coord_offset_for_rot: Any
+    rot_offset_for_block: Any
+    first_rot_block_type: Any
+    connections: Any
+    block_ind_for_rot: Any
+    pose_for_rot: Any
+    near_blocks: Any
+    bondsep: Any
+    n_atoms: Any
+
+
+# The same fields describe a fixed pose and a sampled RotamerSet.
+rotamer_head = attrgetter(
+    "coord_offset_for_rot", "rot_offset_for_block", "first_rot_block_type"
+)
+
+
+def rotamer_indices(view):
+    return (*rotamer_head(view), view.block_ind_for_rot, view.pose_for_rot)
+
+
+PLAN_HEADER_ARRAYS = len(PairTopology._fields)
 PLAN_TERM_PAYLOAD_LEN = (
     (PLAN_LJLK_ELEC, 11),
     (PLAN_LK_BALL, 24),

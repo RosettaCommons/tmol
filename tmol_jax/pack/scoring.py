@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import cached_property, lru_cache, partial
-from typing import NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -11,6 +11,7 @@ import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.plan import rotamer_head
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
@@ -38,7 +39,12 @@ from tmol_jax.score._execution import restore_pytree_operands, split_pytree_oper
 from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
-from tmol_jax.score.terms import na_packed_state, prepare_hbond, prepare_nonbonded
+from tmol_jax.score.terms import (
+    na_packed_state,
+    prepare_hbond,
+    prepare_nonbonded,
+    water_inputs,
+)
 
 _S = jax.ShapeDtypeStruct
 _PRECISE_TARGETS = frozenset(
@@ -295,14 +301,6 @@ def _rot_common(rot):
     )
 
 
-def _rot_head(rot):
-    return (
-        rot.coord_offset_for_rot,
-        rot.rot_offset_for_block,
-        rot.first_rot_block_type,
-    )
-
-
 def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
     common = _rot_common(rotamers)
     if weights is not None:
@@ -342,11 +340,7 @@ def _prepare_lk_ball(pose, rotamers, term):
     return _SparseScore.pair(
         term,
         (
-            rotamers.coord_offset_for_rot,
-            rotamers.pose_for_rot,
-            rotamers.block_ind_for_rot,
-            rotamers.first_rot_block_type,
-            rotamers.rot_offset_for_block,
+            *water_inputs(rotamers),
             *params[5:],
             rotamers.block_type_ind_for_rot,
             rotamers.group_for_block,
@@ -372,7 +366,7 @@ def _prepare_backbone(pose, rotamers, term, *, movable=()):
         n_outputs=2,
     )
     params = (
-        *_rot_head(rotamers),
+        *rotamer_head(rotamers),
         *params[3:],
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
@@ -426,7 +420,7 @@ def sparse_bonded_scores(coords, state):
 
 def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
     params = (
-        *_rot_head(rotamers),
+        *rotamer_head(rotamers),
         *tables[3:],
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
@@ -496,7 +490,7 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
     ).parameters
     if params:
         params = (
-            *_rot_head(rotamers),
+            *rotamer_head(rotamers),
             *params[3:],
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
@@ -582,7 +576,7 @@ def _prepare_na_torsion(pose, rotamers, term):
             rotamers.block_type_ind_for_rot,
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
-            *_rot_head(rotamers),
+            *rotamer_head(rotamers),
             pose.inter_residue_connections,
             *meta,
         )
@@ -769,31 +763,64 @@ def _packing_entry_indices(evaluate, coords, arrays):
     return evaluate(coords, arrays, (None,))[1]
 
 
-def _candidate_slots(reaches, gpu):
-    unique = tuple(dict.fromkeys(r for r in reaches if r is not None))
-    if gpu and len(unique) > 1:
-        return (max(unique),), tuple(0 if r is not None else None for r in reaches)
-    return unique, tuple(unique.index(r) if r is not None else None for r in reaches)
+class _ScoreEntry(NamedTuple):
+    """One prepared term shared by complete and paged rotamer scoring."""
 
+    channels: tuple
+    weights: tuple
+    evaluate: Callable
+    state: Any
+    candidate: int | None
 
-def _weighted_entries(x, entries, candidates, slots, diag_cache):
-    all_values, all_indices, merged_slots = [], [], {}
-    for (selected, evaluate, state, w_host), cand_slot in zip(
-        entries, slots, strict=True
-    ):
-        cand = None if cand_slot is None else candidates[cand_slot]
-        vals, ids = _eval_entry_raw_eager(
-            x, evaluate, state, cand, diag_cache=diag_cache
+    @property
+    def indices(self):
+        if (
+            isinstance(self.state, tuple)
+            and len(self.state) == 2
+            and hasattr(self.state[1], "shape")
+        ):
+            return self.state[1]
+        return None
+
+    def combine(self, values, accum=None):
+        return dlpack_combine_channels(
+            values, range(len(self.channels)), self.weights, accum=accum
         )
-        slot = merged_slots.get(id(ids))
-        if slot is not None:
-            all_values[slot] = dlpack_combine_channels(
-                vals, selected, w_host, accum=all_values[slot]
-            )
-        else:
+
+    def execution(self, paged):
+        candidate = 0 if paged and self.candidate is not None else self.candidate
+        return self.channels, self.evaluate, candidate
+
+
+def _bind_entries(terms, shared):
+    """Use one neighbor search on GPU or for a fixed pose, one per reach otherwise."""
+    entries, reaches = [], {}
+    for channels, weights, evaluate, state in terms:
+        slot = None
+        if evaluate is _sparse_values:
+            slot = reaches.setdefault(state.reach, 0 if shared else len(reaches))
+        entries.append(_ScoreEntry(channels, weights, evaluate, state, slot))
+    return tuple(entries), (max(reaches),) if shared and reaches else tuple(reaches)
+
+
+def _weighted_entries(x, entries, candidates, diag_cache):
+    all_values, all_indices, merged_slots = [], [], {}
+    for entry in entries:
+        cand = None if entry.candidate is None else candidates[entry.candidate]
+        vals, ids = _eval_entry_raw_eager(
+            x,
+            entry.evaluate,
+            entry.state,
+            cand,
+            diag_cache=diag_cache,
+        )
+        index = merged_slots.get(id(ids))
+        if index is None:
             merged_slots[id(ids)] = len(all_values)
-            all_values.append(dlpack_combine_channels(vals, selected, w_host))
+            all_values.append(entry.combine(vals))
             all_indices.append(ids)
+        else:
+            all_values[index] = entry.combine(vals, all_values[index])
     if not all_values:
         return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
     if len(all_values) == 1:
@@ -820,7 +847,12 @@ class RotamerScorer:
         self.score_types = tuple(score_function.all_score_types())
         self.sum_terms, self.apply_weights = sum_terms, apply_weights
         self.shape = rotamers.coords.shape
-        entries, entry_w_host, bonded_candidates = [], [], None
+        self._weight_dtype = score_function.weight_dtype
+        entries, bonded_candidates = [], None
+        # GPU packing shares the widest neighbor search. A fixed pose already
+        # has one explicit pair list for every spatial term.
+        shared = fixed_pose or pose.device.platform == "gpu"
+        self._merge_pairs = fixed_pose or sum_terms
         fused = (
             score_function._fused_nonbonded_terms()
             if sum_terms and apply_weights
@@ -839,15 +871,11 @@ class RotamerScorer:
                     opts["weights"] = tuple(
                         score_function.get_weight(st) for st in _PAIR_TYPES
                     )
-                    provided, selected, w_tuple = provided[:1], (0,), (1.0,)
+                    provided, weights = provided[:1], (1.0,)
                 else:
                     weights = tuple(score_function.get_weight(st) for st in provided)
                     if not any(weights):
                         continue
-                    selected = tuple(
-                        i for i, st in enumerate(provided) if st in self.score_types
-                    )
-                    w_tuple = tuple(float(weights[i]) for i in selected)
                 if movable_blocks is not None and term.takes_movable_blocks():
                     opts["movable"] = (movable_blocks,)
                 if prepare in (_prepare_bonded, _prepare_connection):
@@ -864,32 +892,13 @@ class RotamerScorer:
                         bonded_candidates = _connected_candidates(pose, rotamers)
                     opts["candidates"] = bonded_candidates
                 state = prepare(pose, rotamers, term, **opts)
-                sel_w = jax.device_put(
-                    np.asarray(w_tuple, dtype=score_function.weight_dtype),
-                    device=pose.device,
-                )
-                entries.append(
-                    (provided, selected, sel_w, evaluate, state, term._is_spatial)
-                )
-                entry_w_host.append(w_tuple)
-        self.entries = tuple(entries)
-        self._entry_weights_host = tuple(entry_w_host)
+                entries.append((provided, weights, evaluate, state))
+        self.entries, self._reaches = _bind_entries(entries, shared)
         self._diag_cache = {}
-        self._reaches, self._candidate_slots = _candidate_slots(
-            [e[4].reach if e[5] else None for e in self.entries],
-            pose.device.platform == "gpu",
-        )
-
-    @cached_property
-    def _eager_entries(self):
-        return tuple(
-            (e[1], e[3], e[4], w)
-            for e, w in zip(self.entries, self._entry_weights_host, strict=True)
-        )
 
     @cached_property
     def _compiled_full(self):
-        return self._compiled_evaluator(self.entries, self._candidate_slots)
+        return self._compiled_evaluator(self.entries)
 
     _evaluate = property(lambda self: self._compiled_full[0])
     _arrays = property(lambda self: self._compiled_full[1])
@@ -923,7 +932,7 @@ class RotamerScorer:
         if (
             self.sum_terms
             and self.apply_weights
-            and not any(e[3] is sparse_constraint_scores for e in self.entries)
+            and not any(e.evaluate is sparse_constraint_scores for e in self.entries)
         ):
 
             def run(x):
@@ -938,13 +947,7 @@ class RotamerScorer:
                     raise ValueError(
                         f"expected float32/64 coordinates with shape {self.shape}"
                     )
-                return _weighted_entries(
-                    x,
-                    self._eager_entries,
-                    candidates,
-                    self._candidate_slots,
-                    self._diag_cache,
-                )
+                return _weighted_entries(x, self.entries, candidates, self._diag_cache)
 
             return run
         return partial(
@@ -954,36 +957,40 @@ class RotamerScorer:
             expected_shape=self.shape,
         )
 
-    def _compiled_evaluator(self, entries, candidate_slots, *, paged=False):
+    def _compiled_evaluator(self, entries, *, paged=False):
+        # Eager packing consumes host weights. Only compiled weighted calls
+        # need a device copy, and unweighted block pairs need none.
+        weights = (None,) * len(entries)
+        if self.apply_weights:
+            weights = jax.device_put(
+                tuple(np.asarray(e.weights, self._weight_dtype) for e in entries),
+                self.rotamers.device,
+            )
         arrays, tree, positions, template = split_pytree_operands(
-            (tuple(e[4] for e in entries), tuple(e[2] for e in entries))
+            (tuple(e.state for e in entries), weights)
         )
         compile_fn = _compiled_page_execution if paged else _compiled_rotamer_execution
         return (
             compile_fn(
-                tuple((e[0], e[1], e[3]) for e in entries),
+                tuple(e.execution(paged) for e in entries),
                 self.score_types,
                 tree,
                 template,
                 positions,
-                candidate_slots,
                 self.sum_terms,
-                self.apply_weights,
+                self._merge_pairs,
             ),
             arrays,
         )
 
     @cached_property
     def _packing_executions(self):
-        return tuple(
-            self._compiled_evaluator((e,), (0 if e[5] else None,), paged=True)
-            for e in self.entries
-        )
+        return tuple(self._compiled_evaluator((e,), paged=True) for e in self.entries)
 
     def _precompute_lk_waters(self, coords, spatial_groups):
         for group in spatial_groups.values():
-            for _, entry, _ in group:
-                state = entry[4]
+            for _, entry in group:
+                state = entry.state
                 if state.uses_waters:
                     empty_cand = jax.device_put(
                         np.zeros((3, 0), dtype=np.int32), coords.device
@@ -1024,35 +1031,27 @@ class RotamerScorer:
         count = block_pair_count(*self.rotamers.n_rots_for_block.shape)
         eager_dl = self.sum_terms and self.apply_weights
         spatial_groups, seen_topology = {}, set()
-        for idx_e, (entry, slot, w_host) in enumerate(
-            zip(self.entries, self._candidate_slots, self._entry_weights_host)
-        ):
-            if entry[5]:
-                spatial_groups.setdefault(self._reaches[slot], []).append(
-                    (idx_e, entry, w_host)
-                )
+        for idx_e, entry in enumerate(self.entries):
+            if entry.candidate is not None:
+                reach = self._reaches[entry.candidate]
+                spatial_groups.setdefault(reach, []).append((idx_e, entry))
                 continue
             if topology_only:
-                if entry[0][0] in _ONE_BODY_TYPES:
+                if entry.channels[0] in _ONE_BODY_TYPES:
                     continue
-                if (
-                    isinstance(entry[4], tuple)
-                    and len(entry[4]) == 2
-                    and hasattr(entry[4][1], "shape")
-                ):
-                    indices = entry[4][1]
-                else:
+                indices = entry.indices
+                if indices is None:
                     evaluate, arrays = self._packing_executions[idx_e]
                     indices = _packing_entry_indices(evaluate, coords, arrays)
                 if deduplicate_topology and id(indices) in seen_topology:
                     continue
                 seen_topology.add(id(indices))
                 values = jnp.empty(0, coords.dtype, device=coords.device)
-            elif eager_dl and entry[3] is not sparse_constraint_scores:
+            elif eager_dl and entry.evaluate is not sparse_constraint_scores:
                 raw_vals, indices = _eval_entry_raw_eager(
-                    coords, entry[3], entry[4], diag_cache=self._diag_cache
+                    coords, entry.evaluate, entry.state, diag_cache=self._diag_cache
                 )
-                values = dlpack_combine_channels(raw_vals, entry[1], w_host)
+                values = entry.combine(raw_vals)
             else:
                 evaluate, arrays = self._packing_executions[idx_e]
                 values, indices = evaluate(coords, arrays, (None,))
@@ -1125,25 +1124,27 @@ class RotamerScorer:
                             yield empty, page
                     elif self.sum_terms and self.apply_weights:
                         total = None
-                        for _, entry, w_host in group:
+                        for _, entry in group:
                             raw_vals, _ = _eval_entry_raw_eager(
-                                coords, entry[3], entry[4], page, lk_waters=lk_waters
+                                coords,
+                                entry.evaluate,
+                                entry.state,
+                                page,
+                                lk_waters=lk_waters,
                             )
-                            total = dlpack_combine_channels(
-                                raw_vals, entry[1], w_host, accum=total
-                            )
+                            total = entry.combine(raw_vals, total)
                         yield total, page
                         del total
                     elif self.sum_terms and len(group) > 1:
                         total = None
-                        for idx_e, _, _ in group:
+                        for idx_e, _ in group:
                             evaluate, arrays = self._packing_executions[idx_e]
                             vals, _ = evaluate(coords, arrays, (page,))
                             total = vals if total is None else total + vals
                         yield total, page
                         del total
                     else:
-                        for idx_e, _, _ in group:
+                        for idx_e, _ in group:
                             evaluate, arrays = self._packing_executions[idx_e]
                             yield evaluate(coords, arrays, (page,))
                     del page
@@ -1160,9 +1161,8 @@ def _compiled_rotamer_execution(
     tree,
     template,
     positions,
-    candidate_slots,
     sum_terms,
-    apply_weights,
+    merge_pairs,
 ):
     @partial(jit_without_autotuning, static_argnames=("expected_shape",))
     def score(x, arrays, candidates, expected_shape=None):
@@ -1176,33 +1176,36 @@ def _compiled_rotamer_execution(
             tree, positions, template, arrays
         )
         all_values, all_indices, merged_slots = [], [], {}
-        for (provided, selected, evaluate), state, weights, cand_slot in zip(
-            entries, states, entry_weights, candidate_slots
+        for (provided, evaluate, candidate), state, weights in zip(
+            entries, states, entry_weights
         ):
-            if cand_slot is None:
+            if candidate is None:
                 values, ids = evaluate(x, state)
             else:
-                ids = candidates[cand_slot]
+                ids = candidates[candidate]
                 values = evaluate(x, state, ids)
-            values = values[jnp.asarray(selected)]
-            if apply_weights:
+            if weights is not None:
                 values *= weights.astype(x.dtype)[:, None]
-            if sum_terms:
-                values = values.sum(axis=0)
-                slot = merged_slots.get(id(ids))
-                if slot is not None:
-                    all_values[slot] = all_values[slot] + values
-                    continue
-                merged_slots[id(ids)] = len(all_values)
-            else:
-                lanes = jnp.asarray([channels.index(provided[i]) for i in selected])
-                values = (
-                    jnp.zeros((len(channels), values.shape[1]), x.dtype)
-                    .at[lanes]
-                    .set(values)
+            # Fixed-pose terms with identical pair indices write disjoint
+            # score channels. Keep a single set of rows for those pairs.
+            slot = merged_slots.get(id(ids))
+            if slot is None:
+                slot = len(all_indices)
+                if merge_pairs:
+                    merged_slots[id(ids)] = slot
+                all_indices.append(ids)
+                all_values.append(
+                    0
+                    if sum_terms
+                    else jnp.zeros((len(channels), values.shape[1]), x.dtype)
                 )
-            all_values.append(values)
-            all_indices.append(ids)
+            if sum_terms:
+                all_values[slot] += values.sum(axis=0)
+            else:
+                lanes = jnp.asarray([channels.index(st) for st in provided])
+                all_values[slot] = (
+                    all_values[slot].at[lanes].set(values, unique_indices=True)
+                )
         if not all_values:
             return (
                 jnp.zeros((0,) if sum_terms else (len(channels), 0), x.dtype),

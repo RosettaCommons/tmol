@@ -120,38 +120,17 @@ def pack_lk_ball_blocks(blocks, n_tiles=None, tile_size=32):
     return arrays
 
 
-def prepare_lk_ball_palette(
-    active_block_types,
-    hbond_blocks,
-    atom_type_indices,
-    chemical_database,
-    ljlk_database,
-    *,
-    tile_size=32,
-    ordered_like=None,
-    validate_atom_types=None,
-):
-    """Validate and pack LK-ball parameters for every block type in a palette."""
-    from .atom_types import atom_type_parameters
-    from .ljlk import ljlk_type_parameters
-
-    names, flags = atom_type_parameters(
-        chemical_database.atom_types, ordered_like=ordered_like
-    )
-    if validate_atom_types is not None:
-        validate_atom_types(names)
-    lj = ljlk_type_parameters(names, ljlk_database)
-    for block in active_block_types:
-        lj.validate_block_type(block)
-    native_types = native_lk_ball_type_parameters(lj.fields(flags))
-    indices = numpy.asarray(atom_type_indices)
-    return names, pack_lk_ball_blocks(
+def prepare_lk_ball_palette(pbt, hbond_blocks, ljlk_fields, *, tile_size=32):
+    """Pack polar and occluding atoms from the validated LJ/LK palette."""
+    native_types = native_lk_ball_type_parameters(ljlk_fields)
+    indices = numpy.asarray(pbt.atom_types)
+    return pack_lk_ball_blocks(
         [
             prepare_lk_ball_block(
                 block, hb, indices[i, : block.n_atoms], native_types, tile_size
             )
             for i, (block, hb) in enumerate(
-                zip(active_block_types, hbond_blocks, strict=True)
+                zip(pbt.active_block_types, hbond_blocks, strict=True)
             )
         ],
         tile_size=tile_size,

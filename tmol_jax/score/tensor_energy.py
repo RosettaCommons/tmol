@@ -16,6 +16,7 @@ from tmol_core.io.tensor_plan import flat_chi_correction
 from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
+    PairTopology,
     PLAN_BONDED_SPECS,
     PLAN_SPATIAL,
     PLAN_DUNBRACK,
@@ -71,7 +72,7 @@ from tmol_jax.pack._native import copy_conformer_rows, correct_conformer_chi
 from tmol_jax.pack.packing import anneal_cpu, cuda_phase_seeds
 from tmol_jax.pack.scoring import (
     RotamerDunbrackState,
-    _candidate_slots,
+    _bind_entries,
     _connection_candidates,
     _weighted_entries,
     _SparseScore,
@@ -681,11 +682,10 @@ class _JaxRotamerScorer:
             if not term.get("zero") and any(tw):
                 by_name[term["name"]] = (term, tw)
 
-        self.entries, reaches = [], []
+        entries = []
 
-        def add(evaluate, state, weights, reach=None):
-            self.entries.append((tuple(range(len(weights))), evaluate, state, weights))
-            reaches.append(reach)
+        def add(evaluate, state, weights):
+            entries.append((tuple(range(len(weights))), weights, evaluate, state))
 
         self._diag_cache: dict[str, jax.Array] = {}
         self._sphere_inputs: tuple[jax.Array, ...] | None = None
@@ -693,8 +693,7 @@ class _JaxRotamerScorer:
         self._n_candidates = 0
 
         if not by_name:
-            self._reaches: tuple[float, ...] = ()
-            self._cand_slots: tuple[int | None, ...] = ()
+            self.entries, self._reaches = (), ()
             return
 
         c_refs = next(iter(by_name.values()))[0]["common"]
@@ -742,7 +741,6 @@ class _JaxRotamerScorer:
                     _sparse_values,
                     _SparseScore(target, 1, params, reach),
                     (1.0,),
-                    reach,
                 )
             elif cname in PAIR_LAYOUT:
                 reach = float(term["cutoff"])
@@ -780,7 +778,7 @@ class _JaxRotamerScorer:
                 state = _SparseScore.pair(
                     cls, params, reach, (poses, blocks), self.is_gpu
                 )
-                add(_sparse_values, state, tw, reach)
+                add(_sparse_values, state, tw)
             elif family == "bonded":
                 conns = dec(p[0], "i32")
                 if bonded_cand is None:
@@ -866,7 +864,7 @@ class _JaxRotamerScorer:
             else:
                 raise ValueError(f"Unsupported rotamer term in plan: {cname}")
 
-        self._reaches, self._cand_slots = _candidate_slots(reaches, self.is_gpu)
+        self.entries, self._reaches = _bind_entries(entries, self.is_gpu)
 
     def forward_sparse_entries(
         self, rot_coords: jax.Array
@@ -891,7 +889,7 @@ class _JaxRotamerScorer:
             candidates = ()
 
         values, indices = _weighted_entries(
-            rot_coords, self.entries, candidates, self._cand_slots, self._diag_cache
+            rot_coords, self.entries, candidates, self._diag_cache
         )
         return indices, values
 
@@ -1080,7 +1078,7 @@ def _build_jax_plan_operands(
             ),
             dec.device,
         )
-    header = (
+    header = PairTopology(
         *dec.many(cp, (0, 2, 3), "i32"),
         conns,
         *dec.many(cp, (4, 5), "i32"),

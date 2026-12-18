@@ -31,14 +31,10 @@ from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
-    _electrostatic_parameters,
-    _ljlk_parameters,
-    _ljlk_distances,
     na_block_parameters,
     prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
     prepare_hbond,
-    prepare_lk_ball,
 )
 
 
@@ -76,47 +72,36 @@ def _export_term_numpy(  # noqa: C901
     no_grad = False
     args: tuple[Any, ...]
 
-    if layout == "ljlk":
-        type_p, glob_p = _ljlk_parameters(
-            pose_stack, db, soft_repulsive=term.soft_repulsive
-        )
-        n_hvy, hvy = prepared_palette(
-            pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
-        )
-        dists, all_lig = _ljlk_distances(pose_stack, db)
-        max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
-        cutoff = max_dis
+    if layout in ("ljlk", "elec"):
+        # Reuse the live radial term's validated palette, including charge overrides.
+        params, cutoff, _ = term.setup_for_pose_stack(pose_stack)
+        all_lig, *tables, globals_ = jax.device_get(params[-5:])
+        if layout == "ljlk":
+            types, dists, type_p = tables
+            n_hvy, hvy = prepared_palette(
+                pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
+            )
+            prefix = (n_hvy, hvy, _as_host_i32(types))
+            paths = (
+                _as_host_i32(dists),
+                _as_host_i32(all_lig),
+                np.ascontiguousarray(type_p, np.float32),
+            )
+        else:
+            charges, inter, intra = tables
+            no_grad = True
+            prefix = (np.ascontiguousarray(charges, np.float32),)
+            paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
         args = (
             near_blocks,
             bondsep,
             n_atoms_bt,
-            n_hvy,
-            hvy,
-            _as_host_i32(pbt.atom_types),
+            *prefix,
             n_conn_bt,
             conn_atom_bt,
-            _as_host_i32(dists),
-            _as_host_i32(all_lig),
-            np.ascontiguousarray(type_p, np.float32),
-            np.ascontiguousarray(glob_p, np.float32),
-            max_dis,
-        )
-    elif layout == "elec":
-        elec = _electrostatic_parameters(pose_stack, db)
-        max_dis = float(elec.global_parameters[0, 4])
-        cutoff, no_grad = max_dis, True
-        args = (
-            near_blocks,
-            bondsep,
-            n_atoms_bt,
-            np.ascontiguousarray(elec.charges, np.float32),
-            n_conn_bt,
-            conn_atom_bt,
-            _as_host_i32(elec.inter),
-            _as_host_i32(elec.intra),
-            _as_host_i32(elec.all_ligand_typed),
-            np.ascontiguousarray(elec.global_parameters, np.float32),
-            max_dis,
+            *paths,
+            np.ascontiguousarray(globals_, np.float32),
+            cutoff,
         )
     elif layout == "hbond":
         # The native layout packs the float64 polynomial as bytes even when
@@ -137,7 +122,7 @@ def _export_term_numpy(  # noqa: C901
             _as_host_i32(hb[26]),
         )
     elif layout == "lk_ball":
-        lk_params, lk_reach, _ = prepare_lk_ball(pose_stack, db)
+        lk_params, lk_reach, _ = term.setup_for_pose_stack(pose_stack)
         cutoff = float(lk_reach)
         args = (
             conns,
