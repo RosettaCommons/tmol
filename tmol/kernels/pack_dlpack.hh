@@ -498,10 +498,8 @@ void execute_dlpack_anneal(
 
   const uint64_t* cuda_seeds = nullptr;
   uint64_t cpu_seed = 0;
-  bool funnel = false;
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
-    (void)threads;
     check(
         in_span[12].data != nullptr
             && in_span[12].size_bytes() >= 3 * sizeof(uint64_t)
@@ -517,7 +515,6 @@ void execute_dlpack_anneal(
         in_span[12].data != nullptr
             && in_span[12].size_bytes() >= sizeof(uint64_t),
         "anneal CPU requires 8-byte seed buffer");
-    funnel = threads >= AnnealerTrajectoryCounts::min_cpu_threads;
     std::memcpy(&cpu_seed, in_span[12].data, sizeof(cpu_seed));
   }
   auto [scores, assign] = run_anneal_core<D, OwnedPack>(
@@ -538,7 +535,7 @@ void execute_dlpack_anneal(
       e2b,
       cuda_seeds,
       cpu_seed,
-      funnel,
+      threads,
       detail::ThreadExecutor{threads});
   detail::sync_dlpack_cuda();
   out_ptrs[0] = std::move(scores).release_dlpack(false);

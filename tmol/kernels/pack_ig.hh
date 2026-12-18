@@ -719,7 +719,7 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     TView<float, 1, D> e2b,
     const uint64_t* cuda_seeds,
     uint64_t cpu_seed,
-    bool cpu_funnel,
+    int64_t cpu_threads,
     ParallelFor&& parallel_for) {
   using namespace pack::compiled;
   int64_t poses = pose_n.size(0);
@@ -729,7 +729,7 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
 #ifdef __CUDACC__
     (void)rots;
     (void)cpu_seed;
-    (void)cpu_funnel;
+    (void)cpu_threads;
     (void)parallel_for;
     AnnealerTrajectoryCounts counts{int(n_trajectories)};
     auto scores = Pack<float, 2, D>::zeros({poses, counts.final});
@@ -783,6 +783,7 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     (void)max_rotamers;
     (void)cuda_seeds;
     AnnealerTrajectoryCounts counts(int(n_trajectories), true);
+    bool const cpu_funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
     int final_n = cpu_funnel ? counts.final : 1;
     auto scores = Pack<float, 2, D>::zeros({poses, final_n});
     auto assign = Pack<int32_t, 3, D>::zeros({poses, final_n, res});

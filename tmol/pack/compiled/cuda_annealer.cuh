@@ -223,24 +223,21 @@ MGPU_DEVICE void set_quench_order(
 }
 
 template <tmol::Device D>
-MGPU_DEVICE int set_quench_32_order(
+MGPU_DEVICE int set_quench_lite_order(
     int n_residues,
     TensorAccessor<int, 1, D> n_rotamers_for_res,
     TensorAccessor<int, 1, D> oneb_offsets,
     TensorAccessor<int, 1, D> quench_order,
     curandStatePhilox4_32_10_t* state) {
-  // Create a random permutation of all the rotamers
-  // and visit them in this order to ensure all of them
-  // are seen during the quench step
-  // int const n_residues = n_rotamers_for_res.size(0);
-  // int const n_rots = quench_order.size(0);
+  // Shuffle the same strided subset of each residue as the CPU funnel.
+  constexpr int stride = FunnelSchedule::quench_lite_stride;
   int count_n_quench_rots = 0;
   for (int i = 0; i < n_residues; ++i) {
     int const i_n_rots = n_rotamers_for_res[i];
     int const i_offset = oneb_offsets[i];
-    int const i_n_quench_rots = (i_n_rots - 1) / 31 + 1;
+    int const i_n_quench_rots = (i_n_rots - 1) / stride + 1;
     for (int j = 0; j < i_n_quench_rots; j++) {
-      quench_order[count_n_quench_rots + j] = i_offset + 31 * j;
+      quench_order[count_n_quench_rots + j] = i_offset + stride * j;
     }
     count_n_quench_rots += i_n_quench_rots;
   }
@@ -285,7 +282,6 @@ MGPU_DEVICE float warp_wide_sim_annealing(
     int n_inner_iterations,
     bool quench_on_last_iteration,
     bool quench_lite) {
-  float const cooling_factor = 0.35f;
   int32_t const chunk_size =
       ChunkSize == 0 ? ig.chunk_size_ : static_cast<int32_t>(ChunkSize);
   int const n_res = ig.n_res(pose);
@@ -355,7 +351,7 @@ MGPU_DEVICE float warp_wide_sim_annealing(
           // A quench visits its shuffled order once.
           if (j == 0) {
             if (quench_lite) {
-              i_n_inner_iterations = set_quench_32_order(
+              i_n_inner_iterations = set_quench_lite_order(
                   n_res,
                   ig.n_rotamers_for_res_[pose],
                   ig.oneb_offsets_[pose],
@@ -521,7 +517,8 @@ MGPU_DEVICE float warp_wide_sim_annealing(
     }  // end inner loop
 
     // geometric cooling toward lo_temp
-    temperature = cooling_factor * (temperature - lo_temp) + lo_temp;
+    temperature =
+        FunnelSchedule::cooling_factor * (temperature - lo_temp) + lo_temp;
 
   }  // end outer loop
 
@@ -553,6 +550,7 @@ void run_cuda_annealer(
     CudaAnnealerWorkspace workspace,
     TView<float, 2, Device::CUDA> scores_fullquench,
     TView<int32_t, 3, Device::CUDA> rotamer_assignments_final) {
+  using S = FunnelSchedule;
   int const n_poses = ig.n_poses_cpu(), max_n_res = ig.max_n_res_cpu(),
             max_n_rotamers = ig.max_n_rotamers_per_pose_cpu();
   if (scores_fullquench.size(0) != n_poses
@@ -583,20 +581,11 @@ void run_cuda_annealer(
         int64_t(n_poses) * workspace.counts.final * max_n_res * sizeof(int32_t),
         context.stream()));
   int const n_hitemp_simA_traj = workspace.counts.high;
-  constexpr int n_lotemp_expansions = CudaAnnealerPolicy::low_expansions;
   int const n_lotemp_simA_traj = workspace.counts.low;
   int const n_fullquench_traj = workspace.counts.final;
-  constexpr int n_outer_iterations_hitemp = CudaAnnealerPolicy::high_iterations;
-  constexpr int n_outer_iterations_lotemp = CudaAnnealerPolicy::low_iterations;
-  constexpr float high_temp_initial = CudaAnnealerPolicy::high_initial,
-                  low_temp_initial = CudaAnnealerPolicy::low_initial;
-  constexpr float high_temp_later = CudaAnnealerPolicy::high_later,
-                  low_temp_later = CudaAnnealerPolicy::low_later;
   int const n_hitemp_simA_threads = 32 * n_poses * n_hitemp_simA_traj;
   int const n_lotemp_simA_threads = 32 * n_poses * n_lotemp_simA_traj;
   int const n_fullquench_threads = 32 * n_poses * n_fullquench_traj;
-  int const n_inner_iterations_hitemp = int(max_n_rotamers * .4);
-  int const n_inner_iterations_lotemp = int(max_n_rotamers * .15);
   AnnealerSortArena sort_context(
       context, workspace.sort_data, workspace.sort_bytes);
   auto scores_hitemp = workspace.scores_hitemp;
@@ -679,7 +668,7 @@ void run_cuda_annealer(
     // Full SA run with geometric cooling
     // Match the CPU annealer's per-pose work: a large neighbor in a jagged
     // batch must not inflate this pose's trajectory length.
-    int const pose_inner_iterations = int(n_rotamers * .4);
+    int const pose_inner_iterations = int(n_rotamers * S::inner_mult_hitemp);
     warp_wide_sim_annealing<
         ChunkSize,
         false,
@@ -693,9 +682,9 @@ void run_cuda_annealer(
         current_rotamer_assignments_hitemp[pose][traj_id],
         best_rotamer_assignments_hitemp[pose][traj_id],
         quench_lite_order[pose][traj_id],
-        high_temp_initial,
-        low_temp_initial,
-        n_outer_iterations_hitemp,
+        S::high_temp_initial,
+        S::low_temp_initial,
+        S::outer_hitemp,
         pose_inner_iterations,
         false,
         false);
@@ -717,10 +706,10 @@ void run_cuda_annealer(
             best_rotamer_assignments_hitemp[pose][traj_id],
             best_rotamer_assignments_hitemp[pose][traj_id],
             quench_lite_order[pose][traj_id],
-            high_temp_initial,
-            low_temp_initial,
+            S::high_temp_initial,
+            S::low_temp_initial,
             1,  // quench on the (only) iteration
-            n_inner_iterations_hitemp,
+            n_rotamers,
             true,
             true);
     if (g.thread_rank() == 0) {
@@ -728,8 +717,7 @@ void run_cuda_annealer(
     }
   };
 
-  // Phase 2: low-temp SA seeded from top hitemp trajectories (each seeds
-  // n_lotemp_expansions independent lotemp runs).
+  // Phase 2: expand the best high-temperature trajectories at low temperature.
   auto lotemp_simulated_annealing = [=] MGPU_DEVICE(
                                         int thread_id, auto cache_tag) {
     cooperative_groups::thread_block_tile<32> g =
@@ -745,7 +733,7 @@ void run_cuda_annealer(
     int const pose = cta_id / n_lotemp_simA_traj;
     int const traj_id = cta_id % n_lotemp_simA_traj;
     int const source_traj =
-        sorted_hitemp_traj[pose][traj_id / n_lotemp_expansions];
+        sorted_hitemp_traj[pose][traj_id / S::lotemp_expansions];
 
     int const n_res = ig.n_res(pose);
     int const n_rotamers = ig.n_rotamers(pose);
@@ -768,7 +756,7 @@ void run_cuda_annealer(
     }
 
     // Low-temperature cooling trajectory
-    int const pose_inner_iterations = int(n_rotamers * .15);
+    int const pose_inner_iterations = int(n_rotamers * S::inner_mult_lotemp);
     warp_wide_sim_annealing<
         ChunkSize,
         false,
@@ -782,9 +770,9 @@ void run_cuda_annealer(
         current_rotamer_assignments_lotemp[pose][traj_id],
         best_rotamer_assignments_lotemp[pose][traj_id],
         quench_lite_order[pose][traj_id],
-        high_temp_later,
-        low_temp_later,
-        n_outer_iterations_lotemp,
+        S::high_temp_later,
+        S::low_temp_later,
+        S::outer_lotemp,
         pose_inner_iterations,
         false,
         false);
@@ -803,10 +791,10 @@ void run_cuda_annealer(
             current_rotamer_assignments_lotemp[pose][traj_id],
             best_rotamer_assignments_lotemp[pose][traj_id],
             quench_lite_order[pose][traj_id],
-            high_temp_later,
-            low_temp_later,
+            S::high_temp_later,
+            S::low_temp_later,
             1,  // quench on the (only) iteration
-            n_inner_iterations_lotemp,
+            n_rotamers,
             true,
             true);
     if (g.thread_rank() == 0) {
@@ -855,10 +843,10 @@ void run_cuda_annealer(
         current_rotamer_assignments_fullquench[pose][traj_id],
         current_rotamer_assignments_fullquench[pose][traj_id],
         fullquench_order[pose][traj_id],
-        high_temp_later,
-        low_temp_later,
+        S::high_temp_later,
+        S::low_temp_later,
         1,  // quench on the (only) iteration
-        n_inner_iterations_lotemp,
+        n_rotamers,
         true,
         false);
     // A greedy quench only accepts improvements, so current is also best.

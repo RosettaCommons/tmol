@@ -30,31 +30,15 @@ template <typename Real, typename Int, tmol::Device D>
 using AnnealerCtx =
     AnnealerCtxT<tmol::score::common::TViewBinder<D>::template View, Real, Int>;
 
-// Tuned for the M2 Pro. Preserve the number of proposals and trajectories
-// independently of the size of each Metal command buffer.
-struct MpsAnnealSchedule {
-  int lotemp_expansions = 10;
-  int outer_hitemp = 5;
-  int outer_lotemp = 5;
-  float inner_mult_hitemp = 0.4f;
-  float inner_mult_lotemp = 0.15f;
-  float high_temp_initial = 30.0f;
-  float low_temp_initial = 0.3f;
-  float high_temp_later = 0.2f;
-  float low_temp_later = 0.1f;
-  float cooling_factor = 0.35f;
-};
-
 // Rank each pose's trajectories by score, best first, and return the ranking
-// as [n_poses, n_keep] source indices for the next round.
+// as [n_poses, n_out] source indices for the next round.
 inline TPack<int32_t, 2, tmol::Device::CPU> rank_trajectories(
     TPack<float, 3, tmol::Device::CPU> const& scores_cpu,
     int n_traj,
-    int n_keep,
+    int n_out,
     int expansions) {
   auto scores = scores_cpu.view[0];
   int const n_poses = scores.size(0);
-  int const n_out = n_keep * expansions;
   auto ranking_t =
       TPack<int32_t, 2, tmol::Device::CPU>::zeros({n_poses, n_out});
   auto ranking = ranking_t.view;
@@ -162,15 +146,15 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   int const max_n_res = int(n_rotamers_for_res.size(1));
   int const max_n_rotamers = int(max_n_rotamers_per_pose);
 
-  MpsAnnealSchedule const sched;
+  using S = FunnelSchedule;
   AnnealerTrajectoryCounts const counts{static_cast<int>(n_hitemp_traj)};
   int const n_hitemp = counts.high;
   int const n_lotemp = counts.low;
   int const n_quench = counts.final;
   int const n_traj_max = std::max({n_hitemp, n_lotemp, n_quench});
 
-  int const inner_hitemp = int(max_n_rotamers * sched.inner_mult_hitemp);
-  int const inner_lotemp = int(max_n_rotamers * sched.inner_mult_lotemp);
+  int const inner_hitemp = int(max_n_rotamers * float(S::inner_mult_hitemp));
+  int const inner_lotemp = int(max_n_rotamers * float(S::inner_mult_lotemp));
 
   if (int64_t(n_poses) * n_traj_max > INT32_MAX
       || int64_t(n_poses) * max_n_res > INT32_MAX) {
@@ -227,13 +211,13 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
       int(chunk_size),
       max_n_res,
       n_hitemp,
-      sched.outer_hitemp,
+      S::outer_hitemp,
       inner_hitemp,
       int32_t(seed & 0xffffffffu),
       int32_t(seed >> 32),
-      sched.high_temp_initial,
-      sched.low_temp_initial,
-      sched.cooling_factor,
+      S::high_temp_initial,
+      S::low_temp_initial,
+      S::cooling_factor,
       kAnnealPhaseHitemp,
       round_ranking.view};
 
@@ -268,10 +252,9 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     }
   };
 
-  auto run_and_seed = [&](int n_keep, int expansions) {
+  auto run_and_seed = [&](int n_out, int expansions) {
     auto scores_cpu = run_round();
-    auto ranking =
-        rank_trajectories(scores_cpu, ctx.n_traj, n_keep, expansions);
+    auto ranking = rank_trajectories(scores_cpu, ctx.n_traj, n_out, expansions);
     round_ranking = TPack<int32_t, 2, Dev>(ranking.tensor.to(device));
     ctx.seed_ranking = round_ranking.view;
     // Keep survivor assignments read-only without copying the entire table.
@@ -281,15 +264,15 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   };
 
   // Start at high temperature, then expand the best quarter.
-  run_and_seed(n_hitemp / 4, sched.lotemp_expansions);
+  run_and_seed(n_lotemp, S::lotemp_expansions);
 
   // Run at low temperature and keep the best quarter.
   ctx.phase = kAnnealPhaseLotemp;
   ctx.n_traj = n_lotemp;
-  ctx.n_outer_iterations = sched.outer_lotemp;
+  ctx.n_outer_iterations = S::outer_lotemp;
   ctx.n_inner_iterations = inner_lotemp;
-  ctx.high_temp = sched.high_temp_later;
-  ctx.low_temp = sched.low_temp_later;
+  ctx.high_temp = S::high_temp_later;
+  ctx.low_temp = S::low_temp_later;
   run_and_seed(n_quench, 1);
 
   // Quench the remaining trajectories.
