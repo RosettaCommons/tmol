@@ -594,14 +594,14 @@ def prepare_single_ligand(
 
     # Match the reference conformer and charges by atom index. Starting pose
     # coordinates are loaded separately and never enter the parameter database.
-    conf = protonated.GetConformer()
+    positions = protonated.GetConformer().GetPositions()
     table = Chem.GetPeriodicTable()
     restype_atom_names = {a.name for a in restype.atoms}
     charges, coords, radii = {}, {}, {}
     for at in atom_types:
         if at.atom_name in restype_atom_names:
             charges[at.atom_name] = charge_by_index[at.index]
-            coords[at.atom_name] = tuple(conf.GetAtomPosition(at.index))
+            coords[at.atom_name] = positions[at.index]
             radii[at.atom_name] = table.GetRcovalent(at.element)
     missing_names = sorted(restype_atom_names - charges.keys())
     if missing_names:
@@ -832,14 +832,8 @@ def _prepare_polymer_residue(
         for name, charge in prep.partial_charges.items()
         if renamed.get(name, name) in kept
     }
-    # measure cartbonded off the polymer residue's own icoors, so the backbone
-    #    terms follow the transplanted geometry rather than the conformer's
-    kept_coords = {
-        name: xyz
-        for name, xyz in _ideal_coords_by_name(residue_type).items()
-        if name in kept
-    }
-    cartbonded_params = _build_cartbonded_params(residue_type, coords=kept_coords)
+    # Measure after transplanting backbone geometry and removing the caps.
+    cartbonded_params = _build_cartbonded_params(residue_type)
     # Keep the existing ring-specific rows for continuing backbones.
     substitutions = []
     if profile.name != "cap":
