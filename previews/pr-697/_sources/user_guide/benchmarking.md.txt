@@ -42,10 +42,9 @@ have different scopes.
 ## JAX packing adapter builds
 
 Record the native adapter's source revision alongside the JAX frontend version.
-Packing requires `tmol-jax-native` ABI 8 for eager sparse table assembly and
-paging. Rebuild the adapter when updating the frontend. This version also
-supports double-precision accumulation buffers larger than 2 GiB, which can
-occur in large FastRelax batches.
+Rebuild `tmol-jax-native` with the frontend. ABI 9 adds a mobility mask to
+sparse block-pair scoring and retains eager packing, paging and support for
+double-precision accumulation buffers larger than 2 GiB in FastRelax.
 
 ## Compare revisions
 

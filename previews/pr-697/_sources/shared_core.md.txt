@@ -26,10 +26,11 @@ formula and keep the precision of their input arrays.
 - For an energy or derivative, edit the shared kernel in
   `tmol/score/<term>/potentials/`. Check both whole-pose and rotamer scoring
   when the term supports both. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture).
-- For a new output, append its public index before the sentinel in
-  `tmol_core/scoring/channels.py`. Declare the term's outputs in kernel order.
-  These orders can differ. For example, the backbone kernel returns `rama`
-  before `omega`.
+- Append new terms to `_TERMS` in `tmol_core/scoring/channels.py`. List
+  outputs in kernel order. Both frontends derive public score indices from
+  this registry, so keep existing terms and channels in place. The backbone
+  term uses `public_order=(1, 0)` to preserve the original index of `omega`
+  before `rama`.
 - For changes to term metadata, update `ScoreTerm` and the registry in
   `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
   to load weights, apply options and manage active terms. A single channel
@@ -39,14 +40,90 @@ formula and keep the precision of their input arrays.
   `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
   in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
 
+### Registering a constant per residue type
+
+For a coordinate-independent one-body term, implement
+`block_type_value(self, block)` on a `ResidueValue` subclass in
+`tmol_core/scoring/`. The method returns a scalar for a residue type.
+By default, `self.param_db` holds the parameter database.
+Append a single entry to `_TERMS`. Reference scoring uses this pattern.
+
+```python
+"ref": TermSpec(
+    "RefEnergyTerm", 1, ("ref",),
+    residue_value="ref.ReferenceEnergy", options=("ref_weights",),
+),
+```
+
+Both frontends use the values for whole poses, block diagonals and
+rotamers. Coordinate derivatives are zero. This pattern needs no native
+code. For configurable values, declare the option names, implement
+`set_options` and include the settings in `value_source`. Disable pose
+caching with `cache_values = False` while overrides are active. See
+`ReferenceEnergy` in `ref.py` for mutable weight maps.
+
 ### Registering a native score
 
-A term that uses an existing bonded or single-channel connection layout
-needs two shared declarations. Both frontends get whole-pose, block-pair
-and rotamer scoring, including coordinate derivatives.
+For an existing execution pattern, add one `TermSpec` in
+`tmol_core/scoring/channels.py` and the potential in its native list.
+The two declarations share a key. Both frontends get whole-pose,
+block-pair and rotamer scoring, including coordinate derivatives.
 
-1. In `tmol_core/scoring/channels.py`, append the new public channels and
-   add one `TermSpec` to `_TERMS`. Its `NativeScore` names a family and a
+#### Radial atom pairs
+
+For example, to add a different solvation function with the existing
+LJ/LK parameters and bond paths, append this entry to `_TERMS`.
+
+```python
+"sol": TermSpec("SolEnergyTerm", 2, ("fa_sol",), LJLK_PAIR),
+```
+
+Define the potential beside `LJLKPotential` in
+`tmol/score/ljlk/potentials/ljlk.hh`. Add its key, fully qualified type
+and an unused ID to `TMOL_ATOM_PAIR_SCORES`. For partial charges and
+electrostatic bond paths, use `CHARGE_PAIR` and
+`TMOL_CHARGE_PAIR_SCORES` in `tmol/score/elec/potentials/elec.hh`.
+Both lists share an ID space with hydrogen bonds. Preserve IDs 0–2.
+
+Set `channels` to the number of outputs. Implement
+`evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
+with the layout's atom parameters. Return an `AtomPairResult` with
+energies and, when requested, derivatives with respect to distance in
+the declared channel order. The shared traversal handles the cutoff,
+excludes paths shorter than four bonds, applies backward weights and
+converts radial derivatives to Cartesian gradients. The potential owns
+any further separation weighting and atom eligibility rules.
+
+The term inherits the layout's chemistry, options and neighbor search.
+The lists generate the Torch operators, JAX targets and Metal entries.
+Only the original LJ/LK and electrostatic terms use their fused shortcut.
+
+#### Hydrogen bonds
+
+Use `HBOND_PAIR` for one channel over the existing donor and acceptor
+types. Register the potential in `TMOL_HBOND_SCORES` in
+`tmol/score/hbond/potentials/hbond.hh`. Follow `hbond_score<Real, Int>`
+for the energy (`V`) and energy with derivatives (`V_dV`). The traversal
+finds the donor, hydrogen, acceptor and two base atoms and distributes
+the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
+tables, base indices, neighbor cutoff and sparse rotamer search.
+
+#### Water-mediated pairs
+
+Use `WATER_PAIR` for four channels over LK-Ball's polar atoms and
+generated waters. Register the key and potential template in
+`TMOL_WATER_PAIR_SCORES` in `tmol/score/lk_ball/potentials/lk_ball.hh`.
+Follow `lk_ball_score<Real, MAX_WATER>` for the four energies (`V`)
+and weighted energy and gradients (`weighted_dV`). Return derivatives
+for both atoms and both sets of water positions. The shared traversal
+generates the waters and propagates those derivatives to the atoms
+that define each water. The same potential handles block pairs and
+sparse rotamers.
+
+#### Bonded and single-channel connection scores
+
+1. In `tmol_core/scoring/channels.py`, append one `TermSpec` to
+   `_TERMS`. Its `NativeScore` names a family and a
    host preparation class relative to `tmol_core.scoring`. For example,
    generic bonded scoring uses `NativeScore("bonded", "genbonded.GenBondedPalette")`.
 2. In `tmol/kernels/score_bonded.hh`, add the same key, the native type
@@ -66,7 +143,32 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
-`bind_native_terms` supplies the public classes. Existing Torch overrides
+For terms that support `movable_blocks`, share the native dependency check
+between whole-pose and block-pair scoring. A torsion can depend on a movable
+neighbor even if both blocks in its output pair are frozen. Compare the sum
+of the block pairs with `include_frozen_energy=False` on the whole-pose scorer.
+
+For a bonded or connection term, an optional `applies(types, indices)`
+method receives the palette and the current block type indices as a NumPy
+array. Return false when the term is zero for this pose. Whole-pose and
+block-pair scoring preserve its output channels and return zero coordinate
+gradients, even if it is the only term. Packing considers the full rotamer
+set because a substitution can activate the term.
+
+For configurable bonded or connection tables, declare the option names
+in `TermSpec.options`. Implement `set_options` on your `PalettePreparation`
+subclass and store the resolved values in `self.preparation_settings` as
+a tuple of immutable scalars. Both frontends include this tuple in their
+table and pose cache keys. For example, a term with an optional energy
+shift can use the following method.
+
+```python
+def set_options(self, options):
+    self.shift = float(options.get("shift", 0.0))
+    self.preparation_settings = (self.shift,)
+```
+
+`bind_score_terms` supplies the public classes. Existing Torch overrides
 preserve annotation identity and mutable parameters. The C++ lists emit
 the Torch operators and JAX FFI targets. A new execution family still
 needs an adapter for its calling convention. Fused whole-pose plans have
