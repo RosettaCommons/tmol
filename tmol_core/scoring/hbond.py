@@ -4,13 +4,18 @@ Polynomial layout: xmin, xmax, min_val, max_val, then c10 through c0.
 The canonical coefficients stay float64 through native table preparation.
 """
 
-import dataclasses
 from dataclasses import dataclass
+from functools import cached_property
 
 import attr
 import numpy
 
-from .atom_types import HYBRIDIZATION_NAMES, atom_type_parameters, block_type_indices
+from .atom_types import (
+    HYBRIDIZATION_NAMES,
+    atom_type_lookup,
+    atom_type_parameters,
+    block_type_indices,
+)
 
 # Native tile order for hydrogen bonding and water generation.
 HBOND_TILE_FIELDS = (
@@ -203,15 +208,10 @@ class HBondChemicalData:
     is_hydrogen: numpy.ndarray
     acceptor_types: numpy.ndarray
     donor_types: numpy.ndarray
-    atom_name_lookup: dict = dataclasses.field(default=None, repr=False, compare=False)
 
-    def __post_init__(self):
-        if self.atom_name_lookup is None:
-            object.__setattr__(
-                self,
-                "atom_name_lookup",
-                {name: i for i, name in enumerate(self.atom_names) if name is not None},
-            )
+    @cached_property
+    def atom_name_lookup(self):
+        return atom_type_lookup(self.atom_names)
 
     @classmethod
     def from_database(cls, chemical_database, hbond_database):
