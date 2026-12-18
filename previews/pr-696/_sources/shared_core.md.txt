@@ -86,6 +86,18 @@ finds the donor, hydrogen, acceptor and two base atoms and distributes
 the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
 tables, base indices, neighbor cutoff and sparse rotamer search.
 
+#### Water-mediated pairs
+
+Use `WATER_PAIR` for four channels over LK-Ball's polar atoms and
+generated waters. Register the key and potential template in
+`TMOL_WATER_PAIR_SCORES` in `tmol/score/lk_ball/potentials/lk_ball.hh`.
+Follow `lk_ball_score<Real, MAX_WATER>` for the four energies (`V`)
+and weighted energy and gradients (`weighted_dV`). Return derivatives
+for both atoms and both sets of water positions. The shared traversal
+generates the waters and propagates those derivatives to the atoms
+that define each water. The same potential handles block pairs and
+sparse rotamers.
+
 #### Bonded and single-channel connection scores
 
 1. In `tmol_core/scoring/channels.py`, append the new public channels and

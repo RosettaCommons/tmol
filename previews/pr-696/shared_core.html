@@ -612,6 +612,18 @@ finds the donor, hydrogen, acceptor and two base atoms and distributes
 the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
 tables, base indices, neighbor cutoff and sparse rotamer search.</p>
 </section>
+<section id="water-mediated-pairs">
+<h4>Water-mediated pairs<a class="headerlink" href="#water-mediated-pairs" title="Link to this heading">#</a></h4>
+<p>Use <code class="docutils literal notranslate"><span class="pre">WATER_PAIR</span></code> for four channels over LK-Ball’s polar atoms and
+generated waters. Register the key and potential template in
+<code class="docutils literal notranslate"><span class="pre">TMOL_WATER_PAIR_SCORES</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/lk_ball.hh</span></code>.
+Follow <code class="docutils literal notranslate"><span class="pre">lk_ball_score&lt;Real,</span> <span class="pre">MAX_WATER&gt;</span></code> for the four energies (<code class="docutils literal notranslate"><span class="pre">V</span></code>)
+and weighted energy and gradients (<code class="docutils literal notranslate"><span class="pre">weighted_dV</span></code>). Return derivatives
+for both atoms and both sets of water positions. The shared traversal
+generates the waters and propagates those derivatives to the atoms
+that define each water. The same potential handles block pairs and
+sparse rotamers.</p>
+</section>
 <section id="bonded-and-single-channel-connection-scores">
 <h4>Bonded and single-channel connection scores<a class="headerlink" href="#bonded-and-single-channel-connection-scores" title="Link to this heading">#</a></h4>
 <ol class="arabic simple">
@@ -891,6 +903,7 @@ source-tree probes.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#radial-atom-pairs">Radial atom pairs</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#hydrogen-bonds">Hydrogen bonds</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#water-mediated-pairs">Water-mediated pairs</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#bonded-and-single-channel-connection-scores">Bonded and single-channel connection scores</a></li>
 </ul>
 </li>

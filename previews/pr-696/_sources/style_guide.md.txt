@@ -1226,6 +1226,8 @@ potential. Share them with any fused optimization. The traversal in
 reductions. `tmol/kernels/atom_pair.hh` owns CPU and CUDA launches.
 For [hydrogen bonds](shared_core.md#hydrogen-bonds), reuse the native
 donor and acceptor traversal and base-atom indexing.
+For [water-mediated pairs](shared_core.md#water-mediated-pairs), keep
+water generation and its chain rule separate from the pair potential.
 
 For other tiled block pairs, keep one traversal and select energy, energy
 with derivatives or backward work with `PairEvaluationMode`. Use `BlockPair::load` in

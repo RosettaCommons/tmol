@@ -1257,8 +1257,9 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">global_params</span><span class="o">=</span><span class="kc">None</span>
     <span class="p">):</span>
         <span class="n">gp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span><span class="o">.</span><span class="n">global_params</span>
+        <span class="c1"># The last common argument is the scalar max_n_rots_per_pose.</span>
         <span class="n">args</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="o">*</span><span class="n">common_args</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">common_args</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="o">*</span><span class="n">native_bond_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
             <span class="o">*</span><span class="n">_lk_ball_tiles</span><span class="p">(</span><span class="n">hb</span><span class="p">),</span>
@@ -1274,9 +1275,13 @@
             <span class="n">_convert_float64</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">args</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_score_base_args</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">water_coords</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">):</span>
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_generate_waters</span><span class="p">(</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"water_gen"</span><span class="p">)(</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_base_args</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="k">return</span> <span class="p">[</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="p">[</span>
             <span class="o">*</span><span class="n">common_args</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
@@ -1288,17 +1293,13 @@
             <span class="n">pbt</span><span class="o">.</span><span class="n">bond_separation</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_global_params</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">,</span>
-            <span class="n">water_coords</span><span class="p">,</span>
             <span class="n">block_pair</span><span class="p">,</span>
         <span class="p">]</span>
+        <span class="k">if</span> <span class="n">common_args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
+            <span class="n">_convert_float64</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">args</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_lk_ball</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.lk_ball.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_gen_pose_waters</span><span class="p">,</span>
-            <span class="n">_lk_ball_pose_score</span><span class="p">,</span>
-            <span class="n">_lk_ball_pose_score_water</span><span class="p">,</span>
-        <span class="p">)</span>
-
         <span class="n">common</span><span class="p">,</span> <span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">shared_nbrs</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:]</span>
         <span class="n">wargs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_water_generation_args</span><span class="p">(</span>
             <span class="p">(</span><span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_lk_ball_no_lockstep</span><span class="p">,</span> <span class="o">*</span><span class="n">common</span><span class="p">[</span><span class="mi">12</span><span class="p">:]),</span>
@@ -1307,34 +1308,19 @@
         <span class="p">)</span>
         <span class="n">joint</span> <span class="o">=</span> <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">and</span> <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">set_grad_enabled</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">joint</span><span class="p">):</span>
-            <span class="n">waters</span> <span class="o">=</span> <span class="n">_gen_pose_waters</span><span class="p">(</span><span class="o">*</span><span class="n">wargs</span><span class="p">)</span>
-        <span class="n">sargs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_base_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">waters</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">)</span> <span class="o">+</span> <span class="p">[</span>
+            <span class="n">waters</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_generate_waters</span><span class="p">(</span><span class="n">wargs</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">pose</span><span class="p">(</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_base_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">),</span>
             <span class="n">shared_nbrs</span><span class="p">,</span>
-            <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_lk_ball_allow_split_backward"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
-        <span class="p">]</span>
-        <span class="k">if</span> <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
-            <span class="n">_convert_float64</span><span class="p">(</span><span class="n">sargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">joint</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">_lk_ball_pose_score_water</span><span class="p">(</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-                <span class="n">waters</span><span class="p">,</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="mi">12</span><span class="p">]</span> <span class="o">+</span> <span class="n">sargs</span><span class="p">[</span><span class="mi">13</span><span class="p">:</span><span class="mi">25</span><span class="p">]</span> <span class="o">+</span> <span class="p">[</span><span class="n">sargs</span><span class="p">[</span><span class="mi">28</span><span class="p">]],</span>
-                <span class="n">wargs</span><span class="p">[:</span><span class="mi">13</span><span class="p">]</span> <span class="o">+</span> <span class="n">wargs</span><span class="p">[</span><span class="mi">14</span><span class="p">:],</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">12</span><span class="p">],</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">25</span><span class="p">],</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">27</span><span class="p">],</span>
-                <span class="n">sargs</span><span class="p">[</span><span class="mi">29</span><span class="p">],</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="n">_lk_ball_pose_score</span><span class="p">(</span><span class="o">*</span><span class="n">sargs</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_lk_ball</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.lk_ball.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_gen_pose_waters</span><span class="p">,</span>
-            <span class="n">_lk_ball_rotamer_score_shared</span><span class="p">,</span>
+            <span class="n">waters</span><span class="o">=</span><span class="n">waters</span><span class="p">,</span>
+            <span class="n">water_meta</span><span class="o">=</span><span class="n">wargs</span> <span class="k">if</span> <span class="n">joint</span> <span class="k">else</span> <span class="p">(),</span>
+            <span class="n">split_pairs</span><span class="o">=</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_lk_ball_allow_split_backward"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_lk_ball</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
         <span class="n">common</span><span class="p">,</span> <span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">shared_idx</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:]</span>
         <span class="n">coords</span> <span class="o">=</span> <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">waters</span> <span class="o">=</span> <span class="n">key</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">coords</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span>
         <span class="p">):</span>
@@ -1350,19 +1336,17 @@
             <span class="n">cached</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_rot_waters_cache"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]()</span> <span class="ow">is</span> <span class="n">coords</span><span class="p">:</span>
                 <span class="n">waters</span> <span class="o">=</span> <span class="n">cached</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">waters</span> <span class="o">=</span> <span class="n">_gen_pose_waters</span><span class="p">(</span>
-                    <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_water_generation_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_rot_waters_cache</span> <span class="o">=</span> <span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">coords</span><span class="p">),</span> <span class="n">waters</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">waters</span> <span class="o">=</span> <span class="n">_gen_pose_waters</span><span class="p">(</span>
-                <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_water_generation_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">waters</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">waters</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_generate_waters</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_water_generation_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
             <span class="p">)</span>
-        <span class="n">sargs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_base_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">waters</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
-            <span class="n">_convert_float64</span><span class="p">(</span><span class="n">sargs</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_lk_ball_rotamer_score_shared</span><span class="p">(</span><span class="o">*</span><span class="n">sargs</span><span class="p">,</span> <span class="n">shared_idx</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">key</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_rot_waters_cache</span> <span class="o">=</span> <span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">coords</span><span class="p">),</span> <span class="n">waters</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_base_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">),</span>
+            <span class="n">shared_idx</span><span class="p">,</span>
+            <span class="n">waters</span><span class="o">=</span><span class="n">waters</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>

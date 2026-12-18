@@ -1757,7 +1757,9 @@ potential. Share them with any fused optimization. The traversal in
 <code class="docutils literal notranslate"><span class="pre">tmol/score/common/atom_pair.hh</span></code> owns the Cartesian gradients and
 reductions. <code class="docutils literal notranslate"><span class="pre">tmol/kernels/atom_pair.hh</span></code> owns CPU and CUDA launches.
 For <a class="reference internal" href="shared_core.html#hydrogen-bonds"><span class="std std-ref">hydrogen bonds</span></a>, reuse the native
-donor and acceptor traversal and base-atom indexing.</p>
+donor and acceptor traversal and base-atom indexing.
+For <a class="reference internal" href="shared_core.html#water-mediated-pairs"><span class="std std-ref">water-mediated pairs</span></a>, keep
+water generation and its chain rule separate from the pair potential.</p>
 <p>For other tiled block pairs, keep one traversal and select energy, energy
 with derivatives or backward work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
 <code class="docutils literal notranslate"><span class="pre">tmol/score/common/block_pair.hh</span></code> for the shared index layout. Check
