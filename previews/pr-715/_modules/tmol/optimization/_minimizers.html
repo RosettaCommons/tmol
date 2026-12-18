@@ -503,6 +503,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._lbfgs_armijo</span><span class="w"> </span><span class="kn">import</span> <span class="n">LBFGS_Armijo</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">CapturedScoringGraph</span><span class="p">,</span> <span class="n">capture_guard</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
@@ -946,7 +947,7 @@
                 <span class="k">if</span> <span class="n">warm</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                     <span class="k">return</span> <span class="kc">False</span>
                 <span class="n">graph</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">CUDAGraph</span><span class="p">()</span>
-                <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">graph</span><span class="p">(</span><span class="n">graph</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="n">stream</span><span class="p">):</span>
+                <span class="k">with</span> <span class="n">capture_guard</span><span class="p">(),</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">graph</span><span class="p">(</span><span class="n">graph</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="n">stream</span><span class="p">):</span>
                     <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span><span class="n">static_in</span><span class="p">,</span> <span class="n">for_graph_capture</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
                     <span class="k">assert</span> <span class="n">res</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
                     <span class="n">static_e</span><span class="p">,</span> <span class="n">static_g</span> <span class="o">=</span> <span class="n">res</span>
@@ -991,11 +992,12 @@
         <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"forward_backward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsupported CUDA graph mode: </span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">_InferenceCUDAGraph</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">CapturedScoringGraph</span>
 
         <span class="n">graph_module</span> <span class="o">=</span> <span class="n">_KinematicScoringModule</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="o">.</span><span class="n">base_coords</span>
+            <span class="p">),</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="o">.</span><span class="n">base_dofs</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="o">.</span><span class="n">base_coords</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span><span class="p">,</span>
