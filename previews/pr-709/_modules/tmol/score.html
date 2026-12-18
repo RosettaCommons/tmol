@@ -568,6 +568,10 @@
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
     <span class="o">*</span><span class="nb">sorted</span><span class="p">(</span><span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span>
+    <span class="s2">"TensorModule"</span><span class="p">,</span>
+    <span class="s2">"render_leaf_atom_module"</span><span class="p">,</span>
+    <span class="s2">"render_opt_h_module"</span><span class="p">,</span>
+    <span class="s2">"render_scoring_module"</span><span class="p">,</span>
     <span class="s2">"BoundEnergyTensors"</span><span class="p">,</span>
     <span class="s2">"EnergyTensorPlan"</span><span class="p">,</span>
     <span class="s2">"EnergyTensorStore"</span><span class="p">,</span>
@@ -586,7 +590,15 @@
 <span class="n">_LAZY_ATTRS</span> <span class="o">=</span> <span class="p">{</span>
     <span class="o">**</span><span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span><span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">),</span>
     <span class="o">**</span><span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span>
-        <span class="p">(</span><span class="s2">"BoundEnergyTensors"</span><span class="p">,</span> <span class="s2">"EnergyTensorPlan"</span><span class="p">,</span> <span class="s2">"ScoringTensorParameters"</span><span class="p">),</span>
+        <span class="p">(</span>
+            <span class="s2">"BoundEnergyTensors"</span><span class="p">,</span>
+            <span class="s2">"EnergyTensorPlan"</span><span class="p">,</span>
+            <span class="s2">"ScoringTensorParameters"</span><span class="p">,</span>
+            <span class="s2">"TensorModule"</span><span class="p">,</span>
+            <span class="s2">"render_leaf_atom_module"</span><span class="p">,</span>
+            <span class="s2">"render_opt_h_module"</span><span class="p">,</span>
+            <span class="s2">"render_scoring_module"</span><span class="p">,</span>
+        <span class="p">),</span>
         <span class="s2">"tmol.score._energy_tensor_plan"</span><span class="p">,</span>
     <span class="p">),</span>
     <span class="s2">"EnergyTensorStore"</span><span class="p">:</span> <span class="s2">"tmol.score._energy_tensor_store"</span><span class="p">,</span>
