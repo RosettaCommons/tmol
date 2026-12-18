@@ -1132,7 +1132,7 @@ def _noncanonical_junction_substitutions(residue_type, atom_type_index, source=N
     )
     neighbors = {name: {} for name in elements}
     for a, b, order, *_ in residue_type.bonds:
-        order = source_orders.get(frozenset((a, b)), order)
+        order = source_orders.get(frozenset((a, b)), _order_name(order))
         neighbors[a][b] = order
         neighbors[b][a] = order
 

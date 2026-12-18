@@ -88,13 +88,13 @@ def test_backbone_completion_accepts_numeric_reference_orders(
     default_database, code, missing, center
 ):
     import attr
-    from tmol_core.chemical.restypes import BondType
+    from tmol_core.chemical.restypes import _bond_type
 
     chem = default_database.chemical
     profile = _alpha_profile(chem) if code == "ALA" else _na_profile(chem, "dna")
     donor = next(r for r in chem.residues if r.name == profile.reference_restype)
     bonds = tuple(
-        (b, a, int(BondType[order]), *extra) for a, b, order, *extra in donor.bonds
+        (b, a, int(_bond_type(order)), *extra) for a, b, order, *extra in donor.bonds
     )
     chem = attr.evolve(chem, residues=(attr.evolve(donor, bonds=bonds),))
     db = attr.evolve(default_database, chemical=chem)

@@ -1,10 +1,15 @@
 """Chemical (Lewis) bond orders for a residue type's intra-residue bonds."""
 
-from tmol_core.chemical.restypes import BondType
+from tmol_core.chemical.restypes import _bond_type
 
 
 def _order_name(order):
-    return order.upper() if isinstance(order, str) else BondType(int(order)).name
+    return _bond_type(order.upper() if isinstance(order, str) else order).name
+
+
+def _bond_type_name(bond: tuple) -> str:
+    """Only a two-atom record omits the order and implies a single bond."""
+    return _order_name(bond[2]) if len(bond) > 2 else "SINGLE"
 
 
 def _chemical_bond_orders(block_type, chem_db, *, known_orders=None):

@@ -331,14 +331,15 @@ def test_attaching_glycan_preserves_n_acetyl_resonance(conjugate_input):
         assert orders[frozenset(("N2", "C2"))] == "SINGLE"
 
 
-def test_lost_resonance_is_still_localized():
+@pytest.mark.parametrize("order, changed", [("AROMATIC", {"C", "N"}), (1, set())])
+def test_localization_only_flags_a_change_in_chemistry(order, changed):
     from types import SimpleNamespace
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles("CNC")
-    rt = SimpleNamespace(bonds=(("C", "N", "AROMATIC", False),))
+    rt = SimpleNamespace(bonds=(("C", "N", order, False),))
     bonds, changes = _correct_bonds(
         rt, mol, {"C": 0, "N": 1}, {0: "CS3", 1: "Nam"}, roots=set()
     )
     assert bonds == (("C", "N", "SINGLE", False),)
-    assert changes == {"C", "N"}
+    assert changes == changed

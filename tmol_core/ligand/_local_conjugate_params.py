@@ -19,6 +19,7 @@ import numpy as np
 from rdkit import Chem
 
 from tmol_core.chemical import RawResidueType
+from tmol_core.chemical.bond_orders import _order_name
 from tmol_core.database.cartbonded import (
     AngleGroup,
     CartRes,
@@ -154,6 +155,7 @@ def _correct_bonds(rt, mol, mapping, typing, roots):
             continue
         i, j = mapping[first], mapping[second]
         bond = mol.GetBondBetweenAtoms(i, j)
+        order = _order_name(order)
         target = order if bond.GetIsAromatic() else str(bond.GetBondType())
         # Recheck acyclic resonance at the attachment and at previously
         # delocalized bonds. A change to the lookup order alone must not

@@ -53,6 +53,7 @@ from tmol_core.chemical import (
     VariantType,
     _normalize_bond_tuples,
 )
+from tmol_core.chemical.bond_orders import _order_name
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.database.cartbonded import CartRes, ConnectionCartRes
 from tmol_core.database.elec import PartialCharges
@@ -219,7 +220,11 @@ def _warn_legacy_conjugate_bonds(path, residues):
             continue
         types = {a.name: a.genbonded_type or a.atom_type for a in rt.atoms}
         for carbon, nitrogen, order, in_ring in rt.bonds:
-            if order != "SINGLE" or in_ring or {carbon, nitrogen}.isdisjoint(roots):
+            if (
+                in_ring
+                or {carbon, nitrogen}.isdisjoint(roots)
+                or _order_name(order) != "SINGLE"
+            ):
                 continue
             if types.get(nitrogen) == "CDp":
                 carbon, nitrogen = nitrogen, carbon

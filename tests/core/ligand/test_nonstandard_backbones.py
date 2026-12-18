@@ -21,6 +21,33 @@ def _heavy_only(atom_array):
     return atom_array[~numpy.isin(atom_array.element, ("H", "D"))]
 
 
+def test_numeric_bond_orders_preserve_rotatable_and_rigid_bonds():
+    import attr
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import _bond_type
+    from tmol_core.ligand._polymer_builder import _adjacency, _turnable_bonds
+    from tmol_core.ligand._rotamer_reference import _graph_from_residue_type
+
+    chem = default_patched_chemical_database()
+    types = {a.name: a for a in chem.atom_types}
+
+    def mobility(residue):
+        graph = _graph_from_residue_type(residue, types)
+        hydrogens = {n for n, element in graph.element.items() if element == "H"}
+        bonds = residue.bonds
+        return graph.rigid, _turnable_bonds(bonds, _adjacency(bonds), hydrogens)
+
+    for residue in chem.residues:
+        if not residue.properties.polymer.mainchain_atoms:
+            continue
+        numeric = tuple(
+            (a, b, int(_bond_type(order)), *flags)
+            for a, b, order, *flags in residue.bonds
+        )
+        converted = attr.evolve(residue, bonds=numeric)
+        assert mobility(converted) == mobility(residue), residue.name
+
+
 def test_every_class_is_reachable() -> None:
     """The fixtures come from the CCD, so they must actually be defined there."""
     for code in BACKBONE_CLASSES:
