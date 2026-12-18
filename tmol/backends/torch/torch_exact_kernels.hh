@@ -41,8 +41,8 @@ namespace tmol::torch_bridge {
 template <typename T, size_t N, Device D>
 using TorchPack = TPack<T, N, D>;
 
-enum ExactScoreOp : int64_t {
-#define TMOL_OP(name, type, id, ...) OP_##type = id,
+enum class ExactScoreOp : int64_t {
+#define TMOL_OP(name, type, id, ...) name = id,
   TMOL_EXACT_SCORES(TMOL_OP)
 #undef TMOL_OP
 };
@@ -98,12 +98,6 @@ auto bb_views(const std::vector<Tensor>& a, size_t start) {
   });
 }
 
-// Only the original Torch disulfide operator has an extra block-type tensor.
-// New connection scores all use the same prefix, even when reusing its kernels.
-template <class Term>
-inline constexpr size_t connection_start =
-    std::is_same_v<Term, kernels::Disulfide> ? 12 : 11;
-
 template <class Term, Device D, typename Real>
 auto exact_views(const std::vector<Tensor>& a, size_t start) {
   return term_views<D, Term::tables + 1>(a, start, [](auto in, auto ports) {
@@ -126,19 +120,21 @@ auto dispatch_exact(
     Bonded bonded,
     Dunbrack dunbrack,
     Connection connection) {
-  switch (id) {
-    case OP_BackboneTorsion:
+  auto const op = static_cast<ExactScoreOp>(id);
+  switch (op) {
+    case ExactScoreOp::backbone_torsion:
       return backbone();
-    case OP_Dunbrack:
+    case ExactScoreOp::dunbrack:
       return dunbrack();
 #define TMOL_BONDED(name, type, id) \
-  case OP_##type:                   \
+  case ExactScoreOp::name:          \
     return bonded(kernels::type{});
       TMOL_BONDED_SCORES(TMOL_BONDED)
 #undef TMOL_BONDED
+      // Only the original Torch disulfide op has an extra block-type tensor.
 #define TMOL_CONNECTION(name, type, id, pose) \
-  case OP_##type:                             \
-    return connection(kernels::type{});
+  case ExactScoreOp::name:                    \
+    return connection(kernels::type{}, op == ExactScoreOp::disulfide ? 12 : 11);
       TMOL_CONNECTION_SCORES(TMOL_CONNECTION)
 #undef TMOL_CONNECTION
     default:
@@ -279,9 +275,8 @@ auto exact_pose_typed(
               dterm.view);
         });
   };
-  auto connection = [&](auto spec) {
+  auto connection = [&](auto spec, size_t start) {
     using Term = decltype(spec);
-    constexpr size_t start = detail::connection_start<Term>;
     auto views = detail::exact_views<Term, D, Real>(a, start);
     TView<I, 2, D> movable{};
     if constexpr (Term::movable)
@@ -536,10 +531,9 @@ std::vector<Tensor> exact_rotamer_forward_typed(
         detail::dunbrack_views<D, Real>(a));
     return {V.tensor, cast_to_real<Real>(dV.tensor), disp.tensor};
   };
-  auto connection = [&](auto spec) -> std::vector<Tensor> {
+  auto connection = [&](auto spec, size_t start) -> std::vector<Tensor> {
     using Term = decltype(spec);
-    auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, detail::connection_start<Term>);
+    auto [conns, tables] = detail::exact_views<Term, D, Real>(a, start);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,
@@ -701,10 +695,9 @@ Tensor exact_rotamer_backward_typed(
         detail::dunbrack_views<D, Real>(a));
     return cast_to_real<Real>(dV.tensor);
   };
-  auto connection = [&](auto spec) {
+  auto connection = [&](auto spec, size_t start) {
     using Term = decltype(spec);
-    auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, detail::connection_start<Term>);
+    auto [conns, tables] = detail::exact_views<Term, D, Real>(a, start);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,
