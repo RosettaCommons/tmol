@@ -94,6 +94,8 @@ def test_sqlite_row_count_and_iteration(tmp_path):
         keys = iter(index)
         assert index[next(keys)] == {"id": "0"}
         assert set(keys) == set(rows) - {"0"}
+        assert index.get("missing") is None
+        assert dict(index) == rows
 
 
 def test_ragged_layout_cache_does_not_pin_plans():
