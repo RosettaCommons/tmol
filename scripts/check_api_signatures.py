@@ -320,7 +320,10 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
         after = new_prefix.strip() or "none"
         return f"decorators changed from {before} to {after} (COMPAT008)"
     old_returns, new_returns = _text(old_func.returns), _text(new_func.returns)
-    if not _same_annotation(old_returns, new_returns):
+    # A constructor call returns the instance whatever __init__ is annotated
+    # to return, and type checkers require that to be None.
+    constructor = key_of(old_line).endswith(".__init__")
+    if not constructor and not _same_annotation(old_returns, new_returns):
         return (
             f"return annotation changed from {_shown(old_returns)} "
             f"to {_shown(new_returns)} (COMPAT007)"

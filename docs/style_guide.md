@@ -1501,7 +1501,8 @@ annotation may fail, and a different return type can break what they do with
 the result. Annotations are compared as source text, so the check can't tell
 widening from narrowing and reports both, as well as respellings such as
 `Optional[int]` → `int | None`. A missing annotation means `Any` to a type
-checker, so adding or removing `Any` is not a change.
+checker, so adding or removing `Any` is not a change. Nor is the return
+annotation of `__init__`: a constructor call returns the new instance.
 
 ### COMPAT008
 

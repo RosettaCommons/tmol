@@ -339,6 +339,31 @@ def test_missing_annotation_and_any_are_the_same(old, new):
 
 
 @pytest.mark.parametrize(
+    "old, new",
+    [
+        ("m.C.__init__(self, x: int)", "m.C.__init__(self, x: int) -> None"),
+        ("m.C.__init__(self, x: int) -> None", "m.C.__init__(self, x: int)"),
+    ],
+)
+def test_constructor_return_annotation_is_ignored(old, new):
+    assert check_api_signatures.breaking_reason(old, new) is None
+
+
+def test_constructor_return_annotation_is_still_recorded(repo):
+    _edit(
+        repo,
+        "def __init__(self, param_db, *, device=None):",
+        "def __init__(self, param_db, *, device=None) -> None:",
+    )
+    assert main(["--root", str(repo)]) == 1  # recorded, like a compatible change
+    assert "tmol.Thing.__init__(self, param_db, *, device=None) -> None" in (
+        _snapshot(repo)
+    )
+    assert _entries(repo) == {}
+    assert main(["--root", str(repo)]) == 0
+
+
+@pytest.mark.parametrize(
     "old, new, reason",
     [
         ("m.f(x)", "m.f(x: int)", "annotation of x changed from no annotation to int"),
