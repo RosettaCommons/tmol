@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ABI_VERSION = 8
+ABI_VERSION = 9
 
 
 @lru_cache(maxsize=1)
@@ -191,9 +191,10 @@ def precise_coordinate_energy(
 
 def pose_arguments(pose):
     """Flattened coordinate offsets and pose/block indices for native kernels."""
-    cached = getattr(pose, "_native_pose_arguments", None)
-    if cached is not None:
-        return cached
+    return pose._cached("native_pose_arguments", lambda: _pose_arguments(pose))
+
+
+def _pose_arguments(pose):
     bti = np.asarray(pose.block_type_ind)
     poses, blocks = bti.shape
     first = np.where(
@@ -202,7 +203,7 @@ def pose_arguments(pose):
     offsets = np.asarray(pose.block_coord_offset) + (
         np.arange(poses, dtype=np.int32)[:, None] * pose.coords.shape[1]
     )
-    arguments = jax.device_put(
+    return jax.device_put(
         (
             offsets.reshape(-1),
             first,
@@ -211,16 +212,14 @@ def pose_arguments(pose):
         ),
         device=pose.coords.device,
     )
-    object.__setattr__(pose, "_native_pose_arguments", arguments)
-    return arguments
 
 
-def _pad_axis1(arr, width):
+def _pad_axis1(arr, width, fill=-1):
     if arr.shape[1] >= width:
         return arr
     pad = [(0, 0)] * arr.ndim
     pad[1] = (0, width - arr.shape[1])
-    return np.pad(arr, pad, constant_values=-1)
+    return np.pad(arr, pad, constant_values=fill)
 
 
 def bonded_pose_arguments(pose, pbt):
@@ -346,12 +345,28 @@ def whole_pose_plan_energy(
     precise,
 ):
     """Evaluate all fused stock whole-pose terms in one native multi-stream call."""
+    register("tmol_whole_pose_plan")
+    attributes, sizes = whole_pose_plan_options(
+        coords.shape, coords.dtype, parameters, term_mask, flags, shared_reach, precise
+    )
+    return coordinate_energy(
+        "tmol_whole_pose_plan",
+        coords,
+        (weights, *parameters),
+        attributes=attributes,
+        workspace_bytes=sizes,
+    )
+
+
+def whole_pose_plan_options(
+    shape, dtype, parameters, term_mask, flags, shared_reach, precise
+):
+    """Use one native workspace layout for live and archived scorers."""
     from tmol_core.scoring.plan import PLAN_DUNBRACK, plan_dunbrack_dihedrals_index
 
-    if coords.dtype not in (jnp.float32, jnp.float64):
+    if dtype not in (jnp.float32, jnp.float64):
         raise TypeError("WholePosePlan requires float32 or float64 coordinates")
-    register("tmol_whole_pose_plan")
-    use_precise = bool(precise and coords.dtype == jnp.float32)
+    use_precise = bool(precise and dtype == jnp.float32)
     dun_dihedrals = (
         int(parameters[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])
         if term_mask & PLAN_DUNBRACK
@@ -359,25 +374,19 @@ def whole_pose_plan_energy(
     )
     sizes = whole_pose_plan_workspace_sizes(
         term_mask,
-        coords.shape[0],
+        shape[0],
         int(parameters[2].shape[1]),
-        coords.shape[1],
+        shape[1],
         dun_dihedrals,
-        coords.dtype.itemsize * 8,
+        dtype.itemsize * 8,
         use_precise,
     )
-    return coordinate_energy(
-        "tmol_whole_pose_plan",
-        coords,
-        (weights, *parameters),
-        attributes={
-            "term_mask": np.int64(term_mask),
-            "flags": np.int64(flags),
-            "shared_reach": np.float64(shared_reach),
-            "precise": use_precise,
-        },
-        workspace_bytes=sizes,
-    )
+    return {
+        "term_mask": np.int64(term_mask),
+        "flags": np.int64(flags),
+        "shared_reach": np.float64(shared_reach),
+        "precise": use_precise,
+    }, sizes
 
 
 @lru_cache(maxsize=1)

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.tiling import tile_subset_indices
 
 LJLK_TILE_SIZE = 32
@@ -38,6 +39,13 @@ def pack_ljlk_tiles(pbt, tile_size=LJLK_TILE_SIZE, *, blocks=None):
     return counts, indices
 
 
+class LJLKOptions:
+    soft_repulsive = False
+
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
+
+
 @dataclass
 class LJLKTypeData:
     names: tuple
@@ -59,6 +67,8 @@ class LJLKTypeData:
 
 
 def validate_block_type(block_type, invalid_type_parameters):
+    if not invalid_type_parameters:
+        return
     invalid = [
         f"{atom.name} ({atom.atom_type}): {', '.join(fields)}"
         for atom in block_type.atoms
@@ -98,6 +108,18 @@ def ljlk_type_parameters(names, database):
         np.asarray([name in ("CH1", "CH2", "CH3", "Caro") for name in names]),
         invalid,
     )
+
+
+def ljlk_palette_fields(pbt, database):
+    """Order the shared LJ/LK and LK-Ball rows for every possible rotamer."""
+    names, flags = atom_type_parameters(
+        database.chemical.atom_types, ordered_like=pbt.chem_db.atom_types
+    )
+    lj = ljlk_type_parameters(names, database.scoring.ljlk)
+    if lj.invalid_type_parameters:
+        for block in pbt.active_block_types:
+            lj.validate_block_type(block)
+    return lj.fields(flags)
 
 
 def lk_isotropic_coefficients(dgfree, lk_lambda):

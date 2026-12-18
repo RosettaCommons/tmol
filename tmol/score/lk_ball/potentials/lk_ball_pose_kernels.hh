@@ -117,17 +117,17 @@ void launch_lk_ball_compact_pose_pair_workgroups(
 #endif
 
 template <
+    class Potential,
     bool Backward,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
     typename Real,
     typename Int,
     typename Launch,
-    typename GradReal = Real,
-    typename EnergyReal = Real,
-    bool AccumulateEnergy = false>
+    bool AccumulateEnergy,
+    class Ctx>
 struct LKBallPoseEvaluator {
-  LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx;
+  Ctx ctx;
   using Shared = LKBallSharedMem<
       Real,
       lk_tile_size,
@@ -147,6 +147,7 @@ struct LKBallPoseEvaluator {
     SHARED_MEMORY Shared shared;
     if constexpr (Backward) {
       lk_ball_eval_derivs<
+          Potential,
           DeviceDispatch,
           Dev,
           Real,
@@ -159,6 +160,7 @@ struct LKBallPoseEvaluator {
           AccumulateEnergy>(ctx, shared, cta);
     } else {
       lk_ball_eval_energies_by_block<
+          Potential,
           DeviceDispatch,
           Dev,
           Real,
@@ -173,63 +175,40 @@ struct LKBallPoseEvaluator {
 };
 
 template <
+    class Potential,
     bool Backward,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
     typename Real,
     typename Int,
-    typename Launch,
-    typename GradReal = Real,
-    typename EnergyReal = Real,
-    bool AccumulateEnergy = false>
-LKBallPoseEvaluator<
-    Backward,
-    DeviceDispatch,
-    Dev,
-    Real,
-    Int,
-    Launch,
-    GradReal,
-    EnergyReal,
-    AccumulateEnergy>
-lk_ball_pose_evaluator(LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx) {
-  return {ctx};
-}
-
-template <
-    bool Backward,
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename GradReal = Real,
-    typename EnergyReal = Real,
-    bool AccumulateEnergy = false>
+    bool AccumulateEnergy = false,
+    class Ctx>
 void lk_ball_pose_native(
     ContextManager& mgr,
-    LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx,
+    Ctx ctx,
     TView<Int, 1, Dev> compact_neighbors,
     int n_poses,
     bool allow_split_pairs = true,
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   LAUNCH_BOX_32_OCC(16);
-  auto eval = lk_ball_pose_evaluator<
+  LKBallPoseEvaluator<
+      Potential,
       Backward,
       DeviceDispatch,
       Dev,
       Real,
       Int,
       launch_t,
-      GradReal,
-      EnergyReal,
-      AccumulateEnergy>(ctx);
+      AccumulateEnergy,
+      Ctx>
+      eval{ctx};
   bool const use_compact = compact_neighbors.size(0) > 0;
 #ifdef __NVCC__
   if (use_compact) {
     // Use a fixed pair traversal for wider minimizer forces. Switching
     // specialization with batch size changes the order of float arithmetic.
     constexpr bool precise =
-        AccumulateEnergy && !std::is_same_v<GradReal, Real>;
+        AccumulateEnergy && !std::is_same_v<typename Ctx::Gradient, Real>;
     constexpr int min_split_workgroups = 1 << 15;
     bool const split =
         allow_split_pairs && (Backward || !ctx.output_block_pair_energies)
@@ -272,15 +251,14 @@ void lk_ball_pose_native(
 // Keep the mature sparse CUDA derivative accumulation policy independent of
 // the whole-pose shared-scratch optimization.
 template <
+    class Potential,
     bool Backward,
     template <tmol::Device> class Ops,
     tmol::Device D,
     typename Real,
     typename Int,
-    typename GradReal = Real,
-    typename EnergyReal = Real>
-void lk_ball_rotamer_native(
-    ContextManager& mgr, LKBallCtx<Real, Int, D, 2, GradReal, EnergyReal> ctx) {
+    class Ctx>
+void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   LAUNCH_BOX_32;
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
     using Shared = LKBallSharedMem<
@@ -291,9 +269,10 @@ void lk_ball_rotamer_native(
         launch_t>;
     SHARED_MEMORY Shared shared;
     if constexpr (Backward)
-      lk_ball_eval_derivs<Ops, D, Real, Int, launch_t>(ctx, shared, cta);
+      lk_ball_eval_derivs<Potential, Ops, D, Real, Int, launch_t>(
+          ctx, shared, cta);
     else
-      lk_ball_eval_energies_by_block<Ops, D, Real, Int, launch_t>(
+      lk_ball_eval_energies_by_block<Potential, Ops, D, Real, Int, launch_t>(
           ctx, shared, cta);
   };
   if constexpr (Backward)

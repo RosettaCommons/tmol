@@ -56,13 +56,22 @@ TMOL_DEVICE_FUNC Scores evaluate_atom_pairs(
   int const n1 = min(int(TILE), data.r1.n_atoms - start1);
   int const n2 = min(int(TILE), data.r2.n_atoms - start2);
   bool const diagonal = intra && start1 == start2;
-  for (int i = tid; i < n1 * n2; i += stride) {
-    int const atom1 = i / n2;
-    int const atom2 = i % n2;
-    if (diagonal && atom1 >= atom2) continue;
+  auto visit = [&](int atom1, int atom2) {
     auto const values = score(start1, start2, atom1, atom2, data);
     for_<Scores::size()>(
         [&](auto term) { total[term.value] += values[term.value]; });
+  };
+  if (stride == 1) {
+    // A single CPU lane visits rows in the same order without dividing
+    // or checking the diagonal for every pair.
+    for (int i = 0; i < n1; ++i)
+      for (int j = diagonal ? i + 1 : 0; j < n2; ++j) visit(i, j);
+  } else {
+    for (int i = tid; i < n1 * n2; i += stride) {
+      int const atom1 = i / n2;
+      int const atom2 = i % n2;
+      if (!diagonal || atom1 < atom2) visit(atom1, atom2);
+    }
   }
   return total;
 }

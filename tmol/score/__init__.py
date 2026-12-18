@@ -15,7 +15,6 @@ from tmol_core.scoring.channels import TERM_CLASSES
 
 # Import in topological order: dependencies before dependents.
 from . import _score_types  # noqa: F401
-from . import _bonded_atom  # noqa: F401
 from . import _chemical_database  # noqa: F401
 from . import _energy_term  # noqa: F401
 from . import _atom_type_dependent_term  # noqa: F401

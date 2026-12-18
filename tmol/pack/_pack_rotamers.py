@@ -529,9 +529,9 @@ class _DeviceSplitGraphExecution:
             chunk, n_bc, adj.cpu(), empty
         )
 
-    def _note_interaction_graph_chunk_topology(self, *args):
+    def _note_interaction_graph_chunk_topology(self, chunk, *args):
         return self._compiled._note_interaction_graph_chunk_topology(
-            *(self._up(x) for x in args[:9]), args[9].to(self._device), *args[10:]
+            chunk, *(self._up(x) for x in args[:7]), args[7].to(self._device), *args[8:]
         )
 
     def _finalize_interaction_graph_chunk_topology(self, *args):
@@ -539,11 +539,13 @@ class _DeviceSplitGraphExecution:
             *args[:6], args[6].cpu(), *args[7:]
         )
 
-    def _accumulate_interaction_graph_entries(self, *args):
+    def _accumulate_interaction_graph_entries(self, chunk, indices, values, *args):
         return self._compiled._accumulate_interaction_graph_entries(
-            *(self._up(x) for x in args[:12]),
-            *(x.to(self._device) for x in args[12:15]),
-            *args[15:],
+            chunk,
+            indices,
+            values,
+            *(self._up(x) for x in args[:-3]),
+            *(x.to(self._device) for x in args[-3:]),
         )
 
 

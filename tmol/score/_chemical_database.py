@@ -18,6 +18,7 @@ from tmol.types._attrs import ValidateAttrs
 from tmol_core.scoring.atom_types import (
     AcceptorHybridization,
     HYBRIDIZATION_NAMES,
+    atom_type_lookup,
     atom_type_parameters,
     block_type_indices,
 )
@@ -57,9 +58,13 @@ class AtomTypeParamResolver(ValidateAttrs):
 
     device: torch.device
 
+    @functools.cached_property
+    def _atom_name_lookup(self):
+        return atom_type_lookup(self.index)
+
     def block_type_indices(self, block_type):
         """Resolve real atoms, keeping the low-level padding sentinel separate."""
-        return block_type_indices(self.index, block_type)
+        return block_type_indices(self.index, block_type, lookup=self._atom_name_lookup)
 
     def type_idx(self, atom_types: NDArray[object][...]) -> Tensor[torch.int64][...]:
         """Convert array of atom type names to parameter indices.

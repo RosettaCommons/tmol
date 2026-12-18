@@ -91,11 +91,6 @@ class _TensorLeafPlan:
 
         return prepare_tensor_leaf_plan_numpy(pose, source, run_leaf_probe=run_probe)
 
-    @classmethod
-    def from_pose(cls, pose: PoseStack, source: torch.Tensor) -> _TensorLeafPlan:
-        raw, _ = cls.prepare(pose, source)
-        return cls(**_move_tensor_state(raw, pose.device))
-
     def __call__(
         self, heavy: torch.Tensor, *, _check_finite: bool = True
     ) -> torch.Tensor:

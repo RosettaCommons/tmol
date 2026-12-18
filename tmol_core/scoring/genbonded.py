@@ -22,7 +22,10 @@ from tmol_core.scoring.dunbrack_topology import dunbrack_scoring_table_indices
 from tmol_core.database.genbonded import _bond_btidx
 from tmol_core.scoring.hash_util import _make_hashtable_keys_values, _add_to_hashtable
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
-from tmol_core.scoring.torsion_ownership import _omega_connection
+from tmol_core.scoring.torsion_ownership import (
+    _omega_connection,
+    proper_torsions,
+)
 
 MAX_HIER_DEPTH = 5
 
@@ -73,16 +76,43 @@ class GenBondedPackedData(NamedTuple):
     source_block_type_index: numpy.ndarray
 
 
+def _generic_block(block, rosetta_typed):
+    return any(atom.atom_type not in rosetta_typed for atom in block.atoms)
+
+
+def _has_conjugation(block):
+    return any(c.name.startswith(CONJUGATION_PREFIX) for c in block.connections)
+
+
+def has_generic_atoms(types, indices, rosetta_typed):
+    """Generic atoms and covalent conjugates can own generic torsions."""
+    return any(
+        _generic_block(types[i], rosetta_typed) or _has_conjugation(types[i])
+        for i in numpy.unique(indices[indices >= 0])
+    )
+
+
+def _neighbors(bonds):
+    neighbors = {}
+    for a, b in bonds.tolist():
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+    return neighbors
+
+
+def _impropers(neighbors):
+    return [
+        (center, *sorted(adjacent))
+        for center, adjacent in neighbors.items()
+        if len(adjacent) == 3
+    ]
+
+
 class GenBondedPalette(PalettePreparation):
     def applies(self, types, indices):
-        rosetta = self.param_db.scoring.genbonded.rosetta_typed
-        for i in numpy.unique(indices[indices >= 0]):
-            block = types[i]
-            if any(a.atom_type not in rosetta for a in block.atoms) or any(
-                c.name.startswith(CONJUGATION_PREFIX) for c in block.connections
-            ):
-                return True
-        return False
+        return has_generic_atoms(
+            types, indices, self.param_db.scoring.genbonded.rosetta_typed
+        )
 
     def prepare_native(self, pbt):
         db = self.param_db
@@ -110,7 +140,7 @@ class GenBondedPreparation:
         self._dunbrack_database = dunbrack_database
         self.gen_database = genbonded_database
         self._type_to_idx = self.gen_database.make_type_to_idx()
-        self._all_type_names = self.gen_database.all_type_names()
+        self._all_type_names = list(self._type_to_idx)
         self._torsion_params_cache = {}
         self._improper_params_cache = {}
         self._element_for_atom_type = {
@@ -142,48 +172,19 @@ class GenBondedPreparation:
             shift += -2.0 * k4
         return -float(e.min() + shift)
 
-    def find_torsion_subgraphs(self, bonds: Any) -> numpy.ndarray:
-        """Return list of (i, j, k, l) tuples for all proper torsions in *bonds*.
+    def _torsion_row(self, entry):
+        """Use the same minimum-energy offset for intra- and inter-block torsions."""
+        terms = entry.k1, entry.k2, entry.k3, entry.k4
+        offset = entry.offset
+        if abs(offset) < 1e-6:
+            offset = self._calculate_offset(*terms)
+        return (*terms, offset)
 
-        Atoms are represented as local indices within the block.
-        """
-        torsions = []
+    def find_torsion_subgraphs(self, bonds):
+        return proper_torsions(_neighbors(bonds))
 
-        # Build adjacency map (bidirectional)
-        bondmap = {}
-        for a, b in bonds.tolist():
-            bondmap.setdefault(a, set()).add(b)
-            bondmap.setdefault(b, set()).add(a)
-
-        for atom1, nbrs1 in bondmap.items():
-            for atom2 in nbrs1:
-                for atom3 in bondmap[atom2]:
-                    if atom3 == atom1:
-                        continue
-                    for atom4 in bondmap[atom3]:
-                        if atom4 == atom2 or atom1 >= atom4:
-                            continue
-                        torsions.append((atom1, atom2, atom3, atom4))
-
-        return torsions
-
-    def find_improper_subgraphs(self, bonds: Any) -> numpy.ndarray:
-        """Return list of (center, n1, n2, n3) tuples for all improper torsions.
-
-        An atom is an improper center if it has exactly 3 bonded neighbors.
-        The three neighbor indices are returned in sorted (canonical) order.
-        """
-        # Build adjacency map (bidirectional)
-        bondmap = {}
-        for a, b in bonds.tolist():
-            bondmap.setdefault(a, set()).add(b)
-            bondmap.setdefault(b, set()).add(a)
-
-        return [
-            (center, *sorted(neighbors))
-            for center, neighbors in bondmap.items()
-            if len(neighbors) == 3
-        ]
+    def find_improper_subgraphs(self, bonds):
+        return _impropers(_neighbors(bonds))
 
     def get_atom_chem_type(self, block_type: RefinedResidueType, atom_idx: int) -> str:
         """Return the generic lookup reference, independently of ownership."""
@@ -208,7 +209,7 @@ class GenBondedPreparation:
 
     def resolve_torsion_params(
         self, block_type: RefinedResidueType, torsions: Any
-    ) -> tuple[numpy.ndarray, numpy.ndarray]:
+    ) -> tuple[list, numpy.ndarray]:
         """For each torsion tuple (i,j,k,l), look up its genbonded parameters.
 
         Returns (kept_torsions, params) where::
@@ -262,26 +263,13 @@ class GenBondedPreparation:
                 cache[key] = entry
             if entry is not None:
                 kept.append((i, j, k, last))
-                # Rosetta's calculate_offset() zeros the minimum when the
-                # database offset is 0 and nk_nonzero(k1,k2,k3) > 1.
-                # Non-zero database offsets override this entirely.
-                offset = entry.offset
-                if abs(offset) < 1e-6:
-                    offset = self._calculate_offset(
-                        entry.k1, entry.k2, entry.k3, entry.k4
-                    )
-                rows.append([entry.k1, entry.k2, entry.k3, entry.k4, offset])
+                rows.append(self._torsion_row(entry))
 
-        if rows:
-            params = numpy.array(rows, dtype=numpy.float32)
-        else:
-            params = numpy.zeros((0, 5), dtype=numpy.float32)
-
-        return kept, params
+        return kept, numpy.asarray(rows, dtype=numpy.float32).reshape(-1, 5)
 
     def resolve_improper_params(
         self, block_type: RefinedResidueType, impropers: Any
-    ) -> tuple[numpy.ndarray, numpy.ndarray]:
+    ) -> tuple[list, numpy.ndarray]:
         """For each improper tuple (center, n1, n2, n3), look up parameters.
 
         Returns (kept_impropers, params) where:
@@ -316,12 +304,7 @@ class GenBondedPreparation:
                 kept.append(quad)
                 rows.append([entry.k, entry.delta])
 
-        if rows:
-            params = numpy.array(rows, dtype=numpy.float32)
-        else:
-            params = numpy.zeros((0, 2), dtype=numpy.float32)
-
-        return kept, params
+        return kept, numpy.asarray(rows, dtype=numpy.float32).reshape(-1, 2)
 
     def atom_hierarchy_indices(self, atom_type: str) -> List[int]:
         """Return a list of up to MAX_HIER_DEPTH type indices for *atom_type*.
@@ -341,71 +324,52 @@ class GenBondedPreparation:
                 "MAX_HIER_DEPTH and GB_MAX_HIER_DEPTH together, or shorten the "
                 "chain in scoring/genbonded.yaml"
             )
-        result = []
-        for ht in hierarchy:
-            idx = self._type_to_idx.get(ht, -1)
-            result.append(idx)
-        # Pad to MAX_HIER_DEPTH
-        while len(result) < MAX_HIER_DEPTH:
-            result.append(-1)
-        return result
+        indices = [self._type_to_idx.get(ht, -1) for ht in hierarchy]
+        return indices + [-1] * (MAX_HIER_DEPTH - len(indices))
 
     def prepare_block(
         self, block_type: RefinedResidueType
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
-        # Validate once, before publishing any partially constructed annotation.
+        """Pack tagged local torsions and the lookup hierarchy for inter-block bonds."""
         self._validate_generic_references(block_type)
-
-        # --- Proper torsions ---
-        all_torsions = self.find_torsion_subgraphs(block_type.bond_indices)
-        kept_torsions, torsion_params = self.resolve_torsion_params(
-            block_type, all_torsions
+        hierarchy = numpy.empty(
+            (len(block_type.atoms), MAX_HIER_DEPTH), dtype=numpy.int32
         )
-
-        # --- Improper torsions ---
-        all_impropers = self.find_improper_subgraphs(block_type.bond_indices)
-        kept_impropers, improper_params = self.resolve_improper_params(
-            block_type, all_impropers
-        )
-
-        # --- Combine into single tagged tensor ---
-        # Layout: Vec<Int,5>  = [tag, a0, a1, a2, a3]
-        #           tag=0 -> proper torsion  (atoms: i,j,k,l)
-        #           tag=1 -> improper torsion (atoms: center, n1, n2, n3)
-        # Params: Vec<Real,5>
-        #           proper:   [k1, k2, k3, k4, offset]
-        #           improper: [k, delta, 0, 0, 0]
-        combined_subgraphs = []
-        combined_params = []
-
-        for atoms, p in zip(kept_torsions, torsion_params):
-            combined_subgraphs.append([0, *map(int, atoms)])
-            combined_params.append(
-                [float(p[0]), float(p[1]), float(p[2]), float(p[3]), float(p[4])]
+        for i in range(len(block_type.atoms)):
+            hierarchy[i] = self.atom_hierarchy_indices(
+                self.get_atom_chem_type(block_type, i)
             )
 
-        for (c, n1, n2, n3), p in zip(kept_impropers, improper_params):
-            combined_subgraphs.append([1, int(c), int(n1), int(n2), int(n3)])
-            combined_params.append([float(p[0]), float(p[1]), 0.0, 0.0, 0.0])
+        # Canonical blocks still supply the hierarchy for mixed connections.
+        if not _generic_block(block_type, self.gen_database.rosetta_typed):
+            return (
+                numpy.empty((0, 5), dtype=numpy.int32),
+                numpy.empty((0, 5), dtype=numpy.float32),
+                hierarchy,
+            )
+        neighbors = _neighbors(block_type.bond_indices)
+        proper, proper_params = self.resolve_torsion_params(
+            block_type, proper_torsions(neighbors)
+        )
+        improper, improper_params = self.resolve_improper_params(
+            block_type, _impropers(neighbors)
+        )
 
-        if combined_subgraphs:
-            intra_subgraphs = numpy.asarray(combined_subgraphs, dtype=numpy.int32)
-            intra_params = numpy.asarray(combined_params, dtype=numpy.float32)
-        else:
-            intra_subgraphs = numpy.zeros((0, 5), dtype=numpy.int32)
-            intra_params = numpy.zeros((0, 5), dtype=numpy.float32)
-
-        # --- Per-atom hierarchy index array ---
-        # Shape: (n_atoms, MAX_HIER_DEPTH) – integer indices into all_type_names.
-        # Allows the GPU kernel to walk the type hierarchy for inter-block
-        # torsion lookups.
-        n_atoms = len(block_type.atoms)
-        hier_arr = numpy.full((n_atoms, MAX_HIER_DEPTH), -1, dtype=numpy.int32)
-        for atom_idx in range(n_atoms):
-            atype = self.get_atom_chem_type(block_type, atom_idx)
-            hier_arr[atom_idx] = self.atom_hierarchy_indices(atype)
-
-        return intra_subgraphs, intra_params, hier_arr
+        # Tag 0 stores a proper torsion (k1..k4, offset). Tag 1 stores
+        # a center and its three neighbors with parameters (k, delta).
+        n = len(proper)
+        shape = (n + len(improper), 5)
+        graphs = numpy.empty(shape, dtype=numpy.int32)
+        graphs[:n, 0] = 0
+        graphs[n:, 0] = 1
+        if n:
+            graphs[:n, 1:] = proper
+        if improper:
+            graphs[n:, 1:] = improper
+        params = numpy.zeros(shape, dtype=numpy.float32)
+        params[:n] = proper_params
+        params[n:, :2] = improper_params
+        return graphs, params, hierarchy
 
     @cached_property
     def _dunbrack_lookup(self):
@@ -468,6 +432,8 @@ class GenBondedPreparation:
         if block_values is None:
             block_values = [self.prepare_block(bt) for bt in block_types]
         count = len(block_types)
+        if len(block_values) != count:
+            raise ValueError("Expected one generic bonded annotation per block type")
         # Native views require nonzero strides even for an empty table.
         rows = max(1, sum(len(graphs) for graphs, _, _ in block_values))
         width = max(1, max((len(h) for _, _, h in block_values), default=0))
@@ -556,10 +522,7 @@ class GenBondedPreparation:
         hash_keys = numpy.full((max(len(keys) * SCALE, 2), 6), -1, dtype=numpy.int32)
         hash_values = numpy.zeros((max(len(ranked), 1), 5), dtype=numpy.float32)
         for rank, (_, entry) in enumerate(ranked):
-            offset = entry.offset
-            if abs(offset) < 1e-6:
-                offset = self._calculate_offset(entry.k1, entry.k2, entry.k3, entry.k4)
-            hash_values[rank] = (entry.k1, entry.k2, entry.k3, entry.k4, offset)
+            hash_values[rank] = self._torsion_row(entry)
         for key, rank in keys.items():
             _add_to_hashtable(hash_keys, hash_values, rank, key, hash_values[rank])
 

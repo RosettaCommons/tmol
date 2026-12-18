@@ -380,6 +380,17 @@ endif()
 
 pybind11_add_module(_C MODULE ${_C_SOURCES})
 
+# The same registry supplies Torch, Metal and the standalone JAX wheel.
+set(_TMOL_GENERATED "${CMAKE_BINARY_DIR}/generated")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  tmol_core/scoring/channels.py tmol_core/scoring/native.py)
+execute_process(
+  COMMAND "${Python_EXECUTABLE}" -S -m tmol_core.scoring.native "${_TMOL_GENERATED}"
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+  COMMAND_ERROR_IS_FATAL ANY
+)
+target_include_directories(_C PRIVATE "${_TMOL_GENERATED}")
+
 # ── Apple Metal (MPS) backend ────────────────────────────────────────────────
 # Defaults on for macOS builds. The shaders are compiled at runtime by torch's
 # MPS shader-library API, so this needs no Metal toolchain at build time --
@@ -391,7 +402,6 @@ if(TMOL_ENABLE_MPS)
     message(FATAL_ERROR "TMOL_ENABLE_MPS requires an Apple platform")
   endif()
   include("${CMAKE_SOURCE_DIR}/cmake/TmolMetalShader.cmake")
-  set(_TMOL_GENERATED "${CMAKE_BINARY_DIR}/generated")
 
   target_sources(_C PRIVATE
     tmol/backends/metal/score/common/mps_launch.cpp
@@ -399,7 +409,6 @@ if(TMOL_ENABLE_MPS)
     tmol/backends/metal/score/gridscore/potentials/grid_score.mps.cpp
   )
   target_compile_definitions(_C PRIVATE WITH_MPS)
-  target_include_directories(_C PRIVATE "${_TMOL_GENERATED}")
 
   tmol_embed_metal_shader(_C pack/compiled/annealer_mps_kernels kAnnealerMetalShaderSource)
   tmol_embed_metal_shader(_C pack/compiled/streaming_interaction_graph_mps_kernels kStreamingInteractionGraphMetalShaderSource)

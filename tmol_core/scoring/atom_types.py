@@ -53,10 +53,15 @@ def atom_type_parameters(atom_types, *, ordered_like=None):
     return names, values
 
 
+def atom_type_lookup(names):
+    """Match physical atoms only, excluding the padding sentinel."""
+    return {name: i for i, name in enumerate(names) if name is not None}
+
+
 def block_type_indices(names, block_type, *, lookup=None):
     """Require every physical atom to resolve; None is reserved for padding."""
     if lookup is None:
-        lookup = {name: i for i, name in enumerate(names) if name is not None}
+        lookup = atom_type_lookup(names)
     indices = np.asarray(
         [lookup.get(atom.atom_type, -1) for atom in block_type.atoms], dtype=np.int64
     )

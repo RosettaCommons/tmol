@@ -1,6 +1,5 @@
 """Ligand typing, preparation, fragmentation, and serialization."""
 
-from tmol_core.ligand import AttachmentMappingError
 from tmol_core.ligand._block_type_smiles import (  # noqa: F401
     smiles_from_block_type,
     smiles_from_pose_stack,
@@ -32,7 +31,6 @@ from tmol_core.ligand._structure_to_smiles import (
 )  # noqa: F401
 
 __all__ = [
-    "AttachmentMappingError",
     "FRAGMENT_ID_ANNOTATION",
     "LigandPreparationError",
     "NonStandardResidueInfo",

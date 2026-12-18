@@ -1,12 +1,8 @@
 // Metal entry point for simulated annealing.
 //
 // Pre-expanded by the C preprocessor at build time and compiled at runtime;
-// see cmake/TmolMetalShader.cmake. The annealing itself lives in
-// annealer_kernels.hh, compiled here from the same source the CPU and CUDA
-// backends use. All this file does is what Metal demands a kernel entry do
-// and a called function cannot: read the thread's position from entry
-// attributes, name the address space of the bound buffers, and declare the
-// reduction scratch.
+// see cmake/TmolMetalShader.cmake. The trajectory body lives in
+// annealer_kernels.hh.
 //
 // One workgroup per trajectory; the three funnel phases share this entry and
 // are selected by the phase scalar, because they differ only in how a
@@ -20,7 +16,7 @@
 #include <tmol/utility/portable/metal_view.hh>
 #include <tmol/pack/compiled/annealer_kernels.hh>
 
-using tmol::score::common::DeviceOperations;
+using Ops = tmol::score::common::DeviceOperations<tmol::Device::MPS>;
 using tmol::score::common::WorkgroupLane;
 using namespace tmol::pack::compiled;
 
@@ -33,7 +29,7 @@ typedef AnnealerCtxT<tmol::portable::MetalView, float, int32_t> Ctx;
 
 kernel void annealer_run_f32(
     device const int64_t* meta [[buffer(0)]],
-      TMOL_MPS_BIND_18,
+    TMOL_MPS_BIND_18,
     uint cta [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint n_threads [[threads_per_threadgroup]]) {
@@ -44,10 +40,17 @@ kernel void annealer_run_f32(
   threadgroup float reduce_scratch[TMOL_N_SIMDS];
   Ctx ctx = tmol::score::common::mps_build_ctx<Ctx>(ptrs, meta);
   Lane lane(tid, n_threads, reduce_scratch);
-  annealer_run_trajectory<
-      DeviceOperations,
-      tmol::Device::MPS,
-      float,
-      int32_t,
-      launch_t::sm_ptx::nt>(ctx, int(cta), lane);
+  // Use 4 KiB of threadgroup memory for the active assignment when it fits.
+  constexpr int capacity = 1024;
+  threadgroup int32_t cache[capacity];
+  int const unit = int(cta);
+  int const pose = unit / ctx.n_traj;
+  int const traj = unit % ctx.n_traj;
+  constexpr int nt = launch_t::sm_ptx::nt;
+  if (ctx.pose_n_res[pose] <= capacity) {
+    annealer_run_trajectory<true, Ops, nt>(ctx, unit, lane, cache);
+  } else {
+    annealer_run_trajectory<false, Ops, nt>(
+        ctx, unit, lane, ctx.current_assignments[pose][traj]);
+  }
 }

@@ -1,10 +1,13 @@
 """Eager metadata plans for combining conformer samplers and enforcing budgets."""
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
-from tmol_core.runtime import to_numpy
+from tmol_core.array import check_int32
+from tmol_core.pack.correlation import correlation_indices
+from tmol_core.runtime import Array, to_numpy
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,29 @@ def validate_task_sample_budget(largest, index, shape, budget):
         )
 
 
+class ConformerOrigins(NamedTuple):
+    """Pose and block indices in the order used to construct a RotamerSet."""
+
+    n_rots_for_pose: Array
+    rot_offset_for_pose: Array
+    n_rots_for_block: Array
+    rot_offset_for_block: Array
+    pose_for_rot: Array
+    block_ind_for_rot: Array
+
+    def host_indices(self, *, pose_ind_for_atom, groups=(), **extra):
+        """Check all host indices before transferring a native conformer layout."""
+        counts = self.n_rots_for_block
+        fields = dict(
+            **self._asdict(),
+            group_for_block=correlation_indices(counts.shape, groups, counts),
+            pose_ind_for_atom=pose_ind_for_atom,
+            **extra,
+        )
+        message = "conformer indices exceed the native int32 capacity"
+        return {name: check_int32(v, message) for name, v in fields.items()}
+
+
 def conformer_origin_prefixes(block_counts, shape):
     """Share pose/residue prefix semantics on executor-owned count arrays."""
     pose_counts = block_counts.reshape(shape).sum(1)
@@ -193,4 +219,6 @@ def prepare_conformer_origins(shape, pose_of, block_of, considered):
     poses = np.asarray(pose_of, dtype=np.int64)[considered]
     blocks = np.asarray(block_of, dtype=np.int32)[considered]
     counts = np.bincount(considered, minlength=len(pose_of))
-    return (*conformer_origin_counts(shape, pose_of, block_of, counts), poses, blocks)
+    return ConformerOrigins(
+        *conformer_origin_counts(shape, pose_of, block_of, counts), poses, blocks
+    )

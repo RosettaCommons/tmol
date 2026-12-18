@@ -131,7 +131,12 @@ TMOL_DEVICE_FUNC void for_each_hbond_pair(
 
 // The donor heavy atom D and acceptor bases B and B0 are indexed by
 // global atom number. Skip missing D/B before evaluating derivatives.
-template <PairEvaluationMode Mode, Device Dev, typename Ctx, typename Real>
+template <
+    class Score,
+    PairEvaluationMode Mode,
+    Device Dev,
+    typename Ctx,
+    typename Real>
 TMOL_DEVICE_FUNC Real score_hbond(
     TMOL_THREAD Ctx const& ctx,
     TMOL_THREAD HBondGlobalParams<Real> const& params,
@@ -142,7 +147,6 @@ TMOL_DEVICE_FUNC Real score_hbond(
     int donor_type,
     int acceptor_type,
     Real upstream) {
-  using Score = hbond_score<Real, typename Ctx::Index>;
   int const donor = ctx.derived_atom_inds[hydrogen][0];
   int const base = ctx.derived_atom_inds[acceptor][1];
   if (donor < 0 || base < 0) return Real(0);
@@ -187,6 +191,7 @@ TMOL_DEVICE_FUNC Real score_hbond(
 }
 
 template <
+    class Score,
     bool Intra,
     PairEvaluationMode Mode,
     template <Device> class Dispatch,
@@ -238,7 +243,7 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
                     < 5)
                   return;
               }
-              data.total_hbond += score_hbond<Mode, Dev>(
+              data.total_hbond += score_hbond<Score, Mode, Dev>(
                   ctx,
                   data.global_params,
                   don.rot_coord_offset + h_atom,

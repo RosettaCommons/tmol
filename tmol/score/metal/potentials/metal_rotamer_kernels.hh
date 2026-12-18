@@ -252,7 +252,8 @@ void metal_rotamer_score_native(
     bool output_block_pair_energies,
     TView<Real, 2, D> V,
     TView<Vec<Real, 3>, 2, D> dV_dx,
-    TView<Real, 2, D> dTdV) {
+    TView<Real, 2, D> dTdV,
+    TView<Int, 2, D> movable = {}) {
   LAUNCH_BOX_32;
   int const max_n_conns = conn_virt.size(1);
   int const max_n_internal = bridge_internal_metal.size(2);
@@ -265,6 +266,10 @@ void metal_rotamer_score_native(
                  : dispatch_indices[0][dispatch_ind];
     int const rot_ind1 = terms_for_dispatch[0][dispatch_ind];
     int const rot_ind2 = terms_for_dispatch[1][dispatch_ind];
+    int const block_ind1 = block_ind_for_rot[rot_ind1];
+    if (common::region_is_frozen(
+            movable, pose_stack_inter_block_connections, pose_ind, block_ind1))
+      return;
     int const conn1 = terms_for_dispatch[2][dispatch_ind];
     int const block_type1 = block_type_ind_for_rot[rot_ind1];
     Int const offset1 = rot_coord_offset[rot_ind1];
@@ -277,7 +282,7 @@ void metal_rotamer_score_native(
       auto const bridge = bridge_from_code<Int, Real, D>(
           -2 - conn1,
           bridge_pose,
-          block_ind_for_rot[rot_ind1],
+          block_ind1,
           block_type1,
           block_type_ind_for_rot[rot_ind2],
           max_n_conns,
@@ -324,7 +329,6 @@ void metal_rotamer_score_native(
       return;
     }
 
-    int const block_ind1 = block_ind_for_rot[rot_ind1];
     int const conn2 =
         pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][1];
     int const block_type2 = block_type_ind_for_rot[rot_ind2];

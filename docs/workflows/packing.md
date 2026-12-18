@@ -37,6 +37,18 @@ See {ref}`FastRelax </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimizatio
 to combine packing with minimization, or {doc}`DNA/RNA <nucleic_acids>` for
 nucleic-acid samplers.
 
+## Reproducible packing
+
+Keep the seed, batch order, annealing device and thread count fixed.
+The CPU annealer uses a single trajectory below eight threads. With eight
+or more, it runs multiple trajectories and keeps the best candidates at
+each stage. The same seed can give different results across that boundary.
+
+PyTorch uses `torch.get_num_threads()`. JAX uses the host CPU count capped by
+`OMP_NUM_THREADS` when set. To compare the two, set `OMP_NUM_THREADS` before
+starting Python and confirm the PyTorch thread count matches. On Apple
+Silicon, set `TMOL_MPS_OFFLOAD=0` to keep PyTorch annealing on the CPU.
+
 CUDA's streaming interaction graph accumulates float32 score contributions in
 float64 scratch tables, then rounds once to the float32 tables consumed by the
 annealer. This reduces scheduling-dependent summation errors that can change

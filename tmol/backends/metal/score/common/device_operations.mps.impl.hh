@@ -155,6 +155,11 @@ struct DeviceOperations<tmol::Device::MPS> {
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
   }
 
+  static void synchronize_device_memory(MetalLane) {
+    threadgroup_barrier(
+        metal::mem_flags::mem_device | metal::mem_flags::mem_threadgroup);
+  }
+
   // Cooperative copy: the workgroup's threads stride through the range.
   template <int N_T, int WIDTH, typename T>
   static void copy_contiguous_data(

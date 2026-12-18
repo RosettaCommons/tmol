@@ -8,7 +8,7 @@
 
 #include <tmol/backends/torch/torch_exact_kernels.hh>
 #include <tmol/backends/torch/torch_nonbonded_kernels.hh>
-#include <tmol/pack/compiled/simulated_annealing.hh>
+#include <tmol/pack/compiled/annealer_cpu.hh>
 #include <tmol/score/common/whole_pose_scoring.hh>
 #include <tmol/utility/tensor/autograd_operator.hh>
 #include <tmol/utility/tensor/native_library.hh>
@@ -526,8 +526,9 @@ struct WaterMetaBox {
   tensor_list tensors;
 };
 
+template <WaterScore Op>
 class LKBallPoseAutograd
-    : public tmol::native::autograd::Function<LKBallPoseAutograd> {
+    : public tmol::native::autograd::Function<LKBallPoseAutograd<Op>> {
  public:
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
@@ -540,7 +541,7 @@ class LKBallPoseAutograd
       WaterMetaBox water_meta) {
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
       return d.lk_ball_pose_fwd(
-          rot_coords, water_coords, args, max_dis, output_block_pair);
+          Op, rot_coords, water_coords, args, max_dis, output_block_pair);
     });
     Tensor score = std::move(res[0]), nb = std::move(res[1]);
     if (!output_block_pair)
@@ -571,7 +572,7 @@ class LKBallPoseAutograd
         bp ? grad_outputs[0] : grad_outputs[0].unsqueeze(-1).unsqueeze(-1);
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
       return d.lk_ball_pose_bwd(
-          rot_coords, water_coords, args, nb, dTdV, bp, split, wmeta);
+          Op, rot_coords, water_coords, args, nb, dTdV, bp, split, wmeta);
     });
     grads[0] = std::move(res[0]);
     grads[1] = std::move(res[1]);
@@ -579,8 +580,9 @@ class LKBallPoseAutograd
   }
 };
 
+template <WaterScore Op>
 class LKBallRotamerAutograd
-    : public tmol::native::autograd::Function<LKBallRotamerAutograd> {
+    : public tmol::native::autograd::Function<LKBallRotamerAutograd<Op>> {
  public:
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
@@ -591,7 +593,7 @@ class LKBallRotamerAutograd
       bool output_block_pair) {
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
       return d.lk_ball_rot_fwd(
-          rot_coords, water_coords, args, max_dis, output_block_pair);
+          Op, rot_coords, water_coords, args, max_dis, output_block_pair);
     });
     ctx->save_for_backward(
         pack_saved({rot_coords, water_coords}, args, {res[1]}));
@@ -606,7 +608,7 @@ class LKBallRotamerAutograd
     std::vector<Tensor> args(saved.begin() + 2, saved.end() - 1);
     auto res = dispatch_device(rot_coords, [&](auto d) {
       return d.lk_ball_rot_bwd(
-          rot_coords, water_coords, args, disp, grad_outputs[0]);
+          Op, rot_coords, water_coords, args, disp, grad_outputs[0]);
     });
     grads[0] = std::move(res[0]);
     grads[1] = std::move(res[1]);
@@ -629,7 +631,8 @@ using ljlk_elec_pose_binding = native::AutogradOperator<LJLKElecPoseAutograd>;
 using weighted_fused_sum_binding =
     native::AutogradOperator<WeightedFusedSumAutograd>;
 using water_gen_binding = native::AutogradOperator<WaterGenAutograd>;
-using lk_ball_rot_binding = native::AutogradOperator<LKBallRotamerAutograd>;
+template <WaterScore Op>
+using lk_ball_rot_binding = native::AutogradOperator<LKBallRotamerAutograd<Op>>;
 
 std::vector<Tensor> build_compact_block_neighbors_op(
     Tensor rot_coords, std::vector<Tensor> args, double reach) {
@@ -776,7 +779,7 @@ std::vector<Tensor> lk_ball_pose_score_op(
     double max_dis,
     bool output_block_pair,
     bool allow_split_backward) {
-  return LKBallPoseAutograd::apply(
+  return LKBallPoseAutograd<WaterScore::lk_ball>::apply(
       rot_coords,
       water_coords,
       std::move(args),
@@ -786,7 +789,8 @@ std::vector<Tensor> lk_ball_pose_score_op(
       WaterMetaBox{});
 }
 
-std::vector<Tensor> lk_ball_pose_score_water_op(
+template <WaterScore Op, bool RequireMetadata = false>
+std::vector<Tensor> water_pair_pose_score(
     Tensor rot_coords,
     Tensor water_coords,
     std::vector<Tensor> args,
@@ -794,14 +798,16 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
     double max_dis,
     bool output_block_pair,
     bool allow_split_backward) {
-  TORCH_CHECK(
-      rot_coords.is_cuda()
-          && rot_coords.scalar_type() == tmol::native::kFloat32,
-      "Joint LK-ball water derivatives require CUDA float32");
-  TORCH_CHECK(
-      args.size() == 24 && water_meta.size() == 33,
-      "Invalid LK-ball score/water metadata");
-  return LKBallPoseAutograd::apply(
+  if (RequireMetadata || !water_meta.empty()) {
+    TORCH_CHECK(
+        rot_coords.is_cuda()
+            && rot_coords.scalar_type() == tmol::native::kFloat32,
+        "Joint LK-ball water derivatives require CUDA float32");
+    TORCH_CHECK(
+        args.size() == 24 && water_meta.size() == 33,
+        "Invalid LK-ball score/water metadata");
+  }
+  return LKBallPoseAutograd<Op>::apply(
       rot_coords,
       water_coords,
       std::move(args),
@@ -811,13 +817,24 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
       WaterMetaBox{std::move(water_meta)});
 }
 
+void check_pack_inputs(
+    std::vector<Tensor> const& args, size_t count, int64_t chunk_size) {
+  TORCH_CHECK(args.size() == count, "packing requires ", count, " tensors");
+  TORCH_CHECK(
+      chunk_size >= 1 && chunk_size <= INT32_MAX,
+      "packing chunk size must be a positive int32");
+  auto const device = args.back().device();
+  for (auto const& tensor : args)
+    TORCH_CHECK(
+        tensor.device() == device, "packing tensors must share a device");
+}
+
 std::vector<Tensor> pack_build_ig_op(
     int64_t bump_check,
     int64_t chunk_size,
     std::vector<Tensor> args,
     int64_t n_unique_entries) {
-  TORCH_CHECK(
-      args.size() == 8, "Expected six layout tensors, indices and energies");
+  check_pack_inputs(args, 8, chunk_size);
   return dispatch_device(args.back(), [&](auto d) {
     return d.pack_build_ig(bump_check, chunk_size, n_unique_entries, args);
   });
@@ -825,6 +842,11 @@ std::vector<Tensor> pack_build_ig_op(
 
 std::vector<Tensor> pack_stream_ig_op(
     int64_t op, int64_t chunk_size, std::vector<Tensor> args) {
+  constexpr std::array<size_t, 6> counts{3, 5, 3, 10, 7, 15};
+  TORCH_CHECK(
+      op >= 0 && op < int64_t(counts.size()), "invalid pack_stream_ig op");
+  // The first two stages only record blocks and have no chunk width.
+  check_pack_inputs(args, counts[op], op < 2 ? 1 : chunk_size);
   return dispatch_with_mps(args.back(), [&](auto d) {
     return d.pack_stream_ig(op, chunk_size, args);
   });
@@ -835,6 +857,16 @@ std::vector<Tensor> pack_anneal_op(
     int64_t chunk_size,
     int64_t n_hitemp_traj,
     std::vector<Tensor> args) {
+  // Tensor plans supply their own seeds instead of advancing the global RNG.
+  bool const seeded = args.size() == 13;
+  check_pack_inputs(args, seeded ? 13 : 12, chunk_size);
+  if (seeded)
+    TORCH_CHECK(
+        args[12].device().is_cpu() || args[12].is_cuda(),
+        "explicit annealer seeds require CPU or CUDA");
+  TORCH_CHECK(
+      max_n_rots_per_pose >= 0 && max_n_rots_per_pose <= INT32_MAX,
+      "annealer rotamer count exceeds int32");
   if (n_hitemp_traj < 4 || n_hitemp_traj > INT32_MAX)
     throw std::invalid_argument(
         "annealer trajectory count is outside int32 capacity");
@@ -846,37 +878,27 @@ std::vector<Tensor> pack_anneal_op(
 }
 
 Tensor pack_validate_energies_op(int64_t chunk_size, std::vector<Tensor> a) {
-  TORCH_CHECK(a.size() >= 9, "pack_validate_energies requires 9 input tensors");
-  for (size_t i = 0; i < 9; ++i) {
-    TORCH_CHECK(
-        a[i].device().is_cpu(), "pack_validate_energies requires CPU tensors");
-  }
-  TView<int, 2, Device::CPU> n_rots = TCAST(a[0]);
-  TView<int, 2, Device::CPU> oneb = TCAST(a[1]);
-  TView<int64_t, 1, Device::CPU> nb_row = TCAST(a[2]);
-  TView<int32_t, 1, Device::CPU> nb_blk = TCAST(a[3]);
-  TView<int64_t, 1, Device::CPU> nb_ch = TCAST(a[4]);
-  TView<int64_t, 1, Device::CPU> ch_off = TCAST(a[5]);
-  TView<float, 1, Device::CPU> e1 = TCAST(a[6]);
-  TView<float, 1, Device::CPU> e2 = TCAST(a[7]);
+  check_pack_inputs(a, 9, chunk_size);
+  TORCH_CHECK(
+      a.back().device().is_cpu(),
+      "pack_validate_energies requires CPU tensors");
+  pack::compiled::CpuInteractionGraph graph{};
+  graph.n_rotamers_for_res = TCAST(a[0]);
+  graph.oneb_offsets = TCAST(a[1]);
+  graph.neighbor_row_offsets = TCAST(a[2]);
+  graph.neighbor_blocks = TCAST(a[3]);
+  graph.neighbor_chunk_offset_offsets = TCAST(a[4]);
+  graph.chunk_offsets = TCAST(a[5]);
+  graph.energy1b = TCAST(a[6]);
+  graph.energy2b = TCAST(a[7]);
+  graph.chunk_size = int(chunk_size);
   TView<int, 3, Device::CPU> assign = TCAST(a[8]);
   int n_poses = int(assign.size(0)), n_traj = int(assign.size(1));
   auto sc = TPack<float, 2, Device::CPU>::zeros({n_poses, n_traj});
   for (int p = 0; p < n_poses; ++p)
     for (int i = 0; i < n_traj; ++i)
-      sc.view[p][i] = pack::compiled::total_energy_for_assignment(
-          n_rots[p],
-          oneb[p],
-          int32_t(chunk_size),
-          p,
-          int(n_rots.size(1)),
-          nb_row,
-          nb_blk,
-          nb_ch,
-          ch_off,
-          e1,
-          e2,
-          assign[p][i]);
+      sc.view[p][i] =
+          graph.total(p, graph.n_rotamers_for_res.size(1), assign[p][i]);
   return sc.tensor;
 }
 
@@ -1027,7 +1049,32 @@ std::vector<Tensor> rotamer_score(
       std::move(xyz), std::move(args), Id, pairs, topology_only);
 }
 
+template <int64_t Id>
+std::vector<Tensor> pair_pose_score(
+    Tensor xyz,
+    std::vector<Tensor> args,
+    double reach,
+    bool pairs,
+    bool split) {
+  return nb_pose_binding::call(
+      std::move(xyz), std::move(args), Id, reach, pairs, split);
+}
+
+template <int64_t Id>
+std::vector<Tensor> pair_rotamer_score(
+    Tensor xyz, std::vector<Tensor> args, double reach, bool pairs) {
+  return nb_rot_binding::call(
+      std::move(xyz), std::move(args), Id, reach, pairs);
+}
+
 TMOL_LIBRARY(tmol_bridge, m) {
+#define TMOL_REGISTER_PAIR(name, type, id)             \
+  m.def("pose_" #name, TMOL_FN(&pair_pose_score<id>)); \
+  m.def("rotamer_" #name, TMOL_FN(&pair_rotamer_score<id>));
+  TMOL_ATOM_PAIR_SCORES(TMOL_REGISTER_PAIR)
+  TMOL_CHARGE_PAIR_SCORES(TMOL_REGISTER_PAIR)
+  TMOL_HBOND_SCORES(TMOL_REGISTER_PAIR)
+#undef TMOL_REGISTER_PAIR
 #define TMOL_REGISTER_SCORE(name, type, id, ...)  \
   m.def("pose_" #name, TMOL_FN(&pose_score<id>)); \
   m.def("rotamer_" #name, TMOL_FN(&rotamer_score<id>));
@@ -1070,12 +1117,27 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def(
       "ljlk_elec_weighted_rotamer_scores",
       TMOL_FN(&ljlk_elec_weighted_rotamer_scores_op));
+  m.def(
+      "hbond_neighbor_reach",
+      TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
   m.def("hbond_bases", TMOL_FN(&hbond_bases_op));
   m.def("gather_hbond_bases", TMOL_FN(&gather_hbond_bases_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));
+#define TMOL_REGISTER_WATER_PAIR(name, type)                               \
+  m.def("pose_" #name, TMOL_FN(&water_pair_pose_score<WaterScore::name>)); \
+  m.def(                                                                   \
+      "rotamer_" #name,                                                    \
+      TMOL_FN(&lk_ball_rot_binding<WaterScore::name>::call));
+  TMOL_WATER_PAIR_SCORES(TMOL_REGISTER_WATER_PAIR)
+#undef TMOL_REGISTER_WATER_PAIR
+  // Existing Torch graphs use the original operator names.
   m.def("lk_ball_pose_score", TMOL_FN(&lk_ball_pose_score_op));
-  m.def("lk_ball_pose_score_water", TMOL_FN(&lk_ball_pose_score_water_op));
-  m.def("lk_ball_rotamer_score", TMOL_FN(&lk_ball_rot_binding::call));
+  m.def(
+      "lk_ball_pose_score_water",
+      TMOL_FN(&water_pair_pose_score<WaterScore::lk_ball, true>));
+  m.def(
+      "lk_ball_rotamer_score",
+      TMOL_FN(&lk_ball_rot_binding<WaterScore::lk_ball>::call));
   m.def("pack_build_ig", TMOL_FN(&pack_build_ig_op));
   m.def("pack_stream_ig", TMOL_FN(&pack_stream_ig_op));
   m.def("pack_anneal", TMOL_FN(&pack_anneal_op));

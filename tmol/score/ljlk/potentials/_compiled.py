@@ -4,17 +4,6 @@ from tmol._load_ext import _load_bridge
 _bridge = _load_bridge()
 
 
-def _ljlk_pose_scores(rot_coords, *rest):
-    return _bridge.nb_pose_score(
-        rot_coords,
-        [*rest[:11], *rest[12:24], rest[26]],
-        1,
-        float(rest[24]),
-        bool(rest[25]),
-        False,
-    )
-
-
 def _ljlk_elec_pose_scores(rot_coords, *rest, n_valid_rots=-1):
     if len(rest) == 28:
         n_valid_rots = rest[27]
@@ -43,16 +32,6 @@ def _ljlk_elec_weighted_pose_scores(rot_coords, *rest, n_valid_rots=-1):
 
 
 _weighted_fused_score_sum = _bridge.weighted_fused_score_sum
-
-
-def _ljlk_rotamer_scores(rot_coords, *rest):
-    return _bridge.nb_rotamer_score(
-        rot_coords,
-        [*rest[:12], *rest[13:25]],
-        1,
-        float(rest[25]),
-        bool(rest[26]),
-    )
 
 
 def _ljlk_elec_weighted_rotamer_scores(rot_coords, *rest):

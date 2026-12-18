@@ -203,6 +203,7 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
 // builds pass TView-backed state while a `.metal` entry passes MetalView-
 // backed state and runs the same code.
 template <
+    class Potential,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
     typename Real,
@@ -241,7 +242,7 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
         inter_dat,
         (polar_first ? pol_tile_ind : occ_tile_ind),
         (polar_first ? occ_tile_ind : pol_tile_ind));
-    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<lk_max_n_water>(
+    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<Potential, lk_max_n_water>(
         pol_ind,
         occ_ind,
         pol_tile_ind,
@@ -276,7 +277,7 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
     int const separation =
         ctx.block_type_path_distance[intra_dat.r1.block_type][pol_atom_ind]
                                     [occ_atom_ind];
-    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<lk_max_n_water>(
+    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<Potential, lk_max_n_water>(
         pol_ind,
         occ_ind,
         pol_tile_ind,
@@ -338,6 +339,7 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
 // traversal as the energy kernel; each pair scatters into the two
 // derivative accumulators instead of reducing into a score.
 template <
+    class Potential,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
     typename Real,
@@ -394,6 +396,7 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
            TMOL_THREAD LKBallResPairData<Real> const& respair_dat,
            int cp_separation) -> Real {
         return lk_ball_atom_derivs_full<
+            Potential,
             lk_tile_size,
             lk_max_n_water,
             Real,

@@ -2,18 +2,11 @@
 
 // Per-entry bodies of the streaming interaction-graph builder.
 //
-// Each pass of the builder walks a table of rotamer-pair energies, one entry
-// per thread: noting which blocks interact, noting which rotamer chunks
-// inside those block pairs do, and accumulating the energies into the
-// one-body and chunked two-body tables. The bodies live here, against an
-// explicit context, so the CPU and CUDA lambdas in
-// streaming_interaction_graph.impl.hh and the Metal entry points in
-// streaming_interaction_graph_mps_kernels.metal.in run the same source.
-//
-// Templated on the view so the field list is declared exactly once: the host
-// instantiates the context with TView, and a Metal translation unit -- which
-// cannot include the torch tensor layer -- with tmol::portable::MetalView.
+// CPU, CUDA and Metal visit one sparse rotamer pair per thread. The three
+// passes record block adjacency, mark occupied chunks and accumulate energies.
+// The host binds TView and the Metal shader binds MetalView.
 
+#include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/utility/portable/device.hh>
@@ -90,46 +83,14 @@ struct InteractionGraphEntryCtxT {
   }
 };
 
-// A block's last chunk may be shorter. Edges and their transposes
-// use the same chunk numbering and row-major cell layout.
-struct IgChunk {
-  int index, count, offset, size;
-
-  TMOL_HOST_DEVICE_FUNC int64_t pair(IgChunk other) const {
-    return int64_t(index) * other.count + other.index;
-  }
-  TMOL_HOST_DEVICE_FUNC int64_t entry(IgChunk other) const {
-    return int64_t(offset) * other.size + other.offset;
-  }
-};
-
-TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk(int local, int count, int width) {
-  int const index = local / width;
-  int const start = index * width;
-  int const remaining = count - start;
-  return {
-      index,
-      (count - 1) / width + 1,
-      local - start,
-      remaining < width ? remaining : width};
-}
-
-// The CSR position of the edge block -> neighbor; the edge must exist.
 template <typename Ctx>
 TMOL_HOST_DEVICE_FUNC int64_t ig_find_neighbor_edge(
     TMOL_THREAD Ctx const& ctx, int pose, int block, int neighbor) {
-  int const row = pose * ctx.max_n_molten_blocks + block;
-  int64_t lower = ctx.neighbor_row_offsets[row];
-  int64_t upper = ctx.neighbor_row_offsets[row + 1];
-  while (lower < upper) {
-    int64_t const middle = lower + (upper - lower) / 2;
-    if (ctx.neighbor_blocks[middle] < neighbor) {
-      lower = middle + 1;
-    } else {
-      upper = middle;
-    }
-  }
-  return lower;
+  return ig_find_edge(
+      ctx.neighbor_row_offsets,
+      ctx.neighbor_blocks,
+      pose * ctx.max_n_molten_blocks + block,
+      neighbor);
 }
 
 // Pass one: mark the two molten blocks of this entry adjacent.
@@ -205,7 +166,7 @@ TMOL_HOST_DEVICE_FUNC void ig_note_chunk_pair(
 
 // Pass three: add this entry's energy where it belongs -- the background
 // constant, a one-body energy, or both directions of a two-body energy.
-template <tmol::Device D, typename Real, typename Ctx>
+template <tmol::Device D, typename Ctx>
 TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
     TMOL_THREAD Ctx const& ctx, int index) {
   using score::common::accumulate;

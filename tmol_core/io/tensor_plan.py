@@ -1,10 +1,11 @@
 """Host layout for the portable OptH record used by both frontends."""
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.plan import rotamer_indices
 from tmol_core.pack.chi import chi4_by_defining_atom, ring_chi_phi_c_corrections
 from tmol_core.pack.conformer_layout import prepare_conformer_layout
 from tmol_core.pack.conformer_merge import (
@@ -31,16 +32,38 @@ def pose_score_inputs(pose):
     )
 
 
+def rotamer_score_indices(rotamers):
+    offsets, *indices = rotamer_indices(rotamers)
+    return (
+        offsets,
+        rotamers.pose_ind_for_atom,
+        *indices,
+        rotamers.block_type_ind_for_rot,
+    )
+
+
+class RotamerScoreInputs(NamedTuple):
+    """The fields of a RotamerSet stored in the native common argument order."""
+
+    coord_offset_for_rot: Any
+    pose_ind_for_atom: Any
+    first_rot_for_block: Any
+    first_rot_block_type: Any
+    block_ind_for_rot: Any
+    pose_for_rot: Any
+    block_type_ind_for_rot: Any
+    n_rots_for_pose: Any
+    rot_offset_for_pose: Any
+    n_rots_for_block: Any
+    rot_offset_for_block: Any
+    group_for_block: Any
+    max_n_rots_per_pose: int
+
+
 def rotamer_score_inputs(rot, groups):
     """For a rotamer set each block starts at its global rotamer offset."""
-    return (
-        rot.coord_offset_for_rot,
-        rot.pose_ind_for_atom,
-        rot.rot_offset_for_block,
-        rot.first_rot_block_type,
-        rot.block_ind_for_rot,
-        rot.pose_for_rot,
-        rot.block_type_ind_for_rot,
+    return RotamerScoreInputs(
+        *rotamer_score_indices(rot),
         rot.n_rots_for_pose,
         rot.rot_offset_for_pose,
         rot.n_rots_for_block,

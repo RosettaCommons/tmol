@@ -111,8 +111,11 @@ def test_atom_mask_ignores_padding_in_a_heterogeneous_batch(backend, api, pose, 
     np.testing.assert_array_equal(to_numpy(actual), expected, strict=True)
 
 
-def test_masked_block_pair_unweighted_entry_points(api, pose, sfxn, default_database):
-    mask = block_mask(pose, [5])
+@pytest.mark.parametrize("blocks", [[5], []], ids=["one-movable", "all-frozen"])
+def test_masked_block_pair_unweighted_entry_points(
+    api, backend, pose, sfxn, default_database, blocks
+):
+    mask = block_mask(pose, blocks)
     single = api.ScoreFunction(default_database, device=pose.device)
     single.set_weight(api.ScoreType.fa_elec, 1.0)
     for score in (single, sfxn):
@@ -121,6 +124,21 @@ def test_masked_block_pair_unweighted_entry_points(api, pose, sfxn, default_data
         _assert_close(
             scorer.unweighted_scores(pose.coords), lanes, rtol=1.3e-6, atol=1e-5
         )
+        # Compare only the changing energy. Whole-pose scoring normally
+        # adds back the frozen constant that block-pair scoring omits.
+        whole = score.render_whole_pose_scoring_module(
+            pose, movable_blocks=mask, include_frozen_energy=False
+        )
+        _assert_close(
+            to_numpy(lanes).sum(axis=(-2, -1)), whole.unweighted_scores(pose.coords)
+        )
+        _, grad = backend.scorer_value_and_grad(scorer, pose.coords)
+        _, expected = backend.scorer_value_and_grad(whole, pose.coords)
+        # Metal rounds each whole-pose force contribution to a 2**-13 grid.
+        atol = 1e-2 if backend.requested_device == "mps" else 1e-4
+        _assert_close(grad, expected, rtol=1e-4, atol=atol)
+        if not blocks:
+            np.testing.assert_array_equal(grad, 0)
         if score is single:
             frozen = to_numpy(mask)[0] == 0
             assert not to_numpy(lanes)[..., frozen, :][..., frozen].any()

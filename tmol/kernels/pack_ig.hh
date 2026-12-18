@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include <tmol/kernels/ops.hh>
+#include <tmol/kernels/tensor_ref.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_bounds.hh>
 #include <tmol/pack/compiled/interaction_graph_retention.hh>
@@ -27,55 +29,111 @@
 
 namespace tmol::kernels {
 
-template <Device D, typename Real, typename Value, typename Int>
-void run_ig_accumulate(
-    ContextManager& mgr,
-    int chunk_size,
-    TView<int32_t, 2, D> sparse_inds,
-    TView<Real, 1, D> sparse_energies,
-    TView<int32_t, 1, D> block_ind_for_rot,
-    TView<int64_t, 2, D> orig_block_to_molten,
-    TView<Int, 2, D> rot_offset_for_block,
-    TView<int64_t, 2, D> rotamer_for_nonmolten_block,
-    TView<Int, 2, D> n_bc_rots_for_molten_block,
-    TView<Int, 2, D> bc_rot_offset_for_molten_block,
-    TView<int64_t, 1, D> neighbor_row_offsets,
-    TView<int32_t, 1, D> neighbor_blocks,
-    TView<int64_t, 1, D> neighbor_chunk_offset_offsets,
-    TView<int64_t, 1, D> chunk_offsets,
-    TView<Value, 1, D> bg,
-    TView<Value, 1, D> e1b,
-    TView<Value, 1, D> e2b) {
-  int n = score::common::checked_dispatch_size(
-      sparse_inds.size(1), "IG accumulate entries");
-  if (n == 0) return;
-  pack::compiled::InteractionGraphEntryCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      Int,
-      Value>
-      c{};
-  c.sparse_inds = sparse_inds;
-  c.sparse_energies = sparse_energies;
-  c.block_ind_for_rot = block_ind_for_rot;
-  c.orig_block_to_molten = orig_block_to_molten;
-  c.rot_offset_for_block = rot_offset_for_block;
-  c.rotamer_for_nonmolten_block = rotamer_for_nonmolten_block;
-  c.n_bc_rots_for_molten_block = n_bc_rots_for_molten_block;
-  c.bc_rot_offset_for_molten_block = bc_rot_offset_for_molten_block;
-  c.neighbor_row_offsets = neighbor_row_offsets;
-  c.neighbor_blocks = neighbor_blocks;
-  c.neighbor_chunk_offset_offsets = neighbor_chunk_offset_offsets;
-  c.chunk_offsets = chunk_offsets;
-  c.bg_bg_energies = bg;
-  c.energy1b = e1b;
-  c.energy2b = e2b;
+// Streaming pages use one operand order on CPU, CUDA and Metal. The bridge
+// supplies strided Torch views or checked DLPack views of these same fields.
+template <Device D, typename Int, typename Real = float, typename Accum = Real>
+using IgEntryContext = pack::compiled::InteractionGraphEntryCtxT<
+    score::common::TViewBinder<D>::template View,
+    Real,
+    Int,
+    Accum>;
+
+template <Device D, typename Int, typename Inputs>
+auto bind_ig_blocks(Inputs const& in) {
+  IgEntryContext<D, Int> c{};
+  c.block_ind_for_rot = in.template v<int32_t, 1>(0, {-1});
+  c.orig_block_to_molten = in.template v<int64_t, 2>(1, {-1, -1});
+  c.block_adjacency =
+      in.template v<int32_t, 3>(2, {c.orig_block_to_molten.size(0), -1, -1});
+  int64_t const blocks = score::common::checked_dispatch_size(
+      c.block_adjacency.size(1), "IG molten blocks");
+  if (c.block_adjacency.size(2) != (blocks + 31) / 32)
+    throw std::invalid_argument("invalid IG block adjacency width");
+  c.sparse_inds = in.template v<int32_t, 2>(3, {3, -1});
+  return c;
+}
+
+template <Device D, typename Int, typename Inputs>
+auto bind_ig_chunks(Inputs const& in, int chunk_size) {
+  IgEntryContext<D, Int> c{};
+  c.rot_offset_for_block = in.template v<Int, 2>(0, {-1, -1});
+  auto const poses = c.rot_offset_for_block.size(0);
+  c.block_ind_for_rot = in.template v<int32_t, 1>(1, {-1});
+  c.orig_block_to_molten =
+      in.template v<int64_t, 2>(2, {poses, c.rot_offset_for_block.size(1)});
+  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(3, {poses, -1});
+  int64_t const rows = score::common::checked_dispatch_product(
+      poses, c.n_bc_rots_for_molten_block.size(1), "IG neighbor rows");
+  c.neighbor_row_offsets = in.template v<int64_t, 1>(4, {rows + 1});
+  c.neighbor_blocks = in.template v<int32_t, 1>(5, {-1});
+  c.neighbor_chunk_bitset_offsets =
+      in.template v<int64_t, 1>(6, {c.neighbor_blocks.size(0)});
+  c.chunk_adjacency = in.template v<int32_t, 1>(7, {-1});
+  c.sparse_inds = in.template v<int32_t, 2>(8, {3, -1});
   c.chunk_size = chunk_size;
-  c.max_n_molten_blocks = int(n_bc_rots_for_molten_block.size(1));
+  c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
+  return c;
+}
+
+template <
+    Device D,
+    typename Int,
+    typename Real,
+    typename Accum = Real,
+    typename Inputs>
+auto bind_ig_energies(Inputs const& in, int chunk_size) {
+  IgEntryContext<D, Int, Real, Accum> c{};
+  c.sparse_inds = in.template v<int32_t, 2>(0, {3, -1});
+  c.sparse_energies = in.template v<Real, 1>(1, {c.sparse_inds.size(1)});
+  c.block_ind_for_rot = in.template v<int32_t, 1>(2, {-1});
+  c.orig_block_to_molten = in.template v<int64_t, 2>(3, {-1, -1});
+  auto const poses = c.orig_block_to_molten.size(0);
+  auto const blocks = c.orig_block_to_molten.size(1);
+  c.rot_offset_for_block = in.template v<Int, 2>(4, {poses, blocks});
+  c.rotamer_for_nonmolten_block = in.template v<int64_t, 2>(5, {poses, blocks});
+  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(6, {poses, -1});
+  c.bc_rot_offset_for_molten_block =
+      in.template v<Int, 2>(7, {poses, c.n_bc_rots_for_molten_block.size(1)});
+  int64_t const rows = score::common::checked_dispatch_product(
+      poses, c.n_bc_rots_for_molten_block.size(1), "IG neighbor rows");
+  c.neighbor_row_offsets = in.template v<int64_t, 1>(8, {rows + 1});
+  c.neighbor_blocks = in.template v<int32_t, 1>(9, {-1});
+  c.neighbor_chunk_offset_offsets =
+      in.template v<int64_t, 1>(10, {c.neighbor_blocks.size(0)});
+  c.chunk_offsets = in.template v<int64_t, 1>(11, {-1});
+  c.chunk_size = chunk_size;
+  c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
+  if constexpr (std::is_same_v<Real, Accum>) {
+    c.bg_bg_energies = in.template v<Real, 1>(12, {poses});
+    c.energy1b = in.template v<Real, 1>(13, {-1});
+    c.energy2b = in.template v<Real, 1>(14, {-1});
+  }
+  return c;
+}
+
+template <Device D, typename Launch, bool Chunks, typename Ctx>
+void run_ig_note(ContextManager& mgr, Ctx c) {
+  int n = score::common::checked_dispatch_size(
+      c.sparse_inds.size(1), "IG topology");
+  if (n == 0) return;
+  KernelOps<D>::template forall_independent<Launch>(
+      mgr, n, [c] TMOL_DEVICE_FUNC(int i) {
+        if constexpr (Chunks)
+          pack::compiled::ig_note_chunk_pair<KernelOps, D>(c, i);
+        else
+          pack::compiled::ig_note_block_pair<KernelOps, D>(c, i);
+      });
+}
+
+template <Device D, typename Ctx>
+void run_ig_accumulate(ContextManager& mgr, Ctx c) {
+  int n = score::common::checked_dispatch_size(
+      c.sparse_inds.size(1), "IG accumulate entries");
+  if (n == 0) return;
   LAUNCH_BOX_128;
   KernelOps<D>::template forall<launch_t>(
       mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
-        pack::compiled::ig_accumulate_entry<D, Real>(c, idx);
+        pack::compiled::ig_accumulate_entry<D>(c, idx);
       });
 }
 
@@ -499,23 +557,63 @@ template <
     Device D,
     typename Real,
     typename I,
-    template <typename, size_t, Device> class Pack>
+    template <typename, size_t, Device> class Pack,
+    typename Inputs>
 CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
     ContextManager& mgr,
+    Inputs const& in,
     int chunk_size,
     bool bump_check,
     int64_t n_unique,
     bool wide_cuda,
-    TView<I, 1, D> rot_off_pose,
-    TView<I, 2, D> n_rots_blk,
-    TView<I, 2, D> rot_off_blk,
-    TView<I, 1, D> pose_for_rot,
-    TView<int32_t, 1, D> blk_for_rot,
-    TView<int32_t, 2, D> sparse_inds,
-    TView<Real, 1, D> sparse_e) {
+    bool validate_entries) {
   using namespace pack::compiled;
-  int64_t const poses = n_rots_blk.size(0);
-  int64_t const rots = pose_for_rot.size(0);
+  auto n_rots_pose = in.template v<I, 1>(0, {-1});
+  int64_t poses = n_rots_pose.size(0);
+  auto rot_off_pose = in.template v<I, 1>(1, {poses});
+  auto n_rots_blk = in.template v<I, 2>(2, {poses, -1});
+  int64_t blocks = n_rots_blk.size(1);
+  auto rot_off_blk = in.template v<I, 2>(3, {poses, blocks});
+  auto pose_for_rot = in.template v<I, 1>(4, {-1});
+  int64_t rots = pose_for_rot.size(0);
+  auto blk_for_rot = in.template v<int32_t, 1>(5, {rots});
+  auto sparse_inds = in.template v<int32_t, 2>(6, {3, -1});
+  int64_t n_entries = sparse_inds.size(1);
+  auto sparse_e = in.template v<Real, 1>(7, {n_entries});
+  int n_entries_d = score::common::checked_dispatch_size(
+      n_entries, "build_ig sparse entries");
+
+  if (validate_entries && n_entries_d > 0) {
+    auto flags = Pack<int32_t, 1, D>::zeros({1});
+    auto fl_v = flags.view;
+    int64_t np_i = poses, nr_i = rots;
+    LAUNCH_BOX_128;
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
+          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+              r2 = sparse_inds[2][idx];
+          Real v = sparse_e[idx];
+          if (!(v == v) || v - v != Real(0) || p < 0 || p >= np_i || r1 < 0
+              || r1 >= nr_i || r2 < 0 || r2 >= nr_i) {
+            KernelOps<D>::bitwise_or(fl_v[0], 1);
+            return;
+          }
+          if (pose_for_rot[r1] != p || pose_for_rot[r2] != p)
+            KernelOps<D>::bitwise_or(fl_v[0], 2);
+          if (r1 != r2 && blk_for_rot[r1] == blk_for_rot[r2])
+            KernelOps<D>::bitwise_or(fl_v[0], 4);
+        });
+    int32_t f = KernelOps<D>::reduce(
+        mgr, flags.view.data(), 1, tmol::portable::plus_t<int32_t>());
+    if (f & 1)
+      throw std::invalid_argument("invalid energy or sparse conformer index");
+    if (f & 2)
+      throw std::invalid_argument("sparse entries cannot join different poses");
+    if (f & 4)
+      throw std::invalid_argument(
+          "sparse entries cannot join distinct alternatives of one block");
+  }
+
   auto keep_rot =
       Pack<int64_t, 1, D>::full({rots}, bump_check ? int64_t(0) : int64_t(1));
   if (bump_check) {
@@ -700,37 +798,48 @@ StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
 template <
     Device D,
     template <typename, size_t, Device> class Pack,
+    typename Inputs,
     typename ParallelFor>
 std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     int64_t max_rotamers,
     int64_t chunk_size,
     int64_t n_trajectories,
-    TView<int32_t, 1, D> pose_n,
-    TView<int32_t, 1, D> n_rot_p,
-    TView<int32_t, 1, D> off_p,
-    TView<int32_t, 2, D> n_rot_r,
-    TView<int32_t, 2, D> oneb,
-    TView<int32_t, 1, D> res_rot,
-    TView<int64_t, 1, D> nb_row,
-    TView<int32_t, 1, D> nb_blk,
-    TView<int64_t, 1, D> nb_coff,
-    TView<int64_t, 1, D> coff,
-    TView<float, 1, D> e1b,
-    TView<float, 1, D> e2b,
-    const uint64_t* cuda_seeds,
-    bool independent_pose_seeds,
-    uint64_t cpu_seed,
-    bool cpu_funnel,
+    Inputs const& in,
+    TensorRef const& seeds,
+    int64_t cpu_threads,
     ParallelFor&& parallel_for) {
   using namespace pack::compiled;
+  using I = int32_t;
+  auto pose_n = in.template v<I, 1>(0, {-1});
   int64_t poses = pose_n.size(0);
+  auto n_rot_p = in.template v<I, 1>(1, {poses});
+  auto off_p = in.template v<I, 1>(2, {poses});
+  auto n_rot_r = in.template v<I, 2>(3, {poses, -1});
   int64_t res = n_rot_r.size(1);
+  auto oneb = in.template v<I, 2>(4, {poses, res});
+  auto res_rot = in.template v<I, 1>(5, {-1});
   int64_t rots = res_rot.size(0);
+  int64_t const pose_res = int64_t(
+      score::common::checked_dispatch_product(poses, res, "anneal poses*res"));
+  auto nb_row = in.template v<int64_t, 1>(6, {pose_res + 1});
+  auto nb_blk = in.template v<I, 1>(7, {-1});
+  auto nb_coff = in.template v<int64_t, 1>(8, {nb_blk.size(0)});
+  auto coff = in.template v<int64_t, 1>(9, {-1});
+  auto e1b = in.template v<float, 1>(10, {rots});
+  auto e2b = in.template v<float, 1>(11, {-1});
+
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
     (void)rots;
-    (void)cpu_seed;
-    (void)cpu_funnel;
+    constexpr size_t phases = 3 * sizeof(uint64_t);
+    size_t const bytes = seeds.size_bytes();
+    bool const per_pose = poses > 1 && bytes == size_t(poses) * phases;
+    check(
+        seeds.data && (per_pose || bytes == phases)
+            && reinterpret_cast<uintptr_t>(seeds.data) % alignof(uint64_t) == 0,
+        "anneal CUDA requires three aligned phase seeds, shared or per pose");
+    auto cuda_seeds = static_cast<uint64_t const*>(seeds.data);
+    (void)cpu_threads;
     (void)parallel_for;
     AnnealerTrajectoryCounts counts{int(n_trajectories)};
     auto scores = Pack<float, 2, D>::zeros({poses, counts.final});
@@ -765,33 +874,16 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
         e1b,
         e2b};
     detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
+    auto run = [&](auto width) {
+      run_cuda_annealer<decltype(width)::value>(
+          ctx, graph, cuda_seeds, ws, scores.view, assign.view, per_pose);
+    };
     if (chunk_size == 16)
-      run_cuda_annealer<16>(
-          ctx,
-          graph,
-          cuda_seeds,
-          ws,
-          scores.view,
-          assign.view,
-          independent_pose_seeds);
+      run(std::integral_constant<int, 16>{});
     else if (chunk_size == 32)
-      run_cuda_annealer<32>(
-          ctx,
-          graph,
-          cuda_seeds,
-          ws,
-          scores.view,
-          assign.view,
-          independent_pose_seeds);
+      run(std::integral_constant<int, 32>{});
     else
-      run_cuda_annealer<0>(
-          ctx,
-          graph,
-          cuda_seeds,
-          ws,
-          scores.view,
-          assign.view,
-          independent_pose_seeds);
+      run(std::integral_constant<int, 0>{});
     return {std::move(scores), std::move(assign)};
 #else
     throw std::runtime_error(
@@ -800,15 +892,20 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
   } else {
 #ifndef __CUDACC__
     (void)max_rotamers;
-    (void)cuda_seeds;
+    uint64_t cpu_seed;
+    check(
+        seeds.data && seeds.size_bytes() == sizeof(cpu_seed),
+        "anneal CPU requires an 8-byte seed");
+    std::memcpy(&cpu_seed, seeds.data, sizeof(cpu_seed));
     AnnealerTrajectoryCounts counts(int(n_trajectories), true);
+    bool const cpu_funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
     int final_n = cpu_funnel ? counts.final : 1;
     auto scores = Pack<float, 2, D>::zeros({poses, final_n});
     auto assign = Pack<int32_t, 3, D>::zeros({poses, final_n, res});
     auto cur_assign =
         Pack<int32_t, 3, D>::zeros({cpu_funnel ? 0 : poses, 1, res});
     auto rot_scr = Pack<int32_t, 1, D>::zeros({cpu_funnel ? 0 : rots});
-    CpuAnnealerContext<score::common::TViewBinder<D>::template View> c{};
+    CpuAnnealerContext c{};
     c.pose_n_res = pose_n;
     c.n_rotamers_for_pose = n_rot_p;
     c.rotamer_offset_for_pose = off_p;

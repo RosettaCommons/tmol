@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -12,15 +14,18 @@
 #include <tmol/score/hbond/potentials/params.hh>
 #include <tmol/score/ljlk/potentials/ljlk_ctx.hh>
 #include <tmol/score/ljlk/potentials/params.hh>
+#include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
 #include <tmol/score/lk_ball/potentials/params.hh>
 
 namespace tmol::torch_bridge {
 
-enum NonbondedOp : int64_t {
-  NB_ELEC = 0,
-  NB_LJLK = 1,
-  NB_HBOND = 2,
+// This tag is internal. Serialized Torch calls keep the registered operator
+// name.
+enum class WaterScore {
+#define TMOL_WATER_TAG(name, type) name,
+  TMOL_WATER_PAIR_SCORES(TMOL_WATER_TAG)
+#undef TMOL_WATER_TAG
 };
 
 namespace detail {

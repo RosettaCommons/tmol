@@ -275,7 +275,86 @@ def test_unused_missing_parameters_and_zero_virtual_parameters_allowed(
 ):
     vrt = _residue(fresh_default_restype_set, "VRT")
     pose = _pose(api, device, fresh_default_restype_set, [ala, vrt])
-    backend.prepare_term(term, _without_type(default_database, "CH2"))(pose)
+    prepare = backend.prepare_term(term, _without_type(default_database, "CH2"))
+    prepare(pose)
+
+    # A design rotamer can introduce CH2 even when the starting sequence has none.
+    arg = _residue(fresh_default_restype_set, "ARG")
+    packed = api.PackedBlockTypes.from_restype_list(
+        fresh_default_restype_set.chem_db,
+        fresh_default_restype_set,
+        [ala, vrt, arg],
+        device=device,
+    )
+    with pytest.raises(ValueError, match="ARG.*CB.*CH2.*lj_radius"):
+        prepare(pose.replace(packed_block_types=packed))
+    prepare(pose)
+
+
+def _hbond_annotations(backend, database, pbt, *, pack):
+    if backend.framework == "jax":
+        from tmol_jax.score.terms import prepare_hbond_metadata
+
+        return prepare_hbond_metadata(pbt, database)
+
+    from tmol.score.hbond._hbond_dependent_term import HBondDependentTerm
+
+    term = HBondDependentTerm(database, device=backend.device)
+    blocks = []
+    for block in pbt.active_block_types:
+        term.setup_block_type(block)
+        assert hasattr(block, "hbbt_params")
+        blocks.append(block.hbbt_params)
+    if not pack:
+        return blocks, None
+    term.setup_packed_block_types(pbt)
+    return blocks, attr.asdict(pbt.hbpbt_params, recurse=False)
+
+
+@pytest.mark.parametrize("stage", ["blocks", "packed", "reuse"])
+def test_hbond_annotations(backend, default_database, pbt, stage):
+    blocks, packed = _hbond_annotations(
+        backend, default_database, pbt, pack=stage != "blocks"
+    )
+    for block, params in zip(pbt.active_block_types, blocks, strict=True):
+        assert params.is_hydrogen.shape == (block.n_atoms,)
+    if stage == "blocks":
+        return
+    if stage == "reuse":
+        again, cached = _hbond_annotations(backend, default_database, pbt, pack=True)
+        for a, b in zip(blocks, again, strict=True):
+            assert a is b
+        for field, value in packed.items():
+            assert cached[field] is value
+    for field, values in packed.items():
+        for row, block in zip(to_numpy(values), blocks, strict=True):
+            expected = getattr(block, field)
+            np.testing.assert_equal(row[: len(expected)], expected)
+
+
+def test_serine_hbond_tiles(backend, default_database, fresh_default_restype_set, api):
+    types = fresh_default_restype_set
+    ser = _residue(types, "SER")
+    pbt = api.PackedBlockTypes.from_restype_list(
+        types.chem_db, types, [ser], device=backend.device
+    )
+    (params,), _ = _hbond_annotations(backend, default_database, pbt, pack=False)
+    for counts in (params.tile_n_donH, params.tile_n_don_hvy, params.tile_n_acc):
+        np.testing.assert_equal(np.array([2], dtype=np.int32), counts)
+
+    def tile(first, second):
+        expected = np.full((1, 32), -1, dtype=np.int32)
+        expected[0, :2] = first, second
+        return expected
+
+    atom = ser.atom_to_idx
+    donors = tile(atom["N"], atom["OG"])
+    np.testing.assert_equal(tile(atom["H"], atom["HG"]), params.tile_donH_inds)
+    np.testing.assert_equal(donors, params.tile_don_hvy_inds)
+    np.testing.assert_equal(donors, params.tile_donH_hvy_inds)
+    np.testing.assert_equal(tile(0, 0), params.tile_which_donH_of_donH_hvy)
+    np.testing.assert_equal(tile(atom["O"], atom["OG"]), params.tile_acc_inds)
+    np.testing.assert_equal(tile(0, 1), params.tile_acceptor_n_attached_H)
 
 
 def _prepare_hbond(backend, database, pose, hb):

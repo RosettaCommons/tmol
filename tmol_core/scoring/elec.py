@@ -77,6 +77,19 @@ def lookup_order(name: str) -> tuple[str, tuple[str, ...]]:
     return base, tuple(dict.fromkeys((patches, *terminal_conjugations, *tags, "")))
 
 
+def _charge_override(block):
+    return getattr(block, "elec_partial_charges", None)
+
+
+def charge_override_settings(block_types):
+    """Snapshot mutable per-atom overrides for block and palette cache keys."""
+    return tuple(
+        (i, tuple(sorted(row.items())))
+        for i, block in enumerate(block_types)
+        if (row := _charge_override(block)) is not None
+    )
+
+
 def partial_charges_for_block(
     block_type,
     partial_charges: PartialChargeTable,
@@ -92,6 +105,9 @@ def partial_charges_for_block(
     precedence over database rows and must contain every physical atom; the
     missing-value fallback never applies to an incomplete override.
     """
+
+    if overrides is None:
+        overrides = _charge_override(block_type)
 
     def charge_map(bt):
         residue, variants = lookup_order(bt.name)

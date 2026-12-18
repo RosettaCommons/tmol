@@ -1,10 +1,6 @@
 import attr
-import cattr
-
 import pandas
-
 import torch
-
 
 from tmol.types._torch import Tensor
 from tmol.types._tensor import TensorGroup
@@ -109,49 +105,34 @@ class LJLKParamResolver(ValidateAttrs):
     def from_param_resolver(
         cls, atom_type_resolver: AtomTypeParamResolver, ljlk_database: LJLKDatabase
     ):
-        # Reference existing atom type index from atom_type_resolver
-        atom_type_index = atom_type_resolver.index
-        device = atom_type_resolver.device
+        host = ljlk_type_parameters(atom_type_resolver.index, ljlk_database)
+        return cls._from_host(atom_type_resolver, ljlk_database, host)
 
-        # Convert float entries into 1-d tensors
-        def at_least_1d(t):
-            if t.dim() == 0:
-                return t.expand((1,))
-            return t
-
+    @classmethod
+    def _from_host(cls, atom_types, database, host):
+        device = atom_types.device
         global_params = LJLKGlobalParams(
             **{
-                n: at_least_1d(torch.tensor(v, device=device))
-                for n, v in cattr.unstructure(ljlk_database.global_parameters).items()
+                name: torch.tensor(
+                    getattr(database.global_parameters, name), device=device
+                ).reshape(-1)
+                for name in attr.fields_dict(LJLKGlobalParams)
             }
         )
-
-        host = ljlk_type_parameters(atom_type_index, ljlk_database)
-        values = host.values
-        fields = LJLK_FIELDS
-        invalid_type_parameters = host.invalid_type_parameters
-        is_carbon_lk = torch.from_numpy(host.is_carbon_lk).to(device)
-
-        # Convert the param record dataframe into typed TensorGroup
         type_params = LJLKTypeParams(
-            # Reference parameters from atom_type_resolver
-            is_acceptor=atom_type_resolver.params.is_acceptor,
-            acceptor_hybridization=atom_type_resolver.params.acceptor_hybridization,
-            is_donor=atom_type_resolver.params.is_donor,
-            is_hydroxyl=atom_type_resolver.params.is_hydroxyl,
-            is_polarh=atom_type_resolver.params.is_polarh,
+            **attr.asdict(atom_types.params, recurse=False),
             **{
-                name: torch.tensor(values[:, i], dtype=torch.float32, device=device)
-                for i, name in enumerate(fields)
+                name: torch.tensor(
+                    host.values[:, i], dtype=torch.float32, device=device
+                )
+                for i, name in enumerate(LJLK_FIELDS)
             },
-            is_hydrogen=atom_type_resolver.params.is_hydrogen,
-            is_carbon_lk=is_carbon_lk,
+            is_carbon_lk=torch.from_numpy(host.is_carbon_lk).to(device),
         )
-
         return cls(
-            atom_type_index=atom_type_index,
+            atom_type_index=atom_types.index,
             global_params=global_params,
             type_params=type_params,
             device=device,
-            invalid_type_parameters=invalid_type_parameters,
+            invalid_type_parameters=host.invalid_type_parameters,
         )
