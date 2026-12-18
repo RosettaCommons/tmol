@@ -587,9 +587,11 @@ Append a single entry to <code class="docutils literal notranslate"><span class=
 <p>Both frontends use the values for whole poses, block diagonals and
 rotamers. Coordinate derivatives are zero. This pattern needs no native
 code. For configurable values, declare the option names, implement
-<code class="docutils literal notranslate"><span class="pre">set_options</span></code> and include the settings in <code class="docutils literal notranslate"><span class="pre">value_source</span></code>. Disable pose
-caching with <code class="docutils literal notranslate"><span class="pre">cache_values</span> <span class="pre">=</span> <span class="pre">False</span></code> while overrides are active. See
-<code class="docutils literal notranslate"><span class="pre">ReferenceEnergy</span></code> in <code class="docutils literal notranslate"><span class="pre">ref.py</span></code> for mutable weight maps.</p>
+<code class="docutils literal notranslate"><span class="pre">set_options</span></code> and include the settings in <code class="docutils literal notranslate"><span class="pre">value_source</span></code>. Both frontends check
+these settings when rendering. For mutable weights, return an immutable
+tuple of entries as in <code class="docutils literal notranslate"><span class="pre">ReferenceEnergy</span></code> in <code class="docutils literal notranslate"><span class="pre">ref.py</span></code>. After editing the
+<code class="docutils literal notranslate"><span class="pre">ref_weights</span></code> mapping passed to <code class="docutils literal notranslate"><span class="pre">set_options</span></code>, render again to pick up the
+new weights. Previously rendered scorers keep their original values.</p>
 </section>
 <section id="registering-a-native-score">
 <h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
