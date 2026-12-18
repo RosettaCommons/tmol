@@ -1418,8 +1418,9 @@ records each [public](#what-counts-as-public) signature in
 changes in a way that could change an existing call. Each failure names one of
 the cases below.
 
-These changes keep every existing call binding as before, so they are recorded
-without failing:
+These changes keep every existing call binding as before. The check records
+them in the snapshot and fails once, like black, so the updated snapshot can be
+staged and committed with the change:
 - a new optional parameter after the existing positional ones or among the
   keyword-only ones;
 - a default for a required parameter;
@@ -1435,7 +1436,10 @@ A break is accepted only with a migration entry, committed with the change: a
 release note fragment, `changes/+<signature>.breaking.md`, that is one row of
 the release's migration table. The check writes the row with what changed and
 `TODO` in place of the calls; the entry is complete once those cells hold an
-existing call and its replacement. At release, `towncrier build` publishes the
+existing call and its replacement. The check finds an entry by the signature in
+its `tmol-api` comment, so it may be renamed to `<pull request>.breaking.md` to
+link the pull request in the release notes. Each break has one entry: don't
+write another breaking fragment for it. At release, `towncrier build` publishes the
 entries in the release notes and removes them. An entry describes the break
 from the signature callers of the last release use: the check updates it after
 later compatible changes and deletes it when that signature is restored. CI
@@ -1496,16 +1500,27 @@ This covers parameter and return annotations, including those of `*args` and
 annotation may fail, and a different return type can break what they do with
 the result. Annotations are compared as source text, so the check can't tell
 widening from narrowing and reports both, as well as respellings such as
-`Optional[int]` → `int | None`.
+`Optional[int]` → `int | None`. A missing annotation means `Any` to a type
+checker, so adding or removing `Any` is not a change. Nor is the return
+annotation of `__init__`: a constructor call returns the new instance.
 
 ### COMPAT008
 
 **Decorator changed**
 
 This covers `@staticmethod`, `@classmethod`, `@property` with its setter and
-deleter, `@overload`, and `async`. Each changes how the name is used: a property
-is read without a call, a class method receives the class first, and an async
-function returns a coroutine.
+deleter, `@cached_property`, `@overload`, `@abstractmethod`, and `async`. Each
+changes how the name is used: a property is read without a call, a class method
+receives the class first, an async function returns a coroutine, and an
+abstract method must be overridden by subclasses.
+
+It also covers decorators that change what callers can do with a call:
+`@contextmanager` and `@asynccontextmanager` (used with `with`),
+`@torch.no_grad`, `@torch.enable_grad` and `@torch.inference_mode` (whether
+results carry gradients and can be used by autograd), and `@functools.cache` and
+`@functools.lru_cache` (arguments must be hashable). Other decorators, such as
+argument validation, are not checked. Removing a property's setter or deleter makes
+assigning to or deleting the attribute fail.
 
 ### COMPAT009
 

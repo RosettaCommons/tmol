@@ -1922,8 +1922,9 @@ records each <a class="reference internal" href="#what-counts-as-public"><span c
 <code class="docutils literal notranslate"><span class="pre">scripts/api_signatures.txt</span></code> and fails when a recorded signature disappears or
 changes in a way that could change an existing call. Each failure names one of
 the cases below.</p>
-<p>These changes keep every existing call binding as before, so they are recorded
-without failing:</p>
+<p>These changes keep every existing call binding as before. The check records
+them in the snapshot and fails once, like black, so the updated snapshot can be
+staged and committed with the change:</p>
 <ul class="simple">
 <li><p>a new optional parameter after the existing positional ones or among the
 keyword-only ones;</p></li>
@@ -1939,7 +1940,10 @@ this list.</p>
 release note fragment, <code class="docutils literal notranslate"><span class="pre">changes/+&lt;signature&gt;.breaking.md</span></code>, that is one row of
 the release’s migration table. The check writes the row with what changed and
 <code class="docutils literal notranslate"><span class="pre">TODO</span></code> in place of the calls; the entry is complete once those cells hold an
-existing call and its replacement. At release, <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span></code> publishes the
+existing call and its replacement. The check finds an entry by the signature in
+its <code class="docutils literal notranslate"><span class="pre">tmol-api</span></code> comment, so it may be renamed to <code class="docutils literal notranslate"><span class="pre">&lt;pull</span> <span class="pre">request&gt;.breaking.md</span></code> to
+link the pull request in the release notes. Each break has one entry: don’t
+write another breaking fragment for it. At release, <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span></code> publishes the
 entries in the release notes and removes them. An entry describes the break
 from the signature callers of the last release use: the check updates it after
 later compatible changes and deletes it when that signature is restored. CI
@@ -1992,15 +1996,25 @@ text, so <code class="docutils literal notranslate"><span class="pre">1</span></
 annotation may fail, and a different return type can break what they do with
 the result. Annotations are compared as source text, so the check can’t tell
 widening from narrowing and reports both, as well as respellings such as
-<code class="docutils literal notranslate"><span class="pre">Optional[int]</span></code> → <code class="docutils literal notranslate"><span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">Optional[int]</span></code> → <code class="docutils literal notranslate"><span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span></code>. A missing annotation means <code class="docutils literal notranslate"><span class="pre">Any</span></code> to a type
+checker, so adding or removing <code class="docutils literal notranslate"><span class="pre">Any</span></code> is not a change. Nor is the return
+annotation of <code class="docutils literal notranslate"><span class="pre">__init__</span></code>: a constructor call returns the new instance.</p>
 </section>
 <section id="compat008">
 <h3>COMPAT008<a class="headerlink" href="#compat008" title="Link to this heading">#</a></h3>
 <p><strong>Decorator changed</strong></p>
 <p>This covers <code class="docutils literal notranslate"><span class="pre">&#64;staticmethod</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;classmethod</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;property</span></code> with its setter and
-deleter, <code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code>, and <code class="docutils literal notranslate"><span class="pre">async</span></code>. Each changes how the name is used: a property
-is read without a call, a class method receives the class first, and an async
-function returns a coroutine.</p>
+deleter, <code class="docutils literal notranslate"><span class="pre">&#64;cached_property</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;abstractmethod</span></code>, and <code class="docutils literal notranslate"><span class="pre">async</span></code>. Each
+changes how the name is used: a property is read without a call, a class method
+receives the class first, an async function returns a coroutine, and an
+abstract method must be overridden by subclasses.</p>
+<p>It also covers decorators that change what callers can do with a call:
+<code class="docutils literal notranslate"><span class="pre">&#64;contextmanager</span></code> and <code class="docutils literal notranslate"><span class="pre">&#64;asynccontextmanager</span></code> (used with <code class="docutils literal notranslate"><span class="pre">with</span></code>),
+<code class="docutils literal notranslate"><span class="pre">&#64;torch.no_grad</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;torch.enable_grad</span></code> and <code class="docutils literal notranslate"><span class="pre">&#64;torch.inference_mode</span></code> (whether
+results carry gradients and can be used by autograd), and <code class="docutils literal notranslate"><span class="pre">&#64;functools.cache</span></code> and
+<code class="docutils literal notranslate"><span class="pre">&#64;functools.lru_cache</span></code> (arguments must be hashable). Other decorators, such as
+argument validation, are not checked. Removing a property’s setter or deleter makes
+assigning to or deleting the attribute fail.</p>
 </section>
 <section id="compat009">
 <h3>COMPAT009<a class="headerlink" href="#compat009" title="Link to this heading">#</a></h3>
