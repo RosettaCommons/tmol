@@ -1418,8 +1418,9 @@ records each [public](#what-counts-as-public) signature in
 changes in a way that could change an existing call. Each failure names one of
 the cases below.
 
-These changes keep every existing call binding as before, so they are recorded
-without failing:
+These changes keep every existing call binding as before. The check records
+them in the snapshot and fails once, like black, so the updated snapshot can be
+staged and committed with the change:
 - a new optional parameter after the existing positional ones or among the
   keyword-only ones;
 - a default for a required parameter;
