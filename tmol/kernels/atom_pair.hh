@@ -129,15 +129,4 @@ struct AtomPairKernel {
   }
 };
 
-#define TMOL_DECLARE_TYPED(name, type, id) \
-  using name##_pair = AtomPairKernel<type, false>;
-#define TMOL_DECLARE_CHARGED(name, type, id) \
-  using name##_pair = AtomPairKernel<type, true>;
-TMOL_ATOM_PAIR_SCORES(TMOL_DECLARE_TYPED)
-TMOL_CHARGE_PAIR_SCORES(TMOL_DECLARE_CHARGED)
-#undef TMOL_DECLARE_TYPED
-#undef TMOL_DECLARE_CHARGED
-
-#define TMOL_PAIR_SCORES(V) TMOL_ATOM_PAIR_SCORES(V) TMOL_CHARGE_PAIR_SCORES(V)
-
 }  // namespace tmol::kernels

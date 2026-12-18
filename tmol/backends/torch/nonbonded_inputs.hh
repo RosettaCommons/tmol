@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>

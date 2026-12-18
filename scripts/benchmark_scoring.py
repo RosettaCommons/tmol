@@ -1,4 +1,4 @@
-"""Benchmark synchronized beta2016 scoring in one frontend per process."""
+"""Time beta2016 scoring or compare FastRelax outcomes with one scorer."""
 
 import argparse
 from functools import partial
@@ -39,6 +39,12 @@ def parse_args():
     reference.add_argument(
         "--reference", type=Path, help="reuse saved coordinates and check results"
     )
+    reference.add_argument(
+        "--relaxed",
+        type=Path,
+        nargs="+",
+        help="rescore these endpoints and the input with beta2016 instead of timing",
+    )
     args = parser.parse_args()
     if min(args.batches) < 1 or args.repeats < 1:
         parser.error("batch sizes and repeats must be positive")
@@ -61,6 +67,32 @@ def check_result(mode, result, expected, batch, host):
         energy, grad = result
         check(energy, expected[0], 5e-3)
         check(grad, expected[1], 0.05)
+
+
+def compare_relaxed(pose, paths, read, sfxn, host, get_sequence):
+    # Repacking can change residue variants and atom order. Render each
+    # structure against its own topology with the same full score weights.
+    def energy(structure):
+        scorer = sfxn.render_whole_pose_scoring_module(structure)
+        value = host(scorer(structure.coords)).item()
+        if not np.isfinite(value):
+            raise ValueError("nonfinite beta2016 energy")
+        return value
+
+    start = energy(pose)
+    sequence = get_sequence(pose)
+    chains = host(pose.chain_id)
+    drops = []
+    for path in paths:
+        end = read(path)
+        if get_sequence(end) != sequence or not np.array_equal(
+            host(end.chain_id), chains
+        ):
+            raise ValueError(f"{path} has a different sequence or chain layout")
+        final = energy(end)
+        drops.append(start - final)
+        print(f"{path} start={start:.6f} final={final:.6f} decrease={drops[-1]:.6f}")
+    print(f"n={len(drops)} mean_decrease={np.mean(drops):.6f}")
 
 
 def main():
@@ -105,8 +137,13 @@ def main():
             partial(jax.device_put, device=device),
         )
 
-    pose = api.pose_stack_from_file(args.pdb, device=device, optimize_hydrogens=False)
+    read = partial(api.pose_stack_from_file, device=device, optimize_hydrogens=False)
+    pose = read(args.pdb)
     sfxn = api.beta2016_score_function(device=device)
+    if args.relaxed:
+        compare_relaxed(pose, args.relaxed, read, sfxn, host, api.get_sequence)
+        return
+
     xyz = host(pose.coords)
     expected = None
     if args.reference:

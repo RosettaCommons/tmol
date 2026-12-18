@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 // Buffer bindings for a Metal entry point.
 //
 // A context's views arrive as positional untyped buffers (see mps_launch.hh),

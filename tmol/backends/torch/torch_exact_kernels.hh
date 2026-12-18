@@ -1,6 +1,8 @@
 // Shared CPU/CUDA exact-math Torch kernel dispatch over portable TMol kernels.
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 #include <array>
 #include <cstdint>
 #include <limits>

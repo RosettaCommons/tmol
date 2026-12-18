@@ -81,6 +81,7 @@ def test_native_license_files_and_metadata(tmp_path):
     for name in (
         "tmol_jax_native/__init__.py",
         "xla_bridge.cpp",
+        "include/tmol/native_scores.hh",
         "include/tmol/utility/nvtx.hh",
         "include/tmol/extern/Eigen/Core",
         "include/tmol/extern/moderngpu/kernel_scan.hxx",
