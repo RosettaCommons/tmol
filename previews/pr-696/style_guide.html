@@ -1739,6 +1739,8 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-constant-per-residue-type"><span class="std std-ref">constant per-residue scores</span></a>,
+define the value and any configurable options in shared Python code.</p>
 <p>For <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">native score registration</span></a>,
 declare the execution family in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the
 native type in the corresponding shared list.

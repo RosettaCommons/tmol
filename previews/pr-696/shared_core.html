@@ -571,6 +571,26 @@ nonzero weight of a term to zero removes it from the scorer.</p></li>
 <code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
 in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
 </ul>
+<section id="registering-a-constant-per-residue-type">
+<h3>Registering a constant per residue type<a class="headerlink" href="#registering-a-constant-per-residue-type" title="Link to this heading">#</a></h3>
+<p>For a coordinate-independent one-body term, implement
+<code class="docutils literal notranslate"><span class="pre">block_type_value(self,</span> <span class="pre">block)</span></code> on a <code class="docutils literal notranslate"><span class="pre">ResidueValue</span></code> subclass in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/</span></code>. The method returns a scalar for a residue type.
+By default, <code class="docutils literal notranslate"><span class="pre">self.param_db</span></code> holds the parameter database.
+Append a single entry to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Reference scoring uses this pattern.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"ref"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span>
+    <span class="s2">"RefEnergyTerm"</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span><span class="s2">"ref"</span><span class="p">,),</span>
+    <span class="n">residue_value</span><span class="o">=</span><span class="s2">"ref.ReferenceEnergy"</span><span class="p">,</span> <span class="n">options</span><span class="o">=</span><span class="p">(</span><span class="s2">"ref_weights"</span><span class="p">,),</span>
+<span class="p">),</span>
+</pre></div>
+</div>
+<p>Both frontends use the values for whole poses, block diagonals and
+rotamers. Coordinate derivatives are zero. This pattern needs no native
+code. For configurable values, declare the option names, implement
+<code class="docutils literal notranslate"><span class="pre">set_options</span></code> and include the settings in <code class="docutils literal notranslate"><span class="pre">value_source</span></code>. Disable pose
+caching with <code class="docutils literal notranslate"><span class="pre">cache_values</span> <span class="pre">=</span> <span class="pre">False</span></code> while overrides are active. See
+<code class="docutils literal notranslate"><span class="pre">ReferenceEnergy</span></code> in <code class="docutils literal notranslate"><span class="pre">ref.py</span></code> for mutable weight maps.</p>
+</section>
 <section id="registering-a-native-score">
 <h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
 <p>For an existing execution pattern, add one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> in
@@ -646,7 +666,18 @@ table and channel counts, accumulation policy and table binder. See
 mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.</p>
-<p><code class="docutils literal notranslate"><span class="pre">bind_native_terms</span></code> supplies the public classes. Existing Torch overrides
+<p>For configurable bonded or connection tables, declare the option names
+in <code class="docutils literal notranslate"><span class="pre">TermSpec.options</span></code>. Implement <code class="docutils literal notranslate"><span class="pre">set_options</span></code> on your <code class="docutils literal notranslate"><span class="pre">PalettePreparation</span></code>
+subclass and store the resolved values in <code class="docutils literal notranslate"><span class="pre">self.preparation_settings</span></code> as
+a tuple of immutable scalars. Both frontends include this tuple in their
+table and pose cache keys. For example, a term with an optional energy
+shift can use the following method.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">set_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">options</span><span class="p">):</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">shift</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shift"</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">preparation_settings</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">shift</span><span class="p">,)</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">bind_score_terms</span></code> supplies the public classes. Existing Torch overrides
 preserve annotation identity and mutable parameters. The C++ lists emit
 the Torch operators and JAX FFI targets. A new execution family still
 needs an adapter for its calling convention. Fused whole-pose plans have
@@ -900,6 +931,7 @@ source-tree probes.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-constant-per-residue-type">Registering a constant per residue type</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#radial-atom-pairs">Radial atom pairs</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#hydrogen-bonds">Hydrogen bonds</a></li>
