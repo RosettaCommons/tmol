@@ -21,6 +21,7 @@ from tmol.kinematics._kinematics import (
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
+from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.kinematics.fold_forest import FoldForest
@@ -462,7 +463,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 if warm is None:
                     return False
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, stream=stream):
+                with capture_guard(), torch.cuda.graph(graph, stream=stream):
                     res = self._direct_eval_body(static_in, for_graph_capture=True)
                     assert res is not None
                     static_e, static_g = res
@@ -505,11 +506,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         if mode not in ("forward", "forward_backward", "both"):
             raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
         from tmol.score._score_function import _InferenceCUDAGraph
-        from tmol.score.common._cuda_graph import CapturedScoringGraph
 
         graph_module = _KinematicScoringModule(
             self.kin_module,
-            self.whole_pose_scoring_module._graph_capturable_module(),
+            self.whole_pose_scoring_module._graph_capturable_module(
+                self._kinematic_scoring.base_coords
+            ),
             self._kinematic_scoring.base_dofs,
             self._kinematic_scoring.base_coords,
             self._dof_flat_idx,
