@@ -32,6 +32,12 @@ repos:
             )$
   - repo: local
     hooks:
+      - id: tmol-release-fragments
+        name: release note fragments (changes/)
+        entry: python scripts/check_release_fragments.py
+        language: python
+        pass_filenames: false
+        files: ^(changes/|pyproject\.toml$|scripts/check_release_fragments\.py$)
       - id: tmol-api-style
         name: tmol API and code style (docs/style_guide.md)
         entry: python scripts/check_api_style.py

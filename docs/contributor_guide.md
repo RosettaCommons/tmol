@@ -83,7 +83,8 @@ formatting and checked API rules.
 
 ## Pull requests
 
-Before opening a PR:
+Before opening a PR, add a [release note fragment](#release-notes) if the
+change affects users, and run:
 
 ```bash
 pre-commit run --all-files
@@ -94,6 +95,72 @@ make -C docs html
 
 If your change touches CUDA kernels, packing, scoring terms, or minimization,
 include the relevant GPU tests or explain why they were not run locally.
+
+## Release notes
+
+Release notes are built from fragments with
+[towncrier](https://towncrier.readthedocs.io/). A pull request that changes
+what users see adds one fragment to `changes/`, named
+`+<short-name>.<type>.md`, for example `+ligand-logging.feature.md`, or
+`<pull request>.<type>.md` if you already know the number; CI checks that a
+numbered fragment uses its pull request's number. At release, each `+` fragment
+is renamed after the pull request that added it, so the notes link to it; you
+don't need to rename it. A number written in the name is kept even when the
+change reaches the main branch inside another pull request, as in a stack. Write one or two sentences for users, in
+Markdown.
+
+| Type | For |
+|---|---|
+| `breaking` | A change that breaks existing calls |
+| `deprecation` | A name or behaviour that still works but warns, and the release that removes it |
+| `feature` | New functionality |
+| `bugfix` | A fix to incorrect behaviour |
+| `performance` | Faster or lighter, with the same results |
+| `docs` | User-facing documentation and tutorials |
+
+A `breaking` fragment is one row of the release's migration table, an existing
+call, its replacement and what changed:
+
+```markdown
+| `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` | `device` is keyword-only |
+```
+
+Pre-commit rejects a name that starts with neither a number nor `+`, an empty
+fragment, a heading, a code block (use inline code), and a `breaking` fragment
+that isn't one table row with every cell filled in. The "Release notes" check on each
+pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
+the pull request `skip-release-notes` and the check is skipped. Preview the
+notes for the pending fragments with:
+
+```bash
+towncrier build --draft --version NEXT
+```
+
+## Making a release
+
+1. Set the new version in `pyproject.toml`, both as `version` and in the
+   `tmol-ops-cu12==` and `tmol-ops-cu13==` pins of its `cu12` and `cu13`
+   extras, and the version and `tmol==` pin in `packages/cu12/pyproject.toml`
+   and `packages/cu13/pyproject.toml`.
+2. Run `python scripts/name_release_fragments.py`. It renames each
+   `+<name>.<type>.md` fragment after the pull request whose commit added it,
+   read from the `(#N)` in the squash-merge subject, and lists any it can't
+   name, such as fragments from rebase-merged pull requests; rename those by
+   hand if you know the number, or they keep no link. Use `--dry-run` to
+   preview.
+3. Run `towncrier build --version X.Y.Z --yes`. It writes
+   `docs/release_notes/X.Y.Z.md` from the fragments and removes them.
+4. Add a short introduction under the title of the new notes, edit the
+   generated text where needed, and add the file to the release notes in
+   `docs/index.rst`.
+5. Label the release pull request `skip-release-notes`, merge it, then push the
+   tag `vX.Y.Z`. The publish workflow uses the notes file as the GitHub release
+   text.
+6. Once the wheels are published, point the Colab tutorials at them: set
+   `TMOL_RELEASE` in `docs/tutorial/notebook_setup.py`, and the version the
+   setup installs in `docs/installation.md` and
+   `docs/tutorial/01_tmol_tutorial.ipynb`. Colab needs published wheels, so
+   these stay on the previous release until then.
 
 ## API documentation
 

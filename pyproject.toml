@@ -65,6 +65,7 @@ dev = [
     "black==26.10.1",
     "flake8==7.4.1",
     "pre-commit>=4.0",
+    "towncrier==26.9.0",  # Release notes from changes/ fragments.
     "clang-format==23.1.2",
     # Testing
     "hypothesis>=5.35",
@@ -172,3 +173,49 @@ ext = ".cpp,.hh,.h,.cu,.py,.yaml"
 omit = [
     "*/tmol/tests/ligand/_build_pli_ligand_cifs.py",
 ]
+
+[tool.towncrier]
+# Release notes are assembled from fragments in changes/; see the contributor
+# guide. Each release gets its own file, which the publish workflow uses as the
+# GitHub release text.
+directory = "changes"
+filename = "docs/release_notes/{version}.md"
+single_file = false
+template = "changes/template.md.jinja"
+title_format = "# TMol {version}"
+underlines = ["", "", ""]
+issue_format = "[#{issue}](https://github.com/RosettaCommons/tmol/pull/{issue})"
+ignore = ["README.md", "template.md.jinja"]
+# Anything else before the type would be linked as a pull request; "+" names
+# (orphans) are exempt.
+issue_pattern = '\d+'
+
+[[tool.towncrier.type]]
+directory = "breaking"
+name = "Breaking changes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "deprecation"
+name = "Deprecations"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "feature"
+name = "Features"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "bugfix"
+name = "Bug fixes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "performance"
+name = "Performance"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "docs"
+name = "Documentation"
+showcontent = true
