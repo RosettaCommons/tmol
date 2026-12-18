@@ -1506,7 +1506,8 @@ checker, so adding or removing `Any` is not a change.
 This covers `@staticmethod`, `@classmethod`, `@property` with its setter and
 deleter, `@overload`, and `async`. Each changes how the name is used: a property
 is read without a call, a class method receives the class first, and an async
-function returns a coroutine.
+function returns a coroutine. Removing a property's setter or deleter makes
+assigning to or deleting the attribute fail.
 
 ### COMPAT009
 

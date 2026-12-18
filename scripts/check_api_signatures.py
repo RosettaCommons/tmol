@@ -370,9 +370,22 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
     return None
 
 
+ACCESSOR = re.compile(r"^\[[^\]]*\.(setter|deleter)\b")
+
+
+def _accessor(line: str) -> str | None:
+    """``"setter"`` or ``"deleter"`` for a property accessor's line, else None."""
+    match = ACCESSOR.match(line)
+    return match.group(1) if match else None
+
+
 def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
     """Why the new lines break the old ones; empty if each old line (e.g. each
-    overload) has its own equal or compatible new line."""
+    overload) has its own equal or compatible new line.
+
+    A property's setter and deleter share its key, so each is compared only
+    with lines of the same kind.
+    """
     unmatched = list(new_lines)
     pending = []
     for line in old_lines:
@@ -381,14 +394,24 @@ def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
         else:
             pending.append(line)
     reasons = []
-    for line in pending:
-        match = next((n for n in unmatched if breaking_reason(line, n) is None), None)
-        if match is not None:
-            unmatched.remove(match)
-        elif len(pending) == 1 and len(unmatched) == 1:
-            reasons.append(breaking_reason(line, unmatched[0]))
-        else:
-            reasons.append(f"no compatible replacement for {line} (COMPAT012)")
+    for accessor in (None, "setter", "deleter"):
+        olds = [line for line in pending if _accessor(line) == accessor]
+        news = [line for line in unmatched if _accessor(line) == accessor]
+        for line in olds:
+            match = next((n for n in news if breaking_reason(line, n) is None), None)
+            if match is not None:
+                news.remove(match)
+            elif accessor is not None and not news:
+                name = key_of(line).rpartition(".")[2]
+                action = "set" if accessor == "setter" else "deleted"
+                reasons.append(
+                    f"{name} can no longer be {action}: its {accessor} was "
+                    "removed (COMPAT008)"
+                )
+            elif len(olds) == 1 and len(news) == 1:
+                reasons.append(breaking_reason(line, news[0]))
+            else:
+                reasons.append(f"no compatible replacement for {line} (COMPAT012)")
     return reasons
 
 

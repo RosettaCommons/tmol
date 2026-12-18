@@ -456,6 +456,50 @@ def test_kwargs_break_is_explained(repo, capsys):
     ) in out
 
 
+SETTABLE = (
+    "    def size(self) -> int:\n        pass\n"
+    "    @size.setter\n    def size(self, value: int) -> None:\n        pass\n"
+    "    @size.deleter\n    def size(self) -> None:\n        pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    "removed, reason",
+    [
+        (
+            "    @size.setter\n    def size(self, value: int) -> None:\n        pass\n",
+            "size can no longer be set: its setter was removed (COMPAT008)",
+        ),
+        (
+            "    @size.deleter\n    def size(self) -> None:\n        pass\n",
+            "size can no longer be deleted: its deleter was removed (COMPAT008)",
+        ),
+    ],
+)
+def test_removed_property_accessor_is_explained(repo, capsys, removed, reason):
+    _edit(repo, "    def size(self) -> int:\n        pass\n", SETTABLE)
+    main(["--root", str(repo)])
+    _edit(repo, removed, "")
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert f"  breaks: {reason}\n" in out
+    assert "COMPAT012" not in out
+
+
+def test_property_accessors_are_compared_with_their_own_kind(repo, capsys):
+    _edit(repo, "    def size(self) -> int:\n        pass\n", SETTABLE)
+    main(["--root", str(repo)])
+    # A changed getter is still explained while the setter changes compatibly.
+    _edit(repo, "def size(self) -> int:", "def size(self) -> float:")
+    _edit(repo, "value: int) -> None:", "value: int, *, check=True) -> None:")
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "breaks: return annotation changed from int to float (COMPAT007)" in out
+    assert out.count("  breaks:") == 1
+
+
 def test_unmatched_overload_is_named(repo, capsys):
     _edit(repo, "def pick(x: str) -> str", "def pick(x: bytes) -> bytes")
     _edit(repo, "def pick(x: int) -> int", "def pick(x: float) -> float")
