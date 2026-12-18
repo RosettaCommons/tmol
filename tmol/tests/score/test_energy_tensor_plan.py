@@ -17,7 +17,6 @@ from tmol.pack import PreparedOptHTask
 from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
 from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
-from tmol.tests import requires_cuda
 from tmol_core.runtime import backend_for_pose
 from tmol.tests.ligand.complexes import load_target_pose
 
@@ -173,25 +172,24 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         _export_scorer(live, tuple(x.shape), params)
 
 
-@requires_cuda
-def test_cpu_export_matches_cuda(ubq_pdb, tmp_path):
+def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"), 18)
     path = tmp_path / "cpu.bin"
     EnergyTensorPlan.from_pose(pose).save(path)
-    bound = EnergyTensorPlan.load(path, device="cuda")
-    target = pdb_fragment(tmol, ubq_pdb, torch.device("cuda"), 18)
-    x = target.coords + 0.029 * target.coords.sin()
-    orientation = _orientation(target)
+    bound = EnergyTensorPlan.load(path, device=torch_device)
+    target = pdb_fragment(tmol, ubq_pdb, torch_device, 18)
+    target.coords = target.coords + 0.029 * target.coords.sin()
     expected = tmol.pack_rotamers(
-        target.replace(coords=x),
-        orientation,
+        target,
+        _orientation(target),
         PreparedOptHTask(target, flip_NHQ=False),
         seed=42,
-        anneal_device=x.device,
+        anneal_device=torch_device,
     )
-    torch.testing.assert_close(bound._opth(x, seed=42), expected.coords, rtol=0, atol=0)
+    actual = bound._opth(target.coords, seed=42)
+    torch.testing.assert_close(actual, expected.coords, rtol=0, atol=0)
     score = tmol.beta2016_score_function(
-        device=x.device
+        device=torch_device
     ).render_whole_pose_scoring_module(target)
     live = expected.coords.detach().double().requires_grad_()
     _check_grad(bound.scorer(live), score(live), live)
