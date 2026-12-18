@@ -1156,7 +1156,9 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
-        bp = pbt.backbone_torsion_params
+        bp = _scoring_annotation(
+            self, pbt, "_backbone_torsion_annotation", self._packed_annotation_key
+        )
         return [
             pose_stack.block_type_ind,
             pose_stack.inter_residue_connections,
@@ -1430,6 +1432,7 @@ class _ResidueEnergyTerm(EnergyTerm):
         setattr(block_type, self._field, value)
         return value
 
+    @torch.inference_mode(False)
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
     ) -> torch.Tensor:
@@ -1447,15 +1450,6 @@ class _ResidueEnergyTerm(EnergyTerm):
             block_fields=(self._field,),
         )
 
-    def setup_poses(self, pose_stack: PoseStack) -> None:
-        pbt = pose_stack.packed_block_types
-        # Check for in-place edits without rebinding every residue on a hit.
-        values = _latest_annotation(
-            pbt, self._annotation, self._annotation_key(self.device)
-        )
-        if values is None or values is not getattr(pbt, self._packed_field, None):
-            self.setup_packed_block_types(pbt)
-
     def get_pose_score_term_function(self) -> Callable:
         return _eval_residue_energy_for_pose
 
@@ -1463,7 +1457,12 @@ class _ResidueEnergyTerm(EnergyTerm):
         return _eval_residue_energy_for_rotamers
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        values = getattr(pose_stack.packed_block_types, self._packed_field)
+        values = _scoring_annotation(
+            self,
+            pose_stack.packed_block_types,
+            self._annotation,
+            self._annotation_key(self.device),
+        )
         block_values, pose_values = reference_energies(
             pose_stack.block_type_ind.detach().cpu().numpy(),
             values.detach().cpu().numpy(),

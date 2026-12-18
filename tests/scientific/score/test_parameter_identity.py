@@ -1,4 +1,4 @@
-"""Reusing chemical annotations must preserve each rendered nonbonded scorer."""
+"""Reusing chemical annotations must preserve each rendered scorer."""
 
 import attr
 import numpy as np
@@ -16,11 +16,15 @@ _ANNOTATIONS = (
     "atom_unique",
     "atom_wildcard",
     "atom_cross",
+    "backbone_torsion_",
+    "ref_weight",
     "ljlk_",
     "lk_ball_",
     "hbbt_",
     "_atom_type_",
     "_hbond_",
+    "_backbone_torsion_",
+    "_ref_",
     "_ljlk_",
     "_lk_ball_",
 )
@@ -37,13 +41,21 @@ def _fresh_inputs(pose, rotamers):
 def _database_change(database, kind):
     scoring = database.scoring
     hb = scoring.hbond
-    if kind == "type_order":
+    if kind == "table_order":
+        rama = attr.evolve(scoring.rama, rama_tables=scoring.rama.rama_tables[::-1])
+        scoring = attr.evolve(
+            scoring, rama=attr.evolve(rama, uniq_id=rama.content_id())
+        )
+    elif kind == "ref_weights":
+        weights = {k: v + 1.0 for k, v in scoring.ref.weights.items()}
+        scoring = attr.evolve(scoring, ref=attr.evolve(scoring.ref, weights=weights))
+    elif kind == "type_order":
         chem = database.chemical
         return attr.evolve(
             database,
             chemical=attr.evolve(chem, atom_types=tuple(reversed(chem.atom_types))),
         )
-    if kind == "hbond_family_order":
+    elif kind == "hbond_family_order":
         hb = attr.evolve(
             hb,
             donor_type_params=tuple(reversed(hb.donor_type_params)),
@@ -77,6 +89,8 @@ def _database_change(database, kind):
 
 def _changes(*, rotamers=False):
     for term, changes in (
+        ("backbone_torsion", ("table_order",)),
+        ("ref", ("ref_weights",)),
         ("ljlk", ("type_order", "ownership")),
         ("lk_ball", ("type_order", "donors", "solvation")),
         ("hbond", ("donors", "hbond_family_order")),
@@ -124,7 +138,7 @@ def _check_reuse(
         render = setup(state, _fresh_inputs(pose, rotamers))
         expected.append(evaluate(render()))
     assert np.abs(expected[0][0]).sum() > 0.01
-    if change in ("type_order", "hbond_family_order"):
+    if change in ("type_order", "table_order", "hbond_family_order"):
         _assert_matches(*expected)
     elif change == "donors" and term == "hbond" and rotamers is None:
         for value in expected[1]:
@@ -158,7 +172,9 @@ def test_reused_pose_retains_each_database_energy_and_gradient(
             )
 
         def evaluate(module):
-            return backend.scorer_value_and_grad(module, coords, weights=weights)
+            return backend.scorer_value_and_grad(
+                module, coords, weights=weights, allow_constant=term == "ref"
+            )
 
         _check_reuse(
             backend,
@@ -185,7 +201,9 @@ def test_reused_rotamer_pose_retains_each_database(
         coords = backend.array(to_numpy(rotamers.coords), np.float64)
 
         def evaluate(module):
-            values, indices, grad, _ = backend.rotamer_value_and_grad(module, coords)
+            values, indices, grad, _ = backend.rotamer_value_and_grad(
+                module, coords, allow_constant=term == "ref"
+            )
             return values, indices, grad
 
         _check_reuse(

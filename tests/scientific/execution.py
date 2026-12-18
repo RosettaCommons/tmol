@@ -865,7 +865,7 @@ class Execution:
                 yield name, lane, indices
 
     def rotamer_value_and_grad(
-        self, scorer, coords, *, weight_end=1.7, pair_weights=None
+        self, scorer, coords, *, weight_end=1.7, pair_weights=None, allow_constant=False
     ):
         """Keep sparse pair identities while differentiating a weighted sum."""
         if self.framework == "torch":
@@ -886,7 +886,9 @@ class Execution:
                 device=self.device,
             ).reshape(values.shape)
         if self.framework == "torch":
-            (grad,) = self.module.autograd.grad((values * weights).sum(), x)
+            (grad,) = self.module.autograd.grad(
+                (values * weights).sum(), x, materialize_grads=allow_constant
+            )
         else:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
