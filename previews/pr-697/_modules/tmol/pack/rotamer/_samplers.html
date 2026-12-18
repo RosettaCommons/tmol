@@ -483,9 +483,8 @@
 <span></span><span class="sd">"""Consolidated PyTorch conformer samplers, kinforest, fingerprint, and group helpers."""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">OrderedDict</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SimpleNamespace</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
@@ -1338,21 +1337,6 @@
             <span class="n">other</span><span class="p">,</span> <span class="p">(</span><span class="n">FallbackSampler</span><span class="p">,</span> <span class="n">IncludeCurrentSampler</span><span class="p">)</span>
         <span class="p">),</span>
     <span class="p">)</span>
-
-
-<div class="viewcode-block" id="add_conjugated_group_sampler">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.add_conjugated_group_sampler">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">add_conjugated_group_sampler</span><span class="p">(</span>
-    <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">,</span>
-    <span class="o">*</span><span class="p">,</span>
-    <span class="n">sampler</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">SidechainSampler</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">exclude</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">SidechainSampler</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ConjugatedSCSampler</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Register conjugated-group rotamer sampling on ``task`` for its ``pose_stack``."""</span>
-    <span class="k">return</span> <span class="n">_add_conjugated_group_sampler</span><span class="p">(</span>
-        <span class="n">task</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sampler</span><span class="o">=</span><span class="n">sampler</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="n">exclude</span>
-    <span class="p">)</span></div>
-
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_collapse_group_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">groups</span><span class="p">):</span>

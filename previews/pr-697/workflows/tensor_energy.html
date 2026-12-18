@@ -633,8 +633,9 @@ For incremental preparation use <code class="docutils literal notranslate"><span
 pass <code class="docutils literal notranslate"><span class="pre">shard_index</span></code>, <code class="docutils literal notranslate"><span class="pre">shard_count</span></code> and <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> to <code class="docutils literal notranslate"><span class="pre">from_files</span></code> or <code class="docutils literal notranslate"><span class="pre">from_poses</span></code>.
 Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code> after all writers finish.</p>
 <p>PyTorch and <a class="reference internal" href="../jax.html#shared-pytorch-jax-precompiled-energy-stores"><span class="std std-ref">JAX</span></a> read the
-same binary plans and sealed stores when runtime IDs match. Only PyTorch can
-read legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
+same binary plans and sealed stores when runtime IDs match. Rebuild a store
+if its runtime ID changes. This protects against reusing outdated hydrogen
+geometry or scoring parameters. Only PyTorch reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
 </section>
 </section>
 

@@ -39,6 +39,23 @@ the additional peak allocation of a warmed CUDA call. JAX reports the device
 allocator's process peak including setup when available. These memory figures
 have different scopes.
 
+## Compare FastRelax outcomes
+
+Score the input and every relaxed structure with the same full weights.
+Different score functions can give different energy decreases even for
+identical coordinates.
+
+```bash
+python scripts/benchmark_scoring.py torch-cpu --pdb start.pdb --relaxed run1.pdb run2.pdb
+```
+
+This reports the initial and final beta2016 energies for each run and the
+mean decrease (initial minus final). The command checks the sequence and
+chain layout and renders each structure separately so that repacked residue
+variants use the correct topology. It disables hydrogen optimization. Keep
+the input chemistry, hydrogens, protocol and seeds consistent. For precise
+comparisons, rescore the in-memory coordinates before PDB rounding.
+
 ## JAX packing adapter builds
 
 Record the native adapter's source revision alongside the JAX frontend version.

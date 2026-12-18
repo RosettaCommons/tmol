@@ -102,5 +102,6 @@ pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_pose
 Call `EnergyTensorStore.seal("store")` after all writers finish.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
-same binary plans and sealed stores when runtime IDs match. Only PyTorch can
-read legacy `parameters.pt` tables.
+same binary plans and sealed stores when runtime IDs match. Rebuild a store
+if its runtime ID changes. This protects against reusing outdated hydrogen
+geometry or scoring parameters. Only PyTorch reads legacy `parameters.pt` tables.
