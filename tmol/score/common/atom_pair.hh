@@ -60,13 +60,11 @@ TMOL_DEVICE_FUNC void add_pair_gradient(
         radial += weights[k] * radial_derivatives[k];
       radial *= scale;
     }
+    // Skip all three components together to avoid a branch per atomic add.
     if (radial == 0) continue;
     auto const force = radial * unit;
 #pragma unroll
     for (int axis = 0; axis < 3; ++axis) {
-      // Skip zero atomics on accelerators. CPU writes are disjoint and
-      // faster without a branch on each component.
-      if (D != tmol::Device::CPU && force[axis] == 0) continue;
       accumulate_grad<D, GradReal>::add(gradients[t][atom1][axis], force[axis]);
       accumulate_grad<D, GradReal>::add(
           gradients[t][atom2][axis], -force[axis]);

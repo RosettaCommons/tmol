@@ -26,6 +26,7 @@ from tmol.score._annotation_cache import (
 )
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
+from tmol.score._chemical_database import AtomTypeParamResolver
 from tmol.score._energy_term import EnergyTerm, _score_bridge
 from tmol_core.scoring.channels import bind_native_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
@@ -96,10 +97,10 @@ from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
     ljlk_global_columns,
     ljlk_type_columns,
+    ljlk_type_parameters,
 )
 from tmol_core.scoring.lk_ball import (
     LK_BALL_SCORING_FIELDS,
-    LK_BALL_TYPE_FIELDS,
     WATER_TORSION_FIELDS,
     native_lk_ball_global_parameters,
     native_lk_ball_type_parameters,
@@ -664,12 +665,15 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
-        self.ljlk_param_resolver = LJLKParamResolver.from_database(
-            param_db.chemical, param_db.scoring.ljlk, device=device
-        )
-        tp_cpu = self.ljlk_param_resolver.type_params.to(torch.device("cpu"))
+        # Block annotation uses the host rows. Keep the device tensors for
+        # water generation and the live grid without a device-to-host copy.
+        host = ljlk_type_parameters(self.atom_type_index, param_db.scoring.ljlk)
         self._lk_ball_type_params = native_lk_ball_type_parameters(
-            {n: getattr(tp_cpu, n).numpy() for n in LK_BALL_TYPE_FIELDS}
+            host.fields(attr.asdict(self.atom_type_resolver.params, recurse=False))
+        )
+        atoms = AtomTypeParamResolver.from_database(param_db.chemical, device=device)
+        self.ljlk_param_resolver = LJLKParamResolver._from_host(
+            atoms, param_db.scoring.ljlk, host
         )
         self.tile_size = LKBallEnergyTerm.tile_size
         srcs = (param_db.chemical, param_db.scoring.hbond, param_db.scoring.ljlk)
