@@ -170,8 +170,14 @@ def set_options(self, options):
 
 `bind_score_terms` supplies the public classes. Existing Torch overrides
 preserve annotation identity and mutable parameters. A new execution
-family needs an adapter for its calling convention. Fused whole-pose plans have
-a separate, fixed layout in `tmol_core/scoring/plan.py`.
+family needs an adapter for its calling convention.
+
+[Tensor modules and plans](workflows/tensor_energy.md) use the same registry.
+A term using an existing pattern works through the ordinary scorer, including
+when other terms are fused. The fixed layout in `tmol_core/scoring/plan.py`
+only changes when extending fusion. The shared `test_individual_native_module`
+in `tests/scientific/test_shared_tensor_energy_store.py` compares each registered
+native term's energy and coordinate gradient with its portable module.
 
 Rebuild both native extensions and run the stock term contract in
 `tests/scientific/test_scoring_and_ad.py` on both frontends. Check the

@@ -68,7 +68,6 @@ def _export_term_numpy(  # noqa: C901
     zero = {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
 
     cutoff: float | None = None
-    no_grad = False
     args: tuple[Any, ...]
 
     if layout in ("ljlk", "elec"):
@@ -88,7 +87,6 @@ def _export_term_numpy(  # noqa: C901
             )
         else:
             charges, inter, intra = tables
-            no_grad = True
             prefix = (np.ascontiguousarray(charges, np.float32),)
             paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
         args = (
@@ -108,7 +106,6 @@ def _export_term_numpy(  # noqa: C901
         hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
         poly = np.ascontiguousarray(hb[24]).view(np.float64)
         cutoff = float(hbond_neighbor_reach())
-        no_grad = dev.platform == "gpu"
         args = (
             conns,
             near_blocks,
@@ -140,9 +137,6 @@ def _export_term_numpy(  # noqa: C901
             False,
         )
     elif native and native.family != "dunbrack":
-        no_grad = cname == "GenBonded" or (
-            cname == "Disulfide" and dev.platform == "gpu"
-        )
         # The native states start with four pose arguments. Replace them with
         # the common record layout, keeping the backend's own term parameters.
         if native.preparation:
@@ -159,7 +153,6 @@ def _export_term_numpy(  # noqa: C901
         blocks = prepare_dunbrack_blocks(pbt, tables)
         if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
             return zero
-        no_grad = True
         args = (
             conns,
             _as_host_i32(atom_downstream_of_conn(pbt)),
@@ -218,7 +211,6 @@ def _export_term_numpy(  # noqa: C901
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if not is_rot:
         entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
-        entry["score_only_in_no_grad"] = no_grad
     return entry
 
 
@@ -267,7 +259,7 @@ def _export_sfxn_numpy(
             )
             weights.extend(w)
     shape = (pose_stack if rotamers is None else rotamers).coords.shape
-    return record.finish(shape, terms, np.asarray(weights, np.float32))
+    return record.finish(shape, terms, np.asarray(weights, dtype=sfxn.weight_dtype))
 
 
 def _export_opth_packing_numpy(

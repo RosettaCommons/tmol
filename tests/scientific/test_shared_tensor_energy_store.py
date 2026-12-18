@@ -5,9 +5,10 @@ import pytest
 import zstandard
 
 from tests.data import DATA
-from tmol_core.scoring.channels import PAIR_LAYOUTS, TERM_CHANNELS
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS
 from tmol_core.scoring.tensor_store import encode_tensor_record
 from .execution import Execution, assert_fd
+from .molecules import DISULFIDE_CASES, DOMAIN_CASES, METAL_CASES
 from .pose import pdb_fragment
 
 
@@ -227,12 +228,24 @@ def test_composed_coordinate_gradients(backend, api, device, pose):
         api.score.render_opt_h_module(pose, flip_NHQ=True)
 
 
-@pytest.mark.parametrize("key", PAIR_LAYOUTS)
-def test_individual_pair_module(backend, api, device, default_database, pose, key):
-    """A single pair term must work without the fused LJLK + Elec plan."""
-    score = api.ScoreFunction(default_database, device=device)
-    for channel in TERM_CHANNELS[key]:
-        score.set_weight(api.ScoreType[channel], 1.0)
+@pytest.mark.parametrize("key", NATIVE_SCORES)
+def test_individual_native_module(
+    backend, api, device, default_database, ubiquitin, key
+):
+    """Each native pattern must also work outside the fused scorer."""
+    case = {
+        NATIVE_SCORES["disulfide"]: DISULFIDE_CASES["ll"],
+        NATIVE_SCORES["metal"]: METAL_CASES["zinc_site"],
+        NATIVE_SCORES["genbonded"]: DOMAIN_CASES["connected_noncanonical"],
+    }.get(NATIVE_SCORES[key])
+    if case is None:
+        pose = ubiquitin(10)
+        score = api.ScoreFunction(default_database, device=device)
+        for channel in TERM_CHANNELS[key]:
+            score.set_weight(api.ScoreType[channel], 1.0)
+    else:
+        backend.molecule(case, terms=TERM_CHANNELS[key])
+        pose, score = backend.pose, backend.score_function
     live = score.render_whole_pose_scoring_module(pose)
     portable = api.score.render_scoring_module(pose, score)
 
@@ -241,7 +254,9 @@ def test_individual_pair_module(backend, api, device, default_database, pose, ke
             lambda x: module(x, sum_terms=False), pose.coords
         )
 
-    _compare(evaluate(portable), evaluate(live))
+    expected = evaluate(live)
+    assert np.any(expected[0]) and np.any(expected[1])
+    _compare(evaluate(portable), expected)
 
 
 def test_portable_charge_snapshot(
@@ -385,9 +400,22 @@ def test_portable_archives(tmp_path, pytestconfig):
             reference = read(torch, api, torch_root, inputs)
         with use_backend("jax") as api, jax.device_ctx():
             from_torch = read(jax, api, torch_root, inputs)
-            write(api, jax.device, jax_root)
+            poses = write(api, jax.device, jax_root)
+            # Archive the configured precision even when the pose is float32.
+            precise = api.ScoreFunction(weight_dtype=np.float64)
+            weight = 1.0 + 2.0**-30
+            precise.set_weight(api.ScoreType.ref, weight)
+            plan = api.score.EnergyTensorPlan.from_pose(
+                poses["ubq"], scorer=precise, optimize_hydrogens=False
+            )
+            plan.save(jax_root / "precise.bin")
+            assert plan.bind().scorer.weights.item() == weight
         with use_backend("torch") as api, torch.device_ctx():
             from_jax = read(torch, api, jax_root, inputs)
+            bound = api.score.EnergyTensorPlan.load(
+                jax_root / "precise.bin", device=torch.device
+            )
+            assert bound.scorer.weights.item() == weight
         for plan, stages, batch in (from_torch, from_jax):
             _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
             _compare(stages, reference[1], atol=1e-4)

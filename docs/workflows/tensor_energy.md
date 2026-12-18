@@ -57,14 +57,18 @@ opth.save("opth.bin")
 opth = TensorModule.load("opth.bin", device=device)
 ```
 
-The standalone stages use float32 coordinates. Use `render_scoring_module(pose, sfxn)`
-from the same score package for a portable scorer. Each module supports
-`.save(path)` and `.to(device)`. Load its file in either frontend. OptH keeps
-heavy atoms fixed (`flip_NHQ=False`). In JAX use eager `jax.value_and_grad`.
+The standalone stages use float32 coordinates. To save the scorer, use
+`score = render_scoring_module(pose, sfxn)` from the same score package.
+The builder, OptH and this portable scorer each support `.save(path)` and
+`.to(device)`. Load each file with `TensorModule.load` in either frontend.
+OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
+`jax.value_and_grad`.
 
 For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.
-The store can anneal several poses together on CUDA.
+Plans preserve the score function's weight precision on disk. Bind with
+`dtype=torch.float64` or `dtype=jnp.float64` to score in double precision.
+Enable JAX x64 first. The store can anneal several poses together on CUDA.
 
 ## Score a batch
 

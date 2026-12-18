@@ -216,7 +216,6 @@ def _export_one_term(term, record):
         entry["n_atoms"] = record.encode(
             term._neighbor_block_type_n_atoms, record.share_blocks
         )
-        entry["score_only_in_no_grad"] = term.score_only_in_no_grad
     return entry
 
 
@@ -281,13 +280,13 @@ def _bind_one_term(
     else:
         if common[3].shape[0] != cshape[0]:
             raise ValueError("Incompatible common scoring layout")
+        # WholePoseScoringModule handles torch.no_grad() at call time.
         mod = TermWholePoseScoringModule(
             name,
             _PoseInputs(common, decode(term["n_atoms"]), *topology),
             args,
             cls.get_pose_score_term_function(),
             term["cutoff"],
-            term["score_only_in_no_grad"],
         )
         if name in _MOVABLE_NAMES:
             mod._movable_blocks_slot = len(args) - 1
