@@ -42,7 +42,7 @@ with the public methods and fields of public classes. That includes methods
 inherited from TMol base classes, `__call__`, and fields assigned on `self`.
 A name re-exported under an alias is checked under its public name, and every
 `@overload` is checked as well as the implementation. Implementation modules
-are underscore-prefixed (`tmol/pose/_pose_stack.py`) and their objects are
+are underscore-prefixed (`tmol/pose/_packed_block_types.py`) and their objects are
 re-exported through a package `__init__.py`. Helpers that are not exported
 start with `_`.
 
