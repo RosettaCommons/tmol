@@ -1940,11 +1940,10 @@ this list.</p>
 release note fragment, <code class="docutils literal notranslate"><span class="pre">changes/+&lt;signature&gt;.breaking.md</span></code>, that is one row of
 the release’s migration table. The check writes the row with what changed and
 <code class="docutils literal notranslate"><span class="pre">TODO</span></code> in place of the calls; the entry is complete once those cells hold an
-existing call and its replacement. The check finds an entry by the signature in
-its <code class="docutils literal notranslate"><span class="pre">tmol-api</span></code> comment, so it may be renamed to <code class="docutils literal notranslate"><span class="pre">&lt;pull</span> <span class="pre">request&gt;.breaking.md</span></code> to
-link the pull request in the release notes. Each break has one entry: don’t
-write another breaking fragment for it. At release, <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span></code> publishes the
-entries in the release notes and removes them. An entry describes the break
+existing call and its replacement. Each break has one entry: don’t write
+another breaking fragment for it. At release, the entries are renamed after the
+pull requests that added them, so the notes link to them, then <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span></code> publishes them and removes them. The check finds an entry by the
+signature in its <code class="docutils literal notranslate"><span class="pre">tmol-api</span></code> comment, not its file name. An entry describes the break
 from the signature callers of the last release use: the check updates it after
 later compatible changes and deletes it when that signature is restored. CI
 checks that every break in a pull request has a complete entry, so a snapshot
