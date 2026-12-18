@@ -65,15 +65,8 @@ struct interior_angle {
   };
 
   static def V(Real3 A, Real3 B) -> Real {
-    auto CR = A.cross(B);
-    auto z_unit = CR.normalized();
-
-    auto A_norm = A.norm();
-    auto B_norm = B.norm();
-
-    return 2
-           * tmol::portable::math::atan2(
-               CR.dot(z_unit), A_norm * B_norm + A.dot(B));
+    // The half-angle denominator |A||B| + A.B loses precision near pi.
+    return tmol::portable::math::atan2(A.cross(B).norm(), A.dot(B));
   }
 
   static def V_dV(Real3 A, Real3 B) -> V_dV_T {
@@ -87,9 +80,7 @@ struct interior_angle {
     Real const inv_B_norm = Real(1) / B_norm;
 
     return {
-        2
-            * tmol::portable::math::atan2(
-                CR.dot(z_unit), A_norm * B_norm + A.dot(B)),
+        tmol::portable::math::atan2(CR.norm(), A.dot(B)),
         (A * inv_A_norm).cross(z_unit) * inv_A_norm,
         -(B * inv_B_norm).cross(z_unit) * inv_B_norm};
   }
