@@ -493,11 +493,13 @@ def prepare_single_ligand(
     _sanitize_tolerant(protonated)
 
     if geometry == "optimize":
-        from tmol_core.ligand._rdkit_backend import MINIMIZE_STEPS, _forcefield_minimize
+        from tmol_core.ligand._rdkit_backend import _forcefield_minimize
 
+        # A supplied conformer can be far from equilibrium. Allow RDKit's
+        # full default budget here, keeping the short cleanup for new embeds.
         # MMFF typing can change aromaticity. Transfer only the positions.
         relaxed = Chem.Mol(protonated)
-        _forcefield_minimize(relaxed, steps=MINIMIZE_STEPS)
+        _forcefield_minimize(relaxed, steps=200)
         positions = relaxed.GetConformer().GetPositions()
         if not np.isfinite(positions).all():
             raise ValueError(f"{ligand_info.res_name}: nonfinite optimized coordinates")

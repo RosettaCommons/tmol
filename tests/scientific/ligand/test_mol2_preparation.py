@@ -387,6 +387,37 @@ def test_geometry_is_independent_of_charge_selection(api, tmp_path, mode):
     assert (charges[0] == source.partial_charges) == (mode != "regenerate")
 
 
+@pytest.mark.parametrize(
+    "fixture, a, b",
+    [("comt_2", "C6", "O3"), ("ampc_1", "C4", "S2"), ("cdk2_2", "C3", "C4")],
+)
+def test_stretched_bond_does_not_distort_reference_lengths(fixture, a, b):
+    from rdkit.Chem import rdMolTransforms
+    from tmol_core.ligand._preparation import prepare_single_ligand
+
+    path = COMT_MOL2.with_name(f"{fixture}.mol2")
+    source = _nonstandard_residue_info_from_mol2_block(path.read_text(), res_name="LIG")
+
+    def lengths():
+        prep = prepare_single_ligand(source, name_source=source, geometry="optimize")
+        assert prep.partial_charges == source.partial_charges
+        return {
+            frozenset((p.atm1, p.atm2)): p.x0
+            for p in prep.cartbonded_params.length_parameters
+        }
+
+    reference = lengths()
+    mol = _ligand_atom_array_to_rdkit_mol(source, keep_hydrogens=True)
+    conf = mol.GetConformer()
+    i, j = source.atom_names.index(a), source.atom_names.index(b)
+    length = rdMolTransforms.GetBondLength(conf, i, j)
+    rdMolTransforms.SetBondLength(conf, i, j, length + 3.5)
+    source.atom_array.coord[:] = conf.GetPositions()
+    initial = source.atom_array.coord.copy()
+    assert lengths() == pytest.approx(reference, abs=0.1)
+    np.testing.assert_array_equal(source.atom_array.coord, initial)
+
+
 def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
     path = tmp_path / "amine.mol2"
     path.write_text(
