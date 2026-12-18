@@ -569,6 +569,21 @@ the additional peak allocation of a warmed CUDA call. JAX reports the device
 allocator’s process peak including setup when available. These memory figures
 have different scopes.</p>
 </section>
+<section id="compare-fastrelax-outcomes">
+<h2>Compare FastRelax outcomes<a class="headerlink" href="#compare-fastrelax-outcomes" title="Link to this heading">#</a></h2>
+<p>Score the input and every relaxed structure with the same full weights.
+Different score functions can give different energy decreases even for
+identical coordinates.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>torch-cpu<span class="w"> </span>--pdb<span class="w"> </span>start.pdb<span class="w"> </span>--relaxed<span class="w"> </span>run1.pdb<span class="w"> </span>run2.pdb
+</pre></div>
+</div>
+<p>This reports the initial and final beta2016 energies for each run and the
+mean decrease (initial minus final). The command checks the sequence and
+chain layout and renders each structure separately so that repacked residue
+variants use the correct topology. It disables hydrogen optimization. Keep
+the input chemistry, hydrogens, protocol and seeds consistent. For precise
+comparisons, rescore the in-memory coordinates before PDB rounding.</p>
+</section>
 <section id="jax-packing-adapter-builds">
 <h2>JAX packing adapter builds<a class="headerlink" href="#jax-packing-adapter-builds" title="Link to this heading">#</a></h2>
 <p>Record the native adapter’s source revision alongside the JAX frontend version.
@@ -762,6 +777,7 @@ is not launched from the development environment, pass its interpreter with
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-benchmarks">Run benchmarks</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-torch-and-jax">Compare Torch and JAX</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-fastrelax-outcomes">Compare FastRelax outcomes</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#jax-packing-adapter-builds">JAX packing adapter builds</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-revisions">Compare revisions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#profiling">Profiling</a></li>

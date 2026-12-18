@@ -1209,8 +1209,9 @@ For [constant per-residue scores](shared_core.md#registering-a-constant-per-resi
 define the value and any configurable options in shared Python code.
 
 For [native score registration](shared_core.md#registering-a-native-score),
-declare the execution family in `tmol_core/scoring/channels.py` and the
-native type in the corresponding shared list.
+declare the execution family and C++ kernel together in one `TermSpec`
+in `tmol_core/scoring/channels.py`. The builds generate native bindings
+from this registry.
 Reuse the family dispatch for both frontends. Keep numeric operation IDs
 and exported symbol names stable. Put a new term's validation, topology
 and table order in shared code.
