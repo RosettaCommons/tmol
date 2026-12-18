@@ -136,8 +136,10 @@ towncrier build --draft --version NEXT
 
 ## Making a release
 
-1. Set the new version in `pyproject.toml`, and the version and `tmol==` pin
-   in `packages/cu12/pyproject.toml` and `packages/cu13/pyproject.toml`.
+1. Set the new version in `pyproject.toml`, both as `version` and in the
+   `tmol-ops-cu12==` and `tmol-ops-cu13==` pins of its `cu12` and `cu13`
+   extras, and the version and `tmol==` pin in `packages/cu12/pyproject.toml`
+   and `packages/cu13/pyproject.toml`.
 2. Run `python scripts/name_release_fragments.py`. It renames each
    `+<name>.<type>.md` fragment after the pull request whose commit added it,
    read from the `(#N)` in the squash-merge subject, and lists any it can't
@@ -150,6 +152,11 @@ towncrier build --draft --version NEXT
 5. Label the release pull request `skip-release-notes`, merge it, then push the
    tag `vX.Y.Z`. The publish workflow uses the notes file as the GitHub release
    text.
+6. Once the wheels are published, point the Colab tutorials at them: set
+   `TMOL_RELEASE` in `docs/tutorial/notebook_setup.py`, and the version the
+   setup installs in `docs/installation.md` and
+   `docs/tutorial/01_tmol_tutorial.ipynb`. Colab needs published wheels, so
+   these stay on the previous release until then.
 
 ## API documentation
 
