@@ -1341,7 +1341,7 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
         pbt = packed_block_types
 
         def build():
-            host = self.prepare_native(
+            host = self._connection_tables(
                 pbt, map(self.setup_block_type, pbt.active_block_types)
             )
             _set_attrs(pbt, {k: _dev_tensor(v, self.device) for k, v in host.items()})
@@ -1366,7 +1366,7 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
             "_disulfide_parameter_signs": pbt._disulfide_parameter_signs,
         }
 
-    def _parameter_values(self):
+    def _parameter_values(self, tables):
         # Keep edits to the live Torch parameters visible at render time.
         return torch.stack(
             disulfide_parameter_columns(
