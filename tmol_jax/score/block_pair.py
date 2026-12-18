@@ -145,9 +145,7 @@ class BlockPairScorer:
             self.candidates = ()
             if self.sparse._reaches:
                 pairs = _spatial_pairs(types, mask, _partner_mask, _fragment_blocks)
-                self.candidates = (jax.device_put(pairs, pose.device),) * len(
-                    self.sparse._reaches
-                )
+                self.candidates = (jax.device_put(pairs, pose.device),)
         self.blocks = rotamers.block_ind_for_rot
         self.weights = tuple(sfxn.get_weight(st) for st in self.sparse.score_types)
 
