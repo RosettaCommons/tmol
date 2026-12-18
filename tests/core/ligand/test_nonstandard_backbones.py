@@ -272,6 +272,31 @@ def test_declared_geometry_requires_observed_placement_anchors() -> None:
     assert _with_resolved_coordinates(unresolved, code) is None
 
 
+@pytest.mark.parametrize("code, missing", [("LYS", ["NZ"]), ("ARG", ["NH1", "NH2"])])
+def test_missing_sidechain_atoms_follow_the_local_conformer(code, missing):
+    from tmol_core.ligand._detect import _with_resolved_coordinates
+
+    template = _heavy_only(info.residue(code))
+    partial = template[::-1].copy()
+    partial._custom_ccd_registry = {"XQZ": template}
+    partial.res_name[:] = "XQZ"
+
+    # Rotate the side chain 180 degrees around CA-CB.
+    xyz = dict(zip(partial.atom_name, partial.coord))
+    axis = xyz["CB"] - xyz["CA"]
+    axis /= numpy.linalg.norm(axis)
+    side = ~numpy.isin(partial.atom_name, ["N", "CA", "C", "O", "OXT"])
+    delta = partial.coord[side] - xyz["CA"]
+    partial.coord[side] = xyz["CA"] + 2 * numpy.outer(delta @ axis, axis) - delta
+    expected = partial.coord.copy()
+    mask = numpy.isin(partial.atom_name, missing)
+    partial.coord[mask] = numpy.nan
+
+    result = _with_resolved_coordinates(partial, "XQZ")
+    numpy.testing.assert_allclose(result.coord, expected, atol=1e-5)
+    assert numpy.isnan(partial.coord[mask]).all()
+
+
 def test_a_dictionary_entry_for_a_different_molecule_is_not_used(caplog) -> None:
     """A code invented for a residue usually names something else entirely.
 

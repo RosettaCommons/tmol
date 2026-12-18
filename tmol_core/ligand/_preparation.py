@@ -674,6 +674,8 @@ def _prepare_polymer_residue(
             "match no supported backbone"
         )
 
+    # Keep track of measured atoms through renaming and reference completion.
+    observed = atom_array.atom_name[np.isfinite(atom_array.coord).all(axis=1)]
     # CCD geometry uses source names before backbone renaming or cap donation.
     resolved = _with_resolved_coordinates(atom_array, str(atom_array.res_name[0]))
     atom_array = atom_array if resolved is None else resolved
@@ -718,7 +720,10 @@ def _prepare_polymer_residue(
         )
     atom_array = resolved
 
-    capped, cap_names = _cap_residue(atom_array, profile)
+    observed = {backbone_renames_to_canonical.get(n, n) for n in observed}
+    capped, cap_names = _cap_residue(
+        atom_array, profile, rebuilt=set(atom_array.atom_name) - observed
+    )
     # the capped molecule is built here, so its completeness is not in doubt
     detected = _detect_nonstandard_residues(capped, canonical_ordering)
     if not detected:

@@ -7,6 +7,7 @@ import pytest
 
 from tests.core.ligand._components import nucleotide
 from tmol_core.ligand._polymer_profile import (
+    _alpha_profile,
     _cap_residue,
     _complete_backbone_from_reference,
     _na_profile,
@@ -32,6 +33,54 @@ def test_capping_replaces_terminal_hydroxyl_and_preserves_sidechain(
     assert "OXT" in array.atom_name  # Source was not modified.
 
 
+def test_terminal_hydroxyl_does_not_replace_a_missing_carbonyl(default_database):
+    profile = _alpha_profile(default_database.chemical)
+    array = info.residue("ALA")
+    array = array[array.atom_name != "O"]
+    completed = _complete_backbone_from_reference(array, profile, default_database)
+    assert {"O", "OXT"} <= set(completed.atom_name)
+    capped, _ = _cap_residue(completed, profile)
+    assert "OXT" not in capped.atom_name
+    c = int(np.flatnonzero(capped.atom_name == "C")[0])
+    neighbors, orders = capped.bonds.get_bonds(c)
+    assert dict(zip(capped.atom_name[neighbors], orders))["O"] == 2
+
+
+@pytest.mark.parametrize(
+    "code, kind, missing",
+    [("DA", "dna", ("OP1", "OP2")), ("A", "rna", ("P", "OP1", "OP2", "O2'"))],
+)
+def test_missing_groups_follow_local_backbone_geometry(
+    default_database, code, kind, missing
+):
+    profile = _na_profile(default_database.chemical, kind)
+    array = nucleotide(code, drop=missing)
+    array = array[array.element != "H"]
+    array.res_name[:] = "X_"
+
+    def complete(source):
+        result = _complete_backbone_from_reference(source, profile, default_database)
+        np.testing.assert_array_equal(result.coord[: len(source)], source.coord)
+        return dict(zip(result.atom_name, result.coord))
+
+    xyz = complete(array)
+    for oxygen in ("OP1", "OP2"):
+        assert 1.3 < np.linalg.norm(xyz[oxygen] - xyz["P"]) < 1.8
+    assert 1.4 < np.linalg.norm(xyz["P"] - xyz["O5'"]) < 1.8
+    if "O2'" in missing:
+        assert 1.3 < np.linalg.norm(xyz["O2'"] - xyz["C2'"]) < 1.6
+
+    # Moving the base must not move any of the reconstructed backbone.
+    moved = array[::-1]
+    moved.coord = moved.coord[:, [2, 0, 1]] + [7, -4, 1]
+    moved.coord[moved.atom_name == "N9"] += [3, 0, 0]
+    actual = complete(moved)
+    for name in missing:
+        np.testing.assert_allclose(
+            actual[name], xyz[name][[2, 0, 1]] + [7, -4, 1], atol=1e-5
+        )
+
+
 @pytest.mark.parametrize("missing", ["OP1", "OP2"])
 def test_phosphate_completion_preserves_one_double_bond(default_database, missing):
     profile = _na_profile(default_database.chemical, "dna")
@@ -52,6 +101,29 @@ def test_phosphate_completion_preserves_one_double_bond(default_database, missin
     assert sorted(orders) == [1, 1, 2]
     capped, _ = _cap_residue(completed, profile)
     assert ligand_smiles_from_atom_array(capped, res_name="8OG")
+
+
+def test_rebuilt_leaf_leaves_room_for_the_polymer_connection(default_database):
+    profile = _na_profile(default_database.chemical, "dna")
+    array = nucleotide("DA")
+    array = array[array.element != "H"]
+    # A free component can put a retained oxygen at the departing atom's site.
+    capped, names = _cap_residue(array, profile)
+    cap = names[profile.down_partner]
+    array.atom_name[array.atom_name == "OP2"] = "X1"
+    array.coord[array.atom_name == "X1"] = capped.coord[capped.atom_name == cap]
+    original = array.coord.copy()
+    observed, _ = _cap_residue(array, profile)
+    np.testing.assert_array_equal(observed.coord[: len(array)], original)
+
+    rebuilt, _ = _cap_residue(array, profile, rebuilt={"X1"})
+    xyz = dict(zip(rebuilt.atom_name, rebuilt.coord))
+    assert np.linalg.norm(xyz["X1"] - xyz[cap]) > 2.0
+    for anchor in ("P", "O5'", "OP1"):
+        assert np.linalg.norm(xyz["X1"] - xyz[anchor]) == pytest.approx(
+            np.linalg.norm(xyz[cap] - xyz[anchor]), abs=1e-5
+        )
+    np.testing.assert_array_equal(array.coord, original)
 
 
 def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
