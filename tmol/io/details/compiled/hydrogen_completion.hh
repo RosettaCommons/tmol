@@ -158,6 +158,9 @@ void launch_hydrogen_completion(
           if (w[0] == Real(0) && w[1] == Real(0) && w[2] == Real(0)) return;
         }
         auto nb = hydrogen_neighbors(c, p, b, a, type);
+        // A missing connection can leave too few neighbors to define a
+        // direction. Keep the leaf position and its identity pullback.
+        if (nb.n_local + nb.n_connected < 2) return;
         auto parent = c.coordinates[p][nb.parent];
         Vec<Real, 3> delta[6], unit[6], sum_local{0, 0, 0},
             sum_connected{0, 0, 0};
