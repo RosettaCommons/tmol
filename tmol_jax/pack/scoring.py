@@ -340,7 +340,7 @@ def _prepare_lk_ball(pose, rotamers, term):
     )
 
 
-def _prepare_backbone(pose, rotamers, term):
+def _prepare_backbone(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(pose).parameters
     _, indices = dlpack_rotamer_candidates(
         3,
@@ -360,6 +360,7 @@ def _prepare_backbone(pose, rotamers, term):
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.group_for_block,
+        *movable,
     )
     tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
     return _SparseScore(tgt, len(term.score_types()), params), indices
@@ -386,7 +387,7 @@ def _connected_candidates(pose, rotamers):
     )
 
 
-def _prepare_bonded(pose, rotamers, term, *, tables, candidates):
+def _prepare_bonded(pose, rotamers, term, *, tables, candidates, movable=()):
     params, _ = tables
     owners, indices = candidates
     params = (
@@ -396,6 +397,7 @@ def _prepare_bonded(pose, rotamers, term, *, tables, candidates):
         *params[3:],
         rotamers.block_type_ind_for_rot,
         owners,
+        *movable,
     )
     return _SparseScore(term._rotamer_target, len(term.score_types()), params), indices
 
@@ -405,7 +407,7 @@ def sparse_bonded_scores(coords, state):
     return _sparse_values(coords, prepared, indices), indices
 
 
-def _prepare_connection(pose, rotamers, term, *, tables):
+def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
     params = (
         *_rot_head(rotamers),
         *tables[3:],
@@ -442,7 +444,9 @@ def _prepare_connection(pose, rotamers, term, *, tables):
     )
     return (
         _SparseScore(
-            term._rotamer_target, len(term.score_types()), (*params, identities)
+            term._rotamer_target,
+            len(term.score_types()),
+            (*params, identities, *movable),
         ),
         indices,
     )
@@ -461,7 +465,7 @@ jax.tree_util.register_pytree_node(
 )
 
 
-def _prepare_dunbrack(pose, rotamers, term):
+def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(
         pose, additional_block_types=(rotamers.block_type_ind_for_rot,)
     ).parameters
@@ -472,6 +476,7 @@ def _prepare_dunbrack(pose, rotamers, term):
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
             rotamers.block_type_ind_for_rot,
+            *movable,
         )
     return RotamerDunbrackState(
         params, rotamers.pose_for_rot, pose.device.platform == "gpu"
@@ -747,6 +752,7 @@ class RotamerScorer:
         apply_weights,
         *,
         fixed_pose=False,
+        movable_blocks=None,
     ):
         validate_rotamer_context(pose, rotamers)
         self.rotamers, self.packed_block_types = rotamers, pose.packed_block_types
@@ -781,6 +787,8 @@ class RotamerScorer:
                         i for i, st in enumerate(provided) if st in self.score_types
                     )
                     w_tuple = tuple(float(weights[i]) for i in selected)
+                if movable_blocks is not None and term.takes_movable_blocks():
+                    opts["movable"] = (movable_blocks,)
                 if prepare in (_prepare_bonded, _prepare_connection):
                     # Only fixed block pairs use the current pose identities.
                     # Packing may introduce a different residue at any site.

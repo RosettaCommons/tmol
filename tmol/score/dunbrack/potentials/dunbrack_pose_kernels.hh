@@ -169,8 +169,7 @@ void dunbrack_pose(
         OutRank == 2 ? block_type_ind_for_rot[ind]
                      : first_rot_block_type[pose_index][block_index];
     if (block_type_index < 0) return;  // Padded block.
-    if (OutRank == 4
-        && common::region_is_frozen(
+    if (common::region_is_frozen(
             movable_blocks,
             pose_stack_inter_block_connections,
             pose_index,

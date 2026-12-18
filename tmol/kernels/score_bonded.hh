@@ -60,6 +60,52 @@ template <Device D>
 auto atom_downstream(Views<D> in, int64_t ports) {
   return in.template v<int32_t, 3>(0, {-1, ports, -1});
 }
+
+// Sparse pose scoring uses the same optional mobility mask as whole-pose
+// scoring. Packing omits it. Dunbrack has implicit diagonal entries.
+template <Device D, typename Real>
+struct SparseScoreArgs {
+  TView<int32_t, 2, D> movable{}, indices{};
+  TView<Real, 2, D> values;
+
+  SparseScoreArgs(
+      const StageCtx& s,
+      size_t first,
+      int channels,
+      int64_t entries,
+      TView<Vec<int32_t, 2>, 3, D> connections,
+      bool diagonal = false,
+      bool allow_movable = true) {
+    auto tail = Views<D>{s.a}.tail(first);
+    size_t const expected = size_t(!diagonal) + size_t(s.op);
+    size_t slot = 0;
+    if (allow_movable && tail.size() == expected + 1)
+      movable = tail(slot++, {connections.size(0), connections.size(1)});
+    check(tail.size() == expected + slot, "invalid sparse score operands");
+    if (!diagonal) {
+      indices = tail(slot++, {3, entries});
+      entries = indices.size(1);
+    }
+    // Forward writes scores. Backward reads upstream weights of the same shape.
+    values = s.op ? tail(slot, {channels, entries})
+                  : Views<D>{s.out}(0, {channels, entries});
+  }
+};
+
+template <class Stage, template <Device> class Ops, Device D>
+void run_sparse_score(const StageCtx& s, size_t outputs, const char* message) {
+  check(
+      (s.op == 0 || s.op == 1) && !s.a.empty() && s.out.size() == outputs,
+      message);
+  dispatch_real_bool(
+      require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
+        Stage::template run_typed<
+            Ops,
+            D,
+            decltype(real),
+            decltype(backward)::value>(s);
+      });
+}
 }  // namespace detail
 
 template <Device D, typename Real>
@@ -221,9 +267,7 @@ template <class Term>
 struct RotamerBondedStage : StageBase {
   static constexpr int channels = BondedKernelT<Term>::channels;
   static constexpr size_t types_slot = BondedKernelT<Term>::expected;
-  static constexpr size_t owner_slot = types_slot + 1,
-                          index_slot = types_slot + 2,
-                          weight_slot = types_slot + 3;
+  static constexpr size_t owner_slot = types_slot + 1;
 
   template <template <Device> class Ops, Device D, typename Real, bool Bwd>
   static void run_typed(const StageCtx& s) {
@@ -237,10 +281,8 @@ struct RotamerBondedStage : StageBase {
     auto types = in.template v<I, 1>(types_slot, {rots});
     auto connections = in.template v<Vec<I, 2>, 3>(4, {-1, -1, -1});
     auto owners = in.template v<I, 1>(owner_slot, {-1});
-    auto entries = owners.size(0);
-    auto indices = in.template v<I, 2>(index_slot, {3, entries});
-    auto values = Bwd ? in.template v<Real, 2>(weight_slot, {channels, entries})
-                      : out.template v<Real, 2>(0, {channels, entries});
+    detail::SparseScoreArgs<D, Real> args(
+        s, owner_slot + 1, channels, owners.size(0), connections);
     TView<Vec<Real, 3>, 2, D> grad;
     if constexpr (Bwd) {
       auto dst = out.template v<Vec<Real, 3>, 1>(0, {atoms});
@@ -260,23 +302,18 @@ struct RotamerBondedStage : StageBase {
         connections,
         tables,
         owners,
-        indices,
-        values,
+        args.indices,
+        args.values,
         grad,
         true,
-        Bwd);
+        Bwd,
+        args.movable);
   }
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double) {
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == weight_slot + size_t(s.op)
-            && s.out.size() == 1,
-        "invalid sparse bonded operands");
-    dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(s);
-        });
+    detail::run_sparse_score<RotamerBondedStage, Ops, D>(
+        s, 1, "invalid sparse bonded operands");
   }
 };
 
@@ -410,15 +447,8 @@ struct RotamerBackboneStageT : StageBase {
     auto a16 = in.template v<I, 1>(16, {rots});
     auto a17 = in.template v<I, 1>(17, {rots});
     auto a18 = in.template v<I, 2>(18, {p, b});
-    auto a19 = in.template v<I, 2>(19, {3, -1});
-    auto entries = a19.size(1);
-    TView<Real, 2, D> weights =
-        Bwd ? in.template v<Real, 2>(20, {2, entries})
-            : contiguous_view<Real, 2, D>(nullptr, {2, 0});
-    if constexpr (Bwd)
-      out.template v<Vec<Real, 3>, 1>(0, {atoms});
-    else
-      out.template v<Real, 2>(0, {2, entries});
+    detail::SparseScoreArgs<D, Real> args(s, 19, 2, -1, a4);
+    if constexpr (Bwd) out.template v<Vec<Real, 3>, 1>(0, {atoms});
     if constexpr (PreciseGradient) {
       auto vals = Bwd && std::is_same_v<Real, float>
                       ? backbone_gradient_values(atoms, true)
@@ -428,8 +458,6 @@ struct RotamerBackboneStageT : StageBase {
     }
     s.clear();
     ContextManager mgr;
-    auto e = contiguous_view<Real, 2, D>(
-        Bwd ? nullptr : s.out[0].data, {2, Bwd ? 0 : entries});
     OptionalAccumulator<PreciseGradient && Bwd, Ops, D, Real> deriv;
     using GradReal = typename decltype(deriv)::Value;
     auto* gptr = Bwd ? deriv.bind(
@@ -452,26 +480,21 @@ struct RotamerBackboneStageT : StageBase {
             a17,
             a4,
             tables,
-            a19,
-            e,
+            args.indices,
+            args.values,
             g,
-            weights,
+            args.values,
             true,
             Bwd,
-            a18);
+            a18,
+            args.movable);
     deriv.finish(mgr);
   }
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double) {
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == 20 + size_t(s.op)
-            && s.out.size() == 1 + size_t(PreciseGradient),
-        "invalid sparse backbone operands");
-    dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(s);
-        });
+    detail::run_sparse_score<RotamerBackboneStageT, Ops, D>(
+        s, 1 + size_t(PreciseGradient), "invalid sparse backbone operands");
   }
 };
 using RotamerBackboneStage = RotamerBackboneStageT<false>;
@@ -705,8 +728,7 @@ struct RotamerDunbrackStageT : StageBase {
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
     auto dihedrals = std::get<20>(tables).size(1);
-    auto values = Bwd ? in.template v<Real, 2>(39, {3, rots})
-                      : out.template v<Real, 2>(0, {3, rots});
+    detail::SparseScoreArgs<D, Real> args(s, 39, 3, rots, a4, true);
     if constexpr (Bwd) out.template v<Vec<Real, 3>, 2>(0, {3, atoms});
     auto assign = out.template v<I, 2>(2, {3, Bwd ? 0 : rots});
     size_t gvals = PreciseGradient && Bwd && std::is_same_v<Real, float>
@@ -740,10 +762,10 @@ struct RotamerDunbrackStageT : StageBase {
                   a3,
                   a4,
                   t...,
-                  TView<I, 2, D>{},
+                  args.movable,
                   true,
                   Bwd,
-                  values,
+                  args.values,
                   contiguous_view<Vec<GradReal, 3>, 2, D>(
                       gptr, {3, Bwd ? atoms : 0}),
                   s_atoms,
@@ -761,14 +783,8 @@ struct RotamerDunbrackStageT : StageBase {
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s) {
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == 39 + size_t(s.op)
-            && s.out.size() == 3,
-        "invalid sparse Dunbrack operands");
-    dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(s);
-        });
+    detail::run_sparse_score<RotamerDunbrackStageT, Ops, D>(
+        s, 3, "invalid sparse Dunbrack operands");
   }
 };
 using RotamerDunbrackStage = RotamerDunbrackStageT<false>;
@@ -819,6 +835,7 @@ struct ConnPrefix {
   TView<I, 1, D> coord_off, block_ind, pose_ind, type_ind;
   TView<I, 2, D> rot_off, first_type, rot_counts;
   TView<Vec<I, 2>, 3, D> conns;
+  TView<I, 2, D> movable{};
 };
 
 struct Disulfide {
@@ -1040,7 +1057,8 @@ struct MetalCoordination {
                   pair,
                   e,
                   g,
-                  weights);
+                  weights,
+                  c.movable);
         },
         t);
   }
@@ -1144,37 +1162,35 @@ struct RotamerConnectionStage : StageBase {
     auto tables = Term::template bind<D, Real>(in.tail(5), c.conns.size(2));
     auto atoms = c.xyz.size(0);
     auto meta = in.template v<int32_t, 2>(extra, {Term::identities, -1});
-    auto n = meta.size(1);
-    auto idx = in.template v<int32_t, 2>(extra + 1, {3, n});
-    TView<Real, 2, D> weights{};
-    if constexpr (Bwd) {
-      weights = in.template v<Real, 2>(extra + 2, {1, n});
-      out.template v<Vec<Real, 3>, 1>(0, {atoms});
-    } else {
-      out.template v<Real, 2>(0, {1, n});
-    }
+    detail::SparseScoreArgs<D, Real> args(
+        s, extra + 1, 1, meta.size(1), c.conns, false, Term::movable);
+    c.movable = args.movable;
+    if constexpr (Bwd) out.template v<Vec<Real, 3>, 1>(0, {atoms});
     if constexpr (Term::always_gradient)
       require_workspace(s.out[1], Bwd ? 0 : size_t(atoms) * 3 * sizeof(Real));
     s.clear();
     ContextManager mgr;
-    auto e = contiguous_view<Real, 2, D>(
-        Bwd ? nullptr : s.out[0].data, {1, Bwd ? 0 : n});
     void* grad =
         Bwd ? s.out[0].data : (Term::always_gradient ? s.out[1].data : nullptr);
     auto g = contiguous_view<Vec<Real, 3>, 2, D>(grad, {1, grad ? atoms : 0});
     Term::template rotamer<Bwd, Ops>(
-        mgr, c, tables, idx, meta, Bwd, true, e, g, weights);
+        mgr,
+        c,
+        tables,
+        args.indices,
+        meta,
+        Bwd,
+        true,
+        args.values,
+        g,
+        args.values);
   }
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double) {
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == extra + 2 + size_t(s.op)
-            && s.out.size() == (Term::always_gradient ? 2 : 1),
+    detail::run_sparse_score<RotamerConnectionStage, Ops, D>(
+        s,
+        Term::always_gradient ? 2 : 1,
         "invalid sparse connection score operands");
-    dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(s);
-        });
   }
 };
 

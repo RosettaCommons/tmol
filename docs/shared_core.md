@@ -143,6 +143,11 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
+For terms that support `movable_blocks`, share the native dependency check
+between whole-pose and block-pair scoring. A torsion can depend on a movable
+neighbor even if both blocks in its output pair are frozen. Compare the sum
+of the block pairs with `include_frozen_energy=False` on the whole-pose scorer.
+
 For a bonded or connection term, an optional `applies(types, indices)`
 method receives the palette and the current block type indices as a NumPy
 array. Return false when the term is zero for this pose. Whole-pose and

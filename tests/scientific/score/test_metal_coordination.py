@@ -10,6 +10,7 @@ from tmol_core.database.metal_coordination import MetalWellDepth
 from tmol_core.runtime import get_runtime, to_numpy
 from tests.scientific.io.metal_fixtures import EXPECTED, FIXTURE_DIR, residue_key
 from . import metal_oracle
+from .masks import block_mask
 from .metal_oracle import global_index
 
 
@@ -357,8 +358,15 @@ def test_block_pair_sums_to_whole_pose(
     pairs = score.render_block_pair_scoring_module(pose_stack)(coords)
     assert_close(to_numpy(pairs).sum(axis=(1, 2)), to_numpy(whole))
 
-    # The same applicability check must disable a nonzero term in both views.
     assert np.count_nonzero(to_numpy(whole))
+    frozen = score.render_block_pair_scoring_module(
+        pose_stack, movable_blocks=block_mask(pose_stack, [])
+    )
+    values, grad = backend.scorer_value_and_grad(frozen, coords)
+    np.testing.assert_array_equal(values, 0)
+    np.testing.assert_array_equal(grad, 0)
+
+    # The same applicability check must disable a nonzero term in both views.
     disabled = metal_score(api, pose_stack, default_database)
     (term,) = disabled.all_terms()
     monkeypatch.setattr(term, "applies", lambda types, indices: False)

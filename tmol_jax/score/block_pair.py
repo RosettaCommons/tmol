@@ -95,19 +95,20 @@ class BlockPairScorer:
         )
         with jax.default_device(pose.device):
             rotamers = _current_conformers(pose)
-            sparse = RotamerScorer(sfxn, pose, rotamers, False, False, fixed_pose=True)
             counts = np.asarray(rotamers.n_rots_for_pose, dtype=np.int64)
             if sum(int(n) * (int(n) + 1) // 2 for n in counts) > np.iinfo(np.int32).max:
                 raise OverflowError(
                     "dense block-pair count exceeds native int32 capacity"
                 )
-            movable = None
+            mask = None
             if movable_blocks is not None:
                 from .score_function import _normalized_movable_blocks
 
                 mask = _normalized_movable_blocks(pose, movable_blocks)
-                if mask is not None:
-                    movable = np.asarray(mask, dtype=bool)
+            sparse = RotamerScorer(
+                sfxn, pose, rotamers, False, False, fixed_pose=True, movable_blocks=mask
+            )
+            movable = None if mask is None else np.asarray(mask, dtype=bool)
             host_bti, rows = np.asarray(pose.block_type_ind), []
             for p, (count, offset) in enumerate(
                 zip(counts, np.asarray(rotamers.rot_offset_for_pose))
