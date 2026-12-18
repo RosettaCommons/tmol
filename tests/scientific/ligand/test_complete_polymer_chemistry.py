@@ -81,6 +81,34 @@ def test_missing_groups_follow_local_backbone_geometry(
         )
 
 
+@pytest.mark.parametrize(
+    "code, missing, center", [("ALA", ["O"], "C"), ("DA", ["OP1", "OP2"], "P")]
+)
+def test_backbone_completion_accepts_numeric_reference_orders(
+    default_database, code, missing, center
+):
+    import attr
+    from tmol_core.chemical.restypes import BondType
+
+    chem = default_database.chemical
+    profile = _alpha_profile(chem) if code == "ALA" else _na_profile(chem, "dna")
+    donor = next(r for r in chem.residues if r.name == profile.reference_restype)
+    bonds = tuple(
+        (b, a, int(BondType[order]), *extra) for a, b, order, *extra in donor.bonds
+    )
+    chem = attr.evolve(chem, residues=(attr.evolve(donor, bonds=bonds),))
+    db = attr.evolve(default_database, chemical=chem)
+    source = info.residue(code)
+    source = source[~np.isin(source.atom_name, [*missing, "OP3"])]
+    completed = _complete_backbone_from_reference(source, profile, db)
+    index = int(np.flatnonzero(completed.atom_name == center)[0])
+    neighbors, orders = completed.bonds.get_bonds(index)
+    assert sorted(orders) == [1, 1, 2]
+    # Where the missing sites are equivalent, preserve the donor's first choice.
+    first = next(n for bond in bonds for n in bond[:2] if n in missing)
+    assert dict(zip(completed.atom_name[neighbors], orders))[first] == 2
+
+
 @pytest.mark.parametrize("missing", ["OP1", "OP2"])
 def test_phosphate_completion_preserves_one_double_bond(default_database, missing):
     profile = _na_profile(default_database.chemical, "dna")

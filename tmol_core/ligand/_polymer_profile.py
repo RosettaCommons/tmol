@@ -24,6 +24,8 @@ from rdkit.Chem import rdFMCS
 from atomworks.io.utils.atom_array_plus import concatenate_atom_array_plus
 from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
+from tmol_core.chemical.bond_orders import _chemical_bond_orders, _order_name
+from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.ligand._input_repair import _fit_missing_coordinates
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
@@ -911,7 +913,7 @@ def _backbone_graph(profile, reference):
     graph.add_nodes_from(name for name, _ in profile.backbone_types)
     for a, b, order, *_ in reference.bonds:
         if a in graph and b in graph:
-            graph.add_edge(a, b, order=order)
+            graph.add_edge(a, b, order=_order_name(order))
     return graph
 
 
@@ -2082,11 +2084,10 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
     wanted.difference_update(substitutions.values())
     if not wanted:
         return atom_array
-    from tmol_core.ligand._preparation import _ideal_coords_by_name
 
     # Keep source names on the residue. Match the donor only for fitting
     # and localizing bond orders (e.g. P=S already supplies the double bond).
-    coords = _ideal_coords_by_name(donor_type)
+    coords = full_ideal_coords(donor_type, dtype=numpy.float32)
     names = [substitutions.get(n, n) for n in atom_array.atom_name]
     observed = dict(zip(names, atom_array.coord))
     placed = _fit_missing_coordinates(graph, wanted, coords, observed)
@@ -2094,6 +2095,7 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
         return atom_array
 
     added = struc.AtomArray(len(wanted))
+    added.bonds = struc.BondList(len(added))
     elements = {a.name: a.element for a in param_db.chemical.atom_types}
     types = {a.name: a.atom_type for a in donor_type.atoms}
     for i, name in enumerate(sorted(wanted)):
@@ -2111,56 +2113,18 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
         [atom_array, added], on_annotation_mismatch_policy="drop"
     )
     index = {str(n): i for i, n in enumerate(combined.atom_name)}
-    bonds = struc.BondList(combined.array_length())
-    existing_orders = {}
-    if atom_array.bonds is not None:
-        for i, j, order in atom_array.bonds.as_array():
-            bonds.add_bond(int(i), int(j), int(order))
-            existing_orders[frozenset((names[i], names[j]))] = int(order)
-    for a, b, bond_order, *_ in _localized_bonds(donor_type, existing_orders):
+    known_orders = (
+        (names[i], names[j], struc.BondType(order).name)
+        for i, j, order in combined.bonds.as_array()
+        if graph.has_edge(names[i], names[j])
+    )
+    orders = _chemical_bond_orders(
+        donor_type, param_db.chemical, known_orders=known_orders
+    )
+    for (a, b), order in orders.items():
         if a in index and b in index and (a in wanted or b in wanted):
-            bonds.add_bond(index[a], index[b], bond_order)
-    combined.bonds = bonds
+            combined.bonds.add_bond(index[a], index[b], struc.BondType[order])
     return combined
-
-
-def _localized_bonds(residue_type, existing_orders=None):
-    """The residue's bonds as a structure writes them, not as tmol stores them.
-
-    A delocalized group -- a phosphate's two free oxygens, a carboxylate's --
-    is stored as a pair of equivalent bonds, which is not a bond order a
-    molecule can be built from. One of each such group becomes the double bond
-    and the rest single, which is how a structure file carries it.
-    """
-    existing_orders = existing_orders or {}
-    delocalized = {}
-    localized = []
-    for a, b, bond_order, *_ in residue_type.bonds:
-        if bond_order == "AROMATIC":
-            delocalized.setdefault(a, list()).append((a, b))
-            delocalized.setdefault(b, list()).append((a, b))
-        else:
-            localized.append((a, b, 2 if bond_order == "DOUBLE" else 1))
-
-    doubled = set()
-    for _centre, group in sorted(delocalized.items()):
-        # a ring's bonds are delocalized too and are shared by two atoms each;
-        #    only a group all on one centre is a resonance pair to localize
-        if len(group) < 2 or any(len(delocalized[b]) > 2 for _a, b in group):
-            continue
-        # Complete a partially observed resonance group without adding a
-        # second double bond beside one the input already supplied.
-        already_double = [b for b in group if existing_orders.get(frozenset(b)) == 2]
-        unassigned = [b for b in group if frozenset(b) not in existing_orders]
-        doubled.add((already_double or unassigned or group)[0])
-    seen = set()
-    for centre_bonds in delocalized.values():
-        for bond in centre_bonds:
-            if bond in seen:
-                continue
-            seen.add(bond)
-            localized.append((bond[0], bond[1], 2 if bond in doubled else 1))
-    return localized
 
 
 def _reference_icoor_root(residue_type, mainchain):

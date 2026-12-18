@@ -21,6 +21,7 @@ from rdkit import Chem
 
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import AtomAlias
+from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.io.protonation_input import (
@@ -939,13 +940,8 @@ def _patches_with_charges(residue_type, generated, variant_charges, patched):
 
 
 def _ideal_coords_by_name(residue_type) -> dict:
-    """Conformer positions by atom name, rebuilt from the residue's icoors."""
-    import cattr
-    from tmol_core.chemical.restypes import RefinedResidueType
-
-    refined = cattr.structure(cattr.unstructure(residue_type), RefinedResidueType)
-    xyz = refined.compute_ideal_coords()
-    return {ic.name: np.asarray(xyz[i]) for i, ic in enumerate(refined.icoors)}
+    """Retain the single precision used for polymer geometry."""
+    return full_ideal_coords(residue_type, dtype=np.float32)
 
 
 def _cif_heavy_atom_names(ligand_info: NonStandardResidueInfo) -> set[str]:

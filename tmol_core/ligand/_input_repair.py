@@ -30,9 +30,13 @@ def _fit_missing_coordinates(graph, missing, ideal, observed):
 
 def _fit_fragment(graph, group, ideal, observed):
     """Expand by bond distance until the anchors determine a proper rotation."""
+    attachments = nx.node_boundary(graph, group)
+    available = ideal.keys() & observed.keys()
+    if not attachments <= available:
+        return None
     anchors = []
     for layer in nx.bfs_layers(graph, group):
-        anchors.extend(sorted(set(layer) & observed.keys() & ideal.keys()))
+        anchors.extend(sorted(available.intersection(layer)))
         if len(anchors) < 3:
             continue
         source = np.array([ideal[n] for n in anchors])
@@ -41,7 +45,7 @@ def _fit_fragment(graph, group, ideal, observed):
             return None
         # Pin a single attachment so differences in the observed geometry
         # cannot stretch the new bond. Otherwise fit by least squares.
-        if len(nx.node_boundary(graph, group)) == 1:
+        if len(attachments) == 1:
             src, dst = source[0], target[0]
         else:
             src, dst = source.mean(0), target.mean(0)

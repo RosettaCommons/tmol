@@ -272,6 +272,19 @@ def test_declared_geometry_requires_observed_placement_anchors() -> None:
     assert _with_resolved_coordinates(unresolved, code) is None
 
 
+def test_missing_atom_needs_its_attachment_in_the_template():
+    from tmol_core.ligand._detect import _with_resolved_coordinates
+
+    template = _heavy_only(info.residue("LYS"))
+    partial = template.copy()
+    partial._custom_ccd_registry = {"XQZ": template}
+    partial.res_name[:] = "XQZ"
+    partial.coord[partial.atom_name == "NZ"] = numpy.nan
+    template.coord[template.atom_name == "CE"] = numpy.nan
+    # More distant atoms cannot establish the length of the CE-NZ bond.
+    assert _with_resolved_coordinates(partial, "XQZ") is None
+
+
 @pytest.mark.parametrize("code, missing", [("LYS", ["NZ"]), ("ARG", ["NH1", "NH2"])])
 def test_missing_sidechain_atoms_follow_the_local_conformer(code, missing):
     from tmol_core.ligand._detect import _with_resolved_coordinates

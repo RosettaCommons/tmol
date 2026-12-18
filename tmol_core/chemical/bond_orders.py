@@ -7,10 +7,12 @@ def _order_name(order):
     return order.upper() if isinstance(order, str) else BondType(int(order)).name
 
 
-def _chemical_bond_orders(block_type, chem_db):
-    """One Lewis structure for a block type's bonds, by atom-name pair: io_bond_orders,
-    then non-ring AROMATIC: one double to a terminal heteroatom per atom, rest single.
-    Ring AROMATIC bonds stay AROMATIC.
+def _chemical_bond_orders(block_type, chem_db, *, known_orders=None):
+    """Resolve Lewis orders by atom pair, preserving ring aromaticity.
+
+    Start from observed orders during completion or the declared orders for
+    export. Localize remaining non-ring resonance bonds with at most one
+    double bond to a terminal heteroatom per center.
     """
     element_for_type = {at.name: at.element for at in chem_db.atom_types}
     element_of = {a.name: element_for_type[a.atom_type] for a in block_type.atoms}
@@ -19,7 +21,8 @@ def _chemical_bond_orders(block_type, chem_db):
         key = frozenset((a, b))
         order_of[key] = _order_name(order)
         in_ring[key] = bool(rest[0]) if rest else False
-    for a, b, order in block_type.io_bond_orders:
+    fixed = block_type.io_bond_orders if known_orders is None else known_orders
+    for a, b, order in fixed:
         order_of[frozenset((a, b))] = order
     neighbors = {}
     for key in order_of:
@@ -39,13 +42,17 @@ def _chemical_bond_orders(block_type, chem_db):
         for center, end in (tuple(key), tuple(key)[::-1]):
             if terminal_heteroatom(end):
                 ends_of.setdefault(center, list()).append(end)
-    for center in sorted(ends_of):
+    for center, ends in sorted(ends_of.items()):
         has_double = any(
             order_of[frozenset((center, n))] == "DOUBLE"
             and element_of[n] in ("O", "N", "S")
             for n in neighbors[center]
         )
-        for end in sorted(ends_of[center]):
+        # Completion follows the donor's bond sequence for equivalent sites.
+        # Export uses atom names so equivalent inputs serialize consistently.
+        if known_orders is None:
+            ends.sort()
+        for end in ends:
             key = frozenset((center, end))
             if order_of[key] == "AROMATIC":
                 order_of[key] = "SINGLE" if has_double else "DOUBLE"
