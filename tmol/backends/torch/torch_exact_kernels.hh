@@ -2373,7 +2373,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     const uint64_t* cuda_seeds = nullptr;
     uint64_t cpu_seed = 0;
     bool independent_pose_seeds = false;
-    bool funnel = false;
+    int64_t cpu_threads = 1;
 #ifdef __CUDACC__
     if constexpr (D == Device::CUDA) {
       seed_t = a.size() >= 13 ? a[12]
@@ -2387,7 +2387,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     }
 #else
     if constexpr (D == Device::CPU) {
-      funnel = native::get_num_threads() >= pack::compiled::AnnealerTrajectoryCounts::min_cpu_threads;
+      cpu_threads = native::get_num_threads();
       seed_t = a.size() >= 13 ? a[12] : native::random_seed_tensor({}, native::Device(native::kCPU));
       cpu_seed = static_cast<uint64_t>(seed_t.item<int64_t>());
     }
@@ -2411,7 +2411,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         cuda_seeds,
         independent_pose_seeds,
         cpu_seed,
-        funnel,
+        cpu_threads,
         [](int64_t begin, int64_t end, int64_t grain, auto fn) {
           native::parallel_for(begin, end, grain, fn);
         });

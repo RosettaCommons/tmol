@@ -38,25 +38,6 @@ struct CpuFunnelWorkspace : AnnealerWorkspace<Device::CPU> {
 };
 
 namespace detail {
-// Multi-trajectory schedule, used when at least min_threads are available.
-// Phases and rules follow the CUDA annealer; lengths follow the MPS one.
-struct FunnelSchedule {
-  static constexpr int min_threads = 8;
-  static constexpr int lotemp_expansions = 10;
-  static constexpr float round1_cut = 0.25f;
-  static constexpr float round2_cut = 0.25f;
-  static constexpr int outer_hitemp = 5;
-  static constexpr int outer_lotemp = 5;
-  static constexpr float inner_mult_hitemp = 0.4f;
-  static constexpr float inner_mult_lotemp = 0.15f;
-  static constexpr float high_temp_initial = 30.0f;
-  static constexpr float low_temp_initial = 0.3f;
-  static constexpr float high_temp_later = 0.2f;
-  static constexpr float low_temp_later = 0.1f;
-  static constexpr float cooling_factor = 0.35f;
-  static constexpr int quench_lite_stride = 31;
-};
-
 inline std::mt19937_64 trajectory_rng(uint64_t seed, int pose, int traj) {
   std::seed_seq seq{
       uint32_t(seed), uint32_t(seed >> 32), uint32_t(pose), uint32_t(traj)};
@@ -257,7 +238,7 @@ void run_funnel(
         S::high_temp_initial,
         S::low_temp_initial,
         S::outer_hitemp,
-        int(n_rots * S::inner_mult_hitemp));
+        int(n_rots * float(S::inner_mult_hitemp)));
     // The unquenched best seeds the next phase; its quench-lite ranks it.
     copy(pose, hi_best[pose][t], hi_cur[pose][t]);
     a.quench(pose, rng, hi_best[pose][t], order, true);
@@ -285,7 +266,7 @@ void run_funnel(
         S::high_temp_later,
         S::low_temp_later,
         S::outer_lotemp,
-        int(n_rots * S::inner_mult_lotemp));
+        int(n_rots * float(S::inner_mult_lotemp)));
     copy(pose, lo_best[pose][t], lo_cur[pose][t]);
     a.quench(pose, rng, lo_cur[pose][t], order, true);
     lo_score[pose][t] = a.total(pose, lo_cur[pose][t]);

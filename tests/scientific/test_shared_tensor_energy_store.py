@@ -206,6 +206,14 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                 batch, (energies, [g * w for g, w in zip(grads, weights, strict=True)])
             )
 
+            reversed_batch = _value_and_grad(
+                mod,
+                dev,
+                lambda xs: store.score_batch(keys[::-1], xs, seed=seeds[::-1]),
+                inputs[::-1],
+            )
+            _compare(reversed_batch, (energies[::-1], grads[::-1]))
+
             # Swap VAL 5 in just one replica. The store may cache its rows,
             # but has to choose the permutation from each live set of coordinates.
             pose = poses["ubq_a"]

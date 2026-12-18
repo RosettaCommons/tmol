@@ -8,17 +8,6 @@
 #include <stdexcept>
 
 namespace tmol::pack::compiled {
-// PR626 CUDA schedule; trajectory counts are selected by the caller.
-struct CudaAnnealerPolicy {
-  static constexpr int high_trajectories =
-                           AnnealerTrajectoryCounts::default_high,
-                       low_expansions = 10;
-  static constexpr int low_trajectories = 320, final_trajectories = 80;
-  static constexpr int high_iterations = 5, low_iterations = 5;
-  static constexpr float high_initial = 30.f, low_initial = .3f;
-  static constexpr float high_later = .2f, low_later = .1f;
-};
-
 // Conservative storage for the existing ModernGPU float/int segmented sort.
 // Its smallest default tile is 128*11. All allocations are made once before
 // merge passes; the bound covers both arrays, merge/copy metadata, partitions,
@@ -83,7 +72,8 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
         take<int32_t, 3>({poses, q, residues});
     sorted_fullquench_traj = take<int32_t, 2>({poses, q});
     zero_bytes = bytes;
-    int64_t lite = (rotamers - 1) / 31 + residues;
+    int64_t lite =
+        (rotamers - 1) / FunnelSchedule::quench_lite_stride + residues;
     int64_t lite_size = poses * l * lite, full_size = poses * q * rotamers;
     auto order = take<int32_t, 1>({std::max(lite_size, full_size)});
     int64_t ls[3] = {poses, l, lite}, lst[3] = {l * lite, lite, 1};
