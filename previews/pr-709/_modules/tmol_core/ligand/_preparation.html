@@ -1165,6 +1165,8 @@
             <span class="s2">"match no supported backbone"</span>
         <span class="p">)</span>
 
+    <span class="c1"># Keep track of measured atoms through renaming and reference completion.</span>
+    <span class="n">observed</span> <span class="o">=</span> <span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">atom_array</span><span class="o">.</span><span class="n">coord</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)]</span>
     <span class="c1"># CCD geometry uses source names before backbone renaming or cap donation.</span>
     <span class="n">resolved</span> <span class="o">=</span> <span class="n">_with_resolved_coordinates</span><span class="p">(</span><span class="n">atom_array</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">atom_array</span><span class="o">.</span><span class="n">res_name</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>
     <span class="n">atom_array</span> <span class="o">=</span> <span class="n">atom_array</span> <span class="k">if</span> <span class="n">resolved</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">resolved</span>
@@ -1209,7 +1211,10 @@
         <span class="p">)</span>
     <span class="n">atom_array</span> <span class="o">=</span> <span class="n">resolved</span>
 
-    <span class="n">capped</span><span class="p">,</span> <span class="n">cap_names</span> <span class="o">=</span> <span class="n">_cap_residue</span><span class="p">(</span><span class="n">atom_array</span><span class="p">,</span> <span class="n">profile</span><span class="p">)</span>
+    <span class="n">observed</span> <span class="o">=</span> <span class="p">{</span><span class="n">backbone_renames_to_canonical</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">observed</span><span class="p">}</span>
+    <span class="n">capped</span><span class="p">,</span> <span class="n">cap_names</span> <span class="o">=</span> <span class="n">_cap_residue</span><span class="p">(</span>
+        <span class="n">atom_array</span><span class="p">,</span> <span class="n">profile</span><span class="p">,</span> <span class="n">rebuilt</span><span class="o">=</span><span class="nb">set</span><span class="p">(</span><span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">)</span> <span class="o">-</span> <span class="n">observed</span>
+    <span class="p">)</span>
     <span class="c1"># the capped molecule is built here, so its completeness is not in doubt</span>
     <span class="n">detected</span> <span class="o">=</span> <span class="n">_detect_nonstandard_residues</span><span class="p">(</span><span class="n">capped</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">detected</span><span class="p">:</span>
