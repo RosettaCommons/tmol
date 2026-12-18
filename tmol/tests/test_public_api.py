@@ -31,6 +31,8 @@ def test_chemical_schema_import_preserves_type_identity():
     import tmol_core.chemical as schema
 
     assert chemical is not schema
+    assert_public_exports(chemical)
+    assert {"RawResidueType", "GEOMETRY_SITE_COUNT"} <= set(chemical.__all__)
     assert all(
         getattr(chemical, name) is getattr(schema, name) for name in chemical.__all__
     )

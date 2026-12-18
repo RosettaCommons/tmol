@@ -1,6 +1,17 @@
 """Chemical database schema shared by both TMol frontends."""
 
 from tmol_core.chemical import (
+    DEPROTONATED_STATE,
+    DEPROTONATED_VAR_IND,
+    GENERATED_RESIDUE_FILES,
+    GEOMETRY_NAMES,
+    GEOMETRY_SITE_COUNT,
+    HIS_UNRESOLVED_VAR_IND,
+    MAX_DEPROTONATED_BRIDGE,
+    METAL_GEOMETRY_VAR_BASE,
+    NEUTRAL_TERMINUS,
+    NEUTRAL_TERMINUS_VAR_BASE,
+    N_VARIANT_INDICES,
     AcceptorHybridization,
     Atom,
     AtomAlias,
@@ -28,6 +39,17 @@ from tmol_core.chemical import (
 )
 
 __all__ = [
+    "DEPROTONATED_STATE",
+    "DEPROTONATED_VAR_IND",
+    "GENERATED_RESIDUE_FILES",
+    "GEOMETRY_NAMES",
+    "GEOMETRY_SITE_COUNT",
+    "HIS_UNRESOLVED_VAR_IND",
+    "MAX_DEPROTONATED_BRIDGE",
+    "METAL_GEOMETRY_VAR_BASE",
+    "NEUTRAL_TERMINUS",
+    "NEUTRAL_TERMINUS_VAR_BASE",
+    "N_VARIANT_INDICES",
     "AcceptorHybridization",
     "Atom",
     "AtomAlias",
