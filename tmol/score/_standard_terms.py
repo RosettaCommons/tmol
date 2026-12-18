@@ -147,6 +147,12 @@ def _set_attrs(obj, mapping: dict[str, Any]):
         setattr(obj, k, v)
 
 
+def _scoring_annotation(term, pbt, name, key):
+    """Reuse the active tables without republishing every residue attribute."""
+    cached = _latest_annotation(pbt, name, key)
+    return term.setup_packed_block_types(pbt) if cached is None else cached
+
+
 # ---------------------------------------------------------------------------
 # LJLK
 # ---------------------------------------------------------------------------
@@ -267,7 +273,8 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | float]:
-        ann = self.setup_packed_block_types(pose_stack.packed_block_types)
+        pbt = pose_stack.packed_block_types
+        ann = _scoring_annotation(self, pbt, "_ljlk_annotation", self._ljlk_packed_key)
         fields = {
             name: getattr(self.type_params, name).to(torch.float32)
             for name in LJLK_NATIVE_TYPE_FIELDS
@@ -276,7 +283,6 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
         global_params = torch.stack(
             ljlk_global_columns(self.global_params, self.soft_repulsive), dim=1
         )
-        pbt = pose_stack.packed_block_types
         return [
             pose_stack.inter_block_bondsep.near_blocks,
             pose_stack.inter_block_bondsep.bondsep,
@@ -449,8 +455,9 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 native_elec_global_parameters(self.elec_database.global_parameters)
             ).to(pose_stack.device)
             self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
-        p = self.setup_packed_block_types(pose_stack.packed_block_types)
         pbt = pose_stack.packed_block_types
+        key = _elec_key(self._packed_annotation_key, pbt.active_block_types)
+        p = _scoring_annotation(self, pbt, "_elec_annotation", key)
         return [
             pose_stack.inter_block_bondsep.near_blocks,
             pose_stack.inter_block_bondsep.bondsep,
@@ -625,8 +632,10 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
     def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
         pbt = pose_stack.packed_block_types
-        self.setup_packed_block_types(pbt)
-        ann = pbt.hbpbt_params
+        ann = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
+        if ann is None:
+            self.setup_packed_block_types(pbt)
+            ann = pbt.hbpbt_params
         return [
             pose_stack,
             ann,
@@ -852,8 +861,12 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         pbt = pose_stack.packed_block_types
-        ann = self.setup_packed_block_types(pbt)
-        return [pose_stack, pbt.hbpbt_params, ann]
+        hb = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
+        lk = _latest_annotation(pbt, "_lk_ball_annotation", self._lk_ball_packed_key)
+        if hb is None or lk is None:
+            lk = self.setup_packed_block_types(pbt)
+            hb = pbt.hbpbt_params
+        return [pose_stack, hb, lk]
 
 
 # ---------------------------------------------------------------------------
@@ -947,7 +960,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
-        a = self.setup_packed_block_types(pbt)
+        a = _scoring_annotation(
+            self, pbt, "_cartbonded_annotation", self._packed_annotation_key
+        )
         return [
             pose_stack.inter_residue_connections,
             pbt.atom_paths_from_conn,
@@ -1065,7 +1080,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
         return [
             pose_stack.inter_residue_connections,
             pbt.atom_paths_from_conn,
-            *self.setup_packed_block_types(pbt),
+            *_scoring_annotation(
+                self, pbt, "_genbonded_annotation", self._packed_annotation_key
+            ),
         ]
 
 
@@ -1214,7 +1231,9 @@ class DunbrackEnergyTerm(EnergyTerm):
             pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
             *self.dunbrack_db,
-            *self.setup_packed_block_types(pbt),
+            *_scoring_annotation(
+                self, pbt, "_dunbrack_packed_annotation", self._annotation_key
+            ),
         ]
 
     def pack_data_keyed_on_block_type(
@@ -1431,8 +1450,8 @@ class _ResidueEnergyTerm(EnergyTerm):
     def setup_poses(self, pose_stack: PoseStack) -> None:
         pbt = pose_stack.packed_block_types
         # Check for in-place edits without rebinding every residue on a hit.
-        values = _cached_annotation(
-            pbt, self._annotation, self._annotation_key(self.device), restore=False
+        values = _latest_annotation(
+            pbt, self._annotation, self._annotation_key(self.device)
         )
         if values is None or values is not getattr(pbt, self._packed_field, None):
             self.setup_packed_block_types(pbt)

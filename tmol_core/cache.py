@@ -133,10 +133,11 @@ class _AnnotationLRU:
                         setattr(target, name, value)
         return entry.value
 
-    def latest(self):
+    def latest(self, key=None):
+        """Read the active entry without restoring fields or changing LRU order."""
         with self._lock:
             entry = next(reversed(self._entries.values()), None)
-        if entry is None:
+        if entry is None or (key is not None and not key.matches(entry.key)):
             return None
         self._wait(entry.readiness)
         return entry.value
@@ -220,10 +221,10 @@ class _AnnotationLRU:
             del self._by_source[entry.key._source_ids]
 
 
-def _cached_annotation(owner, attribute, key, *, restore=True):
+def _cached_annotation(owner, attribute, key):
     cache = getattr(owner, attribute, None)
     return (
-        cache.get(key, restore_owner=owner if restore else None)
+        cache.get(key, restore_owner=owner)
         if isinstance(cache, _AnnotationLRU)
         else None
     )
@@ -242,9 +243,9 @@ def _store_annotation(
     return cache.store(key, value, attrs, weak_binds)
 
 
-def _latest_annotation(owner, attribute):
+def _latest_annotation(owner, attribute, key=None):
     cache = getattr(owner, attribute, None)
-    return cache.latest() if isinstance(cache, _AnnotationLRU) else None
+    return cache.latest(key) if isinstance(cache, _AnnotationLRU) else None
 
 
 def _invalidate_annotation(owner, attribute, key=None):
