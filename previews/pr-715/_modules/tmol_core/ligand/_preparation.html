@@ -1081,14 +1081,14 @@
 
     <span class="c1"># Match the reference conformer and charges by atom index. Starting pose</span>
     <span class="c1"># coordinates are loaded separately and never enter the parameter database.</span>
-    <span class="n">conf</span> <span class="o">=</span> <span class="n">protonated</span><span class="o">.</span><span class="n">GetConformer</span><span class="p">()</span>
+    <span class="n">positions</span> <span class="o">=</span> <span class="n">protonated</span><span class="o">.</span><span class="n">GetConformer</span><span class="p">()</span><span class="o">.</span><span class="n">GetPositions</span><span class="p">()</span>
     <span class="n">table</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">GetPeriodicTable</span><span class="p">()</span>
     <span class="n">restype_atom_names</span> <span class="o">=</span> <span class="p">{</span><span class="n">a</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">restype</span><span class="o">.</span><span class="n">atoms</span><span class="p">}</span>
     <span class="n">charges</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">radii</span> <span class="o">=</span> <span class="p">{},</span> <span class="p">{},</span> <span class="p">{}</span>
     <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span> <span class="ow">in</span> <span class="n">restype_atom_names</span><span class="p">:</span>
             <span class="n">charges</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">charge_by_index</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">]</span>
-            <span class="n">coords</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">]</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">conf</span><span class="o">.</span><span class="n">GetAtomPosition</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">))</span>
+            <span class="n">coords</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">positions</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">]</span>
             <span class="n">radii</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">GetRcovalent</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">element</span><span class="p">)</span>
     <span class="n">missing_names</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">restype_atom_names</span> <span class="o">-</span> <span class="n">charges</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span>
     <span class="k">if</span> <span class="n">missing_names</span><span class="p">:</span>
@@ -1320,14 +1320,8 @@
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">charge</span> <span class="ow">in</span> <span class="n">prep</span><span class="o">.</span><span class="n">partial_charges</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">renamed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="ow">in</span> <span class="n">kept</span>
     <span class="p">}</span>
-    <span class="c1"># measure cartbonded off the polymer residue's own icoors, so the backbone</span>
-    <span class="c1">#    terms follow the transplanted geometry rather than the conformer's</span>
-    <span class="n">kept_coords</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="n">name</span><span class="p">:</span> <span class="n">xyz</span>
-        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">xyz</span> <span class="ow">in</span> <span class="n">_ideal_coords_by_name</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">kept</span>
-    <span class="p">}</span>
-    <span class="n">cartbonded_params</span> <span class="o">=</span> <span class="n">_build_cartbonded_params</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">kept_coords</span><span class="p">)</span>
+    <span class="c1"># Measure after transplanting backbone geometry and removing the caps.</span>
+    <span class="n">cartbonded_params</span> <span class="o">=</span> <span class="n">_build_cartbonded_params</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
     <span class="c1"># Keep the existing ring-specific rows for continuing backbones.</span>
     <span class="n">substitutions</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="k">if</span> <span class="n">profile</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="s2">"cap"</span><span class="p">:</span>

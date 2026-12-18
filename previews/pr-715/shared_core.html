@@ -572,9 +572,48 @@ in <code class="docutils literal notranslate"><span class="pre">tmol_core/scorin
 </ul>
 <section id="registering-a-native-score">
 <h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
-<p>A term that uses an existing bonded or single-channel connection layout
-needs two shared declarations. Both frontends get whole-pose, block-pair
-and rotamer scoring, including coordinate derivatives.</p>
+<p>For an existing execution pattern, declare the public channels and term
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the potential in its native list.
+The two declarations share a key. Both frontends get whole-pose,
+block-pair and rotamer scoring, including coordinate derivatives.</p>
+<section id="radial-atom-pairs">
+<h4>Radial atom pairs<a class="headerlink" href="#radial-atom-pairs" title="Link to this heading">#</a></h4>
+<p>For example, to add a different solvation function with the existing
+LJ/LK parameters and bond paths, append <code class="docutils literal notranslate"><span class="pre">fa_sol</span></code> before the score index
+sentinel and add this entry to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"sol"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span><span class="s2">"SolEnergyTerm"</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">,),</span> <span class="n">LJLK_PAIR</span><span class="p">),</span>
+</pre></div>
+</div>
+<p>Define the potential beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/potentials/ljlk.hh</span></code>. Add its key, fully qualified type
+and an unused ID to <code class="docutils literal notranslate"><span class="pre">TMOL_ATOM_PAIR_SCORES</span></code>. For partial charges and
+electrostatic bond paths, use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> and
+<code class="docutils literal notranslate"><span class="pre">TMOL_CHARGE_PAIR_SCORES</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.
+Both lists share an ID space with hydrogen bonds. Preserve IDs 0–2.</p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">channels</span></code> to the number of outputs. Implement
+<code class="docutils literal notranslate"><span class="pre">evaluate&lt;Derivatives,</span> <span class="pre">Real&gt;(distance,</span> <span class="pre">separation,</span> <span class="pre">first,</span> <span class="pre">second,</span> <span class="pre">globals)</span></code>
+with the layout’s atom parameters. Return an <code class="docutils literal notranslate"><span class="pre">AtomPairResult</span></code> with
+energies and, when requested, derivatives with respect to distance in
+the declared channel order. The shared traversal handles the cutoff,
+excludes paths shorter than four bonds, applies backward weights and
+converts radial derivatives to Cartesian gradients. The potential owns
+any further separation weighting and atom eligibility rules.</p>
+<p>The term inherits the layout’s chemistry, options and neighbor search.
+The lists generate the Torch operators, JAX targets and Metal entries.
+Only the original LJ/LK and electrostatic terms use their fused shortcut.</p>
+</section>
+<section id="hydrogen-bonds">
+<h4>Hydrogen bonds<a class="headerlink" href="#hydrogen-bonds" title="Link to this heading">#</a></h4>
+<p>Use <code class="docutils literal notranslate"><span class="pre">HBOND_PAIR</span></code> for one channel over the existing donor and acceptor
+types. Register the potential in <code class="docutils literal notranslate"><span class="pre">TMOL_HBOND_SCORES</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/hbond/potentials/hbond.hh</span></code>. Follow <code class="docutils literal notranslate"><span class="pre">hbond_score&lt;Real,</span> <span class="pre">Int&gt;</span></code>
+for the energy (<code class="docutils literal notranslate"><span class="pre">V</span></code>) and energy with derivatives (<code class="docutils literal notranslate"><span class="pre">V_dV</span></code>). The traversal
+finds the donor, hydrogen, acceptor and two base atoms and distributes
+the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
+tables, base indices, neighbor cutoff and sparse rotamer search.</p>
+</section>
+<section id="bonded-and-single-channel-connection-scores">
+<h4>Bonded and single-channel connection scores<a class="headerlink" href="#bonded-and-single-channel-connection-scores" title="Link to this heading">#</a></h4>
 <ol class="arabic simple">
 <li><p>In <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>, append the new public channels and
 add one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Its <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> names a family and a
@@ -604,6 +643,7 @@ a separate, fixed layout in <code class="docutils literal notranslate"><span cla
 <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
 new term against independent energies and gradients, including empty
 inputs and asymmetric block-pair weights.</p>
+</section>
 </section>
 <section id="which-scoring-paths-share-the-math">
 <h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
@@ -848,7 +888,12 @@ source-tree probes.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#radial-atom-pairs">Radial atom pairs</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#hydrogen-bonds">Hydrogen bonds</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#bonded-and-single-channel-connection-scores">Bonded and single-channel connection scores</a></li>
+</ul>
+</li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
 </ul>
 </li>

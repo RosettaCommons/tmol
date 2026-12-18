@@ -511,7 +511,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._atom_type_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeDependentTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._bond_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">BondDependentTerm</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_score_bridge</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">bind_native_terms</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.backbone_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">BackboneTorsionParamResolver</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._convert_float64</span><span class="w"> </span><span class="kn">import</span> <span class="n">_convert_float64</span>
@@ -674,16 +674,6 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">set_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">options</span><span class="p">:</span> <span class="nb">dict</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">soft_repulsive</span> <span class="o">=</span> <span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"soft_rep"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ljlk_pose_scores</span>
-
-        <span class="k">return</span> <span class="n">_ljlk_pose_scores</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ljlk_rotamer_scores</span>
-
-        <span class="k">return</span> <span class="n">_ljlk_rotamer_scores</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
@@ -839,16 +829,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_scoring_global_params</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">elec_database</span><span class="o">.</span><span class="n">global_parameters</span><span class="o">.</span><span class="n">elec_max_dis</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.elec.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_elec_pose_scores</span>
-
-        <span class="k">return</span> <span class="n">_elec_pose_scores</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.elec.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_elec_rotamer_scores_shared</span>
-
-        <span class="k">return</span> <span class="n">_elec_rotamer_scores_shared</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
@@ -992,8 +972,6 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.hbond.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_hbond_base_indices</span>
-
     <span class="k">if</span> <span class="n">rotamer_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">common</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span>
@@ -1012,9 +990,9 @@
             <span class="n">r</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
         <span class="p">)</span>
     <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-        <span class="k">return</span> <span class="n">_gen_hbond_base_indices</span><span class="p">(</span><span class="o">*</span><span class="n">_hbond_base_arguments</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">))[</span>
-            <span class="mi">1</span>
-        <span class="p">]</span>
+        <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span>
+            <span class="kc">False</span><span class="p">,</span> <span class="n">_hbond_base_arguments</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
+        <span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
 
 
 <div class="viewcode-block" id="HBondEnergyTerm">
@@ -1036,11 +1014,12 @@
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_param_tables_by_dtype</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)()</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-        <span class="k">return</span> <span class="mf">5.5</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_score_hbond</span>
@@ -1075,13 +1054,11 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_score_args</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">block_pair_scoring</span><span class="p">,</span> <span class="n">base_indices</span>
     <span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.hbond.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_hbond_bases</span>
-
         <span class="n">pair_param</span><span class="p">,</span> <span class="n">pair_poly</span><span class="p">,</span> <span class="n">global_param</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_tables</span><span class="p">(</span><span class="n">common_args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
             <span class="k">if</span> <span class="n">base_indices</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">derived_coords</span><span class="p">,</span> <span class="n">derived_atom_inds</span> <span class="o">=</span> <span class="n">_gen_hbond_bases</span><span class="p">(</span>
-                    <span class="o">*</span><span class="n">_hbond_base_arguments</span><span class="p">(</span><span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
+                <span class="n">derived_coords</span><span class="p">,</span> <span class="n">derived_atom_inds</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span>
+                    <span class="kc">True</span><span class="p">,</span> <span class="n">_hbond_base_arguments</span><span class="p">(</span><span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
                 <span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">derived_atom_inds</span> <span class="o">=</span> <span class="n">base_indices</span>
@@ -1101,37 +1078,32 @@
             <span class="n">global_param</span><span class="p">,</span>
             <span class="n">derived_coords</span><span class="p">,</span>
             <span class="n">derived_atom_inds</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">,</span>
             <span class="n">block_pair_scoring</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.hbond.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_hbond_pose_scores</span>
-
         <span class="n">common</span><span class="p">,</span> <span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">base_inds</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">shared_nbrs</span><span class="p">)</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span>
             <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:],</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">_hbond_pose_scores</span><span class="p">(</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">pose</span><span class="p">(</span>
             <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">base_inds</span><span class="p">),</span>
             <span class="n">shared_nbrs</span><span class="p">,</span>
-            <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_hbond_allow_split_pairs"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
+            <span class="n">split_pairs</span><span class="o">=</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_hbond_allow_split_pairs"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.hbond.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_hbond_rotamer_scores_shared</span>
-
         <span class="n">common</span><span class="p">,</span> <span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">base_inds</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">shared_idx</span><span class="p">)</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span>
             <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:],</span>
         <span class="p">)</span>
         <span class="n">sargs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">base_inds</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_hbond_rotamer_scores_shared</span><span class="p">(</span><span class="o">*</span><span class="n">sargs</span><span class="p">,</span> <span class="n">shared_idx</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span><span class="o">*</span><span class="n">sargs</span><span class="p">,</span> <span class="n">shared_idx</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">iter_packing_rotamer_scores</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.hbond.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_hbond_rotamer_scores_shared</span>
-
         <span class="n">common</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">]</span>
         <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">base_inds</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">,</span> <span class="n">topology_only</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:]</span>
         <span class="n">prep</span> <span class="o">=</span> <span class="p">(</span>
@@ -1146,9 +1118,7 @@
             <span class="n">_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW</span><span class="p">,</span>
         <span class="p">):</span>
             <span class="k">yield</span> <span class="p">(</span>
-                <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">topology_only</span>
-                <span class="k">else</span> <span class="n">_hbond_rotamer_scores_shared</span><span class="p">(</span><span class="o">*</span><span class="n">prep</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
+                <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span><span class="o">*</span><span class="n">prep</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
             <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_attrs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
