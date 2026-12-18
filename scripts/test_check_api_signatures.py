@@ -327,6 +327,33 @@ def test_redeclared_field_moves_only_in_attrs(repo, decorator, expected):
 
 
 @pytest.mark.parametrize(
+    "old, new",
+    [
+        ("m.f(**kw)", "m.f(**kw: Any)"),
+        ("m.f(*args: typing.Any)", "m.f(*args)"),
+        ("m.f(x)", "m.f(x: Any)"),
+        ("m.f(x: Any)", "m.f(x: typing.Any)"),
+        ("m.f(x)", "m.f(x) -> Any"),
+    ],
+)
+def test_missing_annotation_and_any_are_the_same(old, new):
+    assert check_api_signatures.breaking_reason(old, new) is None
+    assert check_api_signatures.breaking_reason(new, old) is None
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        ("m.f(x)", "m.f(x: int)", "annotation of x changed from no annotation to int"),
+        ("m.f(**kw: int)", "m.f(**kw)", "of **kw changed from int to no annotation"),
+        ("m.f(x)", "m.f(x) -> int", "return annotation changed from no annotation"),
+    ],
+)
+def test_other_annotations_still_break(old, new, reason):
+    assert reason in check_api_signatures.breaking_reason(old, new)
+
+
+@pytest.mark.parametrize(
     "old, new, code",
     [
         ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "COMPAT008"),

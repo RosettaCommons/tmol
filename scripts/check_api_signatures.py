@@ -256,6 +256,18 @@ def _same_or_default_added(old, new) -> bool:
     return old[1] == new[1] and (old[2] is None or old[2] == new[2])
 
 
+# A missing annotation means Any to a type checker, so the two are the same.
+ANY = {None, "Any", "typing.Any"}
+
+
+def _same_annotation(old: str | None, new: str | None) -> bool:
+    return old == new or (old in ANY and new in ANY)
+
+
+def _shown(annotation: str | None) -> str:
+    return "no annotation" if annotation is None else annotation
+
+
 def _names(names, params) -> str:
     """``names``, in their order among ``params``."""
     return ", ".join(name for name in params if name in names)
@@ -274,7 +286,7 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
     ``**kwargs``, no name may become passable by keyword: calls passing such
     arguments used to reach ``*args`` or ``**kwargs``. Anything else,
     including a changed annotation, default, return type or decorator, is a
-    breaking change.
+    breaking change; a missing annotation and ``Any`` count as the same.
     """
     old_prefix, old_func = _parse_line(old_line)
     new_prefix, new_func = _parse_line(new_line)
@@ -282,10 +294,11 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
         before = old_prefix.strip() or "none"
         after = new_prefix.strip() or "none"
         return f"decorators changed from {before} to {after} (COMPAT008)"
-    if _text(old_func.returns) != _text(new_func.returns):
+    old_returns, new_returns = _text(old_func.returns), _text(new_func.returns)
+    if not _same_annotation(old_returns, new_returns):
         return (
-            f"return annotation changed from {_text(old_func.returns)} "
-            f"to {_text(new_func.returns)} (COMPAT007)"
+            f"return annotation changed from {_shown(old_returns)} "
+            f"to {_shown(new_returns)} (COMPAT007)"
         )
     old_args, new_args = old_func.args, new_func.args
     old, old_positional = _parameters(old_args)
@@ -296,19 +309,22 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
             continue
         if after is None:
             return f"{stars}{before.arg} was removed (COMPAT009)"
-        if _text(before.annotation) != _text(after.annotation):
+        old_annotation, new_annotation = _text(before.annotation), _text(
+            after.annotation
+        )
+        if not _same_annotation(old_annotation, new_annotation):
             return (
                 f"annotation of {stars}{before.arg} changed from "
-                f"{_text(before.annotation)} to {_text(after.annotation)} (COMPAT007)"
+                f"{_shown(old_annotation)} to {_shown(new_annotation)} (COMPAT007)"
             )
     for name, (kind, annotation, default) in old.items():
         if name not in new:
             return f"{name} was removed or renamed (COMPAT002)"
         new_kind, new_annotation, new_default = new[name]
-        if annotation != new_annotation:
+        if not _same_annotation(annotation, new_annotation):
             return (
-                f"annotation of {name} changed from {annotation} "
-                f"to {new_annotation} (COMPAT007)"
+                f"annotation of {name} changed from {_shown(annotation)} "
+                f"to {_shown(new_annotation)} (COMPAT007)"
             )
         if default is not None and new_default is None:
             return f"{name} lost its default {default}, so calls that omit it fail (COMPAT006)"

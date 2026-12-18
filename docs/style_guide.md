@@ -1496,7 +1496,8 @@ This covers parameter and return annotations, including those of `*args` and
 annotation may fail, and a different return type can break what they do with
 the result. Annotations are compared as source text, so the check can't tell
 widening from narrowing and reports both, as well as respellings such as
-`Optional[int]` → `int | None`.
+`Optional[int]` → `int | None`. A missing annotation means `Any` to a type
+checker, so adding or removing `Any` is not a change.
 
 ### COMPAT008
 
