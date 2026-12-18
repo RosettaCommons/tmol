@@ -50,11 +50,12 @@ python scripts/benchmark_scoring.py torch-cpu --pdb start.pdb --relaxed run1.pdb
 ```
 
 This reports the initial and final beta2016 energies for each run and the
-mean decrease (initial minus final). The command checks the sequence and
-chain layout and renders each structure separately so that repacked residue
-variants use the correct topology. It disables hydrogen optimization. Keep
-the input chemistry, hydrogens, protocol and seeds consistent. For precise
-comparisons, rescore the in-memory coordinates before PDB rounding.
+mean decrease (initial minus final). The command checks residue names,
+chain layout and inter-residue connections, including disulfides. It renders
+each structure separately so that repacked residue variants use the correct
+topology. It disables hydrogen optimization. Keep the input chemistry,
+hydrogens, protocol and seeds consistent. For precise comparisons, rescore
+the in-memory coordinates before PDB rounding.
 
 ## JAX packing adapter builds
 

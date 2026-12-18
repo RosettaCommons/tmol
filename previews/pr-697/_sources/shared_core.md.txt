@@ -34,8 +34,10 @@ formula and keep the precision of their input arrays.
 - For changes to term metadata, update `ScoreTerm` and the registry in
   `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
   to load weights, apply options and manage active terms. A single channel
-  index determines term order and body-count groups. Setting the last
-  nonzero weight of a term to zero removes it from the scorer.
+  index determines term order and body-count groups. Both frontends check
+  weights at storage precision before changing the active terms. Nonfinite
+  weights raise `ValueError`. Setting the last nonzero weight of a term to
+  zero removes it from the scorer.
 - For hydrogen bonds and water generation, `native_bond_inputs` in
   `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
   in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
@@ -71,7 +73,9 @@ For an existing execution pattern, register the potential once in
 The Torch build, Metal shaders, JIT extensions and JAX native wheel
 derive their entry points from that same row. Rebuild the native packages
 you use after changing it. Keep the existing order and `legacy_id` values
-for serialized graphs. Omit `legacy_id` for new terms.
+for serialized graphs. Omit `legacy_id` for new terms. Terms can reuse
+a kernel with different parameters. Give each term its own key, class
+name and public channels.
 
 #### Radial atom pairs
 
@@ -165,9 +169,8 @@ def set_options(self, options):
 ```
 
 `bind_score_terms` supplies the public classes. Existing Torch overrides
-preserve annotation identity and mutable parameters. The C++ lists emit
-the Torch operators and JAX FFI targets. A new execution family still
-needs an adapter for its calling convention. Fused whole-pose plans have
+preserve annotation identity and mutable parameters. A new execution
+family needs an adapter for its calling convention. Fused whole-pose plans have
 a separate, fixed layout in `tmol_core/scoring/plan.py`.
 
 Rebuild both native extensions and run the stock term contract in
