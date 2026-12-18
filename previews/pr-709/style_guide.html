@@ -543,7 +543,7 @@ with the public methods and fields of public classes. That includes methods
 inherited from TMol base classes, <code class="docutils literal notranslate"><span class="pre">__call__</span></code>, and fields assigned on <code class="docutils literal notranslate"><span class="pre">self</span></code>.
 A name re-exported under an alias is checked under its public name, and every
 <code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code> is checked as well as the implementation. Implementation modules
-are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_pose_stack.py</span></code>) and their objects are
+are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_packed_block_types.py</span></code>) and their objects are
 re-exported through a package <code class="docutils literal notranslate"><span class="pre">__init__.py</span></code>. Helpers that are not exported
 start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p>
 <p>The API rules below apply only to public names. Private helpers may use
@@ -1739,9 +1739,12 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-constant-per-residue-type"><span class="std std-ref">constant per-residue scores</span></a>,
+define the value and any configurable options in shared Python code.</p>
 <p>For <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">native score registration</span></a>,
-declare the execution family in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code> and the
-native type in the corresponding list in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
+declare the execution family and C++ kernel together in one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. The builds generate native bindings
+from this registry.
 Reuse the family dispatch for both frontends. Keep numeric operation IDs
 and exported symbol names stable. Put a new term’s validation, topology
 and table order in shared code.</p>
@@ -1751,9 +1754,17 @@ generic bonded terms use <code class="docutils literal notranslate"><span class=
 channel weights and reduction. Keep parameter lookup and evaluation in the
 term’s <code class="docutils literal notranslate"><span class="pre">*_pair.hh</span></code>. For torsions across a connection, use the path table in
 <code class="docutils literal notranslate"><span class="pre">tmol/score/common/connection.hh</span></code> starting at <code class="docutils literal notranslate"><span class="pre">FIRST_TORSION_PATH</span></code>.</p>
-<p>For tiled block pairs, see <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec_kernels.hh</span></code>.
-Keep one traversal and select energy, energy with derivatives or backward
-work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
+<p>For radial atom pairs, use the <a class="reference internal" href="shared_core.html#radial-atom-pairs"><span class="std std-ref">existing parameter layouts</span></a>
+when possible. Keep the formula and radial derivative together in the
+potential. Share them with any fused optimization. The traversal in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/atom_pair.hh</span></code> owns the Cartesian gradients and
+reductions. <code class="docutils literal notranslate"><span class="pre">tmol/kernels/atom_pair.hh</span></code> owns CPU and CUDA launches.
+For <a class="reference internal" href="shared_core.html#hydrogen-bonds"><span class="std std-ref">hydrogen bonds</span></a>, reuse the native
+donor and acceptor traversal and base-atom indexing.
+For <a class="reference internal" href="shared_core.html#water-mediated-pairs"><span class="std std-ref">water-mediated pairs</span></a>, keep
+water generation and its chain rule separate from the pair potential.</p>
+<p>For other tiled block pairs, keep one traversal and select energy, energy
+with derivatives or backward work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
 <code class="docutils literal notranslate"><span class="pre">tmol/score/common/block_pair.hh</span></code> for the shared index layout. Check
 padding before accessing dependent tables. In the Torch adapter an
 <code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects

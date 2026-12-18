@@ -487,7 +487,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">nullcontext</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
@@ -502,7 +502,6 @@
     <span class="n">_resolve_torch_score_dtype</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseEnergyTensorStore</span><span class="p">,</span> <span class="n">run_batch_opth</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.methyl_branches</span><span class="w"> </span><span class="kn">import</span> <span class="n">MethylBranch</span>
 
 <span class="n">_exec_streams</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
 <span class="n">_prefetch_streams</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">,</span> <span class="n">threading</span><span class="o">.</span><span class="n">Lock</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
@@ -662,29 +661,11 @@
                     <span class="n">grad</span><span class="o">.</span><span class="n">record_stream</span><span class="p">(</span><span class="n">caller</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">results</span>
 
-<div class="viewcode-block" id="EnergyTensorStore.score_batch">
-<a class="viewcode-back" href="../../../api/score.html#tmol.score.EnergyTensorStore.score_batch">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">score_batch</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">keys</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
-        <span class="n">heavy_coords</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">|</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">methyl_branches</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">MethylBranch</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Score a batch in key order, optionally normalizing VAL/LEU labels.</span>
-
-<span class="sd">        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key</span>
-<span class="sd">        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores</span>
-<span class="sd">        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.</span>
-<span class="sd">        """</span>
-        <span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">seeds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_batch</span><span class="p">(</span>
-            <span class="n">keys</span><span class="p">,</span> <span class="n">heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="p">,</span> <span class="n">methyl_branches</span>
-        <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_evaluate_batch</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">keys</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">sum_terms</span><span class="p">,</span> <span class="n">apply_weights</span>
+    <span class="p">):</span>
         <span class="n">results</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_batch</span><span class="p">(</span>
-            <span class="n">key_list</span><span class="p">,</span>
+            <span class="n">keys</span><span class="p">,</span>
             <span class="n">bounds</span><span class="p">,</span>
             <span class="n">heavies</span><span class="p">,</span>
             <span class="n">seeds</span><span class="p">,</span>
@@ -716,9 +697,6 @@
                 <span class="s2">"Nonfinite coordinates, energy, or gradient in score_batch"</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">out</span></div>
-
-
-    <span class="fm">__call__</span> <span class="o">=</span> <span class="n">score_batch</span></div>
 
 </pre></div>
 
