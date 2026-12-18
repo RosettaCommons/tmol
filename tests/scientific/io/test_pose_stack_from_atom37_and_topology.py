@@ -10,7 +10,7 @@ from tests.scientific.io.atom37 import atomized_atom37, first_residues
 from tests.scientific.pose import real_coords
 from tmol_core.io import atom_array_from_file
 from tmol_core.io.atom37 import Atom37MappingError, validate_mainchain_coords
-from tmol_core.runtime import to_numpy
+from tmol_core.runtime import get_runtime, to_numpy
 
 
 @pytest.fixture
@@ -214,11 +214,21 @@ def test_atom37_pose_supports_protein_dna_and_rna(api, backend, device, filename
     assert np.count_nonzero(pullback()) > 0
 
 
-def test_pose_stack_from_biotite_accepts_atom37_directly(residue, backend, build_pose):
+def test_pose_stack_from_biotite_accepts_atom37_directly(
+    residue, api, backend, build_pose
+):
     atoms, xyz, context = residue
     pose = build_pose(atoms, context=context, atom37_coords=backend.array(xyz))
     assert pose.n_poses == 1
     assert np.isfinite(real_coords(pose)).all()
+
+    # The input fixes placement even when the caller defaults to CUDA.
+    coords = get_runtime().from_numpy(xyz, device="cpu")
+    inferred = api.pose_stack_from_atom_array(
+        atoms, atom37_coords=coords, optimize_hydrogens=False
+    )
+    assert inferred.coords.device == coords.device
+    assert np.isfinite(real_coords(inferred)).all()
 
 
 def test_atom37_pose_can_return_atom_mapping(residue, api, backend):
