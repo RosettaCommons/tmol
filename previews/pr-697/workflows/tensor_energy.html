@@ -590,13 +590,17 @@ the scorer take complete coordinates shaped <code class="docutils literal notran
 <span class="n">opth</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"opth.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>The standalone stages use float32 coordinates. Use <code class="docutils literal notranslate"><span class="pre">render_scoring_module(pose,</span> <span class="pre">sfxn)</span></code>
-from the same score package for a portable scorer. Each module supports
-<code class="docutils literal notranslate"><span class="pre">.save(path)</span></code> and <code class="docutils literal notranslate"><span class="pre">.to(device)</span></code>. Load its file in either frontend. OptH keeps
-heavy atoms fixed (<code class="docutils literal notranslate"><span class="pre">flip_NHQ=False</span></code>). In JAX use eager <code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code>.</p>
+<p>The standalone stages use float32 coordinates. To save the scorer, use
+<code class="docutils literal notranslate"><span class="pre">score</span> <span class="pre">=</span> <span class="pre">render_scoring_module(pose,</span> <span class="pre">sfxn)</span></code> from the same score package.
+The builder, OptH and this portable scorer each support <code class="docutils literal notranslate"><span class="pre">.save(path)</span></code> and
+<code class="docutils literal notranslate"><span class="pre">.to(device)</span></code>. Load each file with <code class="docutils literal notranslate"><span class="pre">TensorModule.load</span></code> in either frontend.
+OptH keeps heavy atoms fixed (<code class="docutils literal notranslate"><span class="pre">flip_NHQ=False</span></code>). In JAX use eager
+<code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code>.</p>
 <p>For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.
-The store can anneal several poses together on CUDA.</p>
+Plans preserve the score function’s weight precision on disk. Bind with
+<code class="docutils literal notranslate"><span class="pre">dtype=torch.float64</span></code> or <code class="docutils literal notranslate"><span class="pre">dtype=jnp.float64</span></code> to score in double precision.
+Enable JAX x64 first. The store can anneal several poses together on CUDA.</p>
 </section>
 <section id="score-a-batch">
 <h2>Score a batch<a class="headerlink" href="#score-a-batch" title="Link to this heading">#</a></h2>

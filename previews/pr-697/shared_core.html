@@ -687,8 +687,13 @@ shift can use the following method.</p>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">bind_score_terms</span></code> supplies the public classes. Existing Torch overrides
 preserve annotation identity and mutable parameters. A new execution
-family needs an adapter for its calling convention. Fused whole-pose plans have
-a separate, fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>.</p>
+family needs an adapter for its calling convention.</p>
+<p><a class="reference internal" href="workflows/tensor_energy.html"><span class="std std-doc">Tensor modules and plans</span></a> use the same registry.
+A term using an existing pattern works through the ordinary scorer, including
+when other terms are fused. The fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>
+only changes when extending fusion. The shared <code class="docutils literal notranslate"><span class="pre">test_individual_native_module</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_shared_tensor_energy_store.py</span></code> compares each registered
+native term’s energy and coordinate gradient with its portable module.</p>
 <p>Rebuild both native extensions and run the stock term contract in
 <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
 new term against independent energies and gradients, including empty
