@@ -565,8 +565,10 @@ before <code class="docutils literal notranslate"><span class="pre">rama</span><
 <li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
 <code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
 to load weights, apply options and manage active terms. A single channel
-index determines term order and body-count groups. Setting the last
-nonzero weight of a term to zero removes it from the scorer.</p></li>
+index determines term order and body-count groups. Both frontends check
+weights at storage precision before changing the active terms. Nonfinite
+weights raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>. Setting the last nonzero weight of a term to
+zero removes it from the scorer.</p></li>
 <li><p>For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
 <code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
 in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>

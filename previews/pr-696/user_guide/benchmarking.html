@@ -578,11 +578,12 @@ identical coordinates.</p>
 </pre></div>
 </div>
 <p>This reports the initial and final beta2016 energies for each run and the
-mean decrease (initial minus final). The command checks the sequence and
-chain layout and renders each structure separately so that repacked residue
-variants use the correct topology. It disables hydrogen optimization. Keep
-the input chemistry, hydrogens, protocol and seeds consistent. For precise
-comparisons, rescore the in-memory coordinates before PDB rounding.</p>
+mean decrease (initial minus final). The command checks residue names,
+chain layout and inter-residue connections, including disulfides. It renders
+each structure separately so that repacked residue variants use the correct
+topology. It disables hydrogen optimization. Keep the input chemistry,
+hydrogens, protocol and seeds consistent. For precise comparisons, rescore
+the in-memory coordinates before PDB rounding.</p>
 </section>
 <section id="jax-packing-adapter-builds">
 <h2>JAX packing adapter builds<a class="headerlink" href="#jax-packing-adapter-builds" title="Link to this heading">#</a></h2>
