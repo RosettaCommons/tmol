@@ -11,7 +11,6 @@ from tmol_core.chemical.bonds import native_bond_inputs, pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
-from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
@@ -38,7 +37,8 @@ from tmol_core.scoring.hbond import (
 )
 from tmol_core.scoring.ljlk import (
     LJLKOptions,
-    ljlk_type_parameters,
+    ljlk_palette_fields,
+    native_ljlk_type_parameters,
     native_ljlk_global_parameters,
 )
 from tmol_core.scoring.lk_ball import (
@@ -110,76 +110,9 @@ def _validate_native_connections(pbt):
         )
 
 
-def _ljlk_parameters(pose, database, *, soft_repulsive=False):
-    pbt = pose.packed_block_types
-
-    def prepare():
-        names, flags = atom_type_parameters(
-            database.chemical.atom_types, ordered_like=pbt.chem_db.atom_types
-        )
-        lj = ljlk_type_parameters(names, database.scoring.ljlk)
-        invalid = (
-            frozenset(
-                i
-                for i, bt in enumerate(pbt.active_block_types)
-                if any(a.atom_type in lj.invalid_type_parameters for a in bt.atoms)
-            )
-            if lj.invalid_type_parameters
-            else frozenset()
-        )
-        return (
-            lj.native_parameters(flags),
-            native_ljlk_global_parameters(
-                database.scoring.ljlk.global_parameters, soft_repulsive=soft_repulsive
-            ),
-            lj if invalid else None,
-            invalid,
-        )
-
-    native_params, global_params, lj, invalid = prepared_palette(
-        pbt, database, "ljlk_parameters", prepare, settings=(bool(soft_repulsive),)
-    )
-    if invalid:
-        active = np.asarray(pose.block_type_ind)
-        for idx in np.unique(active[active >= 0]):
-            if int(idx) in invalid:
-                lj.validate_block_type(pbt.active_block_types[idx])
-    return native_params, global_params
-
-
-def _electrostatic_parameters(pose, database):
-    pbt = pose.packed_block_types
-    types = pbt.active_block_types
+def _ljlk_fields(pbt, database):
     return prepared_palette(
-        pbt,
-        database,
-        "electrostatic_parameters",
-        lambda: prepare_electrostatic_parameters(
-            types,
-            pbt.max_n_atoms,
-            database.scoring.elec,
-            database.scoring.genbonded.rosetta_typed,
-            chem_db=pbt.chem_db,
-        ),
-        settings=charge_override_settings(types),
-    )
-
-
-def _ljlk_distances(pose, database):
-    pbt, device = pose.packed_block_types, pose.coords.device
-    return prepared_palette(
-        pbt,
-        database,
-        "ljlk_distances",
-        lambda: jax.device_put(
-            packed_ljlk_distances(
-                pbt.active_block_types,
-                pbt.max_n_atoms,
-                database.scoring.genbonded.rosetta_typed,
-            ),
-            device,
-        ),
-        device=device,
+        pbt, database, "ljlk_fields", lambda: ljlk_palette_fields(pbt, database)
     )
 
 
@@ -262,40 +195,75 @@ def _radial_inputs(pose):
     )
 
 
-def _nonbonded_chemistry(pose, database, *, electrostatic, soft_repulsive=False):
+def _elec_chemistry(pose, database):
     pbt, device = pose.packed_block_types, pose.coords.device
-    if electrostatic:
-        elec = _electrostatic_parameters(pose, database)
-        generic = elec.all_ligand_typed
-        specific = (elec.charges, elec.inter, elec.intra, elec.global_parameters)
-        name, reach, sources = "elec_native", elec.global_parameters[0, 4], (elec,)
-    else:
-        params, globals_ = _ljlk_parameters(
-            pose, database, soft_repulsive=soft_repulsive
+    types = pbt.active_block_types
+
+    def prepare():
+        elec = prepare_electrostatic_parameters(
+            types,
+            pbt.max_n_atoms,
+            database.scoring.elec,
+            database.scoring.genbonded.rosetta_typed,
+            chem_db=pbt.chem_db,
         )
-        paths, generic = _ljlk_distances(pose, database)
-        specific = (pbt.atom_types, paths, params, globals_)
-        name, reach, sources = "ljlk_native", globals_[0, 0], ()
-    arrays = prepared_palette(
+        arrays = (
+            pbt.n_atoms,
+            pbt.n_conn,
+            pbt.conn_atoms,
+            elec.all_ligand_typed,
+            elec.charges,
+            elec.inter,
+            elec.intra,
+            elec.global_parameters,
+        )
+        return jax.device_put(arrays, device), float(elec.global_parameters[0, 4])
+
+    return prepared_palette(
         pbt,
         database,
-        name,
-        lambda: jax.device_put(
-            (pbt.n_atoms, pbt.n_conn, pbt.conn_atoms, generic, *specific), device
-        ),
+        "elec_native",
+        prepare,
         device=device,
-        settings=(soft_repulsive,),
-        sources=sources,
+        settings=charge_override_settings(types),
     )
-    return arrays, float(reach)
+
+
+def _ljlk_chemistry(pose, database, soft_repulsive):
+    pbt, device = pose.packed_block_types, pose.coords.device
+
+    def prepare():
+        params = native_ljlk_type_parameters(_ljlk_fields(pbt, database))
+        paths, generic = packed_ljlk_distances(
+            pbt.active_block_types,
+            pbt.max_n_atoms,
+            database.scoring.genbonded.rosetta_typed,
+        )
+        arrays = (
+            pbt.n_atoms,
+            pbt.n_conn,
+            pbt.conn_atoms,
+            generic,
+            pbt.atom_types,
+            paths,
+            params,
+        )
+        # Standard and soft repulsion differ by one scalar in the global row.
+        gp = database.scoring.ljlk.global_parameters
+        standard = native_ljlk_global_parameters(gp)
+        soft = native_ljlk_global_parameters(gp, soft_repulsive=True)
+        return jax.device_put((arrays, standard, soft), device), float(standard[0, 0])
+
+    (arrays, standard, soft), reach = prepared_palette(
+        pbt, database, "ljlk_native", prepare, device=device
+    )
+    return (*arrays, soft if soft_repulsive else standard), reach
 
 
 def prepare_nonbonded(pose, database, *, soft_repulsive=False):
     topo = _radial_inputs(pose)
-    ljlk, lj_reach = _nonbonded_chemistry(
-        pose, database, electrostatic=False, soft_repulsive=soft_repulsive
-    )
-    elec, elec_reach = _nonbonded_chemistry(pose, database, electrostatic=True)
+    ljlk, lj_reach = _ljlk_chemistry(pose, database, soft_repulsive)
+    elec, elec_reach = _elec_chemistry(pose, database)
     n_atoms, n_conn, conn_atoms, generic, atom_types, paths, lj, globals_ = ljlk
     params = (
         *topo,
@@ -384,16 +352,13 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         electrostatic = self._native.pair_layout == "elec"
         topo = _radial_inputs(pose_stack)
-        chem, reach = _nonbonded_chemistry(
-            pose_stack,
-            self.param_db,
-            electrostatic=electrostatic,
-            soft_repulsive=self.soft_repulsive,
-        )
         if electrostatic:
-            pbt = pose_stack.packed_block_types
-            pbt.elec_partial_charge = chem[4]
-            pbt._elec_owners = (self.param_db.scoring.elec, pbt.active_block_types)
+            chem, reach = _elec_chemistry(pose_stack, self.param_db)
+            pose_stack.packed_block_types.elec_partial_charge = chem[4]
+        else:
+            chem, reach = _ljlk_chemistry(
+                pose_stack, self.param_db, self.soft_repulsive
+            )
         register(self._target)
         precise = not electrostatic and pose_stack.coords.device.platform == "gpu"
         if precise:
@@ -519,14 +484,7 @@ def prepare_lk_ball(pose, database):
         def meta():
             hb_b, hb_p = prepare_hbond_metadata(pbt, database)
             _validate_native_connections(pbt)
-            _, lk = prepare_lk_ball_palette(
-                pbt.active_block_types,
-                hb_b,
-                pbt.atom_types,
-                database.chemical,
-                database.scoring.ljlk,
-                ordered_like=pbt.chem_db.atom_types,
-            )
+            lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
             return hb_p, lk
 
         hb, lk = prepared_palette(pbt, database, "lk_ball", meta)

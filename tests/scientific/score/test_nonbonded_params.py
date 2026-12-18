@@ -275,7 +275,20 @@ def test_unused_missing_parameters_and_zero_virtual_parameters_allowed(
 ):
     vrt = _residue(fresh_default_restype_set, "VRT")
     pose = _pose(api, device, fresh_default_restype_set, [ala, vrt])
-    backend.prepare_term(term, _without_type(default_database, "CH2"))(pose)
+    prepare = backend.prepare_term(term, _without_type(default_database, "CH2"))
+    prepare(pose)
+
+    # A design rotamer can introduce CH2 even when the starting sequence has none.
+    arg = _residue(fresh_default_restype_set, "ARG")
+    packed = api.PackedBlockTypes.from_restype_list(
+        fresh_default_restype_set.chem_db,
+        fresh_default_restype_set,
+        [ala, vrt, arg],
+        device=device,
+    )
+    with pytest.raises(ValueError, match="ARG.*CB.*CH2.*lj_radius"):
+        prepare(pose.replace(packed_block_types=packed))
+    prepare(pose)
 
 
 def _prepare_hbond(backend, database, pose, hb):
