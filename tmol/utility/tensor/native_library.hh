@@ -46,6 +46,7 @@ T unbox(StableIValue value) {
   } else
     return stable::detail::to<T>(value);
 }
+inline StableIValue box(double value) { return stable::detail::from(value); }
 inline StableIValue box(const Tensor& value) {
   return stable::detail::from(
       value.defined() ? value.handle() : stable::Tensor());

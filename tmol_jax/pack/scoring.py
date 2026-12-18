@@ -16,6 +16,7 @@ from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     ONE_BODY_CHANNEL_NAMES,
     NATIVE_SCORES,
+    PAIR_LAYOUTS,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
@@ -34,7 +35,7 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
+from tmol_jax.score._native import hbond_neighbor_reach, register, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import na_packed_state, prepare_hbond, prepare_nonbonded
@@ -43,7 +44,11 @@ _S = jax.ShapeDtypeStruct
 _PRECISE_TARGETS = frozenset(
     (
         "tmol_rotamer_backbone_precise",
-        "tmol_rotamer_elec_precise",
+        *(
+            f"tmol_rotamer_{key}_precise"
+            for key, layout in PAIR_LAYOUTS.items()
+            if layout == "elec"
+        ),
         "tmol_rotamer_nonbonded_weighted_precise",
     )
 )
@@ -263,16 +268,17 @@ def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
             (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
             st.reach,
         )
-    tgt, ch, params, reach, _ = term.setup_for_pose_stack(pose)
-    tgt = tgt.replace("tmol_", "tmol_rotamer_", 1)
-    if term._term_key == "elec" and pose.device.platform == "gpu":
-        tgt += "_precise"
-    return (tgt, ch, (*common, *params[5:]), reach)
+    params, reach, _ = term.setup_for_pose_stack(pose)
+    target = term._rotamer_target
+    if pose.device.platform == "gpu" and target + "_precise" in _PRECISE_TARGETS:
+        target += "_precise"
+    return (target, len(term.score_types()), (*common, *params[5:]), reach)
 
 
 def _prepare_hbond(pose, rotamers, term):
     params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
-    return "tmol_rotamer_hbond", len(term.score_types()), params, hbond_neighbor_reach()
+    register(term._rotamer_target)
+    return term._rotamer_target, len(term.score_types()), params, hbond_neighbor_reach()
 
 
 def _prepare_lk_ball(pose, rotamers, term):
@@ -626,8 +632,7 @@ def _reference(coords, state):
 # Only the adapter functions are local. Channel order and spatial eligibility
 # come from the same term and plan as whole-pose scoring.
 _EXECUTION = {
-    "ljlk": (_prepare_nonbonded, sparse_nonbonded_values),
-    "elec": (_prepare_nonbonded, sparse_nonbonded_values),
+    "atom_pair": (_prepare_nonbonded, sparse_nonbonded_values),
     "hbond": (_prepare_hbond, sparse_hbond_values),
     "lk_ball": (_prepare_lk_ball, sparse_lk_ball_values),
     "bonded": (_prepare_bonded, sparse_bonded_scores),

@@ -42,7 +42,7 @@ SCORE_TYPE_NAMES = (
 
 @dataclass(frozen=True, slots=True)
 class NativeScore:
-    """Calling convention for one exact score. No framework imports or op IDs."""
+    """Shared native execution pattern and host parameter preparation."""
 
     family: str
     preparation: str | None = None
@@ -51,6 +51,7 @@ class NativeScore:
     movable: bool = True
     pose_name: str | None = None
     rotamer_name: str | None = None
+    pair_layout: str | None = None
 
     @property
     def lockstep(self):
@@ -64,12 +65,18 @@ class TermSpec(NamedTuple):
     native: NativeScore | None = None
 
 
+# Terms with the same layout share chemistry, options and neighbor selection.
+LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
+CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
+
+
 # Each frontend uses the same class names and native lane order. The latter
 # can differ from the public index order, e.g. rama precedes omega.
 _TERMS = {
-    "ljlk": TermSpec("LJLKEnergyTerm", 2, ("fa_ljatr", "fa_ljrep", "fa_lk")),
-    "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",)),
-    "hbond": TermSpec("HBondEnergyTerm", 2, ("hbond",)),
+    "ljlk": TermSpec("LJLKEnergyTerm", 2, ("fa_ljatr", "fa_ljrep", "fa_lk"), LJLK_PAIR),
+    "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",), CHARGE_PAIR),
+    "hbond": TermSpec("HBondEnergyTerm", 2, ("hbond",), HBOND_PAIR),
     "cartbonded": TermSpec(
         "CartBondedEnergyTerm",
         2,
@@ -136,6 +143,9 @@ TERM_CLASSES = MappingProxyType({k: t.name for k, t in _TERMS.items()})
 TERM_N_BODIES = MappingProxyType({k: t.bodies for k, t in _TERMS.items()})
 TERM_CHANNELS = MappingProxyType({k: t.channels for k, t in _TERMS.items()})
 NATIVE_SCORES = MappingProxyType({k: t.native for k, t in _TERMS.items() if t.native})
+PAIR_LAYOUTS = MappingProxyType(
+    {k: spec.pair_layout for k, spec in NATIVE_SCORES.items() if spec.pair_layout}
+)
 TERM_FOR_CHANNEL = MappingProxyType(
     {channel: key for key, names in TERM_CHANNELS.items() for channel in names}
 )
@@ -179,14 +189,19 @@ def bind_native_terms(namespace, base):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
     for key, spec in NATIVE_SCORES.items():
         name = TERM_CLASSES[key]
-        if spec.preparation is None or name in namespace:
+        if name in namespace:
             continue
-        module, cls = spec.preparation.split(".")
-        preparation = getattr(import_module(f".{module}", __package__), cls)
+        if spec.pair_layout:
+            # Inherit the layout's chemistry and options, never its scoring target.
+            bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
+        elif spec.preparation:
+            module, cls = spec.preparation.split(".")
+            preparation = getattr(import_module(f".{module}", __package__), cls)
+            bases = (base, preparation)
+        else:
+            continue
         namespace[name] = type(
-            name,
-            (base, preparation),
-            {"__module__": namespace["__name__"], "_term_key": key},
+            name, bases, {"__module__": namespace["__name__"], "_term_key": key}
         )
 
 

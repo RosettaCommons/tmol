@@ -31,7 +31,7 @@ from tmol.score.common._scoring_module import (
     _iter_rotamer_dispatches,
     _scoring_weights,
 )
-from tmol.score._standard_terms import HBondEnergyTerm
+from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
 from tmol.score.terms import ScoreTermFactory
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
@@ -457,12 +457,13 @@ def _is_ljlk_elec_pair(first, second):
     ) == _PAIR_NAMES
 
 
-def _uses_builtin_ops(first, second, first_op, second_op) -> bool:
-    return (
-        getattr(first, "term_score_poses", None) is first_op
-        and getattr(second, "term_score_poses", None) is second_op
-        and not any(p.requires_grad for t in (first, second) for p in t.parameters())
-    )
+def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
+    for module, term in ((first, LJLKEnergyTerm), (second, ElecEnergyTerm)):
+        ops = term._score_ops
+        expected = ops.rotamer if rotamers else ops.pose
+        if getattr(module, "term_score_poses", None) is not expected:
+            return False
+    return not any(p.requires_grad for t in (first, second) for p in t.parameters())
 
 
 def _reusable_setup(fn):
@@ -846,16 +847,11 @@ def _whole_pose_execution_modules(term_modules):
                 _is_ljlk_elec_pair(first, second)
                 and getattr(first, "block_neighbor_cutoff", None) is not None
                 and getattr(second, "block_neighbor_cutoff", None) is not None
+                and _uses_builtin_ops(first, second)
             ):
-                from tmol.score.elec.potentials._compiled import _elec_pose_scores
-                from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores
-
-                if _uses_builtin_ops(
-                    first, second, _ljlk_pose_scores, _elec_pose_scores
-                ):
-                    grouped.append(_FusedLJLKAndElecWholePoseModule(first, second))
-                    index += 2
-                    continue
+                grouped.append(_FusedLJLKAndElecWholePoseModule(first, second))
+                index += 2
+                continue
         grouped.append(term_modules[index])
         index += 1
     return tuple(grouped)
@@ -2039,14 +2035,9 @@ def _fused_ljlk_elec_rotamer_module(term_modules):
             and (w1, w2) == _PAIR_WIDTHS
             and first.block_neighbor_cutoff == 6.0
             and second.block_neighbor_cutoff == 5.5
+            and _uses_builtin_ops(first, second, rotamers=True)
         ):
-            from tmol.score.elec.potentials._compiled import _elec_rotamer_scores_shared
-            from tmol.score.ljlk.potentials._compiled import _ljlk_rotamer_scores
-
-            if _uses_builtin_ops(
-                first, second, _ljlk_rotamer_scores, _elec_rotamer_scores_shared
-            ):
-                return _FusedLJLKAndElecRotamerModule(first, second), i, weight_offset
+            return _FusedLJLKAndElecRotamerModule(first, second), i, weight_offset
         weight_offset += w1
     return None
 

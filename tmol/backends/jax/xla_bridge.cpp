@@ -73,9 +73,7 @@ uint64_t tmol_workspace_bytes(
                        a, b, nullptr, gv)
                 .storage.size_bytes();
           };
-          using I0 = std::integral_constant<int, 0>;
           using I1 = std::integral_constant<int, 1>;
-          using I3 = std::integral_constant<int, 3>;
           using I4 = std::integral_constant<int, 4>;
           if (eq("tmol_dunbrack", 2)) return dun(0, 0, false);
           if (eq("tmol_dunbrack_energy", 3)) return dun(c, 0, false);
@@ -93,17 +91,32 @@ uint64_t tmol_workspace_bytes(
             return BackboneWorkspace<Real>(
                        0, deriv && f32 ? backbone_gradient_values(a, true) : 0)
                 .storage.size_bytes();
-          if (eq("tmol_rotamer_elec_precise", 1)
-              || eq("tmol_rotamer_nonbonded_weighted_precise", 1))
+          if (eq("tmol_rotamer_nonbonded_weighted_precise", 1))
             return deriv && f32 ? rotamer_elec_gradient_bytes(a) : 0;
           if (eq("tmol_nonbonded", 2)) return nb(I4{}, 4, false);
           if (eq("tmol_nonbonded_weighted", 2)) return nb(I1{}, 1, false);
           if (eq("tmol_nonbonded_precise", 3)) return nb(I4{}, 4, true);
           if (eq("tmol_nonbonded_weighted_precise", 3))
             return nb(I1{}, 1, true);
-          if (eq("tmol_ljlk", 2)) return nb(I3{}, 3, false);
-          if (eq("tmol_elec", 2)) return nb(I0{}, 1, false);
-          if (eq("tmol_ljlk_precise", 3)) return nb(I3{}, 3, true);
+#define TMOL_PAIR_SIZE(name, type, id)                              \
+  if (eq("tmol_" #name, 2))                                         \
+    return nb(                                                      \
+        std::integral_constant<int, name##_pair::accum_channels>{}, \
+        type::channels,                                             \
+        false);
+#define TMOL_TYPED_PRECISE_SIZE(name, type, id) \
+  if (eq("tmol_" #name "_precise", 3))          \
+    return nb(                                  \
+        std::integral_constant<int, type::channels>{}, type::channels, true);
+#define TMOL_CHARGED_PRECISE_SIZE(name, type, id) \
+  if (eq("tmol_rotamer_" #name "_precise", 1))    \
+    return deriv && f32 ? rotamer_elec_gradient_bytes(a) : 0;
+          TMOL_PAIR_SCORES(TMOL_PAIR_SIZE)
+          TMOL_ATOM_PAIR_SCORES(TMOL_TYPED_PRECISE_SIZE)
+          TMOL_CHARGE_PAIR_SCORES(TMOL_CHARGED_PRECISE_SIZE)
+#undef TMOL_PAIR_SIZE
+#undef TMOL_TYPED_PRECISE_SIZE
+#undef TMOL_CHARGED_PRECISE_SIZE
 #define TMOL_PRECISE_SIZE(name, type, id)                       \
   if (eq("tmol_" #name "_precise", 2))                          \
     return f32 ? PreciseBondedKernel<type>::values(a, b, deriv) \
@@ -128,15 +141,18 @@ uint64_t tmol_workspace_bytes(
           if (eq("tmol_rotamer_lk_ball", 3))
             return LKBallWorkspace<Real, false, true, false>(a, b, c, deriv)
                 .storage.size_bytes();
-          if (eq("tmol_hbond", 3))
-            return HBondWorkspace<Real, false, false>(a, b, c, nullptr, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_hbond_precise", 3))
-            return HBondWorkspace<Real, false, true>(a, b, c, nullptr, deriv)
-                .storage.size_bytes();
-          if (eq("tmol_rotamer_hbond", 3))
-            return HBondWorkspace<Real, true, false>(a, b, c, nullptr, 0)
-                .storage.size_bytes();
+#define TMOL_HBOND_SIZE(name, type, id)                                \
+  if (eq("tmol_" #name, 3))                                            \
+    return HBondWorkspace<Real, false, false>(a, b, c, nullptr, deriv) \
+        .storage.size_bytes();                                         \
+  if (eq("tmol_" #name "_precise", 3))                                 \
+    return HBondWorkspace<Real, false, true>(a, b, c, nullptr, deriv)  \
+        .storage.size_bytes();                                         \
+  if (eq("tmol_rotamer_" #name, 3))                                    \
+    return HBondWorkspace<Real, true, false>(a, b, c, nullptr, 0)      \
+        .storage.size_bytes();
+          TMOL_HBOND_SCORES(TMOL_HBOND_SIZE)
+#undef TMOL_HBOND_SIZE
           return UINT64_MAX;
         });
   } catch (...) {

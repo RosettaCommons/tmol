@@ -1027,7 +1027,31 @@ std::vector<Tensor> rotamer_score(
       std::move(xyz), std::move(args), Id, pairs, topology_only);
 }
 
+template <int64_t Id>
+std::vector<Tensor> pair_pose_score(
+    Tensor xyz,
+    std::vector<Tensor> args,
+    double reach,
+    bool pairs,
+    bool split) {
+  return nb_pose_binding::call(
+      std::move(xyz), std::move(args), Id, reach, pairs, split);
+}
+
+template <int64_t Id>
+std::vector<Tensor> pair_rotamer_score(
+    Tensor xyz, std::vector<Tensor> args, double reach, bool pairs) {
+  return nb_rot_binding::call(
+      std::move(xyz), std::move(args), Id, reach, pairs);
+}
+
 TMOL_LIBRARY(tmol_bridge, m) {
+#define TMOL_REGISTER_PAIR(name, type, id)             \
+  m.def("pose_" #name, TMOL_FN(&pair_pose_score<id>)); \
+  m.def("rotamer_" #name, TMOL_FN(&pair_rotamer_score<id>));
+  TMOL_PAIR_SCORES(TMOL_REGISTER_PAIR)
+  TMOL_HBOND_SCORES(TMOL_REGISTER_PAIR)
+#undef TMOL_REGISTER_PAIR
 #define TMOL_REGISTER_SCORE(name, type, id, ...)  \
   m.def("pose_" #name, TMOL_FN(&pose_score<id>)); \
   m.def("rotamer_" #name, TMOL_FN(&rotamer_score<id>));
@@ -1070,6 +1094,9 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def(
       "ljlk_elec_weighted_rotamer_scores",
       TMOL_FN(&ljlk_elec_weighted_rotamer_scores_op));
+  m.def(
+      "hbond_neighbor_reach",
+      TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
   m.def("hbond_bases", TMOL_FN(&hbond_bases_op));
   m.def("gather_hbond_bases", TMOL_FN(&gather_hbond_bases_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));

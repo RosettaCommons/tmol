@@ -17,12 +17,6 @@
 
 namespace tmol::torch_bridge {
 
-enum NonbondedOp : int64_t {
-  NB_ELEC = 0,
-  NB_LJLK = 1,
-  NB_HBOND = 2,
-};
-
 namespace detail {
 
 // The pose operators have 11 leading tensors. Rotamer operators also

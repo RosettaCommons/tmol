@@ -41,9 +41,52 @@ formula and keep the precision of their input arrays.
 
 ### Registering a native score
 
-A term that uses an existing bonded or single-channel connection layout
-needs two shared declarations. Both frontends get whole-pose, block-pair
-and rotamer scoring, including coordinate derivatives.
+For an existing execution pattern, declare the public channels and term
+in `tmol_core/scoring/channels.py` and the potential in its native list.
+The two declarations share a key. Both frontends get whole-pose,
+block-pair and rotamer scoring, including coordinate derivatives.
+
+#### Radial atom pairs
+
+For example, to add a different solvation function with the existing
+LJ/LK parameters and bond paths, append `fa_sol` before the score index
+sentinel and add this entry to `_TERMS`.
+
+```python
+"sol": TermSpec("SolEnergyTerm", 2, ("fa_sol",), LJLK_PAIR),
+```
+
+Define the potential beside `LJLKPotential` in
+`tmol/score/ljlk/potentials/ljlk.hh`. Add its key, fully qualified type
+and an unused ID to `TMOL_ATOM_PAIR_SCORES`. For partial charges and
+electrostatic bond paths, use `CHARGE_PAIR` and
+`TMOL_CHARGE_PAIR_SCORES` in `tmol/score/elec/potentials/elec.hh`.
+Both lists share an ID space with hydrogen bonds. Preserve IDs 0–2.
+
+Set `channels` to the number of outputs. Implement
+`evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
+with the layout's atom parameters. Return an `AtomPairResult` with
+energies and, when requested, derivatives with respect to distance in
+the declared channel order. The shared traversal handles the cutoff,
+excludes paths shorter than four bonds, applies backward weights and
+converts radial derivatives to Cartesian gradients. The potential owns
+any further separation weighting and atom eligibility rules.
+
+The term inherits the layout's chemistry, options and neighbor search.
+The lists generate the Torch operators, JAX targets and Metal entries.
+Only the original LJ/LK and electrostatic terms use their fused shortcut.
+
+#### Hydrogen bonds
+
+Use `HBOND_PAIR` for one channel over the existing donor and acceptor
+types. Register the potential in `TMOL_HBOND_SCORES` in
+`tmol/score/hbond/potentials/hbond.hh`. Follow `hbond_score<Real, Int>`
+for the energy (`V`) and energy with derivatives (`V_dV`). The traversal
+finds the donor, hydrogen, acceptor and two base atoms and distributes
+the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
+tables, base indices, neighbor cutoff and sparse rotamer search.
+
+#### Bonded and single-channel connection scores
 
 1. In `tmol_core/scoring/channels.py`, append the new public channels and
    add one `TermSpec` to `_TERMS`. Its `NativeScore` names a family and a

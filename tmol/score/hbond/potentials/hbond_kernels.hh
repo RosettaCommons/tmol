@@ -90,6 +90,7 @@ TMOL_DEVICE_FUNC bool has_hbond_contact(
 
 // Whole poses and sparse rotamers use the same traversal and reduction order.
 template <
+    class Score,
     PairEvaluationMode Mode,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
@@ -192,18 +193,20 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
                                                 inter_dat,
                                             int start_atom1,
                                             int start_atom2) {
-    detail::eval_hbond_tile<false, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
-        ctx, inter_dat, start_atom1, start_atom2, weights[0], lane);
+    detail::
+        eval_hbond_tile<Score, false, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
+            ctx, inter_dat, start_atom1, start_atom2, weights[0], lane);
   };
 
-  auto eval_intrares_atom_pair_scores =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          TMOL_THREAD HBondScoringData<Real>& intra_dat,
-          int start_atom1,
-          int start_atom2) {
-        detail::eval_hbond_tile<true, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
+  auto eval_intrares_atom_pair_scores = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+                                            TMOL_THREAD HBondScoringData<Real>&
+                                                intra_dat,
+                                            int start_atom1,
+                                            int start_atom2) {
+    detail::
+        eval_hbond_tile<Score, true, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
             ctx, intra_dat, start_atom1, start_atom2, weights[0], lane);
-      };
+  };
 
   common::tile_evaluate_rot_pair<DeviceDispatch, Dev, TILE_SIZE, PairMode>(
       pair,

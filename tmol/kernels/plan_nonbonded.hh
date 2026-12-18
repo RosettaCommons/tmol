@@ -10,7 +10,7 @@
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/tensor_ref.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
-#include <tmol/score/elec/potentials/elec_pose_kernels.hh>
+#include <tmol/kernels/atom_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
@@ -520,7 +520,7 @@ void plan_run_hbond_impl(
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   LAUNCH_BOX_32;
-  launch_hbond_pose<Ops, D>(
+  launch_hbond_pose<hbond_score<Real, I>, Ops, D>(
       score, I(h.poses), I(neighbors.size(0)) - 1, allow_split, [&](auto eval) {
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(

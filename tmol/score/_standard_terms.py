@@ -26,7 +26,7 @@ from tmol.score._annotation_cache import (
 )
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
-from tmol.score._energy_term import EnergyTerm
+from tmol.score._energy_term import EnergyTerm, _score_bridge
 from tmol_core.scoring.channels import bind_native_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
@@ -187,16 +187,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     def set_options(self, options: dict) -> None:
         self.soft_repulsive = options.get("soft_rep", False)
 
-    def get_pose_score_term_function(self) -> Callable:
-        from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores
-
-        return _ljlk_pose_scores
-
-    def get_rotamer_score_term_function(self) -> Callable:
-        from tmol.score.ljlk.potentials._compiled import _ljlk_rotamer_scores
-
-        return _ljlk_rotamer_scores
-
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
@@ -349,16 +339,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         self._scoring_global_params = None
         self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
 
-    def get_pose_score_term_function(self) -> Callable:
-        from tmol.score.elec.potentials._compiled import _elec_pose_scores
-
-        return _elec_pose_scores
-
-    def get_rotamer_score_term_function(self) -> Callable:
-        from tmol.score.elec.potentials._compiled import _elec_rotamer_scores_shared
-
-        return _elec_rotamer_scores_shared
-
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
@@ -501,8 +481,6 @@ def _hbond_base_arguments(common_args, pose_stack, hb):
 
 
 def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
-    from tmol.score.hbond.potentials._compiled import _gen_hbond_base_indices
-
     if rotamer_set is None:
         common = (
             pose_stack.coords.reshape(-1, 3).contiguous(),
@@ -521,9 +499,9 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
             r.block_type_ind_for_rot.to(torch.int32),
         )
     with torch.no_grad():
-        return _gen_hbond_base_indices(*_hbond_base_arguments(common, pose_stack, hb))[
-            1
-        ]
+        return _score_bridge("hbond_bases")(
+            False, _hbond_base_arguments(common, pose_stack, hb)
+        )[1]
 
 
 class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -543,11 +521,12 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             param_db.chemical, param_db.scoring.hbond, device
         )
         self._param_tables_by_dtype: dict = {}
+        self._max_dis = _score_bridge("hbond_neighbor_reach")()
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
 
     def get_block_neighbor_cutoff(self) -> float:
-        return 5.5
+        return self._max_dis
 
     def get_pose_score_term_function(self) -> Callable:
         return self.pose_score_hbond
@@ -582,13 +561,11 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def _hbond_score_args(
         self, common_args, pose_stack, hb, block_pair_scoring, base_indices
     ):
-        from tmol.score.hbond.potentials._compiled import _gen_hbond_bases
-
         pair_param, pair_poly, global_param = self._param_tables(common_args[0].dtype)
         with torch.no_grad():
             if base_indices is None:
-                derived_coords, derived_atom_inds = _gen_hbond_bases(
-                    *_hbond_base_arguments(common_args, pose_stack, hb)
+                derived_coords, derived_atom_inds = _score_bridge("hbond_bases")(
+                    True, _hbond_base_arguments(common_args, pose_stack, hb)
                 )
             else:
                 derived_atom_inds = base_indices
@@ -608,37 +585,32 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             global_param,
             derived_coords,
             derived_atom_inds,
+            self._max_dis,
             block_pair_scoring,
         )
 
     def pose_score_hbond(self, *args) -> list[torch.Tensor]:
-        from tmol.score.hbond.potentials._compiled import _hbond_pose_scores
-
         common, (pose_stack, hb, base_inds, block_pair, shared_nbrs) = (
             args[:-5],
             args[-5:],
         )
-        return _hbond_pose_scores(
+        return self._score_ops.pose(
             *self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds),
             shared_nbrs,
-            getattr(pose_stack, "_hbond_allow_split_pairs", False),
+            split_pairs=getattr(pose_stack, "_hbond_allow_split_pairs", False),
         )
 
     def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
-        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
         common, (pose_stack, hb, base_inds, block_pair, shared_idx) = (
             args[:-5],
             args[-5:],
         )
         sargs = self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
-        return _hbond_rotamer_scores_shared(*sargs, shared_idx)
+        return self._score_ops.rotamer(*sargs, shared_idx)
 
     def iter_packing_rotamer_scores(
         self, *args
     ) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]:
-        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
         common = args[:-5]
         pose_stack, hb, base_inds, block_pair, topology_only = args[-5:]
         prep = (
@@ -653,9 +625,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
         ):
             yield (
-                (None, idx)
-                if topology_only
-                else _hbond_rotamer_scores_shared(*prep, idx)
+                (None, idx) if topology_only else self._score_ops.rotamer(*prep, idx)
             )
 
     def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):

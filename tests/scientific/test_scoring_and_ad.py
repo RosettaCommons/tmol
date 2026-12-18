@@ -76,16 +76,18 @@ def test_stock_term_contract(backend):
         if spec is None:
             continue
         if backend.framework == "torch":
-            from tmol.score._energy_term import _exact_bridge
+            from tmol.score._energy_term import _score_bridge
 
-            assert callable(_exact_bridge("pose_" + key))
-            assert callable(_exact_bridge("rotamer_" + key))
+            assert callable(_score_bridge("pose_" + key))
+            assert callable(_score_bridge("rotamer_" + key))
         else:
             from tmol_jax.score._native import register
 
             assert register(term._target)
-            if spec.family == "bonded":
+            if spec.family in ("bonded", "hbond") or spec.pair_layout == "ljlk":
                 assert register(term._target + "_precise")
+            if spec.pair_layout == "elec":
+                assert register(term._rotamer_target + "_precise")
             if spec.family == "connection":
                 assert register(f"tmol_{key}_rotamer_topology")
             assert register(term._rotamer_target)
