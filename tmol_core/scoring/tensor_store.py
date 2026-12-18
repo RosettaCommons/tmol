@@ -42,6 +42,7 @@ from tmol_core.scoring.na_torsion_params import (
 )
 
 if TYPE_CHECKING:
+    from tmol_core.io.methyl_branches import MethylBranch
     from tmol_core.pose.pose_stack import PoseStack
 
 TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
@@ -447,6 +448,7 @@ class ScoreRecord:
         self.rotamers = rotamers
         self.share_blocks = share_blocks
         self.local = {}
+        self._local_refs = {}
 
     @staticmethod
     def validate(state, parameters, *, rotamers):
@@ -466,9 +468,15 @@ class ScoreRecord:
             return ("scalar", value)
         if shared:
             return ("shared", self.parameters._add(value, slot))
+        # Multiple terms use the very same topology tensors. Keep each source
+        # alive until export finishes so its id cannot be reused.
+        if (cached := self._local_refs.get(id(value))) is not None:
+            return cached[1]
         key = str(len(self.local))
         self.local[key] = self.parameters._local(value)
-        return ("local", key)
+        ref = ("local", key)
+        self._local_refs[id(value)] = (value, ref)
+        return ref
 
     def term(self, name, channels, common, args, cutoff, *, n_parameters=None):
         count = len(args) if n_parameters is None else n_parameters
@@ -2510,13 +2518,22 @@ class BaseEnergyTensorStore:
             for x, h in zip(self._split_heavy(result, counts), heavies, strict=True)
         ]
 
-    def _prepare_batch(
+    def score_batch(
         self,
         keys: Sequence[str],
-        heavy_coords: Any,
-        seed: int | Sequence[int],
-        methyl_branches=None,
-    ) -> tuple[list[str], list[Any], list[Any], list[int]]:
+        heavy_coords: Sequence[Array] | Array,
+        seed: int | Sequence[int] = 0,
+        *,
+        methyl_branches: Mapping[str, tuple[MethylBranch, ...]] | None = None,
+        sum_terms: bool = True,
+        apply_weights: bool = True,
+    ) -> Array:
+        """Score in key order, optionally normalizing VAL/LEU labels.
+
+        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
+        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns [batch]
+        or [batch, n_score_types] when sum_terms=False. JAX uses eager execution.
+        """
         if isinstance(keys, str):
             raise TypeError(
                 "Pass a key sequence to score_batch, or use store.score(key, coords)"
@@ -2547,4 +2564,13 @@ class BaseEnergyTensorStore:
         ]
         if methyl_branches:
             heavies = self._normalize_methyl(key_list, bounds, heavies, methyl_branches)
-        return key_list, bounds, heavies, seeds
+        return self._evaluate_batch(
+            key_list,
+            bounds,
+            heavies,
+            seeds,
+            sum_terms=sum_terms,
+            apply_weights=apply_weights,
+        )
+
+    __call__ = score_batch

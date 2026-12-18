@@ -11,7 +11,6 @@ import numpy as np
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
-from tmol.pack._prepared_opth import PreparedOptHTask
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -211,14 +210,8 @@ def _export_one_term(term, record):
         term.block_neighbor_cutoff,
     )
     if rotamers:
-        it = term.packing_score_iterator
-        if it != cls.get_packing_rotamer_score_term_function():
+        if term.packing_score_iterator != cls.get_packing_rotamer_score_term_function():
             raise ValueError("Unsupported packing iterator")
-        entry.update(
-            accepts_shared_dispatch=term.accepts_shared_dispatch,
-            dispatch_key=term.rotamer_dispatch_key,
-            packing_iterator=it is not None,
-        )
     else:
         entry["n_atoms"] = record.encode(
             term._neighbor_block_type_n_atoms, record.share_blocks
@@ -442,15 +435,9 @@ class TensorModule(BaseTensorModule):
     def _export_opth(pose, orientation_score, parameters, *, share_block_types):
         from tmol.pack._tensor_opth import _export_opth
 
-        prepared = PreparedOptHTask(pose, flip_NHQ=False)
-        if prepared.enabled:
-            return _export_opth(
-                pose,
-                orientation_score,
-                parameters,
-                prepared=prepared,
-                share_block_types=share_block_types,
-            )
+        return _export_opth(
+            pose, orientation_score, parameters, share_block_types=share_block_types
+        )
 
     @staticmethod
     @torch.no_grad()

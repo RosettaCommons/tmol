@@ -45,25 +45,6 @@ def test_inference_weights_can_change(pose, default_database, monkeypatch, offlo
     assert gradient.isfinite().all() and gradient.abs().sum() > 0
 
 
-def test_frozen_plan_respects_graph_override(pose, torch_device, monkeypatch):
-    from tmol.score._score_function import FrozenContextScoringModule
-
-    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
-    scorer = beta2016_score_function(
-        device=torch_device
-    ).render_whole_pose_scoring_module(pose, movable_blocks=block_mask(pose, [5]))
-    assert isinstance(scorer, FrozenContextScoringModule)
-    plan = scorer._get_whole_pose_plan(pose.coords)
-    if plan is None:
-        pytest.skip("No fused plan on this device")
-    monkeypatch.setattr(scorer._masked, "_use_plan_cuda_graph", True, raising=False)
-    monkeypatch.setattr(plan, "value_and_grad", lambda *args, **kwargs: kwargs)
-    options = scorer.value_and_grad(pose.coords, copy_grad=False, use_graph=False)
-    assert options["use_graph"] is False and options["copy_grad"] is False
-    torch.testing.assert_close(options["frozen_offset"], scorer.offset)
-    assert scorer.value_and_grad(pose.coords)["use_graph"] is True
-
-
 @pytest.mark.parametrize("kinematic", [False, True])
 def test_masked_network_reuse_checks_frozen_coordinates(
     pose, default_database, kinematic

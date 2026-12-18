@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import nullcontext
 import threading
 from typing import Any
@@ -17,7 +17,6 @@ from tmol.score._energy_tensor_plan import (
     _resolve_torch_score_dtype,
 )
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore, run_batch_opth
-from tmol_core.io.methyl_branches import MethylBranch
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
 _prefetch_streams: dict[int, tuple[torch.cuda.Stream, threading.Lock]] = {}
@@ -175,27 +174,11 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                     grad.record_stream(caller)
         return results
 
-    def score_batch(
-        self,
-        keys: Sequence[str],
-        heavy_coords: Sequence[torch.Tensor] | torch.Tensor,
-        seed: int | Sequence[int] = 0,
-        *,
-        methyl_branches: Mapping[str, tuple[MethylBranch, ...]] | None = None,
-        sum_terms: bool = True,
-        apply_weights: bool = True,
-    ) -> torch.Tensor:
-        """Score a batch in key order, optionally normalizing VAL/LEU labels.
-
-        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
-        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
-        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
-        """
-        key_list, bounds, heavies, seeds = self._prepare_batch(
-            keys, heavy_coords, seed, methyl_branches
-        )
+    def _evaluate_batch(
+        self, keys, bounds, heavies, seeds, *, sum_terms, apply_weights
+    ):
         results = self._score_batch(
-            key_list,
+            keys,
             bounds,
             heavies,
             seeds,
@@ -227,5 +210,3 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                 "Nonfinite coordinates, energy, or gradient in score_batch"
             )
         return out
-
-    __call__ = score_batch

@@ -31,6 +31,12 @@ def test_pose_builder_uses_its_canonical_module():
     from tmol_core.pose import builder
 
     assert PoseStackBuilder is builder.PoseStackBuilder
-    for name in ("tmol.pose._connections", "tmol.pose._pose_stack_builder"):
+    for name in (
+        "tmol.pose._connections",
+        "tmol.pose._pose_stack_builder",
+        "tmol.io._build_context",
+        "tmol.io.details._build_missing_context",
+        "tmol.pack.rotamer._conjugated_groups",
+    ):
         with pytest.raises(ModuleNotFoundError):
             import_module(name)

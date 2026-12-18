@@ -111,13 +111,17 @@ def precompute_rotamer_spheres(rotamers, packed_block_types, coords=None):
     coords = rotamers.coords if coords is None else coords
     if isinstance(coords, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
+    return _rotamer_spheres(coords, rotamers, packed_block_types.n_atoms)
+
+
+def _rotamer_spheres(coords, rotamers, n_atoms):
     return dlpack_rotamer_candidates(
         0,
         (
             coords,
             rotamers.coord_offset_for_rot,
             rotamers.block_type_ind_for_rot,
-            packed_block_types.n_atoms,
+            n_atoms,
             rotamers.n_rots_for_block,
             rotamers.rot_offset_for_block,
         ),
@@ -140,6 +144,10 @@ def nonbonded_candidate_groups(
         if spheres_cache is None
         else spheres_cache
     )
+    return _candidate_groups(rotamers, reaches, spheres, sites, begin, count)
+
+
+def _candidate_groups(rotamers, reaches, spheres, sites, begin=0, count=None):
     if isinstance(spheres, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
     candidates = block_pair_count(*rotamers.first_rot_block_type.shape)
@@ -353,13 +361,19 @@ def _prepare_lk_ball(pose, rotamers, term):
 
 def _prepare_backbone(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(pose).parameters
+    return _bind_backbone(
+        rotamers, term, params[3:], pose.device.platform == "gpu", movable
+    )
+
+
+def _bind_backbone(rotamers, term, params, gpu, movable=()):
     _, indices = dlpack_rotamer_candidates(
         3,
         (
             rotamers.n_rots_for_block,
             rotamers.first_rot_block_type,
-            pose.inter_residue_connections,
-            params[8],
+            params[0],
+            params[5],
             rotamers.rot_offset_for_block,
             rotamers.group_for_block,
         ),
@@ -367,21 +381,24 @@ def _prepare_backbone(pose, rotamers, term, *, movable=()):
     )
     params = (
         *rotamer_head(rotamers),
-        *params[3:],
+        *params,
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.group_for_block,
         *movable,
     )
-    tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
+    tgt = term._rotamer_target + ("_precise" if gpu else "")
     return _SparseScore(tgt, len(term.score_types()), params), indices
 
 
 def _connected_candidates(pose, rotamers):
     if isinstance(rotamers.coords, jax.core.Tracer):
         raise TypeError("dynamic connected candidates must be prepared outside jit")
-    conns = pose.inter_residue_connections
-    if rotamers.n_rotamers_total * (conns.shape[2] + 1) >= np.iinfo(np.int32).max:
+    return _bonded_candidates(rotamers, pose.inter_residue_connections)
+
+
+def _bonded_candidates(rotamers, conns):
+    if len(rotamers.block_ind_for_rot) * (conns.shape[2] + 1) >= np.iinfo(np.int32).max:
         raise OverflowError("connected conformer count exceeds native capacity")
     return dlpack_rotamer_candidates(
         2,
@@ -400,12 +417,16 @@ def _connected_candidates(pose, rotamers):
 
 def _prepare_bonded(pose, rotamers, term, *, tables, candidates, movable=()):
     params, _ = tables
+    return _bind_bonded(rotamers, term, params[3:], candidates, movable)
+
+
+def _bind_bonded(rotamers, term, params, candidates, movable=()):
     owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
-        *params[3:],
+        *params,
         rotamers.block_type_ind_for_rot,
         owners,
         *movable,
@@ -419,21 +440,19 @@ def sparse_bonded_scores(coords, state):
 
 
 def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
+    return _bind_connection(rotamers, term, tables[3:], rotamers.coords, movable)
+
+
+def _bind_connection(rotamers, term, tables, coords, movable=()):
     params = (
         *rotamer_head(rotamers),
-        *tables[3:],
+        *tables,
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.n_rots_for_block,
     )
-    return _connection_candidates(
-        rotamers.coords, params, rotamers.group_for_block, term, movable=movable
-    )
-
-
-def _connection_candidates(coords, params, groups, term, *, movable=()):
-    """Count and materialize native connections for live and archived rotamers."""
+    groups = rotamers.group_for_block
     n_rotamers = params[0].shape[0]
     count_params = _cast_float_params(params, coords.dtype)
     target = f"tmol_{term._term_key}_rotamer_topology"
@@ -488,18 +507,20 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(
         pose, additional_block_types=(rotamers.block_type_ind_for_rot,)
     ).parameters
+    return _bind_dunbrack(rotamers, params[3:], pose.device.platform == "gpu", movable)
+
+
+def _bind_dunbrack(rotamers, params, gpu, movable=()):
     if params:
         params = (
             *rotamer_head(rotamers),
-            *params[3:],
+            *params,
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
             rotamers.block_type_ind_for_rot,
             *movable,
         )
-    return RotamerDunbrackState(
-        params, rotamers.pose_for_rot, pose.device.platform == "gpu"
-    )
+    return RotamerDunbrackState(params, rotamers.pose_for_rot, gpu)
 
 
 def _dunbrack_target_ws(coords, params, precise):

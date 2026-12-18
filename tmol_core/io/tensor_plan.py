@@ -1,6 +1,6 @@
 """Host layout for the portable OptH record used by both frontends."""
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -42,9 +42,27 @@ def rotamer_score_indices(rotamers):
     )
 
 
+class RotamerScoreInputs(NamedTuple):
+    """The fields of a RotamerSet stored in the native common argument order."""
+
+    coord_offset_for_rot: Any
+    pose_ind_for_atom: Any
+    first_rot_for_block: Any
+    first_rot_block_type: Any
+    block_ind_for_rot: Any
+    pose_for_rot: Any
+    block_type_ind_for_rot: Any
+    n_rots_for_pose: Any
+    rot_offset_for_pose: Any
+    n_rots_for_block: Any
+    rot_offset_for_block: Any
+    group_for_block: Any
+    max_n_rots_per_pose: int
+
+
 def rotamer_score_inputs(rot, groups):
     """For a rotamer set each block starts at its global rotamer offset."""
-    return (
+    return RotamerScoreInputs(
         *rotamer_score_indices(rot),
         rot.n_rots_for_pose,
         rot.rot_offset_for_pose,
