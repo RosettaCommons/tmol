@@ -824,8 +824,6 @@ struct ConnPrefix {
 struct Disulfide {
   static constexpr size_t tables = 3, identities = 2;
   static constexpr bool always_gradient = true, movable = false;
-  // Torch's legacy term arguments include a block-type tensor before conns.
-  static constexpr size_t connection_offset = 1;
 
   template <Device D, typename Real>
   static auto bind(Views<D> in, int64_t ports) {
@@ -930,7 +928,6 @@ struct Disulfide {
 struct MetalCoordination {
   static constexpr size_t tables = 10, identities = 3;
   static constexpr bool always_gradient = false, movable = true;
-  static constexpr size_t connection_offset = 0;
 
   template <Device D, typename Real>
   static auto bind(Views<D> in, int64_t ports) {

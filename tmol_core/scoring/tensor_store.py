@@ -29,7 +29,13 @@ from tmol_core.pack.annealing import (
 from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
-from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CLASSES, term_name
+from tmol_core.scoring.channels import (
+    NATIVE_SCORES,
+    PAIR_LAYOUTS,
+    RESIDUE_SCORES,
+    TERM_CLASSES,
+    term_name,
+)
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
     NA_SCALAR_ATTRIBUTE_FIELDS,
@@ -368,9 +374,15 @@ def _check_na_arguments(count):
         )
 
 
-# Only these two legacy layouts put block types before the connections.
-CONNECTION_INDEX = {term_name(key): 0 for key in NATIVE_SCORES}
-CONNECTION_INDEX.update(BackboneTorsion=1, Disulfide=1, LKBall=0, HBond=0)
+# Radial pairs store bond separation instead of connections. Two layouts
+# have an extra block type table before the connections.
+CONNECTION_INDEX = {
+    term_name(key): int(key in ("backbone_torsion", "disulfide"))
+    for key, spec in NATIVE_SCORES.items()
+    if spec.family != "atom_pair"
+}
+PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
+RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
 
 _SHARED_SPECS = {
     **{
@@ -385,7 +397,7 @@ _SHARED_SPECS = {
     "LJLK": ((10, 11), range(2, 10)),
     "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
     "NaTorsion": (NA_PARAMETER_SLOTS, ()),
-    "Ref": ((), (2,)),
+    **{name: ((), (2,)) for name in RESIDUE_NAMES},
 }
 
 
@@ -394,6 +406,8 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     if name == "NaTorsion":
         _check_na_arguments(count)
     # New terms are local unless a family or a term declares reusable tables.
+    if name in PAIR_LAYOUT:
+        name = term_name(PAIR_LAYOUT[name])
     global_args, block_args = _SHARED_SPECS.get(name, ((), ()))
     indices = set(global_args)
     if share_blocks:
@@ -414,14 +428,12 @@ def score_topology(terms, decode):
     """Find the shared connection and neighbor tables in either backend's record."""
     args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
     conn = next((args[k][i] for k, i in CONNECTION_INDEX.items() if k in args), None)
-    sep = next(
-        (
-            args[k][i : i + 2]
-            for k, i in (("LJLK", 0), ("Elec", 0), ("LKBall", 20), ("HBond", 1))
-            if k in args
-        ),
-        None,
-    )
+    sep = None
+    for name, layout in PAIR_LAYOUT.items():
+        if name in args:
+            i = {"lk_ball": 20, "hbond": 1}.get(layout, 0)
+            sep = args[name][i : i + 2]
+            break
     if conn is not None:
         return decode(conn).shape[2], conn, sep
     return (decode(sep[1]).shape[3] if sep else 0), None, sep

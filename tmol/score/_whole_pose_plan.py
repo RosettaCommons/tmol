@@ -11,13 +11,6 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import (
-    _hbond_tiles,
-    _lk_ball_tiles,
-    _lk_ball_scoring_tiles,
-    _water_torsions,
-)
-from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
@@ -34,59 +27,6 @@ from tmol_core.scoring.plan import (
     compute_plan_mask_and_reach,
     plan_weight_slots,
 )
-
-
-def _hbond_arguments(term):
-    pose, hb, base_inds = term.term_parameters[:3]
-    pbt, bs = pose.packed_block_types, pose.inter_block_bondsep
-    owner = term.term_score_poses.__self__
-    tables = owner._param_tables(torch.float32)
-    return (
-        pose.inter_residue_connections,
-        bs.near_blocks,
-        bs.bondsep,
-        *native_bond_inputs(pbt),
-        pbt.bond_separation,
-        *_hbond_tiles(hb),
-        hb.is_hydrogen,
-        *tables,
-        getattr(pose, "_hbond_allow_split_pairs", False),
-        base_inds.to(torch.int32).contiguous(),
-    )
-
-
-def _lk_ball_arguments(term):
-    pose, hb, lk = term.term_parameters[:3]
-    pbt, bs = pose.packed_block_types, pose.inter_block_bondsep
-    owner = term.term_score_poses.__self__
-    gp = owner.ljlk_param_resolver.global_params
-    return (
-        pose.inter_residue_connections,
-        *native_bond_inputs(pbt),
-        *_lk_ball_tiles(hb),
-        hb.is_hydrogen,
-        owner._lk_ball_water_gen_global_params,
-        *_water_torsions(gp),
-        bs.near_blocks,
-        bs.bondsep,
-        *_lk_ball_scoring_tiles(lk),
-        pbt.bond_separation,
-        owner._lk_ball_global_params,
-        owner._max_dis,
-        getattr(pose, "_lk_ball_no_lockstep", False),
-        getattr(pose, "_lk_ball_allow_split_backward", False),
-    )
-
-
-def _water_parameters(term):
-    """Live and stored scorers feed the same ordered tensors to the native plan."""
-    if isinstance(term.term_parameters[0], torch.Tensor):
-        return term.term_parameters
-    return (
-        _hbond_arguments(term)
-        if term.classname == "HBond"
-        else _lk_ball_arguments(term)
-    )
 
 
 def _c(t):
@@ -128,7 +68,7 @@ def _bonded_payload(module, bit, ports):
 
 
 def _hydrogen_bond_payload(module, bit, ports):
-    p = _water_parameters(module)
+    p = module.term_parameters
     if bit == PLAN_HBOND:
         return (
             _i32(p[4]),
@@ -389,9 +329,7 @@ class WholePosePlan:
             tp = m.term_parameters
             # Older archive records may lack precomputed base indices. Their
             # regular term kernel derives indices from the current coordinates.
-            if tp[2] is None or (
-                isinstance(tp[0], torch.Tensor) and (len(tp) < 23 or tp[22] is None)
-            ):
+            if len(tp) < 23 or tp[22] is None:
                 del by_key["hbond"]
                 extra_terms.append((m, r, r + m.n_score_types))
 

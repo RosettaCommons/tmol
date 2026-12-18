@@ -15,6 +15,7 @@ from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     FUSED_PAIR_TERMS,
     NATIVE_CHANNEL_ORDER,
+    SCORE_OPTIONS,
     TERM_FOR_CHANNEL,
     TERM_CLASSES,
 )
@@ -337,7 +338,7 @@ class ScoreFunction(ScoreTermLifecycle):
         return cloned
 
     def set_options(self, options):
-        unsupported = set(options) - {"ref_weights", "soft_rep"}
+        unsupported = set(options) - SCORE_OPTIONS
         if unsupported:
             raise NotImplementedError(
                 "JAX score options are not implemented: "

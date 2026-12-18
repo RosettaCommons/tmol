@@ -11,8 +11,6 @@
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/common/workgroup_lane.hh>
-#include <tmol/score/elec/potentials/potentials.hh>
-#include <tmol/score/ljlk/potentials/ljlk.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_tile.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/utility/portable/array.hh>
@@ -54,58 +52,6 @@ union LJLKElecSharedMem {
   LJLKElecSharedData<Real, TILE, MAX_CONN, short> m;
   CTA_REAL_REDUCE_T_VARIABLE;
 };
-
-// The weighted LJ/LK + elec energy of one atom pair whose squared distance
-// is already known to lie inside the larger of the two cutoffs.
-template <typename Real, typename TypeParamsView>
-TMOL_HOST_DEVICE_FUNC Real ljlk_elec_weighted_pair_energy(
-    int atom1,
-    int atom2,
-    TMOL_THREAD LJLKElecScoringData<Real> const& data,
-    Real dist2,
-    int ljlk_separation,
-    int elec_separation,
-    TypeParamsView type_params) {
-  if (ljlk_separation < 4 && elec_separation < 4) {
-    return Real(0);
-  }
-  Real const dist = tmol::portable::math::sqrt(dist2);
-  Real total = 0;
-
-  int const type1 = data.r1.atom_types[atom1];
-  int const type2 = data.r2.atom_types[atom2];
-  if (type1 >= 0 && type2 >= 0
-      && dist2 < data.ljlk_global_params.max_dis
-                     * data.ljlk_global_params.max_dis) {
-    LJLKTypeParams<Real> const p1 = type_params[type1];
-    LJLKTypeParams<Real> const p2 = type_params[type2];
-    auto const lj = lj_score<Real>::V(
-        dist,
-        ljlk_separation,
-        p1.lj_params(),
-        p2.lj_params(),
-        data.ljlk_global_params);
-    total += data.w_ljatr * lj[0] + data.w_ljrep * lj[1];
-    if (!p1.is_hydrogen && !p2.is_hydrogen) {
-      total += data.w_lk
-               * lk_isotropic_score<Real>::V(
-                   dist,
-                   ljlk_separation,
-                   p1.lk_params(),
-                   p2.lk_params(),
-                   data.ljlk_global_params);
-    }
-  }
-
-  total += data.w_elec
-           * tmol::score::elec::potentials::elec(
-               dist,
-               data.r1.charges[atom1],
-               data.r2.charges[atom2],
-               Real(elec_separation),
-               data.elec_global_params);
-  return total;
-}
 
 template <
     template <tmol::Device> class DeviceDispatch,
@@ -168,6 +114,7 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
   // Sum the weighted energy of one tile pair into the running total.
   auto eval_tile_pair =
       ([&](TMOL_THREAD Data& data, int start1, int start2, bool intra) {
+        Real const cutoff2 = ljlk_elec_cutoff2(data);
         auto pair_energy = ([&](int pair_start1,
                                 int pair_start2,
                                 int atom1,
@@ -178,39 +125,25 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
               common::coord_from_shared<Real>(pair_data.r1.coords, atom1)
               - common::coord_from_shared<Real>(pair_data.r2.coords, atom2);
           Real const dist2 = delta.squaredNorm();
-          Real const max_dis =
-              max(pair_data.ljlk_global_params.max_dis,
-                  pair_data.elec_global_params.max_dis);
-          // Atom pairs in overlapping rotamer spheres can still lie beyond the
-          // cutoff; reject them before reading either bond-path table.
-          if (dist2 >= max_dis * max_dis) return result;
-          int ljlk_sep;
-          int elec_sep;
-          if (intra) {
-            int const global1 = pair_start1 + atom1;
-            int const global2 = pair_start2 + atom2;
-            ljlk_sep =
-                ctx.block_type_ljlk_path_distance[pair_data.r1.block_type]
-                                                 [global1][global2];
-            elec_sep = ctx.block_type_elec_intra_repr_path_distance
-                           [pair_data.r1.block_type][global1][global2];
-          } else {
-            ljlk_elec_separations<TILE>(
-                pair_data,
-                atom1,
-                atom2,
-                pair_data.crossover_3full,
-                ljlk_sep,
-                elec_sep);
-          }
-          result[0] = ljlk_elec_weighted_pair_energy<Real>(
+          if (dist2 >= cutoff2) return result;
+          Real const dist = tmol::portable::math::sqrt(dist2);
+          auto const scores = evaluate_ljlk_elec_pair<false, TILE>(
+              pair_start1,
+              pair_start2,
               atom1,
               atom2,
+              intra,
+              pair_data.crossover_3full,
               pair_data,
               dist2,
-              ljlk_sep,
-              elec_sep,
-              ctx.ljlk_type_params);
+              dist,
+              ctx.ljlk_type_params,
+              ctx.block_type_ljlk_path_distance,
+              ctx.block_type_elec_intra_repr_path_distance);
+          result[0] = pair_data.w_ljatr * scores.energy[0]
+                      + pair_data.w_ljrep * scores.energy[1]
+                      + pair_data.w_lk * scores.energy[2]
+                      + pair_data.w_elec * scores.energy[3];
           return result;
         });
         auto evaluate = ([&](int tid) {

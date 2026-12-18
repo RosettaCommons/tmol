@@ -8,41 +8,10 @@ from typing import NamedTuple
 
 from tmol_core.cache import AnnotationKey, PreparationCache
 
-# Append channels before the sentinel; existing indices are a public contract.
-SCORE_TYPE_NAMES = (
-    "fa_ljatr",
-    "fa_ljrep",
-    "fa_lk",
-    "fa_elec",
-    "hbond",
-    "cart_lengths",
-    "cart_angles",
-    "cart_torsions",
-    "cart_impropers",
-    "cart_hxltorsions",
-    "constraint",
-    "disulfide",
-    "omega",
-    "rama",
-    "dunbrack_rot",
-    "dunbrack_rotdev",
-    "dunbrack_semirot",
-    "lk_ball_iso",
-    "lk_ball",
-    "lk_bridge",
-    "lk_bridge_uncpl",
-    "ref",
-    "gen_torsions",
-    "na_torsion",
-    "na_torsion_well",
-    "metal_coordination",
-    "n_score_types",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class NativeScore:
-    """Calling convention for one exact score. No framework imports or op IDs."""
+    """Shared native execution pattern and host parameter preparation."""
 
     family: str
     preparation: str | None = None
@@ -51,6 +20,7 @@ class NativeScore:
     movable: bool = True
     pose_name: str | None = None
     rotamer_name: str | None = None
+    pair_layout: str | None = None
 
     @property
     def lockstep(self):
@@ -62,14 +32,36 @@ class TermSpec(NamedTuple):
     bodies: int
     channels: tuple[str, ...]
     native: NativeScore | None = None
+    public_order: tuple[int, ...] = ()
+    residue_value: str | None = None
+    options: tuple[str, ...] = ()
+
+    @property
+    def public_channels(self):
+        if not self.public_order:
+            return self.channels
+        return tuple(self.channels[i] for i in self.public_order)
 
 
-# Each frontend uses the same class names and native lane order. The latter
-# can differ from the public index order, e.g. rama precedes omega.
+# Terms with the same layout share chemistry, options and neighbor selection.
+LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
+CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
+WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
+
+
+# Append terms here. Existing public indices are serialized in weight tensors.
+# Channels follow kernel order, which differs from public order for the backbone.
 _TERMS = {
-    "ljlk": TermSpec("LJLKEnergyTerm", 2, ("fa_ljatr", "fa_ljrep", "fa_lk")),
-    "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",)),
-    "hbond": TermSpec("HBondEnergyTerm", 2, ("hbond",)),
+    "ljlk": TermSpec(
+        "LJLKEnergyTerm",
+        2,
+        ("fa_ljatr", "fa_ljrep", "fa_lk"),
+        LJLK_PAIR,
+        options=("soft_rep",),
+    ),
+    "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",), CHARGE_PAIR),
+    "hbond": TermSpec("HBondEnergyTerm", 2, ("hbond",), HBOND_PAIR),
     "cartbonded": TermSpec(
         "CartBondedEnergyTerm",
         2,
@@ -100,6 +92,7 @@ _TERMS = {
         2,
         ("rama", "omega"),
         NativeScore("backbone_torsion", rotamer_name="backbone"),
+        public_order=(1, 0),
     ),
     "dunbrack": TermSpec(
         "DunbrackEnergyTerm",
@@ -111,8 +104,15 @@ _TERMS = {
         "LKBallEnergyTerm",
         2,
         ("lk_ball_iso", "lk_ball", "lk_bridge", "lk_bridge_uncpl"),
+        WATER_PAIR,
     ),
-    "ref": TermSpec("RefEnergyTerm", 1, ("ref",)),
+    "ref": TermSpec(
+        "RefEnergyTerm",
+        1,
+        ("ref",),
+        residue_value="ref.ReferenceEnergy",
+        options=("ref_weights",),
+    ),
     "genbonded": TermSpec(
         "GenBondedEnergyTerm",
         2,
@@ -132,13 +132,28 @@ _TERMS = {
         ),
     ),
 }
+SCORE_TYPE_NAMES = tuple(
+    name for term in _TERMS.values() for name in term.public_channels
+) + ("n_score_types",)
+SCORE_OPTIONS = frozenset(name for term in _TERMS.values() for name in term.options)
 TERM_CLASSES = MappingProxyType({k: t.name for k, t in _TERMS.items()})
 TERM_N_BODIES = MappingProxyType({k: t.bodies for k, t in _TERMS.items()})
 TERM_CHANNELS = MappingProxyType({k: t.channels for k, t in _TERMS.items()})
 NATIVE_SCORES = MappingProxyType({k: t.native for k, t in _TERMS.items() if t.native})
+PAIR_LAYOUTS = MappingProxyType(
+    {k: spec.pair_layout for k, spec in NATIVE_SCORES.items() if spec.pair_layout}
+)
+RESIDUE_SCORES = tuple(k for k, term in _TERMS.items() if term.residue_value)
+for key in RESIDUE_SCORES:
+    if key in NATIVE_SCORES or TERM_N_BODIES[key] != 1 or len(TERM_CHANNELS[key]) != 1:
+        raise ValueError(f"{key} must supply one coordinate-independent residue value")
 TERM_FOR_CHANNEL = MappingProxyType(
     {channel: key for key, names in TERM_CHANNELS.items() for channel in names}
 )
+if "n_score_types" in TERM_FOR_CHANNEL or sorted(SCORE_TYPE_NAMES[:-1]) != sorted(
+    TERM_FOR_CHANNEL
+):
+    raise ValueError("Each public score channel must have exactly one term")
 NATIVE_CHANNEL_ORDER = MappingProxyType(
     {name: i for i, name in enumerate(TERM_FOR_CHANNEL)}
 )
@@ -154,39 +169,44 @@ def term_name(key):
     return TERM_CLASSES[key].removesuffix("EnergyTerm")
 
 
-class PalettePreparation:
-    """Host hooks for a native score whose tables depend on residue types."""
+class ResidueValue:
+    """One coordinate-independent scalar per block type, shared by scoring and packing."""
 
-    # Optional cheap host check before allocating a palette.
-    applies = None
-    validate = None
+    cache_values = True
 
-    def setup_native(self, database):
-        pass
+    def setup_residue(self, database):
+        self.param_db = database
 
-    def prepare_native(self, pbt):
-        """Return a tuple of bonded arrays or named connection arrays in kernel order."""
+    def value_source(self):
+        """Return the live owner and settings identifying this set of values."""
+        return self.param_db, ()
+
+    def block_type_value(self, block):
         raise NotImplementedError
 
-    def native_inputs(self, tables, *, connection_atoms, downstream):
-        return tuple(tables.values())
 
-    def active(self, types, connections, tables):
-        return True
-
-
-def bind_native_terms(namespace, base):
+def bind_score_terms(namespace, palette, residue):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
-    for key, spec in NATIVE_SCORES.items():
-        name = TERM_CLASSES[key]
-        if spec.preparation is None or name in namespace:
+
+    def preparation(path):
+        module, cls = path.split(".")
+        return getattr(import_module(f".{module}", __package__), cls)
+
+    for key, term in _TERMS.items():
+        name, spec = term.name, term.native
+        if name in namespace:
             continue
-        module, cls = spec.preparation.split(".")
-        preparation = getattr(import_module(f".{module}", __package__), cls)
+        if term.residue_value:
+            bases = (preparation(term.residue_value), residue)
+        elif spec and spec.pair_layout:
+            # Inherit the layout's chemistry and options, never its scoring target.
+            bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
+        elif spec and spec.preparation:
+            bases = (palette, preparation(spec.preparation))
+        else:
+            continue
         namespace[name] = type(
-            name,
-            (base, preparation),
-            {"__module__": namespace["__name__"], "_term_key": key},
+            name, bases, {"__module__": namespace["__name__"], "_term_key": key}
         )
 
 
@@ -198,17 +218,26 @@ class ScoreTerm:
     _class_name: str | None = None
     _n_bodies: int | None = None
     _takes_movable_blocks: bool | None = None
+    preparation_settings: tuple = ()
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls._native = NATIVE_SCORES.get(cls._term_key)
+        if cls._native:
+            cls._execution_family = cls._native.family
+        elif cls._term_key in RESIDUE_SCORES:
+            cls._execution_family = "residue"
+        else:
+            cls._execution_family = cls._term_key
 
     def _init_preparations(self, param_db):
         self.param_db = param_db
         self._preparations = PreparationCache()
 
     def _prepared(self, name, prepare, *sources, settings=()):
-        key = AnnotationKey.from_sources(self.param_db, *sources, settings=settings)
+        key = AnnotationKey.from_sources(
+            self.param_db, *sources, settings=self.preparation_settings + settings
+        )
         return self._preparations.get_or_create(name, key, prepare)
 
     @classmethod
@@ -241,12 +270,37 @@ class ScoreTerm:
         """Terms with configurable parameters override this hook."""
 
 
+class PalettePreparation(ScoreTerm):
+    """Host hooks for a native score whose tables depend on residue types."""
+
+    # Optional cheap host check before allocating a palette.
+    applies = None
+    validate = None
+
+    def setup_native(self, database):
+        pass
+
+    def prepare_native(self, pbt):
+        """Return a tuple of bonded arrays or named connection arrays in kernel order."""
+        raise NotImplementedError
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return tuple(tables.values())
+
+    def active(self, types, connections, tables):
+        return True
+
+
 # Kernel argument order for fused nonbonded scoring and packing.
 FUSED_PAIR_TERMS = ("ljlk", "elec")
 FUSED_PAIR_CHANNEL_NAMES = tuple(
     name for key in FUSED_PAIR_TERMS for name in TERM_CHANNELS[key]
 )
-ONE_BODY_CHANNEL_NAMES = ("ref", "dunbrack_rot", "na_torsion")
+ONE_BODY_CHANNEL_NAMES = (
+    *(TERM_CHANNELS[k][0] for k in RESIDUE_SCORES),
+    "dunbrack_rot",
+    "na_torsion",
+)
 
 
 def coerce_score_type(score_type, target_enum):

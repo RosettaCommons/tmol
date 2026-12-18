@@ -30,7 +30,7 @@ struct Shared {
   int conn_ats1[1], conn_ats2[1];
 };
 
-void check_pairs(bool intra, int n1, int n2) {
+void check_pairs(bool intra, int n1, int n2, int lanes) {
   constexpr int tile_size = 2;
   int left[tile_size], right[tile_size];
   Data data{{n1, left}, {n2, right}};
@@ -59,9 +59,9 @@ void check_pairs(bool intra, int n1, int n2) {
   auto evaluate = [&](Data& d, int start1, int start2) {
     bool const diagonal = intra && start1 == start2;
     assert(d.r2.buffer == (diagonal ? left : right));
-    for (int tid = 0; tid < 3; ++tid) {
+    for (int tid = 0; tid < lanes; ++tid) {
       total += common::evaluate_atom_pairs<tile_size, Scores>(
-          tid, 3, start1, start2, intra, d, score)[0];
+          tid, lanes, start1, start2, intra, d, score)[0];
     }
   };
   common::tile_evaluate_rot_pair<Dispatch, tmol::Device::CPU, tile_size>(
@@ -123,7 +123,9 @@ void check_paths() {
 
 int main() {
   check_paths();
-  check_pairs(true, 5, 5);
-  check_pairs(false, 5, 3);
-  check_pairs(true, 0, 0);
+  for (int lanes : {1, 3}) {
+    check_pairs(true, 5, 5, lanes);
+    check_pairs(false, 5, 3, lanes);
+    check_pairs(true, 0, 0, lanes);
+  }
 }

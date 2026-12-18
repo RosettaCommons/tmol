@@ -31,19 +31,17 @@ import attr
 import torch
 
 from tmol.score._score_types import ScoreType
+from tmol_core.scoring.channels import NATIVE_SCORES, PAIR_LAYOUTS, TERM_CHANNELS
 from tmol.score.common._scoring_module import _scoring_weights
 
 WHOLE_POSE_SCORE_TYPES = frozenset(
-    (ScoreType.fa_ljatr, ScoreType.fa_ljrep, ScoreType.fa_lk, ScoreType.fa_elec)
+    ScoreType[lane]
+    for key in PAIR_LAYOUTS
+    if NATIVE_SCORES[key].family == "atom_pair"
+    for lane in TERM_CHANNELS[key]
 )
-ROTAMER_SCORE_TYPES = WHOLE_POSE_SCORE_TYPES | frozenset(
-    (
-        ScoreType.lk_ball_iso,
-        ScoreType.lk_ball,
-        ScoreType.lk_bridge,
-        ScoreType.lk_bridge_uncpl,
-        ScoreType.hbond,
-    )
+ROTAMER_SCORE_TYPES = frozenset(
+    ScoreType[lane] for key in PAIR_LAYOUTS for lane in TERM_CHANNELS[key]
 )
 
 _MPS = torch.device("mps")

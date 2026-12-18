@@ -42,6 +42,8 @@ from tmol_core.scoring.tensor_store import (
     ScoreRecord,
     NA_PARAMETER_SLOTS,
     CONNECTION_INDEX,
+    PAIR_LAYOUT,
+    RESIDUE_NAMES,
     native_term_classes,
     score_topology,
     is_zstd_tensor_record,
@@ -72,13 +74,13 @@ from tmol_jax.pack.scoring import (
     _candidate_slots,
     _connection_candidates,
     _weighted_entries,
-    _reference,
+    _SparseScore,
+    _residue_values,
+    _residue_state,
+    _sparse_values,
     sparse_bonded_scores,
     sparse_dunbrack_scores,
-    sparse_hbond_values,
-    sparse_lk_ball_values,
     sparse_na_torsion_scores,
-    sparse_nonbonded_values,
 )
 from tmol_jax.score._native import (
     PreciseTermState,
@@ -89,11 +91,7 @@ from tmol_jax.score._native import (
 )
 from tmol_jax.score import _tensor_export, terms
 from tmol_jax.score.terms import (
-    ElecEnergyTerm,
-    HBondEnergyTerm,
-    IndependentNonbondedState,
-    LJLKEnergyTerm,
-    LKBallEnergyTerm,
+    NonbondedState,
     NaTorsionEnergyTerm,
     NaTorsionTermState,
     pose_block_neighbors,
@@ -707,8 +705,9 @@ class _JaxRotamerScorer:
         self._n_candidates = int(poses * blocks * (blocks + 1) // 2)
         ports, *_ = score_topology((term for term, _ in by_name.values()), dec.raw)
 
-        for k_na, idx_na in (("LJLK", 2), ("Elec", 2), ("LKBall", 1), ("HBond", 3)):
+        for k_na, layout in PAIR_LAYOUT.items():
             if k_na in by_name:
+                idx_na = {"lk_ball": 1, "hbond": 3}.get(layout, 2)
                 n_atoms_bt = dec(by_name[k_na][0]["arguments"][idx_na], "i32")
                 self._sphere_inputs = (c[0], c[6], n_atoms_bt, c[9], c[10])
                 self._pair_static = (c[3], c[9], c[10], c[11])
@@ -739,11 +738,15 @@ class _JaxRotamerScorer:
                     jax.device_put(np.asarray([*lw, *ew], np.float32), dev),
                 )
                 target = "tmol_rotamer_nonbonded_weighted" + precise
-                add(sparse_nonbonded_values, (target, 1, params, reach), (1.0,), reach)
-            elif cname in ("LJLK", "Elec", "LKBall", "HBond"):
+                add(
+                    _sparse_values,
+                    _SparseScore(target, 1, params, reach),
+                    (1.0,),
+                    reach,
+                )
+            elif cname in PAIR_LAYOUT:
                 reach = float(term["cutoff"])
-                if cname == "LKBall":
-                    target, evaluate = "tmol_rotamer_lk_ball", sparse_lk_ball_values
+                if family == "lk_ball":
                     params = (
                         c[0],
                         c[5],
@@ -755,8 +758,7 @@ class _JaxRotamerScorer:
                         c[6],
                         c[11],
                     )
-                elif cname == "HBond":
-                    target, evaluate = "tmol_rotamer_hbond", sparse_hbond_values
+                elif family == "hbond":
                     params = (
                         *rot_head,
                         c[4],
@@ -768,19 +770,17 @@ class _JaxRotamerScorer:
                         c[6],
                     )
                 else:
-                    target = (
-                        "tmol_rotamer_elec" + precise
-                        if cname == "Elec"
-                        else "tmol_rotamer_ljlk"
-                    )
-                    evaluate = sparse_nonbonded_values
+                    elec = PAIR_LAYOUT[cname] == "elec"
                     params = (
                         *rot_common,
                         dec(p[0], "i32"),
                         dec(p[1]),
-                        *dec.nonbonded(p, ports, elec=cname == "Elec"),
+                        *dec.nonbonded(p, ports, elec=elec),
                     )
-                add(evaluate, (target, len(tw), params, reach), tw, reach)
+                state = _SparseScore.pair(
+                    cls, params, reach, (poses, blocks), self.is_gpu
+                )
+                add(_sparse_values, state, tw, reach)
             elif family == "bonded":
                 conns = dec(p[0], "i32")
                 if bonded_cand is None:
@@ -799,7 +799,11 @@ class _JaxRotamerScorer:
                     owners,
                 )
                 target = cls._rotamer_target
-                add(sparse_bonded_scores, ((target, len(tw), params, 0.0), indices), tw)
+                add(
+                    sparse_bonded_scores,
+                    (_SparseScore(target, len(tw), params), indices),
+                    tw,
+                )
             elif family == "backbone_torsion":
                 conns = dec(p[1], "i32")
                 upper_conn = dec(p[6], "i32")
@@ -816,7 +820,11 @@ class _JaxRotamerScorer:
                     c[11],
                 )
                 target = cls._rotamer_target + precise
-                add(sparse_bonded_scores, ((target, 2, params, 0.0), indices), tw)
+                add(
+                    sparse_bonded_scores,
+                    (_SparseScore(target, len(tw), params), indices),
+                    tw,
+                )
             elif family == "dunbrack":
                 params = (
                     *rot_head,
@@ -849,15 +857,12 @@ class _JaxRotamerScorer:
                     continue
                 params, attrs = dec.na_torsion(p, rotamers=True)
                 add(sparse_na_torsion_scores, (params, tuple(attrs.items()), c[5]), tw)
-            elif cname == "Ref":
+            elif cname in RESIDUE_NAMES:
                 per_type = np.asarray(dec.raw(p[2]), dtype=np.float32)
-                bti_r = np.asarray(dec.raw(c_refs[6]), dtype=np.int32)
-                pose_r = np.asarray(dec.raw(c_refs[5]), dtype=np.int32)
-                ids = np.arange(bti_r.shape[0], dtype=np.int32)
-                state = jax.device_put(
-                    (per_type[None, bti_r], np.stack((pose_r, ids, ids))), dev
+                state = _residue_state(
+                    per_type, dec.raw(c_refs[6]), dec.raw(c_refs[5]), dev
                 )
-                add(_reference, state, tw)
+                add(_residue_values, state, tw)
             else:
                 raise ValueError(f"Unsupported rotamer term in plan: {cname}")
 
@@ -967,10 +972,6 @@ _NATIVE_TERMS = native_term_classes(terms)
 
 _POSE_FFI_TARGET = {
     **{name: cls._target for name, cls in _NATIVE_TERMS.items()},
-    "LJLK": "tmol_ljlk",
-    "Elec": "tmol_elec",
-    "LKBall": "tmol_lk_ball",
-    "HBond": "tmol_hbond",
     "NaTorsion": "tmol_na_torsion",
 }
 
@@ -991,51 +992,41 @@ def _eval_single_pose_term_jax(  # noqa: C901
     if cname in _POSE_FFI_TARGET:
         register(_POSE_FFI_TARGET[cname])
     pose_args = dec.many(cp, (0, 2, 3), "i32")
-    if cname in ("LJLK", "Elec"):
-        ports = dec.raw(p[1]).shape[3]
-    elif cname in CONNECTION_INDEX:
+    cls = _NATIVE_TERMS.get(cname)
+    layout = PAIR_LAYOUT.get(cname)
+    if cname in CONNECTION_INDEX:
         ports = dec.raw(p[CONNECTION_INDEX[cname]]).shape[2]
-    else:
-        ports = 0
-    if cname in ("LJLK", "Elec"):
-        is_el = cname == "Elec"
-        topo_nb = (*dec.many(cp, (0, 2, 4, 5, 3), "i32"), dec(p[0], "i32"), dec(p[1]))
-        chem = dec.nonbonded(p, ports, elec=is_el)
-        cls_nb = ElecEnergyTerm if is_el else LJLKEnergyTerm
-        st_i = IndependentNonbondedState(
-            "tmol_elec" if is_el else "tmol_ljlk",
-            1 if is_el else 3,
-            (*topo_nb, *chem),
-            float(term["cutoff"]),
-            (not is_el) and is_gpu,
-        )
-        return list(cls_nb.evaluate(st_i, coords, neighbors=shared_nb).values())
-    if cname == "LKBall":
-        lk_p = (
-            *dec.many(cp, (0, 5, 4, 3, 2), "i32"),
-            *dec.many(p, (0, 1), "i32"),
-            *dec.lk_ball(p, ports),
-        )
-        return list(
-            LKBallEnergyTerm.evaluate(
-                (lk_p, float(term["cutoff"]), is_gpu), coords, neighbors=shared_nb
-            ).values()
-        )
-    if cname == "HBond":
-        hb_p = (
+    elif layout:
+        ports = dec.raw(p[1]).shape[3]
+    if layout == "hbond":
+        params = (
             *dec.many(cp, (0, 2, 3, 4, 5), "i32"),
             *dec.many(p, (0, 1), "i32"),
             dec(p[2]),
             dec(p[3], "i32"),
             *dec.hbond(p, ports),
         )
-        return list(
-            HBondEnergyTerm.evaluate(
-                PreciseTermState(hb_p, is_gpu), coords, neighbors=shared_nb
-            ).values()
+        state = PreciseTermState(params, is_gpu)
+    elif layout:
+        if layout == "lk_ball":
+            params = (
+                *dec.many(cp, (0, 5, 4, 3, 2), "i32"),
+                *dec.many(p, (0, 1), "i32"),
+                *dec.lk_ball(p, ports),
+            )
+        else:
+            params = (
+                *dec.many(cp, (0, 2, 4, 5, 3), "i32"),
+                dec(p[0], "i32"),
+                dec(p[1]),
+                *dec.nonbonded(p, ports, elec=layout == "elec"),
+            )
+        state = NonbondedState(
+            params, float(term["cutoff"]), is_gpu and layout != "elec"
         )
-    if cname in _NATIVE_TERMS:
-        cls = _NATIVE_TERMS[cname]
+    if layout:
+        return list(cls.evaluate(state, coords, neighbors=shared_nb).values())
+    if cls is not None:
         if cls._native.family == "connection":
             state = (*pose_args, *dec.connection(cname, p, ports))
         else:
@@ -1054,7 +1045,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
             return [z, z]
         na_s = dec.na_torsion(p, rotamers=False)
         return list(NaTorsionEnergyTerm.evaluate(na_s, coords).values())
-    if cname == "Ref":
+    if cname in RESIDUE_NAMES:
         return [dec.flat_float(p[1])]
     raise ValueError(f"Unsupported whole-pose term {cname}")
 

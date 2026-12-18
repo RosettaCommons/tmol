@@ -38,6 +38,13 @@ def pack_ljlk_tiles(pbt, tile_size=LJLK_TILE_SIZE, *, blocks=None):
     return counts, indices
 
 
+class LJLKOptions:
+    soft_repulsive = False
+
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
+
+
 @dataclass
 class LJLKTypeData:
     names: tuple

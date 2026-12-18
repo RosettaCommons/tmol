@@ -93,7 +93,13 @@ class DisulfidePreparation(PalettePreparation):
     def setup_native(self, database):
         self.parameters = database.scoring.disulfide.global_parameters
 
-    def prepare_native(self, pbt, block_connections=None):
+    def prepare_native(self, pbt):
+        return {
+            **self._connection_tables(pbt),
+            "_disulfide_parameter_row": _parameter_row(self.parameters),
+        }
+
+    def _connection_tables(self, pbt, block_connections=None):
         conns, mirrored = pack_disulfide_connections(
             pbt.active_block_types, pbt.max_n_conn, block_connections
         )
@@ -103,11 +109,11 @@ class DisulfidePreparation(PalettePreparation):
             "_disulfide_parameter_signs": disulfide_parameter_signs(mirrored),
         }
 
-    def _parameter_values(self):
-        return _parameter_row(self.parameters)
+    def _parameter_values(self, tables):
+        return tables["_disulfide_parameter_row"]
 
     def native_inputs(self, tables, *, connection_atoms, downstream):
-        values = self._parameter_values() * tables["_disulfide_parameter_signs"]
+        values = self._parameter_values(tables) * tables["_disulfide_parameter_signs"]
         return tables["disulfide_conns"], downstream(), values
 
     def active(self, types, connections, tables):

@@ -43,7 +43,7 @@
 #include <tmol/score/disulfide/potentials/disulfide_rotamer_kernels.hh>
 #include <tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh>
 #include <tmol/score/elec/potentials/elec.hh>
-#include <tmol/score/elec/potentials/elec_pose_kernels.hh>
+#include <tmol/kernels/atom_pair.hh>
 #include <tmol/score/genbonded/potentials/genbonded_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
@@ -51,7 +51,6 @@
 #include <tmol/score/ljlk/potentials/ljlk.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_kernels.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
-#include <tmol/score/ljlk/potentials/ljlk_pose_kernels.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_pose_kernels.hh>

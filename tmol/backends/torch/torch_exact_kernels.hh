@@ -96,6 +96,12 @@ auto bb_views(const std::vector<Tensor>& a, size_t start) {
   });
 }
 
+// Only the original Torch disulfide operator has an extra block-type tensor.
+// New connection scores all use the same prefix, even when reusing its kernels.
+template <class Term>
+inline constexpr size_t connection_start =
+    std::is_same_v<Term, kernels::Disulfide> ? 12 : 11;
+
 template <class Term, Device D, typename Real>
 auto exact_views(const std::vector<Tensor>& a, size_t start) {
   return term_views<D, Term::tables + 1>(a, start, [](auto in, auto ports) {
@@ -273,7 +279,7 @@ auto exact_pose_typed(
   };
   auto connection = [&](auto spec) {
     using Term = decltype(spec);
-    constexpr size_t start = 11 + Term::connection_offset;
+    constexpr size_t start = detail::connection_start<Term>;
     auto views = detail::exact_views<Term, D, Real>(a, start);
     TView<I, 2, D> movable{};
     if constexpr (Term::movable)
@@ -546,7 +552,7 @@ std::vector<Tensor> exact_rotamer_forward_typed(
   auto connection = [&](auto spec) -> std::vector<Tensor> {
     using Term = decltype(spec);
     auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+        detail::exact_views<Term, D, Real>(a, detail::connection_start<Term>);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,
@@ -711,7 +717,7 @@ Tensor exact_rotamer_backward_typed(
   auto connection = [&](auto spec) {
     using Term = decltype(spec);
     auto [conns, tables] =
-        detail::exact_views<Term, D, Real>(a, 11 + Term::connection_offset);
+        detail::exact_views<Term, D, Real>(a, detail::connection_start<Term>);
     kernels::ConnPrefix<D, Real> c{
         rot_coords,
         rot_coord_offset,

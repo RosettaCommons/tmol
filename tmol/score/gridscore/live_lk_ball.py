@@ -98,8 +98,6 @@ def _generate_reference_waters(
     *,
     water_distance: float | None = None,
 ) -> torch.Tensor:
-    from tmol.score.lk_ball.potentials._compiled import _gen_pose_waters
-
     pbt = pose_stack.packed_block_types
     water_gen_global_params = term._lk_ball_water_gen_global_params
     if water_distance is not None:
@@ -118,7 +116,7 @@ def _generate_reference_waters(
         common, pose_stack, pbt.hbpbt_params, global_params=water_gen_global_params
     )
     with torch.no_grad():
-        return _gen_pose_waters(*args).detach().to(torch.float64).contiguous()
+        return term._generate_waters(args).detach().to(torch.float64).contiguous()
 
 
 def _ligand_water_topology(

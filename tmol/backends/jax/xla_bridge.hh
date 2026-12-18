@@ -559,28 +559,47 @@ TMOL_JAX_REACH_KERNEL(tmol_nonbonded_weighted, NonbondedKernel<true>);
 TMOL_JAX_REACH_KERNEL(tmol_nonbonded_precise, NonbondedKernel<false, true>);
 TMOL_JAX_REACH_KERNEL(
     tmol_nonbonded_weighted_precise, NonbondedKernel<true, true>);
-TMOL_JAX_REACH_KERNEL(tmol_ljlk, IndependentNonbondedKernel<false>);
-TMOL_JAX_REACH_KERNEL(
-    tmol_ljlk_precise, IndependentNonbondedKernel<false, true>);
-TMOL_JAX_REACH_KERNEL(tmol_elec, IndependentNonbondedKernel<true>);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_elec, RotamerNonbondedStage<true>);
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_elec_precise, RotamerNonbondedStage<true, true>);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_ljlk, RotamerNonbondedStage<false>);
+#define TMOL_JAX_PAIR(name, type, id)                                       \
+  TMOL_JAX_REACH_KERNEL(                                                    \
+      tmol_##name, IndependentNonbondedKernel<tmol::kernels::name##_pair>); \
+  TMOL_JAX_REACH_STAGE(                                                     \
+      tmol_rotamer_##name, RotamerNonbondedStage<tmol::kernels::name##_pair>);
+#define TMOL_JAX_TYPED_PRECISE(name, type, id) \
+  TMOL_JAX_REACH_KERNEL(                       \
+      tmol_##name##_precise,                   \
+      IndependentNonbondedKernel<tmol::kernels::name##_pair, true>);
+#define TMOL_JAX_CHARGED_PRECISE(name, type, id) \
+  TMOL_JAX_REACH_STAGE(                          \
+      tmol_rotamer_##name##_precise,             \
+      RotamerNonbondedStage<tmol::kernels::name##_pair, true>);
+TMOL_PAIR_SCORES(TMOL_JAX_PAIR)
+TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PRECISE)
+TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PRECISE)
+#undef TMOL_JAX_PAIR
+#undef TMOL_JAX_TYPED_PRECISE
+#undef TMOL_JAX_CHARGED_PRECISE
 TMOL_JAX_REACH_STAGE(
     tmol_rotamer_nonbonded_weighted, RotamerNonbondedWeightedStage<false>);
 TMOL_JAX_REACH_STAGE(
     tmol_rotamer_nonbonded_weighted_precise,
     RotamerNonbondedWeightedStage<true>);
-TMOL_JAX_REACH_KERNEL(tmol_lk_ball, LKBallKernel);
-TMOL_JAX_REACH_KERNEL(tmol_lk_ball_precise, LKBallPreciseKernel);
-TMOL_JAX_REACH_KERNEL(tmol_lk_ball_weighted, LKBallWeightedKernel);
-TMOL_JAX_REACH_KERNEL(
-    tmol_lk_ball_weighted_precise, LKBallWeightedPreciseKernel);
-TMOL_JAX_KERNEL(tmol_hbond, HBondKernel);
-TMOL_JAX_KERNEL(tmol_hbond_precise, HBondPreciseKernel);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_lk_ball, RotamerLKBallStage);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_hbond, RotamerHBondStage);
+#define TMOL_JAX_WATER_PAIR(name, type)                                       \
+  TMOL_JAX_REACH_KERNEL(tmol_##name, LKBallKernel<type>);                     \
+  TMOL_JAX_REACH_KERNEL(                                                      \
+      tmol_##name##_precise, LKBallKernel<type, false, false, true>);         \
+  TMOL_JAX_REACH_KERNEL(tmol_##name##_weighted, LKBallKernel<type, true>);    \
+  TMOL_JAX_REACH_KERNEL(                                                      \
+      tmol_##name##_weighted_precise, LKBallKernel<type, true, false, true>); \
+  TMOL_JAX_REACH_STAGE(tmol_rotamer_##name, RotamerLKBallStage<type>);
+TMOL_WATER_PAIR_SCORES(TMOL_JAX_WATER_PAIR)
+#undef TMOL_JAX_WATER_PAIR
+#define TMOL_JAX_HBOND(name, type, id)                               \
+  TMOL_JAX_KERNEL(tmol_##name, HBondKernel<type>);                   \
+  TMOL_JAX_KERNEL(                                                   \
+      tmol_##name##_precise, HBondKernel<type, false, false, true>); \
+  TMOL_JAX_REACH_STAGE(tmol_rotamer_##name, RotamerHBondStage<type>);
+TMOL_HBOND_SCORES(TMOL_JAX_HBOND)
+#undef TMOL_JAX_HBOND
 TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
 #endif
 

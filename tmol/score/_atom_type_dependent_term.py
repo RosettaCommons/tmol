@@ -70,34 +70,22 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
         )
         if cached is not None:
             return cached
-        block_params = []
-        for bt in packed_block_types.active_block_types:
-            self.setup_block_type(bt)
-            block_params.append(
-                _cached_annotation(bt, "_atom_type_annotation", self._atom_type_key)
-            )
-        atom_types = numpy.full(
-            (packed_block_types.n_types, packed_block_types.max_n_atoms),
-            -1,
-            dtype=numpy.int32,
-        )
-        host_ids = packed_atom_ids(
-            packed_block_types.active_block_types, packed_block_types.max_n_atoms
-        )
-        for i, (indices, _) in enumerate(block_params):
-            atom_types[i, : len(indices)] = indices
-        heavy_list = [heavy for _, heavy in block_params]
-        n_heavy = numpy.array([len(h) for h in heavy_list], dtype=numpy.int32)
+        pbt = packed_block_types
+        # Subclasses return their own annotations from setup_block_type.
+        # Resolve the shared atom data directly, once per residue.
+        blocks = [
+            AtomTypeDependentTerm.setup_block_type(self, bt)
+            for bt in pbt.active_block_types
+        ]
+        atom_types = numpy.full((pbt.n_types, pbt.max_n_atoms), -1, dtype=numpy.int32)
+        n_heavy = numpy.array([len(h) for _, h in blocks], dtype=numpy.int32)
         heavy_arr = numpy.full(
-            (
-                packed_block_types.n_types,
-                int(numpy.max(n_heavy)) if n_heavy.size else 0,
-            ),
-            -1,
-            dtype=numpy.int32,
+            (pbt.n_types, n_heavy.max(initial=0)), -1, dtype=numpy.int32
         )
-        for i, inds in enumerate(heavy_list):
-            heavy_arr[i, : len(inds)] = inds
+        for i, (indices, heavy) in enumerate(blocks):
+            atom_types[i, : len(indices)] = indices
+            heavy_arr[i, : len(heavy)] = heavy
+        host_ids = packed_atom_ids(pbt.active_block_types, pbt.max_n_atoms)
 
         def t(a):
             return torch.as_tensor(a, device=self.device)
@@ -113,16 +101,16 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             "atom_unique_id_data": host_ids,
         }
         for k, v in vals.items():
-            setattr(packed_block_types, k, v)
+            setattr(pbt, k, v)
         return _store_annotation(
-            packed_block_types,
+            pbt,
             "_atom_type_annotation",
             self._packed_atom_type_key,
             (vals["atom_types"], vals["n_heavy_atoms"], vals["heavy_atom_inds"]),
             fields=tuple(vals),
             bindings=tuple(
                 (bt, f)
-                for bt in packed_block_types.active_block_types
+                for bt in pbt.active_block_types
                 for f in ("atom_types", "heavy_atom_inds")
             ),
         )

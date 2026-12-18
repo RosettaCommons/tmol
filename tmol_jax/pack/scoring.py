@@ -11,12 +11,13 @@ import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     ONE_BODY_CHANNEL_NAMES,
     NATIVE_SCORES,
+    PAIR_LAYOUTS,
 )
-from tmol_core.scoring.constraints import constraint_scores
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
     dlpack_all_finite,
@@ -43,7 +44,11 @@ _S = jax.ShapeDtypeStruct
 _PRECISE_TARGETS = frozenset(
     (
         "tmol_rotamer_backbone_precise",
-        "tmol_rotamer_elec_precise",
+        *(
+            f"tmol_rotamer_{key}_precise"
+            for key, layout in PAIR_LAYOUTS.items()
+            if layout == "elec"
+        ),
         "tmol_rotamer_nonbonded_weighted_precise",
     )
 )
@@ -200,35 +205,83 @@ def coordinate_vjp(coords, parameters, evaluate):
     return value(coords, *parameters)
 
 
-def sparse_nonbonded_values(coords, state, indices, *, workspace=None):
-    target, channels, parameters, reach = state
+_GRADIENT_SCRATCH = frozenset(
+    f"tmol_rotamer_{key}" for key, spec in NATIVE_SCORES.items() if spec.always_gradient
+)
+
+
+class _SparseScore(NamedTuple):
+    """Native sparse call shared by spatial and connected rotamer pairs."""
+
+    target: str
+    channels: int
+    parameters: tuple
+    reach: float = 0.0
+    block_shape: tuple | None = None
+    uses_waters: bool = False
+
+    @classmethod
+    def pair(cls, term, params, reach, block_shape, gpu):
+        target = term._rotamer_target
+        if gpu and target + "_precise" in _PRECISE_TARGETS:
+            target += "_precise"
+        family = term._native.family
+        return cls(
+            target,
+            len(term.score_types()),
+            params,
+            reach,
+            None if family == "atom_pair" else block_shape,
+            uses_waters=family == "lk_ball",
+        )
+
+    def workspace(self, coords):
+        if self.block_shape is not None:
+            return workspace_sizes(
+                self.target,
+                (*self.block_shape, coords.shape[0]),
+                coords.dtype.itemsize * 8,
+            )
+        if self.target in _GRADIENT_SCRATCH:
+            return (coords.size * coords.dtype.itemsize, 0)
+        return None
+
+    def eager(self, coords, indices, waters):
+        operands = (coords, *_cast_float_params(self.parameters, coords.dtype), indices)
+        if self.uses_waters and waters is not None:
+            # Streaming pages can share the waters generated for all conformers.
+            operands += (waters,)
+            target, scratch, op = self.target, (_S((0,), np.uint8),), 3
+        else:
+            target, ws = _resolve_precise(self.target, coords, self.workspace(coords))
+            scratch = () if ws is None else (_S((int(ws[0]),), np.uint8),)
+            op = 0
+        return dlpack_call_ffi(
+            target,
+            operands,
+            _S((self.channels, indices.shape[1]), coords.dtype),
+            scratch=scratch,
+            attrs=_ffi_attrs(op, reach=self.reach),
+        )
+
+
+def _sparse_values(coords, state, indices):
+    workspace = state.workspace(coords)
     return coordinate_vjp(
         coords,
-        (*parameters, indices),
+        (*state.parameters, indices),
         lambda x, args, w=None, *, backward=False: _evaluate(
             x,
             args[:-1],
             args[-1],
             w,
-            target=target,
-            channels=channels,
-            reach=reach,
+            target=state.target,
+            channels=state.channels,
+            reach=state.reach,
             backward=backward,
             workspace=workspace,
         ),
     )
-
-
-def sparse_workspace_nonbonded_values(coords, state, indices, *, block_type_slot):
-    poses, blocks = state[2][block_type_slot].shape
-    ws = workspace_sizes(
-        state[0], (poses, blocks, coords.shape[0]), coords.dtype.itemsize * 8
-    )
-    return sparse_nonbonded_values(coords, state, indices, workspace=ws)
-
-
-sparse_hbond_values = partial(sparse_workspace_nonbonded_values, block_type_slot=2)
-sparse_lk_ball_values = partial(sparse_workspace_nonbonded_values, block_type_slot=3)
 
 
 def _rot_common(rot):
@@ -257,29 +310,37 @@ def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
         tgt = "tmol_rotamer_nonbonded_weighted" + (
             "_precise" if pose.device.platform == "gpu" else ""
         )
-        return (
+        return _SparseScore(
             tgt,
             1,
             (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
             st.reach,
         )
-    tgt, ch, params, reach, _ = term.setup_for_pose_stack(pose)
-    tgt = tgt.replace("tmol_", "tmol_rotamer_", 1)
-    if term._term_key == "elec" and pose.device.platform == "gpu":
-        tgt += "_precise"
-    return (tgt, ch, (*common, *params[5:]), reach)
+    params, reach, _ = term.setup_for_pose_stack(pose)
+    return _SparseScore.pair(
+        term,
+        (*common, *params[5:]),
+        reach,
+        rotamers.first_rot_block_type.shape,
+        pose.device.platform == "gpu",
+    )
 
 
 def _prepare_hbond(pose, rotamers, term):
     params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
-    return "tmol_rotamer_hbond", len(term.score_types()), params, hbond_neighbor_reach()
+    return _SparseScore.pair(
+        term,
+        params,
+        hbond_neighbor_reach(),
+        rotamers.first_rot_block_type.shape,
+        pose.device.platform == "gpu",
+    )
 
 
 def _prepare_lk_ball(pose, rotamers, term):
     params, reach, _ = term.setup_for_pose_stack(pose)
-    return (
-        "tmol_rotamer_lk_ball",
-        len(term.score_types()),
+    return _SparseScore.pair(
+        term,
         (
             rotamers.coord_offset_for_rot,
             rotamers.pose_for_rot,
@@ -291,6 +352,8 @@ def _prepare_lk_ball(pose, rotamers, term):
             rotamers.group_for_block,
         ),
         reach,
+        rotamers.first_rot_block_type.shape,
+        pose.device.platform == "gpu",
     )
 
 
@@ -316,7 +379,7 @@ def _prepare_backbone(pose, rotamers, term):
         rotamers.group_for_block,
     )
     tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
-    return (tgt, len(term.score_types()), params, 0.0), indices
+    return _SparseScore(tgt, len(term.score_types()), params), indices
 
 
 def _connected_candidates(pose, rotamers):
@@ -351,21 +414,12 @@ def _prepare_bonded(pose, rotamers, term, *, candidates):
         rotamers.block_type_ind_for_rot,
         owners,
     )
-    return (
-        term._rotamer_target,
-        len(term.score_types()),
-        params,
-        0.0,
-    ), indices
+    return _SparseScore(term._rotamer_target, len(term.score_types()), params), indices
 
 
 def sparse_bonded_scores(coords, state):
     prepared, indices = state
-    workspace = _sparse_workspace(prepared[0], coords)
-    return (
-        sparse_nonbonded_values(coords, prepared, indices, workspace=workspace),
-        indices,
-    )
+    return _sparse_values(coords, prepared, indices), indices
 
 
 def _prepare_connection(pose, rotamers, term):
@@ -413,22 +467,11 @@ def _connection_candidates(coords, params, groups, term):
         attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
     )
     return (
-        term._rotamer_target,
-        len(term.score_types()),
-        (*params, identities),
-        0.0,
-    ), indices
-
-
-_GRADIENT_SCRATCH = frozenset(
-    f"tmol_rotamer_{key}" for key, spec in NATIVE_SCORES.items() if spec.always_gradient
-)
-
-
-def _sparse_workspace(target, coords):
-    if target in _GRADIENT_SCRATCH:
-        return (coords.size * coords.dtype.itemsize, 0)
-    return None
+        _SparseScore(
+            term._rotamer_target, len(term.score_types()), (*params, identities)
+        ),
+        indices,
+    )
 
 
 class RotamerDunbrackState(NamedTuple):
@@ -614,37 +657,40 @@ def sparse_constraint_scores(coords, state, parameters=None):
     return values[None, :], indices
 
 
-def _prepare_reference(pose, rotamers, term):
-    types = np.asarray(rotamers.block_type_ind_for_rot)
-    poses = np.asarray(rotamers.pose_for_rot)
-    ids = np.arange(types.shape[0], dtype=np.int32)
-    return jax.device_put(
-        (
-            term.block_type_values(pose.packed_block_types)[None, types],
-            np.stack((poses, ids, ids)),
-        ),
+def _prepare_residue_values(pose, rotamers, term):
+    return _residue_state(
+        term.block_type_values(pose.packed_block_types),
+        rotamers.block_type_ind_for_rot,
+        rotamers.pose_for_rot,
         pose.device,
     )
 
 
-def _reference(coords, state):
+def _residue_state(values, types, poses, device):
+    ids = np.arange(types.shape[0], dtype=np.int32)
+    return jax.device_put(
+        (values[None, np.asarray(types)], np.stack((np.asarray(poses), ids, ids))),
+        device,
+    )
+
+
+def _residue_values(coords, state):
     return state[0].astype(coords.dtype), state[1]
 
 
 # Only the adapter functions are local. Channel order and spatial eligibility
 # come from the same term and plan as whole-pose scoring.
 _EXECUTION = {
-    "ljlk": (_prepare_nonbonded, sparse_nonbonded_values),
-    "elec": (_prepare_nonbonded, sparse_nonbonded_values),
-    "hbond": (_prepare_hbond, sparse_hbond_values),
-    "lk_ball": (_prepare_lk_ball, sparse_lk_ball_values),
+    "atom_pair": (_prepare_nonbonded, _sparse_values),
+    "hbond": (_prepare_hbond, _sparse_values),
+    "lk_ball": (_prepare_lk_ball, _sparse_values),
     "bonded": (_prepare_bonded, sparse_bonded_scores),
     "backbone_torsion": (_prepare_backbone, sparse_bonded_scores),
     "connection": (_prepare_connection, sparse_bonded_scores),
     "dunbrack": (_prepare_dunbrack, sparse_dunbrack_scores),
     "na_torsion": (_prepare_na_torsion, sparse_na_torsion_scores),
     "constraint": (_prepare_constraints, sparse_constraint_scores),
-    "ref": (_prepare_reference, _reference),
+    "residue": (_prepare_residue_values, _residue_values),
 }
 
 
@@ -656,22 +702,6 @@ def _cast_float_params(params, dtype):
             else p
         )
         for p in params
-    )
-
-
-def _eval_sparse_ffi_eager(
-    coords, target, channels, params, reach, indices, *, ws_bytes=None
-):
-    target, ws = _resolve_precise(target, coords)
-    if ws is not None:
-        ws_bytes = ws[0]
-    operands = (coords, *_cast_float_params(params, coords.dtype), indices)
-    return dlpack_call_ffi(
-        target,
-        operands,
-        _S((channels, indices.shape[1]), coords.dtype),
-        scratch=() if ws_bytes is None else (_S((int(ws_bytes),), np.uint8),),
-        attrs=_ffi_attrs(0, reach=reach),
     )
 
 
@@ -697,45 +727,12 @@ def _cached_diag(poses, diag_cache):
 def _eval_entry_raw_eager(
     coords, evaluate, state, cand=None, diag_cache=None, lk_waters=None
 ):
-    if evaluate is _reference:
-        return _reference(coords, state)
-    if evaluate in (
-        sparse_nonbonded_values,
-        sparse_hbond_values,
-        sparse_lk_ball_values,
-    ):
-        target, channels, params, reach = state
-        if evaluate is sparse_lk_ball_values and lk_waters is not None:
-            vals = dlpack_call_ffi(
-                target,
-                (coords, *_cast_float_params(params, coords.dtype), cand, lk_waters),
-                _S((channels, cand.shape[1]), coords.dtype),
-                scratch=(_S((0,), np.uint8),),
-                attrs=_ffi_attrs(3, reach=reach),
-            )
-            return vals, cand
-        ws = None
-        if evaluate is not sparse_nonbonded_values:
-            poses, blocks = params[2 if evaluate is sparse_hbond_values else 3].shape
-            ws = workspace_sizes(
-                target, (poses, blocks, coords.shape[0]), coords.dtype.itemsize * 8
-            )[0]
-        return (
-            _eval_sparse_ffi_eager(
-                coords, target, channels, params, reach, cand, ws_bytes=ws
-            ),
-            cand,
-        )
+    if evaluate is _residue_values:
+        return _residue_values(coords, state)
     if evaluate is sparse_bonded_scores:
-        (target, channels, params, reach), indices = state
-        workspace = _sparse_workspace(target, coords)
-        ws = workspace[0] if workspace is not None else None
-        return (
-            _eval_sparse_ffi_eager(
-                coords, target, channels, params, reach, indices, ws_bytes=ws
-            ),
-            indices,
-        )
+        state, cand = state
+    if isinstance(state, _SparseScore):
+        return state.eager(coords, cand, lk_waters), cand
     if evaluate is sparse_dunbrack_scores:
         params, poses, precise = state
         indices = _cached_diag(poses, diag_cache)
@@ -821,9 +818,7 @@ class RotamerScorer:
                 key = term._term_key
                 if fused and key == "elec":
                     continue
-                prepare, evaluate = _EXECUTION[
-                    term._native.family if term._native else key
-                ]
+                prepare, evaluate = _EXECUTION[term._execution_family]
                 provided = tuple(term.score_types_provided())
                 opts = {}
                 if fused and key == "ljlk":
@@ -856,7 +851,7 @@ class RotamerScorer:
         self._entry_weights_host = tuple(entry_w_host)
         self._diag_cache = {}
         self._reaches, self._candidate_slots = _candidate_slots(
-            [e[4][3] if e[5] else None for e in self.entries],
+            [e[4].reach if e[5] else None for e in self.entries],
             pose.device.platform == "gpu",
         )
 
@@ -963,17 +958,21 @@ class RotamerScorer:
     def _precompute_lk_waters(self, coords, spatial_groups):
         for group in spatial_groups.values():
             for _, entry, _ in group:
-                if entry[3] is sparse_lk_ball_values:
-                    target, _, params, reach = entry[4]
+                state = entry[4]
+                if state.uses_waters:
                     empty_cand = jax.device_put(
                         np.zeros((3, 0), dtype=np.int32), coords.device
                     )
                     return dlpack_call_ffi(
-                        target,
-                        (coords, *_cast_float_params(params, coords.dtype), empty_cand),
+                        state.target,
+                        (
+                            coords,
+                            *_cast_float_params(state.parameters, coords.dtype),
+                            empty_cand,
+                        ),
                         _S((coords.shape[0], 4, 3), coords.dtype),
                         scratch=(_S((0,), np.uint8),),
-                        attrs=_ffi_attrs(2, reach=reach),
+                        attrs=_ffi_attrs(2, reach=state.reach),
                     )
         return None
 

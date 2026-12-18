@@ -15,12 +15,14 @@ from tmol_core.io.tensor_plan import (
 )
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS, term_name
-from tmol_core.scoring.ljlk import pack_ljlk_tiles
-from tmol_core.scoring.lk_ball import (
-    native_lk_ball_global_parameters,
-    native_water_gen_global_parameters,
+from tmol_core.scoring.channels import (
+    NATIVE_SCORES,
+    PAIR_LAYOUTS,
+    RESIDUE_SCORES,
+    TERM_CHANNELS,
+    term_name,
 )
+from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
@@ -64,19 +66,17 @@ def _export_term_numpy(  # noqa: C901
     is_rot = rotamers is not None
     n_st = len(TERM_CHANNELS[key])
     bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt = topology
-    if cname in ("LJLK", "Elec", "HBond", "LKBall"):
+    layout = PAIR_LAYOUTS.get(key)
+    if layout:
         near_blocks = _as_host_i32(pose_stack.near_blocks)
         bondsep = np.ascontiguousarray(pose_stack.bondsep, np.int8)
     zero = {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
 
     cutoff: float | None = None
     no_grad = False
-    acc_shared = False
-    disp_key: str | None = None
-    pack_iter = False
     args: tuple[Any, ...]
 
-    if cname == "LJLK":
+    if layout == "ljlk":
         type_p, glob_p = _ljlk_parameters(
             pose_stack, db, soft_repulsive=term.soft_repulsive
         )
@@ -85,7 +85,7 @@ def _export_term_numpy(  # noqa: C901
         )
         dists, all_lig = _ljlk_distances(pose_stack, db)
         max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
-        cutoff, acc_shared, disp_key = max_dis, True, "nonbonded"
+        cutoff = max_dis
         args = (
             near_blocks,
             bondsep,
@@ -101,10 +101,10 @@ def _export_term_numpy(  # noqa: C901
             np.ascontiguousarray(glob_p, np.float32),
             max_dis,
         )
-    elif cname == "Elec":
+    elif layout == "elec":
         elec = _electrostatic_parameters(pose_stack, db)
         max_dis = float(elec.global_parameters[0, 4])
-        cutoff, no_grad, acc_shared, disp_key = max_dis, True, True, "nonbonded"
+        cutoff, no_grad = max_dis, True
         args = (
             near_blocks,
             bondsep,
@@ -118,14 +118,13 @@ def _export_term_numpy(  # noqa: C901
             np.ascontiguousarray(elec.global_parameters, np.float32),
             max_dis,
         )
-    elif cname == "HBond":
+    elif layout == "hbond":
         # The native layout packs the float64 polynomial as bytes even when
         # JAX x64 is disabled. Restore its original shape for the shared record.
         hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
         poly = np.ascontiguousarray(hb[24]).view(np.float64)
         cutoff = float(hbond_neighbor_reach())
         no_grad = dev.platform == "gpu"
-        acc_shared, pack_iter = True, True
         args = (
             conns,
             near_blocks,
@@ -137,17 +136,13 @@ def _export_term_numpy(  # noqa: C901
             False,
             _as_host_i32(hb[26]),
         )
-    elif cname == "LKBall":
+    elif layout == "lk_ball":
         lk_params, lk_reach, _ = prepare_lk_ball(pose_stack, db)
-        gp = db.scoring.ljlk.global_parameters
-        cutoff, acc_shared, disp_key = float(lk_reach), True, "nonbonded"
+        cutoff = float(lk_reach)
         args = (
             conns,
             *(_as_host_i32(lk_params[i]) for i in (*range(6, 12), *range(13, 21), 12)),
-            np.ascontiguousarray(native_water_gen_global_parameters(gp), np.float32),
-            np.ascontiguousarray(gp.lkb_water_tors_sp2, np.float32),
-            np.ascontiguousarray(gp.lkb_water_tors_sp3, np.float32),
-            np.ascontiguousarray(gp.lkb_water_tors_ring, np.float32),
+            *(np.ascontiguousarray(value, np.float32) for value in lk_params[21:25]),
             near_blocks,
             bondsep,
             _as_host_i32(lk_params[28]),
@@ -155,13 +150,12 @@ def _export_term_numpy(  # noqa: C901
             _as_host_i32(lk_params[30]),
             np.ascontiguousarray(lk_params[31], np.float32),
             _as_host_i32(lk_params[27]),
-            np.ascontiguousarray(native_lk_ball_global_parameters(gp), np.float32),
+            np.ascontiguousarray(lk_params[32], np.float32),
             float(lk_reach),
             False,
             False,
         )
     elif native and native.family != "dunbrack":
-        pack_iter = native.lockstep
         no_grad = cname == "GenBonded" or (
             cname == "Disulfide" and dev.platform == "gpu"
         )
@@ -174,7 +168,7 @@ def _export_term_numpy(  # noqa: C901
         else:
             state = term.setup_for_pose_stack(pose_stack)
         head = (bti, conns) if CONNECTION_INDEX[cname] else (conns,)
-        params = state.parameters if pack_iter else state
+        params = state.parameters if native.lockstep else state
         args = (*head, *map(np.ascontiguousarray, params[4:]))
     elif cname == "Dunbrack":
         tables = prepare_dunbrack_parameters(db, include_sampling=False)
@@ -223,7 +217,7 @@ def _export_term_numpy(  # noqa: C901
             *map(np.ascontiguousarray, tables),
             *(float(attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS),
         )
-    elif cname == "Ref":
+    elif key in RESIDUE_SCORES:
         ref_w = term.block_type_values(pbt)
         block_ref, pose_ref = reference_energies(bti, ref_w)
         args = (
@@ -240,9 +234,9 @@ def _export_term_numpy(  # noqa: C901
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if is_rot:
         entry.update(
-            accepts_shared_dispatch=acc_shared,
-            dispatch_key=disp_key,
-            packing_iterator=pack_iter,
+            accepts_shared_dispatch=layout in ("elec", "lk_ball", "hbond"),
+            dispatch_key="sphere_overlap" if layout else None,
+            packing_iterator=layout == "hbond" or bool(native and native.lockstep),
         )
     else:
         entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)

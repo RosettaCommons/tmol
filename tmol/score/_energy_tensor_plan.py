@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 from functools import cache
 from pathlib import Path
-from types import MethodType
 from typing import Any
 
 import numpy as np
@@ -20,9 +19,7 @@ from tmol.score._score_function import (
     _global_score_hooks,
     _score_module_has_custom_call,
 )
-from tmol.score._whole_pose_plan import _hbond_arguments, _lk_ball_arguments
 from tmol.score.common._scoring_module import (
-    _iter_rotamer_dispatches,
     _PoseInputs,
     _RotamerInputs,
     TermRotamerScoringModule,
@@ -31,7 +28,7 @@ from tmol.score.common._scoring_module import (
 )
 from tmol.utility import resolve_device
 from tmol_core.scoring.channels import (
-    FUSED_PAIR_TERMS,
+    RESIDUE_SCORES,
     MOVABLE_BLOCK_TERMS,
     TERM_CLASSES,
     term_name,
@@ -104,139 +101,15 @@ def _materialize_record(
     return _decode_tree(tree, views), (int(buf.nbytes) if target.type == "cuda" else 0)
 
 
-def _hbond_score_args(
-    c: tuple[Any, ...], p: tuple[Any, ...], block_pairs: bool
-) -> tuple[Any, ...]:
-    if len(p) >= 23 and isinstance(p[22], torch.Tensor):
-        # As in the live scorer, let the kernel read bases via precomputed indices.
-        d, idx = c[0].new_empty((0, 3, 3)), p[22]
-    else:
-        from tmol.score.hbond.potentials._compiled import _gen_hbond_bases
-
-        with torch.no_grad():
-            d, idx = _gen_hbond_bases(
-                c[0], c[1], *c[3:8], p[0], *p[3:9], *p[10:14], *p[16:18]
-            )
-    return (*c, *p[:21], d, idx, block_pairs)
-
-
-def _tensor_hbond(*args: Any):
-    from tmol.score.hbond.potentials._compiled import _hbond_pose_scores
-
-    c, p, (bp, nb) = args[:13], args[13:-2], args[-2:]
-    return _hbond_pose_scores(*_hbond_score_args(c, p, bp), nb, p[21])
-
-
-def _tensor_hbond_rotamers(*args: Any):
-    from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
-    c, p, (bp, disp) = args[:14], args[14:-2], args[-2:]
-    return _hbond_rotamer_scores_shared(*_hbond_score_args(c, p, bp), disp)
-
-
-def _iter_tensor_hbond_rotamers(*args: Any):
-    from tmol.score._standard_terms import _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW as win
-    from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
-
-    c, p, (bp, topo_only) = args[:14], args[14:-2], args[-2:]
-    prep = None if topo_only else _hbond_score_args(c, p, bp)
-    for idx in _iter_rotamer_dispatches(c, p[3], 5.5, win):
-        yield (None, idx) if topo_only else _hbond_rotamer_scores_shared(*prep, idx)
-
-
-def _tensor_lk_ball(*args: Any):
-    from tmol.score.lk_ball.potentials._compiled import (
-        _gen_pose_waters,
-        _lk_ball_pose_score,
-    )
-
-    c, p, (bp, nb) = args[:13], args[13:-2], args[-2:]
-    # JAX records encode the absence of lockstep groups as False. Only
-    # per-term water placement needs the explicit per-block tensor.
-    groups = torch.full_like(c[4], -1) if p[29] is False else p[29]
-    w = _gen_pose_waters(*c[:12], groups, c[12], *p[:20])
-    return _lk_ball_pose_score(
-        *c, p[0], *p[20:22], *p[1:4], *p[22:29], w, bp, nb, p[30]
-    )
-
-
-def _tensor_lk_ball_rotamers(*args: Any):
-    from tmol.score.lk_ball.potentials._compiled import (
-        _gen_pose_waters,
-        _lk_ball_rotamer_score_shared,
-    )
-
-    c, p, (bp, disp) = args[:14], args[14:-2], args[-2:]
-    w = _gen_pose_waters(*c, *p[:20])
-    return _lk_ball_rotamer_score_shared(
-        *c, p[0], *p[20:22], *p[1:4], *p[22:29], w, bp, disp
-    )
-
-
 @cache
-def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
+def _term_classes():
+    """Resolve the same stock kernels used by ordinary rendered modules."""
     import tmol.score as score
 
-    specs = {
-        "HBond": (_tensor_hbond, _tensor_hbond_rotamers, _iter_tensor_hbond_rotamers),
-        "LKBall": (_tensor_lk_ball, _tensor_lk_ball_rotamers, None),
-    }
-    # Reuse the stock term's callables both to validate exports and bind records.
-    for key in (*FUSED_PAIR_TERMS, "na_torsion", "ref"):
-        cls = getattr(score, TERM_CLASSES[key])
-        specs[term_name(key)] = (
-            cls.get_pose_score_term_function(),
-            cls.get_rotamer_score_term_function(),
-            None,
-        )
-    for name, cls in native_term_classes(score).items():
-        ops = cls._exact_ops
-        specs[name] = (ops.pose, ops.rotamer, ops.packing if ops.lockstep else None)
-    return specs
-
-
-def _same_kernel(fn: Any, expected: Any) -> bool:
-    # Accessing an adapter method produces a fresh bound method each time.
-    return fn is expected or (
-        isinstance(fn, MethodType)
-        and isinstance(expected, MethodType)
-        and fn.__self__ is expected.__self__
-        and fn.__func__ is expected.__func__
-    )
-
-
-def _export_term_arguments(term: Any, *, rotamers: bool) -> tuple[Any, ...]:
-    from tmol.score._standard_terms import HBondEnergyTerm, LKBallEnergyTerm
-
-    pose_fn, rot_fn, _ = _term_specs()[term.classname]
-    custom = {
-        "HBond": (
-            HBondEnergyTerm,
-            HBondEnergyTerm.pose_score_hbond,
-            HBondEnergyTerm.rotamer_score_hbond,
-            _hbond_arguments,
-        ),
-        "LKBall": (
-            LKBallEnergyTerm,
-            LKBallEnergyTerm.pose_score_lk_ball,
-            LKBallEnergyTerm.rotamer_score_lk_ball,
-            _lk_ball_arguments,
-        ),
-    }
-    if item := custom.get(term.classname):
-        cls, p_want, r_want, arg_fn = item
-        want = r_want if rotamers else p_want
-        if (
-            getattr(term.term_score_poses, "__func__", None) is not want
-            or type(term.term_score_poses.__self__) is not cls
-        ):
-            raise ValueError(f"Unsupported custom score kernel: {term.classname}")
-        args = arg_fn(term)
-    else:
-        if not _same_kernel(term.term_score_poses, rot_fn if rotamers else pose_fn):
-            raise ValueError(f"Unsupported score kernel: {term.classname}")
-        args = tuple(term.term_parameters)
-    return args
+    classes = native_term_classes(score)
+    for key in (*RESIDUE_SCORES, "na_torsion"):
+        classes[term_name(key)] = getattr(score, TERM_CLASSES[key])
+    return classes
 
 
 class ScoringTensorParameters(BaseScoringTensorParameters):
@@ -311,7 +184,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
 
 
 def _export_one_term(term, record):
-    specs, rotamers = _term_specs(), record.rotamers
+    specs, rotamers = _term_classes(), record.rotamers
     if _score_module_has_custom_call(term) or term.classname not in specs:
         raise ValueError(f"Unsupported custom scoring term: {term.classname}")
     if type(term) is ZeroTermPoseScoringModule:
@@ -319,25 +192,27 @@ def _export_one_term(term, record):
     expected_cls = TermRotamerScoringModule if rotamers else TermWholePoseScoringModule
     if type(term) is not expected_cls:
         raise ValueError(f"Unsupported scoring module: {type(term).__name__}")
-    args = _export_term_arguments(term, rotamers=rotamers)
+    cls = specs[term.classname]
+    kernel = (
+        cls.get_rotamer_score_term_function()
+        if rotamers
+        else cls.get_pose_score_term_function()
+    )
+    if (
+        type(term.term_score_poses) is not type(kernel)
+        or term.term_score_poses != kernel
+    ):
+        raise ValueError(f"Unsupported score kernel: {term.classname}")
     entry = record.term(
         term.classname,
         term.n_score_types,
         term.common_parameters,
-        args,
+        term.term_parameters,
         term.block_neighbor_cutoff,
     )
     if rotamers:
         it = term.packing_score_iterator
-        if term.classname == "HBond":
-            from tmol.score._standard_terms import HBondEnergyTerm
-
-            if (
-                getattr(it, "__func__", None)
-                is not HBondEnergyTerm.iter_packing_rotamer_scores
-            ):
-                raise ValueError("Unsupported H-bond packing iterator")
-        elif it is not None and not _same_kernel(it, specs[term.classname][2]):
+        if it != cls.get_packing_rotamer_score_term_function():
             raise ValueError("Unsupported packing iterator")
         entry.update(
             accepts_shared_dispatch=term.accepts_shared_dispatch,
@@ -388,7 +263,7 @@ def _bind_one_term(
     name = term["name"]
     if name not in specs:
         raise ValueError(f"Unsupported score kernel: {name}")
-    pose_fn, rot_fn, iter_fn = specs[name]
+    cls = specs[name]
     if term["zero"]:
         lanes, poses = term["shape"]
         mod = ZeroTermPoseScoringModule(name, lanes, poses, device)
@@ -399,17 +274,16 @@ def _bind_one_term(
         raise ValueError("Incompatible common scoring layout")
     args = tuple(decode(p, True) for p in term["arguments"])
     if rotamers:
-        it = iter_fn if term["packing_iterator"] else None
         mod = TermRotamerScoringModule(
             name,
             _RotamerInputs(common),
             args,
-            rot_fn,
+            cls.get_rotamer_score_term_function(),
             None,
             term["cutoff"],
-            term["accepts_shared_dispatch"],
-            term["dispatch_key"],
-            it,
+            cls._shared_rotamer_dispatch,
+            cls._rotamer_dispatch_key,
+            cls.get_packing_rotamer_score_term_function(),
         )
     else:
         if common[3].shape[0] != cshape[0]:
@@ -418,7 +292,7 @@ def _bind_one_term(
             name,
             _PoseInputs(common, decode(term["n_atoms"]), *topology),
             args,
-            pose_fn,
+            cls.get_pose_score_term_function(),
             term["cutoff"],
             term["score_only_in_no_grad"],
         )
@@ -461,7 +335,7 @@ def _bind_scorer(
             return item
         raise ValueError("Invalid scoring tensor reference")
 
-    specs, cshape = _term_specs(), tuple(st["coordinate_shape"])
+    specs, cshape = _term_classes(), tuple(st["coordinate_shape"])
     topology = None
     if not rotamers:
         from tmol_core.pose.bond_separation import InterBlockBondsep

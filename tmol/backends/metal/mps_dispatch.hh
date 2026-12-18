@@ -12,6 +12,8 @@ namespace tmol::torch_bridge {
 
 using tmol::native::Tensor;
 
+enum class WaterScore;
+
 struct MpsDispatch : NeighborDispatch<Device::MPS> {
   static std::vector<Tensor> nb_pose_fwd(
       int64_t op_id,
@@ -50,12 +52,14 @@ struct MpsDispatch : NeighborDispatch<Device::MPS> {
       const Tensor& rot_coords,
       const std::vector<Tensor>& a);
   static std::vector<Tensor> lk_ball_pose_fwd(
+      WaterScore op,
       const Tensor& rot_coords,
       const Tensor& water_coords,
       const std::vector<Tensor>& a,
       double max_dis,
       bool output_block_pair);
   static std::vector<Tensor> lk_ball_pose_bwd(
+      WaterScore op,
       const Tensor& rot_coords,
       const Tensor& water_coords,
       const std::vector<Tensor>& a,
@@ -65,6 +69,7 @@ struct MpsDispatch : NeighborDispatch<Device::MPS> {
       bool /*allow_split_pairs*/,
       const std::vector<Tensor>& /*water_meta*/);
   static std::vector<Tensor> lk_ball_rot_fwd(
+      WaterScore op,
       const Tensor& rot_coords,
       const Tensor& water_coords,
       const std::vector<Tensor>& a,

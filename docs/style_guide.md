@@ -1205,9 +1205,12 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For [constant per-residue scores](shared_core.md#registering-a-constant-per-residue-type),
+define the value and any configurable options in shared Python code.
+
 For [native score registration](shared_core.md#registering-a-native-score),
 declare the execution family in `tmol_core/scoring/channels.py` and the
-native type in the corresponding list in `tmol/kernels/score_bonded.hh`.
+native type in the corresponding shared list.
 Reuse the family dispatch for both frontends. Keep numeric operation IDs
 and exported symbol names stable. Put a new term's validation, topology
 and table order in shared code.
@@ -1219,9 +1222,18 @@ channel weights and reduction. Keep parameter lookup and evaluation in the
 term’s `*_pair.hh`. For torsions across a connection, use the path table in
 `tmol/score/common/connection.hh` starting at `FIRST_TORSION_PATH`.
 
-For tiled block pairs, see `tmol/score/elec/potentials/elec_kernels.hh`.
-Keep one traversal and select energy, energy with derivatives or backward
-work with `PairEvaluationMode`. Use `BlockPair::load` in
+For radial atom pairs, use the [existing parameter layouts](shared_core.md#radial-atom-pairs)
+when possible. Keep the formula and radial derivative together in the
+potential. Share them with any fused optimization. The traversal in
+`tmol/score/common/atom_pair.hh` owns the Cartesian gradients and
+reductions. `tmol/kernels/atom_pair.hh` owns CPU and CUDA launches.
+For [hydrogen bonds](shared_core.md#hydrogen-bonds), reuse the native
+donor and acceptor traversal and base-atom indexing.
+For [water-mediated pairs](shared_core.md#water-mediated-pairs), keep
+water generation and its chain rule separate from the pair potential.
+
+For other tiled block pairs, keep one traversal and select energy, energy
+with derivatives or backward work with `PairEvaluationMode`. Use `BlockPair::load` in
 `tmol/score/common/block_pair.hh` for the shared index layout. Check
 padding before accessing dependent tables. In the Torch adapter an
 `int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects

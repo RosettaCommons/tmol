@@ -2,7 +2,12 @@
 
 from dataclasses import dataclass
 
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_name
+from tmol_core.scoring.channels import (
+    FUSED_PAIR_TERMS,
+    PAIR_LAYOUTS,
+    TERM_CHANNELS,
+    term_name,
+)
 
 PLAN_LJLK_ELEC = 1 << 0
 PLAN_LK_BALL = 1 << 1
@@ -66,9 +71,7 @@ PLAN_TERM_SPECS = (
     PlanTermSpec("genbonded", PLAN_GENBONDED),
     PlanTermSpec("ref", 0),
 )
-SPATIAL_TERMS = frozenset(
-    spec.key for spec in PLAN_TERM_SPECS if spec.bit & PLAN_SPATIAL
-)
+SPATIAL_TERMS = frozenset(PAIR_LAYOUTS)
 PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
 PLAN_SPEC_BY_CLASSNAME = {term_name(spec.key): spec for spec in PLAN_TERM_SPECS}
 PLAN_BONDED_SPECS = tuple(

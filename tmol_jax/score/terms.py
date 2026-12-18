@@ -16,7 +16,7 @@ from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
 )
-from tmol_core.scoring.channels import bind_native_terms
+from tmol_core.scoring.channels import bind_score_terms
 from tmol_core.scoring.count_pair import packed_ljlk_distances
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
@@ -33,7 +33,11 @@ from tmol_core.scoring.hbond import (
     native_hbond_parameters,
     prepare_hbond_palette,
 )
-from tmol_core.scoring.ljlk import ljlk_type_parameters, native_ljlk_global_parameters
+from tmol_core.scoring.ljlk import (
+    LJLKOptions,
+    ljlk_type_parameters,
+    native_ljlk_global_parameters,
+)
 from tmol_core.scoring.lk_ball import (
     LK_BALL_SCORING_FIELDS,
     WATER_TORSION_FIELDS,
@@ -49,7 +53,7 @@ from tmol_core.scoring.na_torsion_params import (
     prepare_na_torsion_parameters,
 )
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
-from tmol_core.scoring.ref import reference_energies, reference_weight
+from tmol_core.scoring.ref import reference_energies
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
@@ -66,7 +70,6 @@ from tmol_jax.score._native import (
     register,
 )
 from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_palette
-from tmol_jax.score.score_types import ScoreType
 
 _DUN_TABLES = WeakIdentityLRU(capacity=16)
 _DUN_DEVICE_TABLES = WeakIdentityLRU(capacity=16)
@@ -74,14 +77,6 @@ DunbrackTermState = PreciseTermState
 
 
 class NonbondedState(NamedTuple):
-    parameters: tuple
-    reach: float
-    precise_gradient: bool
-
-
-class IndependentNonbondedState(NamedTuple):
-    target: str
-    channels: int
     parameters: tuple
     reach: float
     precise_gradient: bool
@@ -96,11 +91,6 @@ jax.tree_util.register_pytree_node(
     NonbondedState,
     lambda s: ((s.parameters,), (s.reach, s.precise_gradient)),
     lambda m, c: NonbondedState(c[0], *m),
-)
-jax.tree_util.register_pytree_node(
-    IndependentNonbondedState,
-    lambda s: ((s.parameters,), (s.target, s.channels, s.reach, s.precise_gradient)),
-    lambda m, c: IndependentNonbondedState(*m[:2], c[0], *m[2:]),
 )
 
 
@@ -310,104 +300,96 @@ def prepare_nonbonded(pose, database, *, soft_repulsive=False):
     return NonbondedState(params, max(lj_reach, elec_reach), precise)
 
 
-def _eval_nonbonded_kernel(
-    target, channels, coords, params, reach, precise, neighbors=None
+def _pair_energy(
+    target, coords, state, channels, *, neighbors, weights=None, block_slot=None
 ):
-    dims = params[1].shape
+    """Call a pair kernel with optional channel weights and shared neighbors."""
+    params = state.parameters
+    if weights is not None:
+        target += "_weighted"
+        register(target)
+        params += (jnp.asarray(weights, dtype=coords.dtype),)
+        channels = 1
+
+    # Radial pairs use the rotamer offsets. HBond and water kernels also
+    # size a per-atom workspace and take their block table at different slots.
+    blocks = params[1 if block_slot is None else block_slot].shape[1]
     if neighbors is not None:
-        params, dims = (*params, jax.lax.stop_gradient(neighbors)), (dims[0], 0)
+        params += (jax.lax.stop_gradient(neighbors),)
+        blocks = 0
+    dims = (coords.shape[0], blocks)
+    with_atoms = (*dims, coords.shape[1])
     return precise_coordinate_energy(
         target,
         coords,
         params,
-        precise=precise,
+        precise=state.precise_gradient,
         channels=channels,
-        dimensions=dims,
-        precise_dimensions=(*dims, coords.shape[1]),
-        attributes={"reach": np.float64(reach)},
+        dimensions=dims if block_slot is None else with_atoms,
+        precise_dimensions=with_atoms,
+        attributes=(
+            {"reach": np.float64(state.reach)}
+            if isinstance(state, NonbondedState)
+            else None
+        ),
     )
 
 
 def nonbonded_energy(coords, state, weights=None, *, neighbors=None):
-    params, reach, precise = state
-    target = "tmol_nonbonded" if weights is None else "tmol_nonbonded_weighted"
-    if weights is not None:
-        params = (*params, jnp.asarray(weights, dtype=coords.dtype))
-    return _eval_nonbonded_kernel(
-        target, 4 if weights is None else 1, coords, params, reach, precise, neighbors
+    return _pair_energy(
+        "tmol_nonbonded", coords, state, 4, neighbors=neighbors, weights=weights
     )
 
 
-def prepare_independent_nonbonded(
-    pose, database, *, electrostatic, soft_repulsive=False
-):
-    topo = _pose_topology(pose)
-    chem, reach = _nonbonded_chemistry(
-        pose, database, electrostatic=electrostatic, soft_repulsive=soft_repulsive
-    )
-    if electrostatic:
-        pbt = pose.packed_block_types
-        pbt.elec_partial_charge = chem[4]
-        pbt._elec_owners = (database.scoring.elec, pbt.active_block_types)
-    target, channels = ("tmol_elec", 1) if electrostatic else ("tmol_ljlk", 3)
-    register(target)
-    precise = not electrostatic and pose.coords.device.platform == "gpu"
-    if precise:
-        register(target + "_precise")
-    return IndependentNonbondedState(target, channels, (*topo, *chem), reach, precise)
-
-
-def independent_nonbonded_energy(coords, state, *, neighbors=None):
-    target, channels, params, reach, precise = state
-    return _eval_nonbonded_kernel(
-        target, channels, coords, params, reach, precise, neighbors
-    )
-
-
-class _IndependentNonbondedTerm(EnergyTerm):
-    _is_stock = True
+class _PairEnergyTerm(_NativeEnergyTerm):
     _reach = staticmethod(lambda state: state.reach)
+    _block_slot = None
+
+    @classmethod
+    def evaluate(cls, term_state, coords, *, neighbors=None):
+        provided = cls.score_types_provided()
+        values = _pair_energy(
+            cls._target,
+            coords,
+            term_state,
+            len(provided),
+            neighbors=neighbors,
+            block_slot=cls._block_slot,
+        )
+        return (
+            {provided[0]: values} if len(provided) == 1 else dict(zip(provided, values))
+        )
+
+
+class _IndependentNonbondedTerm(_PairEnergyTerm):
+    soft_repulsive = False
+
+    def setup_for_pose_stack(self, pose_stack, pbt=None):
+        electrostatic = self._native.pair_layout == "elec"
+        topo = _pose_topology(pose_stack)
+        chem, reach = _nonbonded_chemistry(
+            pose_stack,
+            self.param_db,
+            electrostatic=electrostatic,
+            soft_repulsive=self.soft_repulsive,
+        )
+        if electrostatic:
+            pbt = pose_stack.packed_block_types
+            pbt.elec_partial_charge = chem[4]
+            pbt._elec_owners = (self.param_db.scoring.elec, pbt.active_block_types)
+        register(self._target)
+        precise = not electrostatic and pose_stack.coords.device.platform == "gpu"
+        if precise:
+            register(self._target + "_precise")
+        return NonbondedState((*topo, *chem), reach, precise)
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
     _term_key = "elec"
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        return prepare_independent_nonbonded(
-            pose_stack, self.param_db, electrostatic=True
-        )
 
-    @classmethod
-    def evaluate(cls, term_state, coords, *, neighbors=None):
-        return {
-            ScoreType.fa_elec: independent_nonbonded_energy(
-                coords, term_state, neighbors=neighbors
-            )
-        }
-
-
-class LJLKEnergyTerm(_IndependentNonbondedTerm):
+class LJLKEnergyTerm(LJLKOptions, _IndependentNonbondedTerm):
     _term_key = "ljlk"
-
-    def set_options(self, options):
-        self.soft_repulsive = options.get("soft_rep", False)
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        return prepare_independent_nonbonded(
-            pose_stack,
-            self.param_db,
-            electrostatic=False,
-            soft_repulsive=getattr(self, "soft_repulsive", False),
-        )
-
-    @classmethod
-    def evaluate(cls, term_state, coords, *, neighbors=None):
-        return dict(
-            zip(
-                cls.score_types_provided(),
-                independent_nonbonded_energy(coords, term_state, neighbors=neighbors),
-            )
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -501,42 +483,20 @@ def prepare_hbond(pose, database, *, rotamers=None):
         op=0 if rotamers is None else 1,
         n_coords=n_coords,
     )
-    register("tmol_hbond" if rotamers is None else "tmol_rotamer_hbond")
     return (*t, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
 
 
-def hbond_energy(coords, params, *, precise=False, neighbors=None):
-    blocks = params[2].shape[1]
-    if neighbors is not None:
-        params, blocks = (*params, jax.lax.stop_gradient(neighbors)), 0
-    return precise_coordinate_energy(
-        "tmol_hbond",
-        coords,
-        params,
-        precise=precise,
-        dimensions=(coords.shape[0], blocks, coords.shape[1]),
-    )
-
-
-class HBondEnergyTerm(EnergyTerm):
+class HBondEnergyTerm(_PairEnergyTerm):
+    _block_slot = 2
     _term_key = "hbond"
-    _is_stock = True
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
+        register(self._target)
         params = self._prepared_pose(
             pose_stack, lambda: prepare_hbond(pose_stack, self.param_db)
         )
         return PreciseTermState(params, pose_stack.coords.device.platform == "gpu")
-
-    @classmethod
-    def evaluate(cls, term_state, coords, *, neighbors=None):
-        params, precise = term_state
-        return {
-            ScoreType.hbond: hbond_energy(
-                coords, params, precise=precise, neighbors=neighbors
-            )
-        }
 
 
 def prepare_lk_ball(pose, database):
@@ -577,11 +537,6 @@ def prepare_lk_ball(pose, database):
         )
         return jax.device_put((prefix, suffix), device=device)
 
-    register("tmol_lk_ball")
-    precise = device.platform == "gpu"
-    if precise:
-        register("tmol_lk_ball_precise")
-        register("tmol_lk_ball_weighted_precise")
     chem = prepared_palette(pbt, database, "lk_ball", build_chem, device=device)
     t = (
         topo[0],
@@ -593,53 +548,33 @@ def prepare_lk_ball(pose, database):
         topo[5],
         topo[6],
     )
-    return ((*t[:6], *chem[0], *t[6:], *chem[1]), float(gp.max_dis), precise)
-
-
-def lk_ball_energy(coords, state, weights=None, *, neighbors=None):
-    params, reach, precise = state
-    target = "tmol_lk_ball" if weights is None else "tmol_lk_ball_weighted"
-    if weights is not None:
-        register(target)
-        params += (jnp.asarray(weights, dtype=coords.dtype),)
-    if neighbors is not None:
-        params += (jax.lax.stop_gradient(neighbors),)
-    return precise_coordinate_energy(
-        target,
-        coords,
-        params,
-        precise=precise,
-        channels=4 if weights is None else 1,
-        dimensions=(
-            coords.shape[0],
-            0 if neighbors is not None else params[3].shape[1],
-            coords.shape[1],
-        ),
-        attributes={"reach": np.float64(reach)},
+    return NonbondedState(
+        (*t[:6], *chem[0], *t[6:], *chem[1]),
+        float(gp.max_dis),
+        device.platform == "gpu",
     )
 
 
-class LKBallEnergyTerm(EnergyTerm):
+class LKBallEnergyTerm(_PairEnergyTerm):
     _term_key = "lk_ball"
-    _is_stock = True
-    _reach = staticmethod(lambda state: state[1])
-
-    @classmethod
-    def weighted_energy(cls, term_state, coords, weights, *, neighbors=None):
-        return lk_ball_energy(coords, term_state, weights, neighbors=neighbors)
+    _block_slot = 3
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
+        register(self._target)
         return self._prepared_pose(
             pose_stack, lambda: prepare_lk_ball(pose_stack, self.param_db)
         )
 
     @classmethod
-    def evaluate(cls, term_state, coords, *, neighbors=None):
-        return dict(
-            zip(
-                cls.score_types_provided(),
-                lk_ball_energy(coords, term_state, neighbors=neighbors),
-            )
+    def weighted_energy(cls, term_state, coords, weights, *, neighbors=None):
+        return _pair_energy(
+            cls._target,
+            coords,
+            term_state,
+            4,
+            neighbors=neighbors,
+            weights=weights,
+            block_slot=cls._block_slot,
         )
 
 
@@ -821,7 +756,12 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
                 if not self.applies(pbt.active_block_types, indices):
                     return ()
             host, chem = prepared_palette(
-                pbt, self.param_db, self._term_key, prepare, device=dev
+                pbt,
+                self.param_db,
+                self._term_key,
+                prepare,
+                device=dev,
+                settings=self.preparation_settings,
             )
             if not bonded and (not include_empty or self.validate is not None):
                 if indices is None:
@@ -841,9 +781,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
         if not include_empty and pbt is pose_stack.packed_block_types:
             return self._prepared_pose(pose_stack, prepare_pose)
         return prepare_pose()
-
-
-bind_native_terms(globals(), _PaletteEnergyTerm)
 
 
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
@@ -991,19 +928,16 @@ class NaTorsionEnergyTerm(EnergyTerm):
         return dict(zip(cls.score_types_provided(), vals))
 
 
-class RefEnergyTerm(EnergyTerm):
-    _term_key = "ref"
+class _ResidueEnergyTerm(EnergyTerm):
     _is_stock = True
 
-    def set_options(self, options):
-        self.weights_override = options.get("ref_weights")
+    def __init__(self, param_db):
+        super().__init__(param_db)
+        self.setup_residue(param_db)
 
     def block_type_values(self, pbt):
-        weights = (
-            getattr(self, "weights_override", None) or self.param_db.scoring.ref.weights
-        )
         return np.asarray(
-            [reference_weight(b, weights) for b in pbt.active_block_types],
+            [self.block_type_value(b) for b in pbt.active_block_types],
             dtype=np.float32,
         )
 
@@ -1018,13 +952,13 @@ class RefEnergyTerm(EnergyTerm):
                 device=pose_stack.coords.device,
             )
 
-        if (
-            getattr(self, "weights_override", None) is None
-            and pbt is pose_stack.packed_block_types
-        ):
+        if self.cache_values and pbt is pose_stack.packed_block_types:
             return self._prepared_pose(pose_stack, prep)
         return prep()
 
     @classmethod
     def evaluate(cls, term_state, coords):
-        return {ScoreType.ref: term_state.astype(coords.dtype)}
+        return {cls.score_types()[0]: term_state.astype(coords.dtype)}
+
+
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)

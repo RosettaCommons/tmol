@@ -79,42 +79,20 @@ typedef HBondSharedMem<float, TILE_SIZE, MAX_N_CONN, launch_t> HBondShared;
     BODY_CALL;                                                               \
   }
 
-TMOL_HBOND_POSE_ENTRY(
-  hbond_pose_eval_energies_f32,
-  PoseCtx,
-  (hbond_evaluate_pair<
-    PairEvaluationMode::Energy,
-    DeviceOperations,
-    tmol::Device::MPS>(ctx, shared, candidate, lane)))
+#define TMOL_HBOND_CALL(type, mode, index) \
+  (hbond_evaluate_pair<type<float, int32_t>, PairEvaluationMode::mode, \
+      DeviceOperations, tmol::Device::MPS>(ctx, shared, index, lane))
 
-TMOL_HBOND_POSE_ENTRY(
-  hbond_pose_eval_energies_derivs_f32,
-  PoseCtx,
-  (hbond_evaluate_pair<
-    PairEvaluationMode::EnergyAndDerivatives,
-    DeviceOperations,
-    tmol::Device::MPS>(ctx, shared, candidate, lane)))
+#define TMOL_HBOND_ENTRIES(name, type, id) \
+  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_energies_f32, PoseCtx, \
+      TMOL_HBOND_CALL(type, Energy, candidate)) \
+  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_energies_derivs_f32, PoseCtx, \
+      TMOL_HBOND_CALL(type, EnergyAndDerivatives, candidate)) \
+  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_derivs_f32, PoseDerivCtx, \
+      TMOL_HBOND_CALL(type, Backward, candidate)) \
+  TMOL_HBOND_ENTRY(name##_rotamer_eval_energies_f32, RotCtx, \
+      TMOL_HBOND_CALL(type, Energy, int(cta))) \
+  TMOL_HBOND_ENTRY(name##_rotamer_eval_derivs_energies_f32, RotCtx, \
+      TMOL_HBOND_CALL(type, EnergyAndDerivatives, int(cta)))
 
-TMOL_HBOND_POSE_ENTRY(
-  hbond_pose_eval_derivs_f32,
-  PoseDerivCtx,
-  (hbond_evaluate_pair<
-    PairEvaluationMode::Backward,
-    DeviceOperations,
-    tmol::Device::MPS>(ctx, shared, candidate, lane)))
-
-TMOL_HBOND_ENTRY(
-  hbond_rotamer_eval_energies_f32,
-  RotCtx,
-  (hbond_evaluate_pair<
-    PairEvaluationMode::Energy,
-    DeviceOperations,
-    tmol::Device::MPS>(ctx, shared, int(cta), lane)))
-
-TMOL_HBOND_ENTRY(
-  hbond_rotamer_eval_derivs_energies_f32,
-  RotCtx,
-  (hbond_evaluate_pair<
-    PairEvaluationMode::EnergyAndDerivatives,
-    DeviceOperations,
-    tmol::Device::MPS>(ctx, shared, int(cta), lane)))
+TMOL_HBOND_SCORES(TMOL_HBOND_ENTRIES)

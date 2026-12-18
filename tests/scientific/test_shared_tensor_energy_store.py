@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import zstandard
 
+from tmol_core.scoring.channels import PAIR_LAYOUTS, TERM_CHANNELS
 from tmol_core.scoring.tensor_store import encode_tensor_record
 
 from .execution import assert_fd, both_backends
@@ -331,6 +332,31 @@ def test_composed_coordinate_gradients(backend, api, device, tmp_path):
         opth(heavy)
     with pytest.raises(ValueError, match="flip_NHQ"):
         api.score.render_opt_h_module(pose, flip_NHQ=True)
+
+
+@pytest.mark.parametrize("key", PAIR_LAYOUTS)
+def test_individual_pair_module(backend, api, device, default_database, key):
+    """A single pair term must work without the fused LJLK + Elec plan."""
+    if backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+    pose = api.pose_stack_from_file(
+        UBQ, residue_end=10, device=device, optimize_hydrogens=False
+    )
+    score = api.ScoreFunction(default_database, device=device)
+    for channel in TERM_CHANNELS[key]:
+        score.set_weight(api.ScoreType[channel], 1.0)
+    live = score.render_whole_pose_scoring_module(pose)
+    portable = api.score.render_scoring_module(pose, score)
+
+    def evaluate(module):
+        return backend.scorer_value_and_grad(
+            lambda x: module(x, sum_terms=False), pose.coords
+        )
+
+    for actual, expected in zip(evaluate(portable), evaluate(live), strict=True):
+        np.testing.assert_allclose(
+            actual, expected, rtol=2e-5, atol=2e-5, equal_nan=False
+        )
 
 
 def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
