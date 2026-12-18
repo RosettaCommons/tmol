@@ -85,6 +85,14 @@ struct BackboneInputs {
     return conn < 0 ? -1 : connections[pose][block][conn][0];
   }
 
+  TMOL_DEVICE_FUNC bool frozen(
+      TView<Int, 2, D> movable, int pose, int i, int j, int type) const {
+    if (!movable.size(0) || movable[pose][i] || movable[pose][j]) return false;
+    // Phi also depends on the previous residue.
+    int const prev = neighbor(pose, i, tables.lower[type]);
+    return prev < 0 || !movable[pose][prev];
+  }
+
   template <bool Derivatives>
   TMOL_DEVICE_FUNC bool load(
       int pose, Block a, Block b, int start, Torsion<Real, Int>& out) const {

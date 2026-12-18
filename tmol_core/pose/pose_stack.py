@@ -48,16 +48,24 @@ def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
     return property(getter)
 
 
+def _reset_layout(pose, field, value):
+    # Replacing coordinates during minimization keeps the same flattened
+    # indices. Changing the padded atom stride shifts every subsequent pose.
+    if field.name != "coords" or pose.coords.shape != value.shape:
+        pose._rot_cache = {}
+    return value
+
+
 @attr.s(auto_attribs=True)
 class PoseStack:
     """Batch of molecular systems with shared residue-type definitions."""
 
-    packed_block_types: PackedBlockTypes
-    coords: Array
-    block_coord_offset: Array
-    inter_residue_connections: Array
-    inter_block_bondsep: Any
-    block_type_ind: Array
+    packed_block_types: PackedBlockTypes = attr.ib(on_setattr=_reset_layout)
+    coords: Array = attr.ib(on_setattr=_reset_layout)
+    block_coord_offset: Array = attr.ib(on_setattr=_reset_layout)
+    inter_residue_connections: Array = attr.ib(on_setattr=_reset_layout)
+    inter_block_bondsep: Any = attr.ib(on_setattr=_reset_layout)
+    block_type_ind: Array = attr.ib(on_setattr=_reset_layout)
     pdb_info: PDBInfo | None = attr.ib(default=None, kw_only=True)
     constraint_set: ConstraintSet | None = attr.ib(default=None, kw_only=True)
     _chain_id: Array | None = attr.ib(default=None, alias="chain_id", kw_only=True)
@@ -118,11 +126,13 @@ class PoseStack:
     chain_id64 = _i64_prop("chain_id")
 
     def _cached(self, key: str, fn: Any) -> Any:
+        """Reuse indices for this layout without retaining traced arrays."""
         hit = self._rot_cache.get(key)
         if hit is not None:
             return hit
         val = fn()
-        if not self._backend().is_tracer(val):
+        arrays = val if isinstance(val, tuple) else (val,)
+        if not any(map(self._backend().is_tracer, arrays)):
             self._rot_cache[key] = val
         return val
 

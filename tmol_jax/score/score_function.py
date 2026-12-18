@@ -50,12 +50,6 @@ def _all_finite(x):
     return jnp.isfinite(x).all()
 
 
-def _normalized_movable_blocks(pose_stack, movable_blocks):
-    return normalized_movable_blocks(
-        pose_stack, movable_blocks, collapse_all_movable=True
-    )
-
-
 def _term_spec_entry(term, pose_stack):
     # Cached stock executors must not close over a particular pose.
     if (
@@ -452,10 +446,8 @@ class ScoreFunction(ScoreTermLifecycle):
 
         terms = tuple(t for t, _ in entries)
         cache = self._executors if all(t._is_stock for t in terms) else None
-        mask = (
-            None
-            if movable_blocks is None
-            else _normalized_movable_blocks(pose_stack, movable_blocks)
+        mask = normalized_movable_blocks(
+            pose_stack, movable_blocks, collapse_all_movable=True
         )
         n_spatial = int(has_fused_terms) + sum(t._is_spatial for t in terms)
         shared_reach = neighbor_topology = pose_block_neighbors = None

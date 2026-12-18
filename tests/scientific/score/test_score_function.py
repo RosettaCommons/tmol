@@ -44,7 +44,7 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
     _, single_grad = backend.score_and_grad(short_pose, ljlk)
     upstream = np.array([0.25, -1.5, 2.0], dtype=np.float32)
     scorer = ljlk.render_whole_pose_scoring_module(stack)
-    _, stack_grad = backend.scorer_value_and_grad(
+    scores, stack_grad = backend.scorer_value_and_grad(
         scorer, stack.coords, weights=backend.array(upstream)
     )
     np.testing.assert_allclose(
@@ -55,6 +55,20 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
         equal_nan=False,
         strict=True,
     )
+
+    # A wider atom stride changes flattened offsets after the first pose.
+    original = stack.coords
+    stack.coords = backend.array(np.pad(to_numpy(original), ((0, 0), (0, 1), (0, 0))))
+    padded_scores, padded_grad = backend.scorer_value_and_grad(
+        ljlk.render_whole_pose_scoring_module(stack),
+        stack.coords,
+        weights=backend.array(upstream),
+    )
+    close = dict(atol=1e-5, rtol=1e-5, strict=True, equal_nan=False)
+    np.testing.assert_allclose(padded_scores, scores, **close)
+    np.testing.assert_allclose(padded_grad[:, :-1], stack_grad, **close)
+    np.testing.assert_array_equal(padded_grad[:, -1], 0)
+    np.testing.assert_allclose(to_numpy(scorer(original)), scores, **close)
 
 
 def test_zero_weight_does_not_construct_energy_term(api, score_function):

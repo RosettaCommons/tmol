@@ -264,6 +264,8 @@ def normalized_movable_blocks(
     import numpy as np
     from tmol_core.runtime import backend_for_array
 
+    if movable_blocks is None:
+        return None
     b = backend_for_array(pose_stack.coords)
     raw = b.to_numpy(movable_blocks)
     types = b.to_numpy(pose_stack.block_type_ind)
