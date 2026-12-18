@@ -53,6 +53,7 @@ from tmol_core.scoring.na_torsion_params import (
     prepare_na_torsion_parameters,
 )
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
+from tmol_core.scoring.plan import PairTopology, rotamer_indices
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
@@ -205,14 +206,16 @@ def _build_pose_topology(pose, spatial):
         )
         near, sep = empty.near_blocks, empty.bondsep
     return jax.device_put(
-        (
+        PairTopology(
             offsets,
             first,
+            indices,
+            connections,
             np.tile(np.arange(blocks, dtype=np.int32), poses),
             np.repeat(np.arange(poses, dtype=np.int32), blocks),
-            indices,
             near,
             sep,
+            pose.packed_block_types.n_atoms,
         ),
         device=pose.coords.device,
     )
@@ -247,6 +250,19 @@ def pose_block_neighbors(coords, topology, reach, movable_blocks=None):
     return compute(coords)
 
 
+def _radial_inputs(pose):
+    t = _pose_topology(pose)
+    return (
+        t.coord_offset_for_rot,
+        t.rot_offset_for_block,
+        t.block_ind_for_rot,
+        t.pose_for_rot,
+        t.first_rot_block_type,
+        t.near_blocks,
+        t.bondsep,
+    )
+
+
 def _nonbonded_chemistry(pose, database, *, electrostatic, soft_repulsive=False):
     pbt, device = pose.packed_block_types, pose.coords.device
     if electrostatic:
@@ -276,7 +292,7 @@ def _nonbonded_chemistry(pose, database, *, electrostatic, soft_repulsive=False)
 
 
 def prepare_nonbonded(pose, database, *, soft_repulsive=False):
-    topo = _pose_topology(pose)
+    topo = _radial_inputs(pose)
     ljlk, lj_reach = _nonbonded_chemistry(
         pose, database, electrostatic=False, soft_repulsive=soft_repulsive
     )
@@ -368,7 +384,7 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         electrostatic = self._native.pair_layout == "elec"
-        topo = _pose_topology(pose_stack)
+        topo = _radial_inputs(pose_stack)
         chem, reach = _nonbonded_chemistry(
             pose_stack,
             self.param_db,
@@ -456,36 +472,20 @@ def prepare_hbond(pose, database, *, rotamers=None):
         pbt, database, "hbond", build_chem, device=device
     )
     if rotamers is None:
-        t = (
-            topo[0],
-            topo[1],
-            topo[4],
-            topo[2],
-            topo[3],
-            pose.inter_residue_connections,
-            topo[5],
-            topo[6],
-        )
-        extra, n_coords = (), pose.coords.shape[0] * pose.coords.shape[1]
+        view, extra = topo, ()
+        n_coords = pose.coords.shape[0] * pose.coords.shape[1]
     else:
-        t = (
-            rotamers.coord_offset_for_rot,
-            rotamers.rot_offset_for_block,
-            rotamers.first_rot_block_type,
-            rotamers.block_ind_for_rot,
-            rotamers.pose_for_rot,
-            pose.inter_residue_connections,
-            topo[5],
-            topo[6],
-        )
+        view = rotamers
         extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
         n_coords = rotamers.coords.shape[0]
+    base = (*rotamer_indices(view), topo.connections)
     inds = _hbond_base_indices(
-        (*t[:6], *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
+        (*base, *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
         op=0 if rotamers is None else 1,
         n_coords=n_coords,
     )
-    return (*t, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
+    layout = (*base, topo.near_blocks, topo.bondsep)
+    return (*layout, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
 
 
 class HBondEnergyTerm(_PairEnergyTerm):
@@ -499,6 +499,16 @@ class HBondEnergyTerm(_PairEnergyTerm):
             pose_stack, lambda: prepare_hbond(pose_stack, self.param_db)
         )
         return PreciseTermState(params, pose_stack.coords.device.platform == "gpu")
+
+
+def water_inputs(view):
+    return (
+        view.coord_offset_for_rot,
+        view.pose_for_rot,
+        view.block_ind_for_rot,
+        view.first_rot_block_type,
+        view.rot_offset_for_block,
+    )
 
 
 def prepare_lk_ball(pose, database):
@@ -540,18 +550,15 @@ def prepare_lk_ball(pose, database):
         return jax.device_put((prefix, suffix), device=device)
 
     chem = prepared_palette(pbt, database, "lk_ball", build_chem, device=device)
-    t = (
-        topo[0],
-        topo[3],
-        topo[2],
-        topo[4],
-        topo[1],
-        pose.inter_residue_connections,
-        topo[5],
-        topo[6],
-    )
     return NonbondedState(
-        (*t[:6], *chem[0], *t[6:], *chem[1]),
+        (
+            *water_inputs(topo),
+            topo.connections,
+            *chem[0],
+            topo.near_blocks,
+            topo.bondsep,
+            *chem[1],
+        ),
         float(gp.max_dis),
         device.platform == "gpu",
     )

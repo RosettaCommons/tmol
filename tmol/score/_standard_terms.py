@@ -35,6 +35,7 @@ from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _iter_rotamer_dispatches,
     _pose_scoring_parameters,
+    _rotamer_scoring_parameters,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -486,16 +487,9 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
             *_pose_scoring_parameters(pose_stack),
         )
     else:
-        r = rotamer_set
         common = (
-            r.coords.reshape(-1, 3),
-            r.coord_offset_for_rot.to(torch.int32),
-            None,
-            r.rot_offset_for_block.to(torch.int32),
-            r.first_rot_block_type.to(torch.int32),
-            r.block_ind_for_rot.to(torch.int32),
-            r.pose_for_rot.to(torch.int32),
-            r.block_type_ind_for_rot.to(torch.int32),
+            rotamer_set.coords.reshape(-1, 3),
+            *(t.to(torch.int32) for t in _rotamer_scoring_parameters(rotamer_set)),
         )
     with torch.no_grad():
         return _score_bridge("hbond_bases")(

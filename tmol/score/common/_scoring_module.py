@@ -2,6 +2,7 @@ import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.plan import rotamer_indices
 
 
 @torch.inference_mode(False)
@@ -292,6 +293,16 @@ def _shared_rotamer_tensors(coords, args, *, param_end):
     return [*args[:12], *args[13:param_end], shared]
 
 
+def _rotamer_scoring_parameters(rotamers):
+    offsets, *indices = rotamer_indices(rotamers)
+    return (
+        offsets,
+        rotamers.pose_ind_for_atom,
+        *indices,
+        rotamers.block_type_ind_for_rot,
+    )
+
+
 class TermRotamerScoringModule(TermScoringModule):
     def __init__(
         self,
@@ -311,13 +322,7 @@ class TermRotamerScoringModule(TermScoringModule):
         self.common_parameters = tuple(
             t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
             for t in (
-                rotamer_set.coord_offset_for_rot,
-                rotamer_set.pose_ind_for_atom,
-                rotamer_set.rot_offset_for_block,
-                rotamer_set.first_rot_block_type,
-                rotamer_set.block_ind_for_rot,
-                rotamer_set.pose_for_rot,
-                rotamer_set.block_type_ind_for_rot,
+                *_rotamer_scoring_parameters(rotamer_set),
                 rotamer_set.n_rots_for_pose,
                 rotamer_set.rot_offset_for_pose,
                 rotamer_set.n_rots_for_block,

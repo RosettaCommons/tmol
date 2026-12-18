@@ -162,10 +162,13 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     ]
     with jax.default_device(pose_stack.coords.device):
         topo = _pose_topology(pose_stack)
-        n_atoms = jax.device_put(
-            pose_stack.packed_block_types.n_atoms, device=pose_stack.coords.device
+        topology = (
+            topo.coord_offset_for_rot,
+            topo.block_ind_for_rot,
+            topo.pose_for_rot,
+            topo.first_rot_block_type,
+            topo.n_atoms,
         )
-        topology = (topo[0], topo[2], topo[3], topo[4], n_atoms)
     register("tmol_pose_block_neighbors")
     return float(max(reaches)), topology, pose_block_neighbors
 
@@ -173,7 +176,7 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
 _PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in FUSED_PAIR_TERMS)
 
 
-def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
+def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
     from tmol_jax.score.terms import _pose_topology
 
@@ -210,7 +213,6 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
         return None
 
     topo = _pose_topology(pose_stack, spatial=bool(term_mask & PLAN_SPATIAL))
-    n_atoms = jax.device_put(pose_stack.packed_block_types.n_atoms, device=device)
 
     payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
@@ -225,17 +227,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
             payloads[spec.bit] = by_key[spec.key][1].parameters[4:]
 
     head, tail, flags = assemble_plan_operands(
-        header=(
-            topo[0],
-            topo[1],
-            topo[4],
-            pose_stack.inter_residue_connections,
-            topo[2],
-            topo[3],
-            topo[5],
-            topo[6],
-            n_atoms,
-        ),
+        header=topo,
         term_mask=term_mask,
         movable=mask,
         ref=ref_state,
@@ -477,7 +469,7 @@ class ScoreFunction(ScoreTermLifecycle):
         term_classes = tuple(type(t) for t in terms)
 
         whole_plan = (
-            _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device)
+            _build_whole_pose_plan(pose_stack, entries, fused_state, mask)
             if cache is not None
             else None
         )

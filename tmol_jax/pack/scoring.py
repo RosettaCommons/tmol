@@ -11,6 +11,7 @@ import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.plan import rotamer_head
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
@@ -38,7 +39,12 @@ from tmol_jax.score._execution import restore_pytree_operands, split_pytree_oper
 from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
-from tmol_jax.score.terms import na_packed_state, prepare_hbond, prepare_nonbonded
+from tmol_jax.score.terms import (
+    na_packed_state,
+    prepare_hbond,
+    prepare_nonbonded,
+    water_inputs,
+)
 
 _S = jax.ShapeDtypeStruct
 _PRECISE_TARGETS = frozenset(
@@ -280,14 +286,6 @@ def _rot_common(rot):
     )
 
 
-def _rot_head(rot):
-    return (
-        rot.coord_offset_for_rot,
-        rot.rot_offset_for_block,
-        rot.first_rot_block_type,
-    )
-
-
 def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
     common = _rot_common(rotamers)
     if weights is not None:
@@ -325,11 +323,7 @@ def _prepare_lk_ball(pose, rotamers, term):
         term._rotamer_target,
         len(term.score_types()),
         (
-            rotamers.coord_offset_for_rot,
-            rotamers.pose_for_rot,
-            rotamers.block_ind_for_rot,
-            rotamers.first_rot_block_type,
-            rotamers.rot_offset_for_block,
+            *water_inputs(rotamers),
             *params[5:],
             rotamers.block_type_ind_for_rot,
             rotamers.group_for_block,
@@ -355,7 +349,7 @@ def _prepare_backbone(pose, rotamers, term, *, movable=()):
         n_outputs=2,
     )
     params = (
-        *_rot_head(rotamers),
+        *rotamer_head(rotamers),
         *params[3:],
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
@@ -409,7 +403,7 @@ def sparse_bonded_scores(coords, state):
 
 def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
     params = (
-        *_rot_head(rotamers),
+        *rotamer_head(rotamers),
         *tables[3:],
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
@@ -471,7 +465,7 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
     ).parameters
     if params:
         params = (
-            *_rot_head(rotamers),
+            *rotamer_head(rotamers),
             *params[3:],
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
@@ -557,7 +551,7 @@ def _prepare_na_torsion(pose, rotamers, term):
             rotamers.block_type_ind_for_rot,
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
-            *_rot_head(rotamers),
+            *rotamer_head(rotamers),
             pose.inter_residue_connections,
             *meta,
         )
