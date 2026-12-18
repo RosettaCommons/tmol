@@ -575,6 +575,36 @@ def test_restoring_a_removed_signature_deletes_its_entry(repo, capsys):
     assert main(["--root", str(repo)]) == 0
 
 
+def test_readding_a_removed_signature_needs_review(repo, capsys):
+    method = "    def __call__(self, coords):\n        pass\n"
+    _edit(repo, method, "")
+    _accept_breaks(repo)
+    _edit(
+        repo,
+        "    @classmethod",
+        "    def __call__(self, coords, extra):\n        pass\n    @classmethod",
+    )
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    # Shown as a break from the released signature, not as a new one.
+    assert "added: tmol.Thing.__call__" not in out
+    assert "changed: tmol.Thing.__call__\n" in out
+    assert "  + tmol.Thing.__call__(self, coords, extra)" in out
+    assert "breaks: new required parameter extra" in out
+    assert "tmol.Thing.__call__ changed again since its migration entry" in out
+    assert "refreshed" not in out
+    assert "tmol.Thing.__call__(self, coords, extra)" not in _snapshot(repo)
+    entry = _entries(repo)["tmol.Thing.__call__"]
+    assert entry["before"] == ["tmol.Thing.__call__(self, coords)"]
+    assert entry["after"] == ["tmol.Thing.__call__(self, coords, extra)"]
+    assert entry["old_call"] == "`old(x)`"  # kept for review
+    assert "new required parameter extra" in entry["change"]
+    assert main(["--root", str(repo)]) == 1  # the reviewed entry is accepted
+    assert "tmol.Thing.__call__(self, coords, extra)" in _snapshot(repo)
+    assert main(["--root", str(repo)]) == 0
+
+
 def test_pipes_in_a_change_are_escaped_for_the_table(repo):
     _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: int | None)")
     assert main(["--root", str(repo)]) == 1

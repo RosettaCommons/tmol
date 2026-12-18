@@ -521,7 +521,7 @@ def _reasons_since(before: list[str], after: list[str]) -> list[str]:
     return _group_reasons(before, after) if after else [REMOVED]
 
 
-def _reconcile_entries(root: Path, old, new, breaking) -> tuple[list, list]:
+def _reconcile_entries(root: Path, old, new, breaking):
     """Keep entries in step with signatures that changed again.
 
     An entry describes a break from the signature it first recorded, its
@@ -530,9 +530,13 @@ def _reconcile_entries(root: Path, old, new, breaking) -> tuple[list, list]:
     entry is deleted. One that changed compatibly since the entry was written
     keeps its calls, but its ``after`` and reasons are refreshed. Breaking
     changes are left to ``_check_entries``, since their calls need a second
-    look. Returns the keys of the deleted and the refreshed entries.
+    look; that includes a removed signature added back, whose entry's calls
+    were written for the removal.
+
+    Returns the keys of the deleted and the refreshed entries, and the
+    re-added signatures as breaks: {key: (before, after, reasons)}.
     """
-    dropped, refreshed = [], []
+    dropped, refreshed, readded = [], [], {}
     for key in sorted(old.keys() | new.keys()):
         before_now, now = old.get(key, []), new.get(key, [])
         entry = _read_entry(root, key) if before_now != now else None
@@ -542,6 +546,9 @@ def _reconcile_entries(root: Path, old, new, breaking) -> tuple[list, list]:
         if not reasons:
             _entry_path(root, key).unlink()
             dropped.append(key)
+        elif not before_now:
+            if entry.get("after") != now:
+                readded[key] = (entry["before"], now, reasons)
         elif key not in breaking and entry.get("after") == before_now:
             _write_entry(
                 root,
@@ -554,7 +561,7 @@ def _reconcile_entries(root: Path, old, new, breaking) -> tuple[list, list]:
                 },
             )
             refreshed.append(key)
-    return dropped, refreshed
+    return dropped, refreshed, readded
 
 
 def _breaks(recorded: list[str], current: list[str]):
@@ -699,10 +706,12 @@ def main(argv: list[str] | None = None) -> int:
     breaks = _breaks(recorded, current)
     _, extended, _, added = compare(recorded, current)
     old, new = _group(recorded), _group(current)
-    dropped, refreshed = _reconcile_entries(root, old, new, breaks)
+    dropped, refreshed, readded = _reconcile_entries(root, old, new, breaks)
     reverted = [key for key in dropped if key in breaks]
     for key in reverted:
         del breaks[key]
+    breaks = dict(sorted({**breaks, **readded}.items()))
+    added = [key for key in added if key not in readded]
 
     for key, (before, after, reasons) in breaks.items():
         _show("changed" if after else "removed", key, before, after, reasons)
