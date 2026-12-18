@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import torch
 import pytest
 
+from tmol.score import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm, LKBallEnergyTerm
 from tmol.score._annotation_cache import (
     AnnotationKey,
     _AnnotationLRU,
@@ -18,6 +19,92 @@ from tmol.score._annotation_cache import (
     _store_annotation,
 )
 from tmol.tests._torch import requires_cuda
+
+
+@pytest.mark.parametrize(
+    "term_type, fields",
+    [
+        (LJLKEnergyTerm, ("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile")),
+        (
+            ElecEnergyTerm,
+            (
+                "elec_partial_charge",
+                "elec_inter_repr_path_distance",
+                "elec_intra_repr_path_distance",
+            ),
+        ),
+    ],
+)
+def test_pair_annotations(
+    fresh_default_packed_block_types, default_database, torch_device, term_type, fields
+):
+    term = term_type(param_db=default_database, device=torch_device)
+    pbt = fresh_default_packed_block_types
+    for block in pbt.active_block_types:
+        term.setup_block_type(block)
+        for field in fields:
+            assert hasattr(block, field), field
+    term.setup_packed_block_types(pbt)
+    for field in fields:
+        assert hasattr(pbt, field), field
+        assert getattr(pbt, field).device == torch_device
+
+
+@pytest.mark.parametrize(
+    "term_type, attribute, fields",
+    [
+        (
+            HBondEnergyTerm,
+            "hbpbt_params",
+            (
+                "tile_n_donH",
+                "tile_n_acc",
+                "tile_donH_inds",
+                "tile_acc_inds",
+                "tile_donorH_type",
+                "tile_acceptor_type",
+                "tile_acceptor_hybridization",
+                "is_hydrogen",
+            ),
+        ),
+        (
+            LKBallEnergyTerm,
+            "lk_ball_params",
+            (
+                "tile_n_polar_atoms",
+                "tile_n_occluder_atoms",
+                "tile_pol_occ_inds",
+                "tile_lk_ball_params",
+            ),
+        ),
+    ],
+)
+def test_hbond_annotation_reuse(
+    fresh_default_packed_block_types,
+    default_database,
+    torch_device,
+    term_type,
+    attribute,
+    fields,
+):
+    term = term_type(param_db=default_database, device=torch_device)
+    pbt = fresh_default_packed_block_types
+    first = {}
+    for block in pbt.active_block_types:
+        term.setup_block_type(block)
+        assert hasattr(block, "hbbt_params")
+        first[block.name] = block.hbbt_params
+    for block in pbt.active_block_types:
+        term.setup_block_type(block)
+        assert block.hbbt_params is first[block.name]
+
+    term.setup_packed_block_types(pbt)
+    assert hasattr(pbt, attribute)
+    params = getattr(pbt, attribute)
+    term.setup_packed_block_types(pbt)
+    assert getattr(pbt, attribute) is params
+    for field in fields:
+        assert getattr(params, field).device == torch_device
 
 
 @dataclass
