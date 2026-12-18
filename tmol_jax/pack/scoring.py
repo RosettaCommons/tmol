@@ -386,8 +386,8 @@ def _connected_candidates(pose, rotamers):
     )
 
 
-def _prepare_bonded(pose, rotamers, term, *, candidates):
-    params, _ = term.setup_for_pose_stack(pose, include_empty=True)
+def _prepare_bonded(pose, rotamers, term, *, tables, candidates):
+    params, _ = tables
     owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
@@ -405,11 +405,10 @@ def sparse_bonded_scores(coords, state):
     return _sparse_values(coords, prepared, indices), indices
 
 
-def _prepare_connection(pose, rotamers, term):
-    params = term.setup_for_pose_stack(pose, include_empty=True)
+def _prepare_connection(pose, rotamers, term, *, tables):
     params = (
         *_rot_head(rotamers),
-        *params[3:],
+        *tables[3:],
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
         rotamers.block_type_ind_for_rot,
@@ -739,7 +738,16 @@ def _packing_entry_indices(evaluate, coords, arrays):
 class RotamerScorer:
     """Eager candidate selection with a separately transformable evaluator."""
 
-    def __init__(self, score_function, pose, rotamers, sum_terms, apply_weights):
+    def __init__(
+        self,
+        score_function,
+        pose,
+        rotamers,
+        sum_terms,
+        apply_weights,
+        *,
+        fixed_pose=False,
+    ):
         validate_rotamer_context(pose, rotamers)
         self.rotamers, self.packed_block_types = rotamers, pose.packed_block_types
         self.score_types = tuple(score_function.all_score_types())
@@ -773,6 +781,15 @@ class RotamerScorer:
                         i for i, st in enumerate(provided) if st in self.score_types
                     )
                     w_tuple = tuple(float(weights[i]) for i in selected)
+                if prepare in (_prepare_bonded, _prepare_connection):
+                    # Only fixed block pairs use the current pose identities.
+                    # Packing may introduce a different residue at any site.
+                    tables = term.setup_for_pose_stack(
+                        pose, include_empty=not fixed_pose
+                    )
+                    if not tables:
+                        continue
+                    opts["tables"] = tables
                 if prepare is _prepare_bonded:
                     if bonded_candidates is None:
                         bonded_candidates = _connected_candidates(pose, rotamers)
@@ -1134,7 +1151,7 @@ def _compiled_rotamer_execution(
             all_indices.append(ids)
         if not all_values:
             return (
-                jnp.zeros((0,) if sum_terms else (0, 0), x.dtype),
+                jnp.zeros((0,) if sum_terms else (len(channels), 0), x.dtype),
                 jnp.zeros((3, 0), jnp.int32),
             )
         return jnp.concatenate(all_values, axis=-1), jnp.concatenate(

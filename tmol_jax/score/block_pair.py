@@ -95,7 +95,7 @@ class BlockPairScorer:
         )
         with jax.default_device(pose.device):
             rotamers = _current_conformers(pose)
-            sparse = RotamerScorer(sfxn, pose, rotamers, False, False)
+            sparse = RotamerScorer(sfxn, pose, rotamers, False, False, fixed_pose=True)
             counts = np.asarray(rotamers.n_rots_for_pose, dtype=np.int64)
             if sum(int(n) * (int(n) + 1) // 2 for n in counts) > np.iinfo(np.int32).max:
                 raise OverflowError(

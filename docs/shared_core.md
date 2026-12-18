@@ -143,6 +143,12 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
+For a bonded or connection term, an optional `applies(types, indices)`
+method receives the palette and the current block type indices as a NumPy
+array. Return false when the term is zero for this pose. Whole-pose and
+block-pair scoring preserve its output channels. Packing considers the
+full rotamer set because a substitution can activate the term.
+
 For configurable bonded or connection tables, declare the option names
 in `TermSpec.options`. Implement `set_options` on your `PalettePreparation`
 subclass and store the resolved values in `self.preparation_settings` as

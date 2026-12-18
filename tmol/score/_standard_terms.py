@@ -1271,6 +1271,10 @@ class _PaletteEnergyTerm(EnergyTerm):
         return dict(zip(getattr(pbt, self._host), arrays, strict=True))
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
+        if not self.applies_to_pose(
+            pose_stack.packed_block_types, pose_stack.block_type_ind
+        ):
+            return True
         if self._native.family == "bonded":
             return False
         return not self.active(
