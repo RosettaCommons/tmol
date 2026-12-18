@@ -710,6 +710,38 @@ def test_unescaped_pipe_in_a_call_is_explained(repo, capsys):
     assert main(["--root", str(repo)]) == 0
 
 
+@pytest.mark.parametrize(
+    "damage, problem",
+    [
+        (('"cases"', '"cases'), "is not valid JSON (line 1, column "),
+        (("{", "[{", 1), None),
+    ],
+)
+def test_damaged_entry_data_names_the_file(git_repo, capsys, damage, problem):
+    base = _git(git_repo, "rev-parse", "HEAD")
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    main(["--root", str(git_repo)])
+    path = git_repo / "changes/+tmol.Thing.inherited.breaking.md"
+    text = path.read_text()
+    path.write_text(text.replace(*damage))
+    if problem is None:  # valid JSON, but not an object
+        path.write_text(text.replace("{", "[{", 1).replace("} -->", "}] -->", 1))
+        problem = "is not a JSON object"
+    for args in ([], ["--base", base]):
+        if args:  # as CI sees it: the snapshot and entry committed
+            check_api_signatures.write_snapshot(
+                git_repo, check_api_signatures.collect_signatures(git_repo)
+            )
+            _commit(git_repo, "a damaged entry")
+        capsys.readouterr()
+        assert main(["--root", str(git_repo), *args]) == 1
+        out = capsys.readouterr().out
+        assert out.startswith(
+            f"changes/+tmol.Thing.inherited.breaking.md: its tmol-api comment {problem}"
+        )
+        assert "delete the file to have the hook write a new template" in out
+
+
 def test_removed_signature_entry_has_no_after(repo):
     _edit(repo, "    def __call__(self, coords):\n        pass\n", "")
     assert main(["--root", str(repo)]) == 1

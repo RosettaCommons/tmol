@@ -483,14 +483,32 @@ def _cells(row: str) -> list[str] | None:
     return [cell.strip() for cell in re.split(r"(?<!\\)\|", row[1:-1])]
 
 
+class EntryError(Exception):
+    """An entry the hook can't read; the message names its file."""
+
+
 def _read_entry(root: Path, key: str) -> dict | None:
     path = _entry_path(root, key)
-    return _parse_entry(path.read_text()) if path.is_file() else None
+    if not path.is_file():
+        return None
+    return _parse_entry(path.read_text(), path.relative_to(root).as_posix())
 
 
-def _parse_entry(text: str) -> dict:
+def _parse_entry(text: str, name: str) -> dict:
     match = ENTRY_DATA.search(text)
-    data = json.loads(match.group(1)) if match else {}
+    data = {}
+    if match:
+        try:
+            data = json.loads(match.group(1))
+        except json.JSONDecodeError as err:
+            problem = f"is not valid JSON (line {err.lineno}, column {err.colno})"
+        else:
+            problem = None if isinstance(data, dict) else "is not a JSON object"
+        if problem is not None:
+            raise EntryError(
+                f"{name}: its tmol-api comment {problem}; fix it, or delete the "
+                "file to have the hook write a new template"
+            )
     cells = _cells(text[match.end() :] if match else text)
     old_call, new_call, change = cells if cells and len(cells) == 3 else ("", "", "")
     return {
@@ -715,8 +733,11 @@ def _check_base(root: Path, base: str) -> int:
     for key, (_, after, _) in list(breaks.items()):
         text = None
         if _read_entry(root, key) is None:
-            text = _git_show(root, base, _entry_path(Path(), key))
-        if text is not None and "before" in (entry := _parse_entry(text)):
+            path = _entry_path(Path(), key)
+            text = _git_show(root, base, path)
+        if text is not None and "before" in (
+            entry := _parse_entry(text, f"{base}:{path.as_posix()}")
+        ):
             if not _reasons_since(entry["before"], after):
                 del breaks[key]
     stale = {k: p for k, p in _changed_entries(root, base).items() if k not in breaks}
@@ -762,9 +783,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    if args.base:
-        return _check_base(root, args.base)
+    try:
+        if args.base:
+            return _check_base(root, args.base)
+        return _check_working_tree(root, update=args.update)
+    except EntryError as err:
+        print(err)
+        return 1
 
+
+def _check_working_tree(root: Path, *, update: bool) -> int:
+    """The pre-commit check: compare the source with SNAPSHOT."""
     current = collect_signatures(root)
     recorded = read_snapshot(root)
     breaks = _breaks(recorded, current)
@@ -796,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"deleted the migration entry of restored {key}")
     for key in refreshed:
         print(f"refreshed the migration entry of {key}: {_entry_path(Path(), key)}")
-    if args.update:
+    if update:
         write_snapshot(root, current)
         print(f"Wrote {len(current)} signatures to {SNAPSHOT}")
         return 0
