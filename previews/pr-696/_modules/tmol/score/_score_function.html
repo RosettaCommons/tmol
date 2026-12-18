@@ -530,6 +530,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_function</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">SFXN_FORMAT_VERSION</span><span class="p">,</span>
     <span class="n">ScoreTermLifecycle</span><span class="p">,</span>
+    <span class="n">normalized_movable_blocks</span><span class="p">,</span>
 <span class="p">)</span>
 
 <span class="n">_PAIR_NAMES</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_name</span><span class="p">(</span><span class="n">key</span><span class="p">)</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">)</span>
@@ -1031,11 +1032,7 @@
             <span class="k">if</span> <span class="n">cuda_graph</span>
             <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_offload_plan</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">_MPS_WHOLE_POSE_SCORE_TYPES</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="kc">None</span>
-            <span class="k">if</span> <span class="n">movable_blocks</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="n">_normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
         <span class="n">term_modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
             <span class="n">plan</span><span class="o">.</span><span class="n">host_terms</span> <span class="k">if</span> <span class="n">plan</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span>
             <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
@@ -1100,11 +1097,7 @@
             <span class="p">)</span>
             <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">()</span>
         <span class="p">]</span>
-        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="kc">None</span>
-            <span class="k">if</span> <span class="n">movable_blocks</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="n">_normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
         <span class="n">_declare_movable_blocks</span><span class="p">(</span><span class="n">term_modules</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span>
         <span class="n">module</span> <span class="o">=</span> <span class="n">BlockPairScoringModule</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span> <span class="n">term_modules</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
@@ -1449,16 +1442,6 @@
     <span class="k">return</span> <span class="n">FrozenContextScoringModule</span><span class="p">(</span><span class="n">masked</span><span class="p">,</span> <span class="n">offset</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_normalized_movable_blocks</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">normalized_movable_blocks</span>
-
-    <span class="k">return</span> <span class="n">normalized_movable_blocks</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">,</span> <span class="n">collapse_all_movable</span><span class="o">=</span><span class="kc">False</span>
-    <span class="p">)</span>
-
-
 <span class="k">class</span><span class="w"> </span><span class="nc">_WholePoseValueAndGrad</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Direct scoring for both ordinary and frozen-context whole-pose plans."""</span>
 
@@ -1777,6 +1760,9 @@
                     <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
                     <span class="n">shared_block_neighbors_fn</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">,</span>
                 <span class="p">)</span>
+            <span class="c1"># A single channel needs neither concatenation nor reduction.</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">[</span><span class="mi">0</span><span class="p">](</span><span class="n">coords</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">sum_terms</span>
             <span class="ow">and</span> <span class="n">apply_weights</span>

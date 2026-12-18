@@ -666,6 +666,16 @@ table and channel counts, accumulation policy and table binder. See
 mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.</p>
+<p>For terms that support <code class="docutils literal notranslate"><span class="pre">movable_blocks</span></code>, share the native dependency check
+between whole-pose and block-pair scoring. A torsion can depend on a movable
+neighbor even if both blocks in its output pair are frozen. Compare the sum
+of the block pairs with <code class="docutils literal notranslate"><span class="pre">include_frozen_energy=False</span></code> on the whole-pose scorer.</p>
+<p>For a bonded or connection term, an optional <code class="docutils literal notranslate"><span class="pre">applies(types,</span> <span class="pre">indices)</span></code>
+method receives the palette and the current block type indices as a NumPy
+array. Return false when the term is zero for this pose. Whole-pose and
+block-pair scoring preserve its output channels and return zero coordinate
+gradients, even if it is the only term. Packing considers the full rotamer
+set because a substitution can activate the term.</p>
 <p>For configurable bonded or connection tables, declare the option names
 in <code class="docutils literal notranslate"><span class="pre">TermSpec.options</span></code>. Implement <code class="docutils literal notranslate"><span class="pre">set_options</span></code> on your <code class="docutils literal notranslate"><span class="pre">PalettePreparation</span></code>
 subclass and store the resolved values in <code class="docutils literal notranslate"><span class="pre">self.preparation_settings</span></code> as

@@ -530,18 +530,26 @@
     <span class="k">return</span> <span class="nb">property</span><span class="p">(</span><span class="n">getter</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_reset_layout</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+    <span class="c1"># Replacing coordinates during minimization keeps the same flattened</span>
+    <span class="c1"># indices. Changing the padded atom stride shifts every subsequent pose.</span>
+    <span class="k">if</span> <span class="n">field</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="s2">"coords"</span> <span class="ow">or</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">value</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
+        <span class="n">pose</span><span class="o">.</span><span class="n">_rot_cache</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">return</span> <span class="n">value</span>
+
+
 <div class="viewcode-block" id="PoseStack">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PoseStack">[docs]</a>
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Batch of molecular systems with shared residue-type definitions."""</span>
 
-    <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
-    <span class="n">coords</span><span class="p">:</span> <span class="n">Array</span>
-    <span class="n">block_coord_offset</span><span class="p">:</span> <span class="n">Array</span>
-    <span class="n">inter_residue_connections</span><span class="p">:</span> <span class="n">Array</span>
-    <span class="n">inter_block_bondsep</span><span class="p">:</span> <span class="n">Any</span>
-    <span class="n">block_type_ind</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
+    <span class="n">coords</span><span class="p">:</span> <span class="n">Array</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
+    <span class="n">block_coord_offset</span><span class="p">:</span> <span class="n">Array</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
+    <span class="n">inter_residue_connections</span><span class="p">:</span> <span class="n">Array</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
+    <span class="n">inter_block_bondsep</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
+    <span class="n">block_type_ind</span><span class="p">:</span> <span class="n">Array</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">on_setattr</span><span class="o">=</span><span class="n">_reset_layout</span><span class="p">)</span>
     <span class="n">pdb_info</span><span class="p">:</span> <span class="n">PDBInfo</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">constraint_set</span><span class="p">:</span> <span class="n">ConstraintSet</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">_chain_id</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">alias</span><span class="o">=</span><span class="s2">"chain_id"</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -602,11 +610,16 @@
     <span class="n">chain_id64</span> <span class="o">=</span> <span class="n">_i64_prop</span><span class="p">(</span><span class="s2">"chain_id"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_cached</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fn</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Reuse indices for this layout without retaining traced arrays."""</span>
         <span class="n">hit</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rot_cache</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">hit</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">hit</span>
         <span class="n">val</span> <span class="o">=</span> <span class="n">fn</span><span class="p">()</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">is_tracer</span><span class="p">(</span><span class="n">val</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">val</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+            <span class="n">arrays</span> <span class="o">=</span> <span class="n">val</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">arrays</span> <span class="o">=</span> <span class="n">val</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">val</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">)</span> <span class="k">else</span> <span class="p">(</span><span class="n">val</span><span class="p">,)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">is_tracer</span><span class="p">,</span> <span class="n">arrays</span><span class="p">)):</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_rot_cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">val</span>
         <span class="k">return</span> <span class="n">val</span>
 
