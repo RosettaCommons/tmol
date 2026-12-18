@@ -204,7 +204,7 @@ tmol.dock.ExactBackend.__init__(self, ligand_block: int, *, sidechain_blocks: Se
 tmol.dock.ExactBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
 [classmethod] tmol.dock.ExactBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, metal_context: bool=True, value_only_line_search: bool=False) -> 'ExactBackend'
 tmol.dock.ExactBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
-tmol.dock.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
+[contextmanager] tmol.dock.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
 tmol.dock.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
 tmol.dock.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
@@ -216,12 +216,12 @@ tmol.dock.GridBackend.__init__(self, grids: GridSet, ligand_block: int, ligand_a
 tmol.dock.GridBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
 tmol.dock.GridBackend.block_pair_energies(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.GridBackend.for_ligand_block(self, ligand_block: int) -> 'GridBackend'
-[classmethod] tmol.dock.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
+[classmethod, inference_mode] tmol.dock.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
 tmol.dock.GridBackend.ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]
 tmol.dock.GridBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
 [staticmethod] tmol.dock.GridBackend.pocket_grids(pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, atom_types: Sequence[str] | None=None, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, extra_excluded_blocks: Sequence[int]=(), lk_ball_grid: bool=True, device: str | torch.device | None=None) -> GridSet
-tmol.dock.GridBackend.receptor_terms_only(self) -> Iterator[None]
-tmol.dock.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
+[contextmanager] tmol.dock.GridBackend.receptor_terms_only(self) -> Iterator[None]
+[contextmanager] tmol.dock.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
 tmol.dock.GridBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.GridBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'GridBackend', tuple[int, ...]]
 tmol.dock.GridBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
@@ -249,7 +249,7 @@ tmol.dock.scoring_backend.ExactBackend.__init__(self, ligand_block: int, *, side
 tmol.dock.scoring_backend.ExactBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
 [classmethod] tmol.dock.scoring_backend.ExactBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, metal_context: bool=True, value_only_line_search: bool=False) -> 'ExactBackend'
 tmol.dock.scoring_backend.ExactBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
-tmol.dock.scoring_backend.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
+[contextmanager] tmol.dock.scoring_backend.ExactBackend.rep_scale(self, scale: float) -> Iterator[None]
 tmol.dock.scoring_backend.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.scoring_backend.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
 tmol.dock.scoring_backend.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
@@ -258,12 +258,12 @@ tmol.dock.scoring_backend.GridBackend.__init__(self, grids: GridSet, ligand_bloc
 tmol.dock.scoring_backend.GridBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
 tmol.dock.scoring_backend.GridBackend.block_pair_energies(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.scoring_backend.GridBackend.for_ligand_block(self, ligand_block: int) -> 'GridBackend'
-[classmethod] tmol.dock.scoring_backend.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
+[classmethod, inference_mode] tmol.dock.scoring_backend.GridBackend.from_pose_stack(cls, reference_pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, flexible_residues: Sequence[int] | None=None, grids: GridSet | None=None, grid_device: str | torch.device | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, kin_dtype: Optional[torch.dtype]=None, extra_atom_types: Sequence[str]=(), lk_ball_grid: bool=True, cuda_graph: bool=True, metal_context: bool=True) -> 'GridBackend'
 tmol.dock.scoring_backend.GridBackend.ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]
 tmol.dock.scoring_backend.GridBackend.minimize(self, pose_stack: PoseStack, docking_dofs: LigandDockingDOFs, *, maxiter: Optional[int]=None, initial_raw_dofs: Optional[torch.Tensor]=None) -> MinimizationResult
 [staticmethod] tmol.dock.scoring_backend.GridBackend.pocket_grids(pose_stack: PoseStack, ligand: int | str | torch.Tensor, param_db: ParameterDatabase, *, score_function: Optional[ScoreFunction]=None, atom_types: Sequence[str] | None=None, flexible_residues: Sequence[int] | None=None, voxel_spacing: float=0.25, bbox_padding: float=4.0, extra_excluded_blocks: Sequence[int]=(), lk_ball_grid: bool=True, device: str | torch.device | None=None) -> GridSet
-tmol.dock.scoring_backend.GridBackend.receptor_terms_only(self) -> Iterator[None]
-tmol.dock.scoring_backend.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
+[contextmanager] tmol.dock.scoring_backend.GridBackend.receptor_terms_only(self) -> Iterator[None]
+[contextmanager] tmol.dock.scoring_backend.GridBackend.rep_scale(self, scale: float) -> Iterator[None]
 tmol.dock.scoring_backend.GridBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.scoring_backend.GridBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'GridBackend', tuple[int, ...]]
 tmol.dock.scoring_backend.GridBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
@@ -316,7 +316,7 @@ tmol.mutate_residue(pose_stack: PoseStack, pose_index: int, block: int, new_iden
 tmol.mutate_to_sequence(pose_stack: PoseStack, pose_index: int, sequence: str, score_function: ScoreFunction | None=None, *, seed: int | None=None, param_db: ParameterDatabase | None=None) -> PoseStack
 tmol.numeric.coord_dihedrals(a: Coord64Array, b: Coord64Array, c: Coord64Array, d: Coord64Array) -> Angles
 tmol.ops.block_energies(pose_stack: PoseStack, pose: int, blocks: list, score_function: ScoreFunction, score_type: ScoreType) -> list
-tmol.ops.build_coord_mask_for_mask_and_interacting_atoms(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :], interaction_distance: float=5.0, *, max_workspace_bytes: int | None=None) -> Tensor[torch.bool][:, :]
+[no_grad] tmol.ops.build_coord_mask_for_mask_and_interacting_atoms(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :], interaction_distance: float=5.0, *, max_workspace_bytes: int | None=None) -> Tensor[torch.bool][:, :]
 tmol.ops.build_sidechain_coord_mask(pose_stack: PoseStack) -> Tensor[torch.bool][:, :]
 tmol.ops.calculate_block_pair_ddg(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :] | Tensor[torch.int64][:], mask2: Tensor[torch.bool][:, :] | None=None, sfxn: ScoreFunction | None=None, max_workspace_bytes: int | None=None, param_db: ParameterDatabase | None=None, *, minimize: bool=True, pack: bool=False, memory_efficient: bool=False, sum_terms: bool=True, return_pose_stack: bool=False) -> torch.Tensor | tuple[torch.Tensor, PoseStack]
 tmol.ops.compute_block_adjacency(block_centroids: Tensor[torch.float32][:, :, 3], block_furthest_dist: Tensor[torch.float32][:, :], constant: float=5.0) -> Tensor[torch.bool][:, :, :]
@@ -760,7 +760,7 @@ tmol.score.constrain_all_ca(pose_stack: PoseStack) -> PoseStack
 tmol.score.constrain_closest_interchain_ca_pair(pose_stack: PoseStack, chain_a: str, chain_b: str, *, std_dev: float=0.5) -> PoseStack
 tmol.score.create_mainchain_coordinate_constraints(pose_stack: PoseStack) -> PoseStack
 tmol.score.gridscore.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor
-tmol.score.gridscore.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
+[inference_mode, no_grad] tmol.score.gridscore.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
 tmol.score.gridscore.GridScorer.block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor
 [property] tmol.score.gridscore.GridScorer.device(self) -> torch.device
 tmol.score.gridscore.GridScorer.grid_channels(self, coords: torch.Tensor) -> torch.Tensor
@@ -785,7 +785,7 @@ tmol.score.gridscore.grid.GridSet.save(self, path: str | os.PathLike) -> None
 tmol.score.gridscore.grid.GridSet.to(self, device: str | torch.device, dtype: torch.dtype | None=None) -> 'GridSet'
 tmol.score.gridscore.grid.build_grid(pose_stack: PoseStack, probe_atom_types: Sequence[str], param_db: ParameterDatabase, *, score_function: ScoreFunction | None=None, ligand_name3: str='LG1', voxel_spacing: float=DEFAULT_VOXEL_SPACING, bbox_padding: float=DEFAULT_BBOX_PADDING, excluded_receptor_blocks: tuple[int, ...]=(), build_lk_ball: bool=False, device: str | torch.device | None=None) -> GridSet
 tmol.score.gridscore.scorer.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor
-tmol.score.gridscore.scorer.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
+[inference_mode, no_grad] tmol.score.gridscore.scorer.GridScorer.__init__(self, grids: GridSet, ligand_atom_types: Sequence[str], ligand_charges: torch.Tensor, *, score_function: ScoreFunction | None=None, live_hbond: LiveHBondData | None=None, live_lk_ball: LiveLKBallData | None=None, live_ligand_intra: LiveLigandIntraData | None=None, grid_atoms: torch.Tensor | None=None, lk_ball_grid: bool=False, dtype: torch.dtype | None=None, device: torch.device | str | None=None) -> None
 tmol.score.gridscore.scorer.GridScorer.block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor
 [property] tmol.score.gridscore.scorer.GridScorer.device(self) -> torch.device
 tmol.score.gridscore.scorer.GridScorer.grid_channels(self, coords: torch.Tensor) -> torch.Tensor

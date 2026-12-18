@@ -88,14 +88,37 @@ GUIDE_URL = "https://rosettacommons.github.io/tmol/latest/style_guide.html"
 CASE = re.compile(r"\((COMPAT\d{3})\)$")
 CASE_HEADING = re.compile(r"^### (COMPAT\d{3})$", re.MULTILINE)
 PUBLIC_DUNDERS = {"__init__", "__call__"}
-DECORATOR_KINDS = {"staticmethod", "classmethod", "property", "overload"}
+# Decorators that change how a name is called or accessed, or what callers
+# can do with its result. Others, such as argument validation, are behaviour
+# the check doesn't cover. A decorator is matched by its last name, so
+# ``torch.no_grad()`` and an imported ``no_grad()`` are the same.
+DECORATOR_KINDS = {
+    "staticmethod",
+    "classmethod",
+    "property",
+    "cached_property",
+    "overload",
+    "abstractmethod",
+    # a context manager is used with ``with``, not called for its result
+    "contextmanager",
+    "asynccontextmanager",
+    # results without gradients, or that autograd can't save
+    "no_grad",
+    "enable_grad",
+    "inference_mode",
+    # arguments must be hashable
+    "cache",
+    "lru_cache",
+}
 LINE = re.compile(r"^(?:\[[^\]]*\] )?(?P<key>[^(]+)\(")
 
 
 def _decorators(func) -> list[str]:
     kinds = []
     for decorator in func.decorator_list:
-        text = ast.unparse(decorator)
+        # Arguments are not recorded: @lru_cache(maxsize=8) is lru_cache.
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        text = ast.unparse(target)
         name = text.rpartition(".")[2]
         if name in DECORATOR_KINDS or name in {"setter", "deleter"}:
             kinds.append(text if name in {"setter", "deleter"} else name)
@@ -285,7 +308,8 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
     positional parameter may be added, and where there was already a
     ``**kwargs``, no name may become passable by keyword: calls passing such
     arguments used to reach ``*args`` or ``**kwargs``. Anything else,
-    including a changed annotation, default, return type or decorator, is a
+    including a changed annotation, default, return type or recorded
+    decorator (see DECORATOR_KINDS), is a
     breaking change; a missing annotation and ``Any`` count as the same.
     """
     old_prefix, old_func = _parse_line(old_line)

@@ -1504,9 +1504,17 @@ checker, so adding or removing `Any` is not a change.
 **Decorator changed**
 
 This covers `@staticmethod`, `@classmethod`, `@property` with its setter and
-deleter, `@overload`, and `async`. Each changes how the name is used: a property
-is read without a call, a class method receives the class first, and an async
-function returns a coroutine. Removing a property's setter or deleter makes
+deleter, `@cached_property`, `@overload`, `@abstractmethod`, and `async`. Each
+changes how the name is used: a property is read without a call, a class method
+receives the class first, an async function returns a coroutine, and an
+abstract method must be overridden by subclasses.
+
+It also covers decorators that change what callers can do with a call:
+`@contextmanager` and `@asynccontextmanager` (used with `with`),
+`@torch.no_grad`, `@torch.enable_grad` and `@torch.inference_mode` (whether
+results carry gradients and can be used by autograd), and `@functools.cache` and
+`@functools.lru_cache` (arguments must be hashable). Other decorators, such as
+argument validation, are not checked. Removing a property's setter or deleter makes
 assigning to or deleting the attribute fail.
 
 ### COMPAT009

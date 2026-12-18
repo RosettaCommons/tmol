@@ -500,6 +500,29 @@ def test_property_accessors_are_compared_with_their_own_kind(repo, capsys):
     assert out.count("  breaks:") == 1
 
 
+@pytest.mark.parametrize(
+    "decorator, recorded",
+    [
+        ("torch.no_grad()", "no_grad"),
+        ("torch.inference_mode()", "inference_mode"),
+        ("contextlib.contextmanager", "contextmanager"),
+        ("functools.lru_cache(maxsize=8)", "lru_cache"),
+        ("abc.abstractmethod", "abstractmethod"),
+    ],
+)
+def test_adding_a_recorded_decorator_breaks(repo, capsys, decorator, recorded):
+    _edit(repo, "def score(", f"@{decorator}\ndef score(")
+    assert main(["--root", str(repo)]) == 1
+    assert f"decorators changed from none to [{recorded}] (COMPAT008)" in (
+        capsys.readouterr().out
+    )
+
+
+def test_other_decorators_are_not_recorded(repo):
+    _edit(repo, "def score(", "@_validate_args\n@functools.wraps(f)\ndef score(")
+    assert main(["--root", str(repo)]) == 0
+
+
 def test_unmatched_overload_is_named(repo, capsys):
     _edit(repo, "def pick(x: str) -> str", "def pick(x: bytes) -> bytes")
     _edit(repo, "def pick(x: int) -> int", "def pick(x: float) -> float")
