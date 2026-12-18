@@ -1205,6 +1205,9 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For [constant per-residue scores](shared_core.md#registering-a-constant-per-residue-type),
+define the value and any configurable options in shared Python code.
+
 For [native score registration](shared_core.md#registering-a-native-score),
 declare the execution family in `tmol_core/scoring/channels.py` and the
 native type in the corresponding shared list.

@@ -28,7 +28,7 @@ from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
 from tmol.score._chemical_database import AtomTypeParamResolver
 from tmol.score._energy_term import EnergyTerm, _score_bridge
-from tmol_core.scoring.channels import bind_native_terms
+from tmol_core.scoring.channels import bind_score_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
@@ -95,6 +95,7 @@ from tmol_core.scoring.hbond import (
 )
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
+    LJLKOptions,
     ljlk_global_columns,
     ljlk_type_columns,
     ljlk_type_parameters,
@@ -115,7 +116,7 @@ from tmol_core.scoring.metal import (  # noqa: F401
     MetalCoordinationPreparation,
     validate_donors,
 )
-from tmol_core.scoring.ref import reference_energies, reference_weight
+from tmol_core.scoring.ref import reference_energies
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
 _INTER_TABLE_CACHE = WeakIdentityLRU()
@@ -148,7 +149,7 @@ def _set_attrs(obj, mapping: dict[str, Any]):
 # ---------------------------------------------------------------------------
 
 
-class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
+class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
     _term_key = "ljlk"
     _rotamer_dispatch_key = "sphere_overlap"
     type_params: LJLKTypeParams
@@ -170,7 +171,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
         self._max_dis = float(param_db.scoring.ljlk.global_parameters.max_dis)
         self.tile_size = LJLKEnergyTerm.tile_size
-        self.soft_repulsive = False
         self.rosetta_typed = frozenset(param_db.scoring.genbonded.rosetta_typed)
         self._ljlk_block_key = AnnotationKey.from_sources(
             param_db.chemical, settings=(self.tile_size,)
@@ -184,9 +184,6 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 self.rosetta_typed,
             ),
         )
-
-    def set_options(self, options: dict) -> None:
-        self.soft_repulsive = options.get("soft_rep", False)
 
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
@@ -1391,61 +1388,37 @@ class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparati
     check_donors = _PaletteEnergyTerm._validate_pose
 
 
-bind_native_terms(globals(), _PaletteEnergyTerm)
-
-
-class _RefAnnotationSource:
-    pass
-
-
-class RefEnergyTerm(EnergyTerm):
-    _term_key = "ref"
-    device: torch.device
+class _ResidueEnergyTerm(EnergyTerm):
+    """Materialize one shared residue value per type and preserve annotation identity."""
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
-        device = resolve_device(device)
-        super().__init__(param_db=param_db, device=device)
-        self.ref_weights = param_db.scoring.ref.weights
-        self.weights_override = None
-        self.device = device
-        self._default_annotation_source = param_db.scoring.ref
-        self._override_annotation_source = None
+        self.device = resolve_device(device)
+        self.setup_residue(param_db)
+        self._annotation = f"_{self._term_key}_annotation"
+        self._field = f"{self._term_key}_weight"
+        self._packed_field = self._field + "s"
 
-    def set_options(self, options: dict) -> None:
-        override = options.get("ref_weights")
-        if override is not self.weights_override:
-            self._override_annotation_source = (
-                _RefAnnotationSource() if override else None
+    def _annotation_key(self, *, packed=False):
+        source, settings = self.value_source()
+        if packed:
+            return AnnotationKey.from_sources(source, settings=(*settings, self.device))
+        key = getattr(self, "_block_annotation_key", None)
+        if key is None or key.sources[0]() is not source or key.settings != settings:
+            self._block_annotation_key = AnnotationKey.from_sources(
+                source, settings=settings
             )
-        self.weights_override = override
-
-    def _resolved_weights(self) -> dict:
-        return self.weights_override if self.weights_override else self.ref_weights
-
-    def _annotation_key(self, *, packed: bool = False):
-        src = self._override_annotation_source or self._default_annotation_source
-        sig = tuple(sorted(self._resolved_weights().items()))
-        if not packed:
-            c = getattr(self, "_block_annotation_key", None)
-            if c is not None and c.sources[0]() is src and c.settings == (sig,):
-                return c
-        key = AnnotationKey.from_sources(
-            src, settings=(sig, self.device) if packed else (sig,)
-        )
-        if not packed:
-            self._block_annotation_key = key
-        return key
+        return self._block_annotation_key
 
     def setup_block_type(self, block_type: RefinedResidueType) -> float:
         super().setup_block_type(block_type)
         return _get_or_store_annotation(
             block_type,
-            "_ref_annotation",
+            self._annotation,
             self._annotation_key(),
-            lambda: reference_weight(block_type, self._resolved_weights()),
-            attr="ref_weight",
+            lambda: self.block_type_value(block_type),
+            attr=self._field,
         )
 
     def setup_packed_block_types(
@@ -1455,54 +1428,51 @@ class RefEnergyTerm(EnergyTerm):
         pbt = packed_block_types
         return _get_or_store_annotation(
             pbt,
-            "_ref_annotation",
+            self._annotation,
             self._annotation_key(packed=True),
             lambda: torch.as_tensor(
                 [self.setup_block_type(bt) for bt in pbt.active_block_types],
                 dtype=torch.float32,
                 device=self.device,
             ),
-            attr="ref_weights",
-            block_fields=("ref_weight",),
+            attr=self._packed_field,
+            block_fields=(self._field,),
         )
 
     def get_pose_score_term_function(self) -> Callable:
-        return _eval_ref_energy_for_pose
+        return _eval_residue_energy_for_pose
 
     def get_rotamer_score_term_function(self) -> Callable:
-        return _eval_ref_energy_for_rotamers
+        return _eval_residue_energy_for_rotamers
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        ref_w = pose_stack.packed_block_types.ref_weights
-        block_ref, pose_ref = reference_energies(
+        values = getattr(pose_stack.packed_block_types, self._packed_field)
+        block_values, pose_values = reference_energies(
             pose_stack.block_type_ind.detach().cpu().numpy(),
-            ref_w.detach().cpu().numpy(),
+            values.detach().cpu().numpy(),
         )
         return [
-            torch.as_tensor(block_ref, device=self.device),
-            torch.as_tensor(pose_ref, device=self.device).unsqueeze(0),
-            ref_w,
+            torch.as_tensor(block_values, device=self.device),
+            torch.as_tensor(pose_values, device=self.device).unsqueeze(0),
+            values,
         ]
 
 
-def _eval_ref_energy_for_pose(*args):
-    coords, block_ref, pose_ref, _, output_bp = (
-        args[0],
-        args[13],
-        args[14],
-        args[15],
-        args[16],
-    )
-    score = torch.diag_embed(block_ref).unsqueeze(0) if output_bp else pose_ref
-    return _coordinate_independent_score(coords, score), None
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)
 
 
-def _eval_ref_energy_for_rotamers(*args):
+def _eval_residue_energy_for_pose(*args):
+    block_values, pose_values, _, output_bp = args[13:17]
+    score = torch.diag_embed(block_values).unsqueeze(0) if output_bp else pose_values
+    return _coordinate_independent_score(args[0], score), None
+
+
+def _eval_residue_energy_for_rotamers(*args):
     rot_coords, pose_ind, bt_ind, n_rots = args[0], args[6], args[7], args[8]
-    ref_w, output_bp = args[16], args[17]
+    values, output_bp = args[16:18]
     bt64 = bt_ind.to(torch.int64)
-    assert rot_coords.dtype == ref_w.dtype
-    rot_ref = ref_w[bt64.clamp_min(0)]
+    assert rot_coords.dtype == values.dtype
+    rot_ref = values[bt64.clamp_min(0)]
     rot_scores = torch.where(bt64 >= 0, rot_ref, torch.zeros_like(rot_ref))
     dev = rot_coords.device
     if output_bp:
@@ -1510,7 +1480,7 @@ def _eval_ref_energy_for_rotamers(*args):
         return _coordinate_independent_score(
             rot_coords, rot_scores.unsqueeze(0)
         ), torch.stack((pose_ind, r, r))
-    out = torch.zeros_like(n_rots, dtype=ref_w.dtype)
+    out = torch.zeros_like(n_rots, dtype=values.dtype)
     out.index_add_(0, pose_ind.to(torch.int64), rot_scores)
     return _coordinate_independent_score(rot_coords, out.unsqueeze(0)), torch.zeros(
         (0,), dtype=torch.int32, device=dev

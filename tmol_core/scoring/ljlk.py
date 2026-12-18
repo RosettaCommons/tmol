@@ -19,6 +19,13 @@ LJLK_NATIVE_TYPE_FIELDS = (*LJLK_GRID_TYPE_FIELDS, "is_hydrogen")
 LJ_HBOND_FIELDS = ("lj_hbond_dis", "lj_hbond_OH_donor_dis", "lj_hbond_hdis")
 
 
+class LJLKOptions:
+    soft_repulsive = False
+
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
+
+
 @dataclass
 class LJLKTypeData:
     names: tuple

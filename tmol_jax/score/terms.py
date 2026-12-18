@@ -16,7 +16,7 @@ from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
 )
-from tmol_core.scoring.channels import bind_native_terms
+from tmol_core.scoring.channels import bind_score_terms
 from tmol_core.scoring.count_pair import packed_ljlk_distances
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
@@ -33,7 +33,11 @@ from tmol_core.scoring.hbond import (
     native_hbond_parameters,
     prepare_hbond_palette,
 )
-from tmol_core.scoring.ljlk import ljlk_type_parameters, native_ljlk_global_parameters
+from tmol_core.scoring.ljlk import (
+    LJLKOptions,
+    ljlk_type_parameters,
+    native_ljlk_global_parameters,
+)
 from tmol_core.scoring.lk_ball import (
     LK_BALL_SCORING_FIELDS,
     WATER_TORSION_FIELDS,
@@ -49,7 +53,7 @@ from tmol_core.scoring.na_torsion_params import (
     prepare_na_torsion_parameters,
 )
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
-from tmol_core.scoring.ref import reference_energies, reference_weight
+from tmol_core.scoring.ref import reference_energies
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
@@ -66,7 +70,6 @@ from tmol_jax.score._native import (
     register,
 )
 from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_palette
-from tmol_jax.score.score_types import ScoreType
 
 _DUN_TABLES = WeakIdentityLRU(capacity=16)
 _DUN_DEVICE_TABLES = WeakIdentityLRU(capacity=16)
@@ -385,11 +388,8 @@ class ElecEnergyTerm(_IndependentNonbondedTerm):
     _term_key = "elec"
 
 
-class LJLKEnergyTerm(_IndependentNonbondedTerm):
+class LJLKEnergyTerm(LJLKOptions, _IndependentNonbondedTerm):
     _term_key = "ljlk"
-
-    def set_options(self, options):
-        self.soft_repulsive = options.get("soft_rep", False)
 
 
 # ---------------------------------------------------------------------------
@@ -771,9 +771,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
         return prepare_pose()
 
 
-bind_native_terms(globals(), _PaletteEnergyTerm)
-
-
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
     _term_key = "backbone_torsion"
     _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
@@ -919,19 +916,16 @@ class NaTorsionEnergyTerm(EnergyTerm):
         return dict(zip(cls.score_types_provided(), vals))
 
 
-class RefEnergyTerm(EnergyTerm):
-    _term_key = "ref"
+class _ResidueEnergyTerm(EnergyTerm):
     _is_stock = True
 
-    def set_options(self, options):
-        self.weights_override = options.get("ref_weights")
+    def __init__(self, param_db):
+        super().__init__(param_db)
+        self.setup_residue(param_db)
 
     def block_type_values(self, pbt):
-        weights = (
-            getattr(self, "weights_override", None) or self.param_db.scoring.ref.weights
-        )
         return np.asarray(
-            [reference_weight(b, weights) for b in pbt.active_block_types],
+            [self.block_type_value(b) for b in pbt.active_block_types],
             dtype=np.float32,
         )
 
@@ -946,13 +940,13 @@ class RefEnergyTerm(EnergyTerm):
                 device=pose_stack.coords.device,
             )
 
-        if (
-            getattr(self, "weights_override", None) is None
-            and pbt is pose_stack.packed_block_types
-        ):
+        if self.cache_values and pbt is pose_stack.packed_block_types:
             return self._prepared_pose(pose_stack, prep)
         return prep()
 
     @classmethod
     def evaluate(cls, term_state, coords):
-        return {ScoreType.ref: term_state.astype(coords.dtype)}
+        return {cls.score_types()[0]: term_state.astype(coords.dtype)}
+
+
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)

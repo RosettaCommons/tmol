@@ -632,7 +632,7 @@ def sparse_constraint_scores(coords, state, parameters=None):
     return values[None, :], indices
 
 
-def _prepare_reference(pose, rotamers, term):
+def _prepare_residue_values(pose, rotamers, term):
     types = np.asarray(rotamers.block_type_ind_for_rot)
     poses = np.asarray(rotamers.pose_for_rot)
     ids = np.arange(types.shape[0], dtype=np.int32)
@@ -645,7 +645,7 @@ def _prepare_reference(pose, rotamers, term):
     )
 
 
-def _reference(coords, state):
+def _residue_values(coords, state):
     return state[0].astype(coords.dtype), state[1]
 
 
@@ -661,7 +661,7 @@ _EXECUTION = {
     "dunbrack": (_prepare_dunbrack, sparse_dunbrack_scores),
     "na_torsion": (_prepare_na_torsion, sparse_na_torsion_scores),
     "constraint": (_prepare_constraints, sparse_constraint_scores),
-    "ref": (_prepare_reference, _reference),
+    "residue": (_prepare_residue_values, _residue_values),
 }
 
 
@@ -698,8 +698,8 @@ def _cached_diag(poses, diag_cache):
 def _eval_entry_raw_eager(
     coords, evaluate, state, cand=None, diag_cache=None, lk_waters=None
 ):
-    if evaluate is _reference:
-        return _reference(coords, state)
+    if evaluate is _residue_values:
+        return _residue_values(coords, state)
     if evaluate is sparse_bonded_scores:
         state, cand = state
     if isinstance(state, _SparseScore):
@@ -757,9 +757,7 @@ class RotamerScorer:
                 key = term._term_key
                 if fused and key == "elec":
                     continue
-                prepare, evaluate = _EXECUTION[
-                    term._native.family if term._native else key
-                ]
+                prepare, evaluate = _EXECUTION[term._execution_family]
                 provided = tuple(term.score_types_provided())
                 opts = {}
                 if fused and key == "ljlk":
