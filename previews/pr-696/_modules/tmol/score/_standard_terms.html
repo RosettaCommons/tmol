@@ -511,6 +511,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._atom_type_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeDependentTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._bond_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">BondDependentTerm</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._chemical_database</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeParamResolver</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_score_bridge</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">bind_native_terms</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.backbone_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">BackboneTorsionParamResolver</span>
@@ -581,10 +582,10 @@
     <span class="n">LJLK_NATIVE_TYPE_FIELDS</span><span class="p">,</span>
     <span class="n">ljlk_global_columns</span><span class="p">,</span>
     <span class="n">ljlk_type_columns</span><span class="p">,</span>
+    <span class="n">ljlk_type_parameters</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.lk_ball</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">LK_BALL_SCORING_FIELDS</span><span class="p">,</span>
-    <span class="n">LK_BALL_TYPE_FIELDS</span><span class="p">,</span>
     <span class="n">WATER_TORSION_FIELDS</span><span class="p">,</span>
     <span class="n">native_lk_ball_global_parameters</span><span class="p">,</span>
     <span class="n">native_lk_ball_type_parameters</span><span class="p">,</span>
@@ -1160,12 +1161,15 @@
     <span class="p">):</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span> <span class="o">=</span> <span class="n">LJLKParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
-            <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">tp_cpu</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span><span class="o">.</span><span class="n">type_params</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">))</span>
+        <span class="c1"># Block annotation uses the host rows. Keep the device tensors for</span>
+        <span class="c1"># water generation and the live grid without a device-to-host copy.</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="n">ljlk_type_parameters</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_type_index</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_type_params</span> <span class="o">=</span> <span class="n">native_lk_ball_type_parameters</span><span class="p">(</span>
-            <span class="p">{</span><span class="n">n</span><span class="p">:</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">tp_cpu</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">LK_BALL_TYPE_FIELDS</span><span class="p">}</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="n">attr</span><span class="o">.</span><span class="n">asdict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_type_resolver</span><span class="o">.</span><span class="n">params</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+        <span class="p">)</span>
+        <span class="n">atoms</span> <span class="o">=</span> <span class="n">AtomTypeParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span> <span class="o">=</span> <span class="n">LJLKParamResolver</span><span class="o">.</span><span class="n">_from_host</span><span class="p">(</span>
+            <span class="n">atoms</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">,</span> <span class="n">host</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span> <span class="o">=</span> <span class="n">LKBallEnergyTerm</span><span class="o">.</span><span class="n">tile_size</span>
         <span class="n">srcs</span> <span class="o">=</span> <span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">)</span>

@@ -26,10 +26,11 @@ formula and keep the precision of their input arrays.
 - For an energy or derivative, edit the shared kernel in
   `tmol/score/<term>/potentials/`. Check both whole-pose and rotamer scoring
   when the term supports both. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture).
-- For a new output, append its public index before the sentinel in
-  `tmol_core/scoring/channels.py`. Declare the term's outputs in kernel order.
-  These orders can differ. For example, the backbone kernel returns `rama`
-  before `omega`.
+- Append new terms to `_TERMS` in `tmol_core/scoring/channels.py`. List
+  outputs in kernel order. Both frontends derive public score indices from
+  this registry, so keep existing terms and channels in place. The backbone
+  term uses `public_order=(1, 0)` to preserve the original index of `omega`
+  before `rama`.
 - For changes to term metadata, update `ScoreTerm` and the registry in
   `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
   to load weights, apply options and manage active terms. A single channel
@@ -41,16 +42,15 @@ formula and keep the precision of their input arrays.
 
 ### Registering a native score
 
-For an existing execution pattern, declare the public channels and term
-in `tmol_core/scoring/channels.py` and the potential in its native list.
+For an existing execution pattern, add one `TermSpec` in
+`tmol_core/scoring/channels.py` and the potential in its native list.
 The two declarations share a key. Both frontends get whole-pose,
 block-pair and rotamer scoring, including coordinate derivatives.
 
 #### Radial atom pairs
 
 For example, to add a different solvation function with the existing
-LJ/LK parameters and bond paths, append `fa_sol` before the score index
-sentinel and add this entry to `_TERMS`.
+LJ/LK parameters and bond paths, append this entry to `_TERMS`.
 
 ```python
 "sol": TermSpec("SolEnergyTerm", 2, ("fa_sol",), LJLK_PAIR),
@@ -100,8 +100,8 @@ sparse rotamers.
 
 #### Bonded and single-channel connection scores
 
-1. In `tmol_core/scoring/channels.py`, append the new public channels and
-   add one `TermSpec` to `_TERMS`. Its `NativeScore` names a family and a
+1. In `tmol_core/scoring/channels.py`, append one `TermSpec` to
+   `_TERMS`. Its `NativeScore` names a family and a
    host preparation class relative to `tmol_core.scoring`. For example,
    generic bonded scoring uses `NativeScore("bonded", "genbonded.GenBondedPalette")`.
 2. In `tmol/kernels/score_bonded.hh`, add the same key, the native type
