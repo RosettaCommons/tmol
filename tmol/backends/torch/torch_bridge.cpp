@@ -1065,7 +1065,8 @@ TMOL_LIBRARY(tmol_bridge, m) {
 #define TMOL_REGISTER_PAIR(name, type, id)             \
   m.def("pose_" #name, TMOL_FN(&pair_pose_score<id>)); \
   m.def("rotamer_" #name, TMOL_FN(&pair_rotamer_score<id>));
-  TMOL_PAIR_SCORES(TMOL_REGISTER_PAIR)
+  TMOL_ATOM_PAIR_SCORES(TMOL_REGISTER_PAIR)
+  TMOL_CHARGE_PAIR_SCORES(TMOL_REGISTER_PAIR)
   TMOL_HBOND_SCORES(TMOL_REGISTER_PAIR)
 #undef TMOL_REGISTER_PAIR
 #define TMOL_REGISTER_SCORE(name, type, id, ...)  \

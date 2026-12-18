@@ -14,10 +14,6 @@
 
 #include "params_types.hh"
 
-// Four-channel potentials using the same polar atoms and generated waters.
-#define TMOL_WATER_PAIR_SCORES(V) \
-  V(lk_ball, tmol::score::lk_ball::potentials::lk_ball_score)
-
 namespace tmol {
 namespace score {
 namespace lk_ball {

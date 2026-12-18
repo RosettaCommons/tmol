@@ -10,9 +10,6 @@
 #include <tmol/score/elec/potentials/params_types.hh>
 #include <tmol/score/elec/potentials/potentials.hh>
 
-#define TMOL_CHARGE_PAIR_SCORES(V) \
-  V(elec, tmol::score::elec::potentials::ElecPotential, 0)
-
 namespace tmol {
 namespace score {
 namespace elec {

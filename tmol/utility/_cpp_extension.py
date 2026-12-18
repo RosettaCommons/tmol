@@ -170,6 +170,12 @@ def _cuda_if_available(sources):
 def _load(name, sources, **kwargs):
     """Jit-compile torch cpp_extension with tmol paths."""
     kwargs = _augment_kwargs(name, sources, **kwargs)
+    if name == "tmol_backends_torch":
+        from tmol_core.scoring.native import write_header
+
+        build = torch.utils.cpp_extension._get_build_directory(name, verbose=False)
+        write_header(build)
+        kwargs["extra_include_paths"].append(build)
     return torch.utils.cpp_extension.load(name, sources, **kwargs)
 
 

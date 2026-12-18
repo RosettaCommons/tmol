@@ -14,10 +14,6 @@
 #include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/hbond/potentials/potentials.hh>
 
-// All entry points use the same donor/acceptor traversal and base atoms.
-#define TMOL_HBOND_SCORES(V) \
-  V(hbond, tmol::score::hbond::potentials::hbond_score, 2)
-
 namespace tmol {
 namespace score {
 namespace hbond {

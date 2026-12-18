@@ -20,21 +20,6 @@
 #include <tmol/score/na_torsion/potentials/na_rotamer_topology.hh>
 #include <tmol/score/na_torsion/potentials/na_torsion_native.hh>
 
-// Exact score bindings. Each row gives the public operation stem, native
-// implementation and stable numeric ID used by existing Torch graphs.
-// Connection rows also retain the original pose symbol stem.
-#define TMOL_BONDED_SCORES(V)  \
-  V(cartbonded, CartBonded, 1) \
-  V(genbonded, GenBonded, 2)
-#define TMOL_CONNECTION_SCORES(V)       \
-  V(disulfide, Disulfide, 4, disulfide) \
-  V(metal, MetalCoordination, 5, metal_coordination)
-#define TMOL_EXACT_SCORES(V)              \
-  V(backbone_torsion, BackboneTorsion, 0) \
-  TMOL_BONDED_SCORES(V)                   \
-  V(dunbrack, Dunbrack, 3)                \
-  TMOL_CONNECTION_SCORES(V)
-
 namespace tmol::kernels {
 
 TMOL_KERNEL_ELEM_T(score::backbone_torsion::potentials::RamaTableParams, 4);

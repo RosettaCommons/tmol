@@ -1,6 +1,8 @@
 // Unified XLA FFI bridge over framework-free tmol::kernels TensorRef runners.
 #pragma once
 
+#include <tmol/native_scores.hh>
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -559,19 +561,24 @@ TMOL_JAX_REACH_KERNEL(tmol_nonbonded_weighted, NonbondedKernel<true>);
 TMOL_JAX_REACH_KERNEL(tmol_nonbonded_precise, NonbondedKernel<false, true>);
 TMOL_JAX_REACH_KERNEL(
     tmol_nonbonded_weighted_precise, NonbondedKernel<true, true>);
-#define TMOL_JAX_PAIR(name, type, id)                                       \
-  TMOL_JAX_REACH_KERNEL(                                                    \
-      tmol_##name, IndependentNonbondedKernel<tmol::kernels::name##_pair>); \
-  TMOL_JAX_REACH_STAGE(                                                     \
-      tmol_rotamer_##name, RotamerNonbondedStage<tmol::kernels::name##_pair>);
-#define TMOL_JAX_TYPED_PRECISE(name, type, id) \
-  TMOL_JAX_REACH_KERNEL(                       \
-      tmol_##name##_precise,                   \
-      IndependentNonbondedKernel<tmol::kernels::name##_pair, true>);
+#define TMOL_JAX_PAIR(name, type, id, charged)            \
+  TMOL_JAX_REACH_KERNEL(                                  \
+      tmol_##name,                                        \
+      IndependentNonbondedKernel<                         \
+          tmol::kernels::AtomPairKernel<type, charged>>); \
+  TMOL_JAX_REACH_STAGE(                                   \
+      tmol_rotamer_##name,                                \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, charged>>);
+#define TMOL_JAX_TYPED_PRECISE(name, type, id)        \
+  TMOL_JAX_REACH_KERNEL(                              \
+      tmol_##name##_precise,                          \
+      IndependentNonbondedKernel<                     \
+          tmol::kernels::AtomPairKernel<type, false>, \
+          true>);
 #define TMOL_JAX_CHARGED_PRECISE(name, type, id) \
   TMOL_JAX_REACH_STAGE(                          \
       tmol_rotamer_##name##_precise,             \
-      RotamerNonbondedStage<tmol::kernels::name##_pair, true>);
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, true>, true>);
 TMOL_PAIR_SCORES(TMOL_JAX_PAIR)
 TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PRECISE)
 TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PRECISE)

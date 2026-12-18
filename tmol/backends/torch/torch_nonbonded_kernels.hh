@@ -29,9 +29,9 @@ namespace detail {
 template <class Real, class HBond, class Pair>
 void dispatch_nonbonded(int64_t id, HBond hbond, Pair pair) {
   switch (id) {
-#define TMOL_PAIR_CASE(name, type, id) \
-  case id:                             \
-    return pair(kernels::name##_pair{});
+#define TMOL_PAIR_CASE(name, type, id, charged) \
+  case id:                                      \
+    return pair(kernels::AtomPairKernel<type, charged>{});
     TMOL_PAIR_SCORES(TMOL_PAIR_CASE)
 #undef TMOL_PAIR_CASE
 #define TMOL_HBOND_CASE(name, type, id) \

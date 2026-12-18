@@ -17,6 +17,7 @@ function(tmol_embed_metal_shader TARGET NAME SYMBOL)
     COMMAND "${CMAKE_CXX_COMPILER}" -E -x c++ -std=c++17
             -D__METAL_VERSION__=320
             -I "${CMAKE_SOURCE_DIR}/cmake/mslstub"
+            -I "${_TMOL_GENERATED}"
             -I "${CMAKE_SOURCE_DIR}"
             -I "${CMAKE_SOURCE_DIR}/tmol/extern"
             -MD -MF "${_dep}" -MQ "${_header}"
