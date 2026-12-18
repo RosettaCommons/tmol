@@ -71,7 +71,9 @@ For an existing execution pattern, register the potential once in
 The Torch build, Metal shaders, JIT extensions and JAX native wheel
 derive their entry points from that same row. Rebuild the native packages
 you use after changing it. Keep the existing order and `legacy_id` values
-for serialized graphs. Omit `legacy_id` for new terms.
+for serialized graphs. Omit `legacy_id` for new terms. Terms can reuse
+a kernel with different parameters. Give each term its own key, class
+name and public channels.
 
 #### Radial atom pairs
 
@@ -165,9 +167,8 @@ def set_options(self, options):
 ```
 
 `bind_score_terms` supplies the public classes. Existing Torch overrides
-preserve annotation identity and mutable parameters. The C++ lists emit
-the Torch operators and JAX FFI targets. A new execution family still
-needs an adapter for its calling convention. Fused whole-pose plans have
+preserve annotation identity and mutable parameters. A new execution
+family needs an adapter for its calling convention. Fused whole-pose plans have
 a separate, fixed layout in `tmol_core/scoring/plan.py`.
 
 Rebuild both native extensions and run the stock term contract in
