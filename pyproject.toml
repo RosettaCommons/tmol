@@ -65,7 +65,7 @@ dev = [
     "black==26.10.1",
     "flake8==7.4.1",
     "pre-commit>=4.0",
-    "towncrier>=24.8",  # Release notes from changes/ fragments.
+    "towncrier==26.9.0",  # Release notes from changes/ fragments.
     "clang-format==23.1.2",
     # Testing
     "hypothesis>=5.35",

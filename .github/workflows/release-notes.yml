@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: python -m pip install 'towncrier>=24.8'
+      - run: python -m pip install 'towncrier==26.9.0'
 
       - name: Check that each fragment has text, and breaking ones are table rows
         run: python scripts/check_release_fragments.py
