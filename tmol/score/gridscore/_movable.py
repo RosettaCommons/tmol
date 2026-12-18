@@ -22,7 +22,7 @@ def has_nonpolymer_connection(
     not one of its polymer (down/up) connections -- e.g. a disulfide.
 
     Flexible-sidechain docking moves chi through the fold forest, which ignores
-    non-polymer covalent bonds (``tmol/kinematics/fold_forest.py``), and the chi
+    non-polymer covalent bonds (``tmol_core/kinematics/fold_forest.py``), and the chi
     controller is built only from the block's intra-block bonds. A disulfide sulfur
     would therefore rotate independently of its partner, stretching the S-S bond,
     and the compact-pose partition would either drop the beta2016 disulfide term or

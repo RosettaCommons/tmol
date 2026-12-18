@@ -1,30 +1,15 @@
 import os
 import pathlib
+import shutil
 import sys
 import warnings
 from functools import wraps
 
-from .._cuda_env import (  # noqa: F401
-    _get_cccl_include,
-    _setup as _cuda_env_setup,
-)
+from .. import _include_paths
+from .._cuda_env import _get_cccl_include, _setup as _cuda_env_setup
+from ..extern import include_paths as extern_include_paths
 
-
-# Avoid importing from parent package (..) to prevent circular import issues
-# when this module is imported during package initialization.
-# Compute tmol include paths directly.
-def _tmol_include_paths():
-    """C++/CUDA include paths for tmol components."""
-    return [os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))]
-
-
-# ---------------------------------------------------------------------------
-# Auto-configure CUDA for pip-installed toolkit BEFORE torch reads CUDA_HOME.
-# This must happen before `import torch.utils.cpp_extension` because PyTorch
-# evaluates CUDA_HOME at module-load time.
-# ---------------------------------------------------------------------------
-from ..extern import include_paths as extern_include_paths  # noqa: E402
-
+# PyTorch reads CUDA_HOME when torch.utils.cpp_extension is imported.
 _cuda_env_setup()
 
 import torch.utils.cpp_extension  # noqa: E402
@@ -39,25 +24,20 @@ warnings.filterwarnings(
     r"is not compatible with the compiler Pytorch(\n|.)*",
 )
 
-_default_include_paths = list(_tmol_include_paths() + extern_include_paths())
+_default_include_paths = [*_include_paths(), *extern_include_paths()]
 
 # Add CCCL include path (nv/target, cub/, thrust/) from pip-installed nvidia-cuda-cccl
 _cccl_include = _get_cccl_include()
 if _cccl_include:
     _default_include_paths.append(_cccl_include)
 
+# Match the release build for both CPU and CUDA JIT extensions.
+_default_flags = ["-O3"]
+_default_cuda_flags = ["-O3"]
 if os.environ.get("DEBUG"):
-    _default_flags = ["-O3", "-DDEBUG"]
-    # _default_flags = ["-g", "-Og", "-DDEBUG"]
-else:
-    _default_flags = ["-O3"]
+    _default_flags.append("-DDEBUG")
 
 
-# TO DO! Look at what OS we're running on
-# only add the -ccbin gcc-8 flag if we're on ubuntu 20.04 or higher
-#
-#
-# which version of torch are we compiling against?
 def _get_torch_version():
     return torch.__version__.split(".")[0:2]
 
@@ -84,7 +64,6 @@ _required_cuda_flags = [
     "--expt-extended-lambda",
     "-DWITH_NVTX",
     "-w",
-    # "-G",
     f"-DTORCH_VERSION_MAJOR={torch_major}",
     f"-DTORCH_VERSION_MINOR={torch_minor}",
 ]
@@ -128,53 +107,28 @@ def _select_cuda_architecture(arch_list, device_capability):
     return current if len(requested) > 1 else requested[0]
 
 
-# Add an additional --gpu-architecture flag to the nvcc command:
-# The flag we pass to nvcc should be controllable from the TORCH_CUDA_ARCH_LIST
-# environment variable; if this is set, then use that. If it is not set, then
-# we will query the device. This lets us use an older version of torch with a
-# more recent GPU (e.g. an A100 with cuda10.1)
 if torch.cuda.is_available():
-    import os
-
-    arch_list = os.environ.get("TORCH_CUDA_ARCH_LIST", None)
-    # If not given, determine what's needed for the GPU that can be found
     _major, _minor = _select_cuda_architecture(
-        arch_list, torch.cuda.get_device_capability()
+        os.environ.get("TORCH_CUDA_ARCH_LIST"), torch.cuda.get_device_capability()
     ).split(".")
     _required_cuda_flags.append(f"--gpu-architecture=sm_{_major}{_minor}")
 
-    # we need to add the search path for nvtx3
-    # which should be installed relative to nvcc
-
-    import subprocess
-    import sys
-
-    # Find nvtx include path — works for both pip and conda layouts
     try:
         import nvidia.nvtx as _nvtx
-
+    except ImportError:
+        # Some conda installations place NVTX beside the compiler's Python.
+        if _nvcc := shutil.which("nvcc"):
+            _lib = pathlib.Path(_nvcc).parent.parent / "lib"
+            _version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+            _default_include_paths.append(
+                str(_lib / _version / "site-packages/nvidia/nvtx/include")
+            )
+    else:
         _nvtx_include = os.path.join(_nvtx.__path__[0], "include")
         if os.path.isdir(_nvtx_include):
             _default_include_paths.append(_nvtx_include)
-    except ImportError:
-        # Fallback: guess relative to nvcc location (conda layout)
-        path = subprocess.run(["which", "nvcc"], capture_output=True, text=True)
-        nvcc_dir = os.path.dirname(path.stdout.strip())
-        ver_info = sys.version_info
-        _default_include_paths.append(
-            f"{nvcc_dir}/../lib/python{ver_info.major}.{ver_info.minor}"
-            f"/site-packages/nvidia/nvtx/include"
-        )
-
-# Match the Release AOT build. Without an explicit optimization level, local
-# JIT extensions can run materially slower than the packaged CUDA kernels.
-_default_cuda_flags = ["-O3"]
 
 
-# Add additional flags.
-# The "verbose" flag can be controlled by adding the environment variable
-# "TMOL_TORCH_EXTENSIONS_VERBOSE" which will ask ninja to print all compiler
-# commands to the terminal
 def _augment_kwargs(name, sources, **kwargs):
     kwargs["extra_cflags"] = (
         _default_flags
@@ -193,8 +147,7 @@ def _augment_kwargs(name, sources, **kwargs):
     kwargs["extra_ldflags"] = list(kwargs.get("extra_ldflags", [])) + _openmp_ldflags
 
     if kwargs.get("with_cuda") is None:
-        with_cuda = any(map(_is_cuda_file, sources))
-        kwargs["with_cuda"] = with_cuda
+        kwargs["with_cuda"] = any(map(_is_cuda_file, sources))
 
     if kwargs["with_cuda"]:
         kwargs["extra_cflags"] += ["-DWITH_CUDA", "-DUSE_CUDA"]
@@ -228,14 +181,7 @@ def _load_inline(name, sources, **kwargs):
 
 
 def _relpaths(src_path, paths):
-    """Paths relative to the parent of given src file.
-
-    Used to indiciate paths relative to a module's __file__.
-
-    Example:
-        srcs = relpaths(__file__, ["sibling.cpp", "sibling.cu"])
-    """
-
+    """Resolve sources relative to the calling module's ``__file__``."""
     if isinstance(paths, str | bytes):
         paths = [paths]
 

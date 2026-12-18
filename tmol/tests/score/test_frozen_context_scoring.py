@@ -120,7 +120,7 @@ def test_graph_module_restores_frozen_energy(pose, torch_device, monkeypatch):
     )
     with torch.no_grad():
         torch.testing.assert_close(
-            masked._graph_capturable_module()(pose.coords),
+            masked._graph_capturable_module(pose.coords)(pose.coords),
             full(pose.coords),
             rtol=1e-5,
             atol=1e-3,

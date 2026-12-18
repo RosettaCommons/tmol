@@ -90,6 +90,27 @@ TView<T, R, D> tv(const Tensor& t) {
   return kernels::ref_view<T, R, D>(r);
 }
 
+// Match kernels::Views for graph tables while preserving Torch strides.
+template <Device D>
+struct GraphViews {
+  const std::vector<Tensor>& tensors;
+
+  template <typename T, size_t Rank>
+  TView<T, Rank, D> v(size_t i, std::initializer_list<int64_t> shape) const {
+    TORCH_CHECK(shape.size() == Rank, "interaction graph rank mismatch");
+    auto view = view_tensor<T, Rank, D>(tensors.at(i));
+    size_t axis = 0;
+    for (auto dim : shape) {
+      TORCH_CHECK(
+          dim < 0 || view.size(axis) == dim,
+          "interaction graph shape mismatch at input ",
+          i);
+      ++axis;
+    }
+    return view;
+  }
+};
+
 template <Device D, typename Fn>
 void with_device_guard(const Tensor& anchor, Fn&& fn) {
 #ifdef __CUDACC__

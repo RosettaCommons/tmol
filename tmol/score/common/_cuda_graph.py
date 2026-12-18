@@ -1,6 +1,27 @@
 """CUDA scoring capture with ownership that follows its pending backwards."""
 
+from contextlib import contextmanager
+import gc
+import threading
+
 import torch
+
+_CAPTURE_LOCK = threading.RLock()
+
+
+@contextmanager
+def capture_guard():
+    """Serialize CUDA capture and keep cyclic finalizers outside recording."""
+    # Entering a CUDA graph synchronizes the device. Both synchronization
+    # and destroying an older graph would invalidate another capture.
+    with _CAPTURE_LOCK:
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            yield
+        finally:
+            if enabled:
+                gc.enable()
 
 
 class _ReplayScoringGraph(torch.autograd.Function):
@@ -74,7 +95,11 @@ class CapturedScoringGraph(torch.nn.Module):
         inputs = (example_coords,) + self._parameters_for_capture
         differentiable = tuple(value for value in inputs if value.requires_grad)
 
-        with torch.cuda.device(example_coords.device), torch.enable_grad():
+        with (
+            capture_guard(),
+            torch.cuda.device(example_coords.device),
+            torch.enable_grad(),
+        ):
             torch.cuda.synchronize()
             # Torch's default graph-capture stream may belong to another
             # device. Warm and capture on the same explicit device stream.

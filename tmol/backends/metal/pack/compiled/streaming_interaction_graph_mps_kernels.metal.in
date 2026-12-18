@@ -39,4 +39,4 @@ TMOL_IG_ENTRY(
     ig_note_chunk_pair<DeviceOperations, tmol::Device::MPS>)
 TMOL_IG_ENTRY(
     ig_accumulate_entries_f32,
-    ig_accumulate_entry<tmol::Device::MPS, float>)
+    ig_accumulate_entry<tmol::Device::MPS>)
