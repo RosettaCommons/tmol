@@ -7,7 +7,6 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from tmol_core.cache import AnnotationKey, PreparationCache
-from tmol_core.runtime import to_numpy
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +281,8 @@ class PalettePreparation(ScoreTerm):
         """Check only the current residue identities, never a design palette."""
         if self.applies is None:
             return True
+        from tmol_core.runtime import to_numpy
+
         return self.applies(pbt.active_block_types, to_numpy(indices))
 
     def setup_native(self, database):

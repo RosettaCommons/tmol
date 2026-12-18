@@ -20,10 +20,7 @@ from tmol_core.pack.conformer_merge import (
     run_conformer_samplers,
     validate_conformer_samples,
 )
-from tmol_core.pack.correlation import (
-    correlated_groups_from_sample_dicts,
-    correlation_indices,
-)
+from tmol_core.pack.correlation import correlated_groups_from_sample_dicts
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
 from tmol_core.pack.samplers import _check_task_sample_budget
 from tmol_core.pack.task import PackerTask, SetPackerTask
@@ -544,31 +541,18 @@ def _assembly_plan(
     )
     origins = prepare_conformer_origins(shape, pose_of, block_of, choices)
     first_type = np.full(shape, -1, np.int32)
-    occ = origins[2] > 0
-    first_type[occ] = types[origins[3][occ]]
-    group_ids = correlation_indices(shape, groups, origins[2])
-    atom_poses = np.repeat(origins[4], layout.n_atoms)
-    dev = jax.device_put(
-        tuple(map(_host_i32, (*origins, first_type, group_ids, atom_poses))), device
+    occ = origins.n_rots_for_block > 0
+    first_type[occ] = types[origins.rot_offset_for_block[occ]]
+    host = origins.host_indices(
+        groups=groups,
+        first_rot_block_type=first_type,
+        pose_ind_for_atom=np.repeat(origins.pose_for_rot, layout.n_atoms),
     )
     fields = dict(
-        zip(
-            (
-                "n_rots_for_pose",
-                "rot_offset_for_pose",
-                "n_rots_for_block",
-                "rot_offset_for_block",
-                "pose_for_rot",
-                "block_ind_for_rot",
-                "first_rot_block_type",
-                "group_for_block",
-                "pose_ind_for_atom",
-            ),
-            dev,
-        ),
+        **jax.device_put(host, device),
         block_type_ind_for_rot=type_indices,
         coord_offset_for_rot=target_offsets,
-        max_n_rots_per_pose=int(origins[0].max(initial=0)),
+        max_n_rots_per_pose=int(origins.n_rots_for_pose.max(initial=0)),
         correlated_groups=groups,
         context=ConformerContext(poses),
     )

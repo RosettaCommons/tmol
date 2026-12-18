@@ -131,7 +131,10 @@ class PoseStack:
         if hit is not None:
             return hit
         val = fn()
-        arrays = val if isinstance(val, tuple) else (val,)
+        if isinstance(val, dict):
+            arrays = val.values()
+        else:
+            arrays = val if isinstance(val, tuple) else (val,)
         if not any(map(self._backend().is_tracer, arrays)):
             self._rot_cache[key] = val
         return val

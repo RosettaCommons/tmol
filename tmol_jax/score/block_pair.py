@@ -6,9 +6,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.array import check_int32, exclusive_cumsum
-from tmol_core.pack.conformer_merge import conformer_origin_prefixes
-from tmol_core.pack.correlation import correlation_indices
+from tmol_core.array import exclusive_cumsum
+from tmol_core.pack.conformer_merge import ConformerOrigins, conformer_origin_prefixes
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
 from tmol_core.pack.streaming import rotamer_pair_bound
 from tmol_core.scoring.score_function import normalized_movable_blocks
@@ -42,40 +41,32 @@ def _selected_pair_scores(values, indices, selected, *, block_shape, sum_terms):
     return scores.at[..., i, j].get(mode="fill").sum(axis=-1)
 
 
-def _current_conformers(pose, types):
+def _current_indices(pose, types):
     # A fixed pose has exactly one conformer per real block.
     real = types >= 0
     p, b = np.nonzero(real)
-    counts_pose, offsets_pose, counts, offsets = conformer_origin_prefixes(
-        real.ravel(), types.shape
+    origins = ConformerOrigins(
+        *conformer_origin_prefixes(real.ravel(), types.shape), p, b
     )
-    if rotamer_pair_bound(counts_pose) > np.iinfo(np.int32).max:
+    if rotamer_pair_bound(origins.n_rots_for_pose) > np.iinfo(np.int32).max:
         raise OverflowError("dense block-pair count exceeds native int32 capacity")
+    host = origins.host_indices(
+        block_type_ind_for_rot=types[p, b],
+        coord_offset_for_rot=np.asarray(pose.block_coord_offset)[p, b]
+        + p * pose.coords.shape[1],
+        pose_ind_for_atom=np.repeat(np.arange(types.shape[0]), pose.coords.shape[1]),
+    )
+    return dict(
+        **jax.device_put(host, pose.device),
+        max_n_rots_per_pose=int(origins.n_rots_for_pose.max(initial=0)),
+    )
 
-    def put_i32(v):
-        return jax.device_put(
-            check_int32(v, "block-pair identities exceed native int32 capacity"),
-            pose.device,
-        )
 
+def _current_conformers(pose, types):
     return RotamerSet(
-        n_rots_for_pose=put_i32(counts_pose),
-        rot_offset_for_pose=put_i32(offsets_pose),
-        n_rots_for_block=put_i32(counts),
-        rot_offset_for_block=put_i32(offsets),
-        pose_for_rot=put_i32(p),
-        block_type_ind_for_rot=put_i32(types[p, b]),
-        block_ind_for_rot=put_i32(b),
-        coord_offset_for_rot=put_i32(
-            np.asarray(pose.block_coord_offset)[p, b] + p * pose.coords.shape[1]
-        ),
+        **pose._cached("current_indices", lambda: _current_indices(pose, types)),
         coords=pose.coords.reshape(-1, 3),
-        group_for_block=put_i32(correlation_indices(types.shape, (), counts)),
         first_rot_block_type=pose.block_type_ind,
-        pose_ind_for_atom=put_i32(
-            np.repeat(np.arange(types.shape[0]), pose.coords.shape[1])
-        ),
-        max_n_rots_per_pose=int(counts_pose.max(initial=0)),
         context=ConformerContext(pose),
     )
 
