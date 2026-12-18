@@ -51,7 +51,6 @@ from tmol_core.scoring.tensor_store import (
     run_batch_opth,
     validate_opth_coords,
     read_record_numpy,
-    write_tensor_record,
 )
 from tmol_jax._dlpack import (
     dlpack_all_finite,
@@ -163,13 +162,11 @@ def _convert_mode(raw: np.ndarray, mode: str) -> np.ndarray:
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per JAX device."""
 
-    def __init__(self, runtime_id: str | None = None) -> None:
-        super().__init__(runtime_id)
-        self._dev_cache: dict[tuple[str, str], jax.Array] = {}
+    _move = staticmethod(jax.device_put)
 
     @property
     def nbytes(self) -> int:
-        src = self._dev_cache.values() if self._dev_cache else self._tables.values()
+        src = self._derived.values() if self._derived else self._tables.values()
         return sum(int(a.nbytes) for a in src)
 
     _to_numpy = staticmethod(_jax_to_numpy)
@@ -195,26 +192,12 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
 
     def _resolve(self, key: str, mode: str = "raw") -> jax.Array:
         ck = (mode, key)
-        if (hit := self._dev_cache.get(ck)) is not None:
+        if (hit := self._derived.get(ck)) is not None:
             return hit
         arr = _convert_mode(self._tables[key], mode)
         dev_arr = jax.device_put(np.ascontiguousarray(arr), self.device)
-        self._dev_cache[ck] = dev_arr
+        self._derived[ck] = dev_arr
         return dev_arr
-
-    def to(self, device: jax.Device | str) -> ScoringTensorParameters:
-        target = self._resolve_device(device)
-        res = type(self)(self.runtime_id)
-        res.device, res._sealed = target, self._sealed
-        res._tables = dict(self._tables)
-        res._dev_cache = {
-            ck: jax.device_put(arr, target) for ck, arr in self._dev_cache.items()
-        }
-        return res
-
-    @staticmethod
-    def _write(target, payload):
-        return write_tensor_record(target, payload, to_numpy=_jax_to_numpy)
 
     @staticmethod
     def _read(path, max_bytes):

@@ -55,22 +55,17 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
     }
     for i, (key, p) in enumerate(poses.items()):
         with store.writer(tmp_path, shard_index=i, shard_count=len(poses)) as writer:
-            with writer.lock(key):
-                writer.add_pose(key, p, optimize_hydrogens=key != "dna")
-                writer.update_metadata(key, {"tag": key})
+            writer.add_pose(key, p, optimize_hydrogens=key != "dna")
     seal = store.seal(tmp_path, sqlite_threshold=1)
     assert seal["rows_sqlite"]["count"] == len(poses)
     with store.writer(tmp_path) as writer:
         with pytest.raises(ValueError, match="record fields"):
             writer.update_metadata("ubq", {"n_heavy": -1})
-        assert writer.reusable_manifest(sqlite_threshold=1) == seal
+        assert store.seal(tmp_path, sqlite_threshold=1) == seal
         writer.update_metadata("ubq", {"revision": 2})
-        assert writer.reusable_manifest(sqlite_threshold=1) is None
     with pytest.raises(ValueError, match="changed after sealing"):
         store(tmp_path, device=device)
-    checked = {}
-    store.seal(tmp_path, sqlite_threshold=1, row_validator=checked.__setitem__)
-    assert checked.keys() == poses.keys()
+    store.seal(tmp_path, sqlite_threshold=1)
 
     with (
         backend.double_precision(),
@@ -143,11 +138,11 @@ def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     backend.assert_close(rotated, builder(heavy)[..., [1, 2, 0]], rtol=1e-5, atol=2e-5)
 
 
-def test_methyl_order_is_per_sample(backend, api, pose):
-    with backend.double_precision():
-        bound = api.score.EnergyTensorPlan.from_pose(
-            pose, optimize_hydrogens=False
-        ).bind()
+def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
+    store_cls = api.score.EnergyTensorStore
+    store_cls.from_poses(tmp_path, {"a": pose, "b": pose}, optimize_hydrogens=False)
+    with backend.double_precision(), store_cls(tmp_path, device=device) as store:
+        bound = store["a"]
         h = backend.numpy(bound.heavy_coords(pose)).astype(np.float64)
         val = pose.block_type(0, 4)
         offset = int(pose.block_coord_offset[0, 4])
@@ -161,23 +156,16 @@ def test_methyl_order_is_per_sample(backend, api, pose):
             k: (api.io.MethylBranch("VAL", ids, s),)
             for k, s in (("a", sign), ("b", -sign))
         }
-        metadata = {"a": {}, "b": {}}
         evaluate = backend.scorer_value_and_grad
         e, g = evaluate(bound, backend.array(h))
         other, flipped = evaluate(bound, backend.array(h[swap]))
-        with api.score.EnergyTensorStore.from_bound(
-            metadata, dict.fromkeys(metadata, bound)
-        ) as store:
 
-            store.clear_cache()
-            assert store.acquire_batch(["a", "a"]) == {"a": bound}
+        def normalized(x):
+            return store.score_batch(["a", "b", "a"], x, methyl_branches=branches)
 
-            def normalized(x):
-                return store.score_batch(["a", "b", "a"], x, methyl_branches=branches)
-
-            result = evaluate(normalized, backend.array(np.stack([h, h, h[swap]])))
-            expected = ([e.item(), other.item(), e.item()], [g, flipped[swap], g[swap]])
-            _compare(result, expected, rtol=1e-5, atol=1e-8)
+        result = evaluate(normalized, backend.array(np.stack([h, h, h[swap]])))
+        expected = ([e.item(), other.item(), e.item()], [g, flipped[swap], g[swap]])
+        _compare(result, expected, rtol=1e-5, atol=1e-8)
 
 
 @pytest.mark.parametrize("optimize", [False, True])

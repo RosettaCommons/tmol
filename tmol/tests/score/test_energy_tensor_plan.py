@@ -123,11 +123,6 @@ def test_inference_then_training(tmp_path, torch_device, monkeypatch):
             torch.autograd.grad(losses, (x, y)), tuple(expected), rtol=0, atol=0
         )
         torch.testing.assert_close(bound(h), direct(h))
-        other = EnergyTensorPlan.load(
-            tmp_path / "one.bin", dtype=torch.float32, device=torch_device
-        )
-        with pytest.raises(ValueError, match="scoring dtype"):
-            EnergyTensorStore.from_bound({"a": {}, "b": {}}, {"a": bound, "b": other})
 
 
 def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):

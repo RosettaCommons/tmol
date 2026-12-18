@@ -14,10 +14,9 @@ from tmol_core.scoring import tensor_store as ts
 class _Store(ts.BaseEnergyTensorStore):
     def __init__(self, budget, cache_bytes=0):
         self.loads = Counter()
-        rows = {k: {"record": {"decoded_bytes": 1}} for k in ("aa", "bb", "cc")}
-        self._configure_common(
-            {}, "test", None, None, None, rows, (cache_bytes, budget, 0), 1, 1
-        )
+        self.rows = {k: {"record": {"decoded_bytes": 1}} for k in ("aa", "bb", "cc")}
+        self.device = None
+        self._init_cache(cache_bytes, budget, 1)
 
     def _load_plan_worker(self, key):
         self.loads[key] += 1
@@ -85,14 +84,9 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
     assert not (tmp_path / "store").exists()
 
 
-def test_indexed_rows_for_sparse_and_full_reports(tmp_path):
+def test_sqlite_row_count_and_iteration(tmp_path):
     rows = {str(i): {"id": str(i)} for i in range(2050)}
     spec = ts.write_sqlite_index(tmp_path, rows.items())
-    manifest = {"rows_sqlite": spec}
-    assert dict(ts._indexed_rows(tmp_path, manifest, {"2", "missing"})) == {
-        "2": rows["2"]
-    }
-    assert dict(ts._indexed_rows(tmp_path, manifest, rows)) == rows
     path = tmp_path / spec["file"]
     with pytest.raises(ValueError, match="count differs"):
         ts.SqliteRowMap(path, expected_count=len(rows) + 1)

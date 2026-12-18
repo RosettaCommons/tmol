@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import os
-import sys
 
-from tmol_core import chemical
-from tmol_core.chemical import (  # noqa: F401
+from tmol_core.chemical import _l_base_name  # noqa: F401
+from .chemical import (  # noqa: F401
     AtomType,
     ChemicalDatabase,
     RawResidueType,
-    _l_base_name,
 )
 from tmol_core.chemical.patching import PatchedChemicalDatabase  # noqa: F401
 from .scoring import ScoringDatabase  # noqa: F401
@@ -24,9 +22,6 @@ from tmol_core.database.context import (  # noqa: F401
     _inject_residue_params,  # noqa: F401
 )
 from tmol_core.chemical.default import default_patched_chemical_database
-
-# Keep the documented tmol.database.chemical path for existing callers.
-sys.modules[f"{__name__}.chemical"] = chemical
 
 
 class ParameterDatabase(_ParameterDatabase):

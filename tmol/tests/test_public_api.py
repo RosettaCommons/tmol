@@ -27,10 +27,13 @@ def test_public_package_all_is_explicit_and_resolvable(module_name):
 
 
 def test_chemical_schema_import_preserves_type_identity():
-    from tmol.database.chemical import RawResidueType
-    from tmol_core import chemical
+    from tmol.database import chemical
+    import tmol_core.chemical as schema
 
-    assert RawResidueType is chemical.RawResidueType
+    assert chemical is not schema
+    assert all(
+        getattr(chemical, name) is getattr(schema, name) for name in chemical.__all__
+    )
 
 
 def test_pose_builder_uses_its_canonical_module():
