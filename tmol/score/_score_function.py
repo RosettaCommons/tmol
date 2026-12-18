@@ -1269,6 +1269,9 @@ class WholePoseScoringModule(_WholePoseValueAndGrad):
                     self.weights,
                     shared_block_neighbors_fn=self._build_shared_block_neighbors,
                 )
+            # A single channel needs neither concatenation nor reduction.
+            if self.weights.shape[0] == 1 and self.movable_blocks is None:
+                return self.term_modules[0](coords)[0] * self.weights[0]
         if (
             sum_terms
             and apply_weights

@@ -44,13 +44,19 @@ _OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
 _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
 
 
+def has_generic_atoms(types, indices, rosetta_typed):
+    """Only generic atom types can own a generic torsion or improper."""
+    return any(
+        atom.atom_type not in rosetta_typed
+        for i in numpy.unique(indices[indices >= 0])
+        for atom in types[i].atoms
+    )
+
+
 class GenBondedPalette(PalettePreparation):
     def applies(self, types, indices):
-        rosetta = self.param_db.scoring.genbonded.rosetta_typed
-        return any(
-            a.atom_type not in rosetta
-            for i in numpy.unique(indices[indices >= 0])
-            for a in types[i].atoms
+        return has_generic_atoms(
+            types, indices, self.param_db.scoring.genbonded.rosetta_typed
         )
 
     def prepare_native(self, pbt):

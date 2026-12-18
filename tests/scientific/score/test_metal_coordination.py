@@ -374,7 +374,10 @@ def test_block_pair_sums_to_whole_pose(
         (disabled.render_whole_pose_scoring_module, whole),
         (disabled.render_block_pair_scoring_module, pairs),
     ):
-        result = render(pose_stack)(coords, sum_terms=False)
+        scorer = render(pose_stack)
+        result = scorer(coords, sum_terms=False)
+        _, grad = backend.scorer_value_and_grad(scorer, coords)
+        np.testing.assert_array_equal(grad, 0)
         np.testing.assert_array_equal(
             to_numpy(result), np.zeros_like(to_numpy(expected))[None], strict=True
         )

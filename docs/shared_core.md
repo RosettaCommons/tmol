@@ -151,8 +151,9 @@ of the block pairs with `include_frozen_energy=False` on the whole-pose scorer.
 For a bonded or connection term, an optional `applies(types, indices)`
 method receives the palette and the current block type indices as a NumPy
 array. Return false when the term is zero for this pose. Whole-pose and
-block-pair scoring preserve its output channels. Packing considers the
-full rotamer set because a substitution can activate the term.
+block-pair scoring preserve its output channels and return zero coordinate
+gradients, even if it is the only term. Packing considers the full rotamer
+set because a substitution can activate the term.
 
 For configurable bonded or connection tables, declare the option names
 in `TermSpec.options`. Implement `set_options` on your `PalettePreparation`

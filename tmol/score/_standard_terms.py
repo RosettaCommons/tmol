@@ -86,6 +86,7 @@ from tmol_core.scoring.elec import (  # noqa: F401
 from tmol_core.scoring.genbonded import (  # noqa: F401
     MAX_HIER_DEPTH,
     GenBondedPreparation,
+    has_generic_atoms,
     _linear_centers,
 )
 from tmol_core.scoring.hbond import (
@@ -1054,6 +1055,13 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
             build,
             fields=_GENBONDED_PACKED_FIELDS,
             block_fields=_GENBONDED_BLOCK_FIELDS,
+        )
+
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
+        return not has_generic_atoms(
+            pose_stack.packed_block_types.active_block_types,
+            pose_stack.block_type_ind.detach().cpu().numpy(),
+            self.gen_database.rosetta_typed,
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
