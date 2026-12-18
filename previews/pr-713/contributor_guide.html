@@ -575,10 +575,13 @@ include the relevant GPU tests or explain why they were not run locally.</p>
 <p>Release notes are built from fragments with
 <a class="reference external" href="https://towncrier.readthedocs.io/">towncrier</a>. A pull request that changes
 what users see adds one fragment to <code class="docutils literal notranslate"><span class="pre">changes/</span></code>, named
-<code class="docutils literal notranslate"><span class="pre">&lt;pull</span> <span class="pre">request&gt;.&lt;type&gt;.md</span></code>, for example <code class="docutils literal notranslate"><span class="pre">712.feature.md</span></code>. Before the pull
-request has a number, name it <code class="docutils literal notranslate"><span class="pre">+&lt;short-name&gt;.&lt;type&gt;.md</span></code>; the number can be
-added once it exists, so the notes link to it. Write one or two sentences for
-users, in Markdown.</p>
+<code class="docutils literal notranslate"><span class="pre">+&lt;short-name&gt;.&lt;type&gt;.md</span></code>, for example <code class="docutils literal notranslate"><span class="pre">+ligand-logging.feature.md</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">&lt;pull</span> <span class="pre">request&gt;.&lt;type&gt;.md</span></code> if you already know the number; CI checks that a
+numbered fragment uses its pull request’s number. At release, each <code class="docutils literal notranslate"><span class="pre">+</span></code> fragment
+is renamed after the pull request that added it, so the notes link to it; you
+don’t need to rename it. A number written in the name is kept even when the
+change reaches the main branch inside another pull request, as in a stack. Write one or two sentences for users, in
+Markdown.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Type</p></th>
@@ -612,8 +615,9 @@ call, its replacement and what changed:</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>| <span class="sb">`pose_stack_from_file(path, device)`</span> | <span class="sb">`pose_stack_from_file(path, device=device)`</span> | <span class="sb">`device`</span> is keyword-only |
 </pre></div>
 </div>
-<p>Pre-commit rejects an empty fragment, a heading, and a <code class="docutils literal notranslate"><span class="pre">breaking</span></code> fragment that
-isn’t one table row with every cell filled in. The “Release notes” check on each
+<p>Pre-commit rejects a name that starts with neither a number nor <code class="docutils literal notranslate"><span class="pre">+</span></code>, an empty
+fragment, a heading, a code block (use inline code), and a <code class="docutils literal notranslate"><span class="pre">breaking</span></code> fragment
+that isn’t one table row with every cell filled in. The “Release notes” check on each
 pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
 the pull request <code class="docutils literal notranslate"><span class="pre">skip-release-notes</span></code> and the check is skipped. Preview the
 notes for the pending fragments with:</p>
@@ -624,8 +628,16 @@ notes for the pending fragments with:</p>
 <section id="making-a-release">
 <h2>Making a release<a class="headerlink" href="#making-a-release" title="Link to this heading">#</a></h2>
 <ol class="arabic simple">
-<li><p>Set the new version in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, and the version and <code class="docutils literal notranslate"><span class="pre">tmol==</span></code> pin
-in <code class="docutils literal notranslate"><span class="pre">packages/cu12/pyproject.toml</span></code> and <code class="docutils literal notranslate"><span class="pre">packages/cu13/pyproject.toml</span></code>.</p></li>
+<li><p>Set the new version in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, both as <code class="docutils literal notranslate"><span class="pre">version</span></code> and in the
+<code class="docutils literal notranslate"><span class="pre">tmol-ops-cu12==</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol-ops-cu13==</span></code> pins of its <code class="docutils literal notranslate"><span class="pre">cu12</span></code> and <code class="docutils literal notranslate"><span class="pre">cu13</span></code>
+extras, and the version and <code class="docutils literal notranslate"><span class="pre">tmol==</span></code> pin in <code class="docutils literal notranslate"><span class="pre">packages/cu12/pyproject.toml</span></code>
+and <code class="docutils literal notranslate"><span class="pre">packages/cu13/pyproject.toml</span></code>.</p></li>
+<li><p>Run <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/name_release_fragments.py</span></code>. It renames each
+<code class="docutils literal notranslate"><span class="pre">+&lt;name&gt;.&lt;type&gt;.md</span></code> fragment after the pull request whose commit added it,
+read from the <code class="docutils literal notranslate"><span class="pre">(#N)</span></code> in the squash-merge subject, and lists any it can’t
+name, such as fragments from rebase-merged pull requests; rename those by
+hand if you know the number, or they keep no link. Use <code class="docutils literal notranslate"><span class="pre">--dry-run</span></code> to
+preview.</p></li>
 <li><p>Run <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span> <span class="pre">--version</span> <span class="pre">X.Y.Z</span> <span class="pre">--yes</span></code>. It writes
 <code class="docutils literal notranslate"><span class="pre">docs/release_notes/X.Y.Z.md</span></code> from the fragments and removes them.</p></li>
 <li><p>Add a short introduction under the title of the new notes, edit the
@@ -634,6 +646,11 @@ generated text where needed, and add the file to the release notes in
 <li><p>Label the release pull request <code class="docutils literal notranslate"><span class="pre">skip-release-notes</span></code>, merge it, then push the
 tag <code class="docutils literal notranslate"><span class="pre">vX.Y.Z</span></code>. The publish workflow uses the notes file as the GitHub release
 text.</p></li>
+<li><p>Once the wheels are published, point the Colab tutorials at them: set
+<code class="docutils literal notranslate"><span class="pre">TMOL_RELEASE</span></code> in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/notebook_setup.py</span></code>, and the version the
+setup installs in <code class="docutils literal notranslate"><span class="pre">docs/installation.md</span></code> and
+<code class="docutils literal notranslate"><span class="pre">docs/tutorial/01_tmol_tutorial.ipynb</span></code>. Colab needs published wheels, so
+these stay on the previous release until then.</p></li>
 </ol>
 </section>
 <section id="api-documentation">
