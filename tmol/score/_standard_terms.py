@@ -654,6 +654,11 @@ class _LKBallRotamers:
     """Reuse waters across packing pages within one rendered scorer."""
 
     ops: Any
+    _cache = None
+
+    def _discard(self, owner):
+        if self._cache is not None and self._cache[0] is owner:
+            self._cache = None
 
     def __call__(self, *args):
         common, params, (pairs, indices) = args[:14], args[14:-2], args[-2:]
@@ -661,7 +666,7 @@ class _LKBallRotamers:
         keep = not coords.is_inference() and not (
             torch.is_grad_enabled() and coords.requires_grad
         )
-        cached = getattr(self, "_cache", None) if keep else None
+        cached = self._cache if keep else None
         if (
             cached is not None
             and cached[0]() is coords
@@ -671,7 +676,11 @@ class _LKBallRotamers:
         else:
             waters = LKBallEnergyTerm._generate_waters((*common[:-1], *params[:20]))
             if keep:
-                self._cache = (weakref.ref(coords), coords._version, waters)
+                self._cache = (
+                    weakref.ref(coords, self._discard),
+                    coords._version,
+                    waters,
+                )
         return self.ops.rotamer(
             *_lk_ball_args(common, params, pairs), indices, waters=waters
         )

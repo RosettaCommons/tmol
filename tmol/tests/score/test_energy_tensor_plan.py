@@ -1,4 +1,5 @@
 import copy
+import weakref
 
 import numpy as np
 import pytest
@@ -534,6 +535,24 @@ def test_cpu_export_matches_cuda_packing_and_backward(ubq_pdb, tmp_path):
     )(live)
     got = _bind_scorer(final, params, torch.float64)[0](live)
     _assert_energy_and_grad(got, want, live)
+
+
+def test_opth_water_cache_lifetime(torch_device):
+    pose = extended_pose_stack_from_sequences("ASL", device=torch_device)
+    packed = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)._opth
+    term = next(t for t in packed.scorer.term_modules if t.classname == "LKBall")
+    with torch.no_grad():
+        coords = packed.conformers.build(pose.coords)
+        term(coords)
+        waters = weakref.ref(term.term_score_poses._cache[2])
+        term(coords)
+        assert waters() is term.term_score_poses._cache[2]
+        coords.add_(0.01)
+        term(coords)
+        assert waters() is None
+        waters = weakref.ref(term.term_score_poses._cache[2])
+        del coords
+        assert waters() is None
 
 
 def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
