@@ -128,6 +128,16 @@ def test_valid_fragments_pass(project, capsys, name, text):
         ("800.feature.md", "  \n\n", "is empty"),
         ("800.feature.md", "<!-- only a comment -->\n", "is empty"),
         ("800.feature.md", "## Big news\nAdded it.\n", "contains a heading"),
+        (
+            "800.docs.md",
+            "Documented it:\n\n```python\nx = f()\n```\n",
+            "contains a code block; use inline code in backticks",
+        ),
+        (
+            "800.docs.md",
+            "Documented it:\n\n~~~\nx = f()\n~~~\n",
+            "contains a code block",
+        ),
         ("800.feature.txt", "Added it.\n", "name must be"),
         ("800.feat.md", "Added it.\n", "type must be one of"),
         (

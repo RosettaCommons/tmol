@@ -10,6 +10,8 @@ places in the migration table. This script rejects, for each fragment:
   other first part as a pull request number);
 - no text, once HTML comments are removed;
 - a Markdown heading, which would break the structure of the notes;
+- a fenced code block, which the pull request link after it would leave
+  unclosed;
 - for ``breaking``: anything but one table row,
   ``| existing call | updated call | change |``, with every cell filled in and
   no ``TODO`` left, after an optional ``<!-- ... -->`` comment.
@@ -65,6 +67,10 @@ def fragment_problems(path: Path, types: set[str]) -> list[str]:
     problems = []
     if any(line.lstrip().startswith("#") for line in lines):
         problems.append("contains a heading; the notes add their own")
+    # The pull request link would follow the closing fence, which then no
+    # longer closes the block, and the rest of the notes would be code.
+    if any(line.lstrip().startswith(("```", "~~~")) for line in lines):
+        problems.append("contains a code block; use inline code in backticks")
     if fragment_type == "breaking":
         cells = _table_cells(lines[0]) if len(lines) == 1 else None
         if cells is None or len(cells) != 3:

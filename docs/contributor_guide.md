@@ -124,8 +124,8 @@ call, its replacement and what changed:
 ```
 
 Pre-commit rejects a name that starts with neither a number nor `+`, an empty
-fragment, a heading, and a `breaking` fragment that isn't one table row with
-every cell filled in. The "Release notes" check on each
+fragment, a heading, a code block (use inline code), and a `breaking` fragment
+that isn't one table row with every cell filled in. The "Release notes" check on each
 pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
 the pull request `skip-release-notes` and the check is skipped. Preview the
 notes for the pending fragments with:
