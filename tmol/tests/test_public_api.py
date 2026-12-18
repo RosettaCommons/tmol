@@ -26,6 +26,13 @@ def test_public_package_all_is_explicit_and_resolvable(module_name):
     assert_public_exports(import_module(module_name))
 
 
+def test_chemical_schema_import_preserves_type_identity():
+    from tmol.database.chemical import RawResidueType
+    from tmol_core import chemical
+
+    assert RawResidueType is chemical.RawResidueType
+
+
 def test_pose_builder_uses_its_canonical_module():
     from tmol import PoseStackBuilder
     from tmol_core.pose import builder
