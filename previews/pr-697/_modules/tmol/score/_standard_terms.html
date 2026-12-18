@@ -533,7 +533,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.bonds</span><span class="w"> </span><span class="kn">import</span> <span class="n">native_bond_inputs</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.tensor_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_score_inputs</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.tensor_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_score_inputs</span><span class="p">,</span> <span class="n">rotamer_score_indices</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.streaming</span><span class="w"> </span><span class="kn">import</span> <span class="n">block_pair_count</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tiling</span><span class="w"> </span><span class="kn">import</span> <span class="n">tile_subset_indices</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring</span><span class="w"> </span><span class="kn">import</span> <span class="n">constraints</span> <span class="k">as</span> <span class="n">_cphys</span>
@@ -564,6 +564,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.elec</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">ElecBlockGeometry</span> <span class="k">as</span> <span class="n">_BlockGeometry</span><span class="p">,</span>
     <span class="n">ElecBlockParameters</span> <span class="k">as</span> <span class="n">_BlockParameters</span><span class="p">,</span>
+    <span class="n">charge_override_settings</span><span class="p">,</span>
     <span class="n">native_elec_global_parameters</span><span class="p">,</span>
     <span class="n">pack_elec_parameters</span><span class="p">,</span>
     <span class="n">prepare_elec_block</span><span class="p">,</span>
@@ -790,6 +791,18 @@
     <span class="n">block_geometry</span><span class="p">:</span> <span class="nb">tuple</span>
 
 
+<span class="n">_ELEC_FIELDS</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s2">"elec_partial_charge"</span><span class="p">,</span>
+    <span class="s2">"elec_inter_repr_path_distance"</span><span class="p">,</span>
+    <span class="s2">"elec_intra_repr_path_distance"</span><span class="p">,</span>
+<span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_elec_key</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">block_types</span><span class="p">):</span>
+    <span class="n">settings</span> <span class="o">=</span> <span class="n">charge_override_settings</span><span class="p">(</span><span class="n">block_types</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">AnnotationKey</span><span class="p">(</span><span class="n">key</span><span class="o">.</span><span class="n">sources</span><span class="p">,</span> <span class="n">key</span><span class="o">.</span><span class="n">settings</span> <span class="o">+</span> <span class="n">settings</span><span class="p">)</span> <span class="k">if</span> <span class="n">settings</span> <span class="k">else</span> <span class="n">key</span>
+
+
 <div class="viewcode-block" id="ElecEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.ElecEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">ElecEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
@@ -828,11 +841,6 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_BlockParameters</span><span class="p">:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_block_type</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
-        <span class="n">fields</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="s2">"elec_partial_charge"</span><span class="p">,</span>
-            <span class="s2">"elec_inter_repr_path_distance"</span><span class="p">,</span>
-            <span class="s2">"elec_intra_repr_path_distance"</span><span class="p">,</span>
-        <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">():</span>
             <span class="n">prev</span> <span class="o">=</span> <span class="n">_latest_annotation</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="s2">"_elec_annotation"</span><span class="p">)</span>
@@ -851,9 +859,9 @@
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
             <span class="n">block_type</span><span class="p">,</span>
             <span class="s2">"_elec_annotation"</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_block_annotation_key</span><span class="p">,</span>
+            <span class="n">_elec_key</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_block_annotation_key</span><span class="p">,</span> <span class="p">(</span><span class="n">block_type</span><span class="p">,)),</span>
             <span class="n">build</span><span class="p">,</span>
-            <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">,</span>
+            <span class="n">fields</span><span class="o">=</span><span class="n">_ELEC_FIELDS</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_packed_block_types</span><span class="p">(</span>
@@ -861,11 +869,6 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_PackedElecParameters</span><span class="p">:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
-        <span class="n">bt_fields</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="s2">"elec_partial_charge"</span><span class="p">,</span>
-            <span class="s2">"elec_inter_repr_path_distance"</span><span class="p">,</span>
-            <span class="s2">"elec_intra_repr_path_distance"</span><span class="p">,</span>
-        <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">():</span>
             <span class="n">prev</span> <span class="o">=</span> <span class="n">_latest_annotation</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_elec_annotation"</span><span class="p">)</span>
@@ -881,13 +884,12 @@
                 <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">geom</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">prev</span><span class="o">.</span><span class="n">block_geometry</span><span class="p">)</span>
                 <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span><span class="n">a</span> <span class="ow">is</span> <span class="n">b</span> <span class="k">for</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">geom</span><span class="p">,</span> <span class="n">prev</span><span class="o">.</span><span class="n">block_geometry</span><span class="p">))</span>
             <span class="p">)</span>
-            <span class="n">reuse_lig</span> <span class="o">=</span> <span class="n">prev</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">prev</span><span class="o">.</span><span class="n">rosetta_typed</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">rosetta_typed</span>
             <span class="n">packed</span> <span class="o">=</span> <span class="n">pack_elec_parameters</span><span class="p">(</span>
                 <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
                 <span class="n">blocks</span><span class="p">,</span>
                 <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">,</span>
                 <span class="n">include_geometry</span><span class="o">=</span><span class="ow">not</span> <span class="n">reuse_geom</span><span class="p">,</span>
-                <span class="n">include_ligand_flags</span><span class="o">=</span><span class="ow">not</span> <span class="n">reuse_lig</span><span class="p">,</span>
+                <span class="n">include_ligand_flags</span><span class="o">=</span><span class="n">prev</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="n">charges</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">packed</span><span class="o">.</span><span class="n">charges</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
             <span class="n">inter</span> <span class="o">=</span> <span class="p">(</span>
@@ -902,7 +904,7 @@
             <span class="p">)</span>
             <span class="n">all_lig</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="n">prev</span><span class="o">.</span><span class="n">all_ligand_typed</span>
-                <span class="k">if</span> <span class="n">reuse_lig</span>
+                <span class="k">if</span> <span class="n">prev</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
                 <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">packed</span><span class="o">.</span><span class="n">all_ligand_typed</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
             <span class="p">)</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">elec_partial_charge</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">elec_inter_repr_path_distance</span> <span class="o">=</span> <span class="n">charges</span><span class="p">,</span> <span class="n">inter</span>
@@ -917,10 +919,10 @@
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
             <span class="s2">"_elec_annotation"</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span>
+            <span class="n">_elec_key</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">),</span>
             <span class="n">build</span><span class="p">,</span>
-            <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">bt_fields</span><span class="p">,</span> <span class="s2">"elec_all_atoms_ligand_typed"</span><span class="p">),</span>
-            <span class="n">block_fields</span><span class="o">=</span><span class="n">bt_fields</span><span class="p">,</span>
+            <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">_ELEC_FIELDS</span><span class="p">,</span> <span class="s2">"elec_all_atoms_ligand_typed"</span><span class="p">),</span>
+            <span class="n">block_fields</span><span class="o">=</span><span class="n">_ELEC_FIELDS</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span>
@@ -972,16 +974,9 @@
             <span class="o">*</span><span class="n">pose_score_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
         <span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="n">r</span> <span class="o">=</span> <span class="n">rotamer_set</span>
         <span class="n">common</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">coord_offset_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="kc">None</span><span class="p">,</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">rot_offset_for_block</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">first_rot_block_type</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">block_ind_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">pose_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">r</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
+            <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
+            <span class="o">*</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">rotamer_score_indices</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">)),</span>
         <span class="p">)</span>
     <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
         <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span>
