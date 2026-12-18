@@ -527,6 +527,18 @@ class ScoreFunction(ScoreTermLifecycle):
 
     device = property(lambda self: self._device)
 
+    def _prepare_weight(self, weight):
+        dtype = self._weights.dtype
+        if isinstance(weight, torch.Tensor):
+            # Keep the autograd edge when storing a trainable scalar.
+            weight = weight.reshape(()).to(dtype=dtype)
+            return weight, weight.item()
+        if dtype == torch.float32:
+            value = ctypes.c_float(weight).value
+        else:
+            value = torch.as_tensor(weight, dtype=dtype, device="cpu").item()
+        return value, value
+
     def _store_weight(self, channel, weight):
         self._weights[channel.value] = weight
         self._weights_tensor_out_of_date = True
