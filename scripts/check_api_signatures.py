@@ -31,7 +31,8 @@ snapshot can be staged with the change.
 A break is accepted only with a migration entry, committed with the change: a
 towncrier release note fragment, ENTRIES/+<signature>.breaking.md, that is one
 row of the release's migration table, giving an existing call and its
-replacement. For a break without one, the script writes the row with TODO in
+replacement. An entry is found by the signature in its tmol-api comment, so it
+may be renamed to <pull request>.breaking.md. For a break without one, the script writes the row with TODO in
 place of the calls. Once every break has a complete entry, the break is
 recorded like a compatible change. ``towncrier build`` publishes the entries in
 the release notes and removes them. An entry describes the break from the
@@ -494,9 +495,37 @@ def _case_anchors() -> dict[str, str]:
     }
 
 
+def _entry_files(root: Path) -> dict[str, Path]:
+    """{signature: path} of every entry in ENTRIES, whatever its file name.
+
+    An entry is found by the signature in its tmol-api comment, so it can be
+    renamed to its pull request's number, ``<number>.breaking.md``, for the
+    release notes to link to it. Breaking fragments without the comment, for
+    breaks this check can't see, are not entries.
+    """
+    found: dict[str, Path] = {}
+    folder = root / ENTRIES
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.glob("*.breaking.md")):
+        name = path.relative_to(root).as_posix()
+        key = _parse_entry(path.read_text(), name).get("signature")
+        if key is None:
+            continue
+        if key in found:
+            first = found[key].relative_to(root).as_posix()
+            raise EntryError(
+                f"{first} and {name} are both migration entries for {key}; "
+                "delete one"
+            )
+        found[key] = path
+    return found
+
+
 def _entry_path(root: Path, key: str) -> Path:
+    """The entry for ``key``, or where the hook writes a new one."""
     # "+" marks a towncrier fragment that names no pull request.
-    return root / ENTRIES / f"+{key}.breaking.md"
+    return _entry_files(root).get(key, root / ENTRIES / f"+{key}.breaking.md")
 
 
 def _cells(row: str) -> list[str] | None:
@@ -512,8 +541,8 @@ class EntryError(Exception):
 
 
 def _read_entry(root: Path, key: str) -> dict | None:
-    path = _entry_path(root, key)
-    if not path.is_file():
+    path = _entry_files(root).get(key)
+    if path is None:
         return None
     return _parse_entry(path.read_text(), path.relative_to(root).as_posix())
 
@@ -713,6 +742,25 @@ def _git_show(root: Path, ref: str, path: Path) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
+def _base_entries(root: Path, base: str) -> dict[str, tuple[str, str]]:
+    """{signature: (name, text)} of the entries at ``base``."""
+    names = subprocess.run(
+        ["git", "ls-tree", "--name-only", base, f"{ENTRIES.as_posix()}/"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    found = {}
+    for name in names:
+        if not name.endswith(".breaking.md"):
+            continue
+        text = _git_show(root, base, Path(name))
+        key = _parse_entry(text or "", f"{base}:{name}").get("signature")
+        if key is not None:
+            found[key] = (f"{base}:{name}", text)
+    return found
+
+
 def _changed_entries(root: Path, base: str) -> dict[str, str]:
     """{key: path} of entries added or changed since ``base``."""
     names = subprocess.run(
@@ -735,9 +783,10 @@ def _changed_entries(root: Path, base: str) -> dict[str, str]:
     ).stdout.split()
     found = {}
     for name in names:
-        match = re.fullmatch(rf"{ENTRIES.as_posix()}/\+(.+)\.breaking\.md", name)
-        if match is not None and ENTRY_DATA.search((root / name).read_text()):
-            found[match.group(1)] = name
+        if name.endswith(".breaking.md"):
+            key = _parse_entry((root / name).read_text(), name).get("signature")
+            if key is not None:
+                found[key] = name
     return found
 
 
@@ -754,16 +803,13 @@ def _check_base(root: Path, base: str) -> int:
     breaks = _breaks(recorded, read_snapshot(root))
     # A break that restores the signature an entry at base was written for
     # reverts that break; deleting the entry is the whole migration.
+    at_base = _base_entries(root, base)
     for key, (_, after, _) in list(breaks.items()):
-        text = None
-        if _read_entry(root, key) is None:
-            path = _entry_path(Path(), key)
-            text = _git_show(root, base, path)
-        if text is not None and "before" in (
-            entry := _parse_entry(text, f"{base}:{path.as_posix()}")
-        ):
-            if not _reasons_since(entry["before"], after):
-                del breaks[key]
+        if key not in at_base or _read_entry(root, key) is not None:
+            continue
+        entry = _parse_entry(at_base[key][1], at_base[key][0])
+        if "before" in entry and not _reasons_since(entry["before"], after):
+            del breaks[key]
     stale = {k: p for k, p in _changed_entries(root, base).items() if k not in breaks}
     failed = False
     if breaks:
@@ -848,7 +894,8 @@ def _check_working_tree(root: Path, *, update: bool) -> int:
     for key in dropped:
         print(f"deleted the migration entry of restored {key}")
     for key in refreshed:
-        print(f"refreshed the migration entry of {key}: {_entry_path(Path(), key)}")
+        path = _entry_path(root, key).relative_to(root)
+        print(f"refreshed the migration entry of {key}: {path}")
     if update:
         write_snapshot(root, current)
         print(f"Wrote {len(current)} signatures to {SNAPSHOT}")

@@ -44,5 +44,5 @@ repos:
         entry: python scripts/check_api_signatures.py
         language: python
         pass_filenames: false
-        files: ^(tmol/.*\.py|scripts/api_signatures\.txt|scripts/check_api_(signatures|style)\.py|changes/\+.*\.breaking\.md)$
+        files: ^(tmol/.*\.py|scripts/api_signatures\.txt|scripts/check_api_(signatures|style)\.py|changes/.*\.breaking\.md)$
         exclude: ^tmol/(extern|tests)/

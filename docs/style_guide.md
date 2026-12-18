@@ -1436,7 +1436,10 @@ A break is accepted only with a migration entry, committed with the change: a
 release note fragment, `changes/+<signature>.breaking.md`, that is one row of
 the release's migration table. The check writes the row with what changed and
 `TODO` in place of the calls; the entry is complete once those cells hold an
-existing call and its replacement. At release, `towncrier build` publishes the
+existing call and its replacement. The check finds an entry by the signature in
+its `tmol-api` comment, so it may be renamed to `<pull request>.breaking.md` to
+link the pull request in the release notes. Each break has one entry: don't
+write another breaking fragment for it. At release, `towncrier build` publishes the
 entries in the release notes and removes them. An entry describes the break
 from the signature callers of the last release use: the check updates it after
 later compatible changes and deletes it when that signature is restored. CI
