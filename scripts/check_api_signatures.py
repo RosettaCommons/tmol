@@ -32,8 +32,9 @@ A break is accepted only with a migration entry, committed with the change: a
 towncrier release note fragment, ENTRIES/+<signature>.breaking.md, that is one
 row of the release's migration table, giving an existing call and its
 replacement. An entry is found by the signature in its tmol-api comment, so it
-may be renamed to <pull request>.breaking.md. For a break without one, the script writes the row with TODO in
-place of the calls. Once every break has a complete entry, the break is
+still matches after the release process renames it after its pull request. For
+a break without one, the script writes the row with TODO in place of the
+calls. Once every break has a complete entry, the break is
 recorded like a compatible change. ``towncrier build`` publishes the entries in
 the release notes and removes them. An entry describes the break from the
 signature it first recorded, the one callers of the last release use: a later
@@ -501,9 +502,9 @@ def _case_anchors() -> dict[str, str]:
 def _entry_files(root: Path) -> dict[str, Path]:
     """{signature: path} of every entry in ENTRIES, whatever its file name.
 
-    An entry is found by the signature in its tmol-api comment, so it can be
-    renamed to its pull request's number, ``<number>.breaking.md``, for the
-    release notes to link to it. Breaking fragments without the comment, for
+    An entry is found by the signature in its tmol-api comment, so it still
+    matches after the release process renames it ``<number>.breaking.md``
+    after its pull request. Breaking fragments without the comment, for
     breaks this check can't see, are not entries.
     """
     found: dict[str, Path] = {}

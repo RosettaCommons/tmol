@@ -58,12 +58,12 @@ Changes to existing public signatures are checked by
 migration entry, `changes/+<signature>.breaking.md`: a release note fragment
 holding one row of the release's migration table. Replace its two `TODO` cells
 with an existing call and its replacement, in backticks and with any `|`
-written as `\|`, then commit the entry with the change. Once the PR has a
-number, the entry may be renamed to `<number>.breaking.md`; the hook finds it by
-its comment. Don't write entries by hand, add a second breaking fragment for
-the same break, or edit the `tmol-api` comment; to get a template without
-committing, run `python scripts/check_api_signatures.py`. If the break isn't
-intended, restore the signature instead. See "Signature compatibility" in `docs/style_guide.md`.
+written as `\|`, then commit the entry with the change. Keep its name: at
+release it is renamed after the PR that added it. Don't write entries by hand,
+add a second breaking fragment for the same break, or edit the `tmol-api`
+comment; to get a template without committing, run
+`python scripts/check_api_signatures.py`. If the break isn't intended, restore
+the signature instead. See "Signature compatibility" in `docs/style_guide.md`.
 
 If a format command changes files, inspect the diff rather than committing a
 mechanical rewrite blindly. Build docs when public behavior, APIs, or examples
