@@ -42,7 +42,7 @@ with the public methods and fields of public classes. That includes methods
 inherited from TMol base classes, `__call__`, and fields assigned on `self`.
 A name re-exported under an alias is checked under its public name, and every
 `@overload` is checked as well as the implementation. Implementation modules
-are underscore-prefixed (`tmol/pose/_pose_stack.py`) and their objects are
+are underscore-prefixed (`tmol/pose/_packed_block_types.py`) and their objects are
 re-exported through a package `__init__.py`. Helpers that are not exported
 start with `_`.
 
@@ -1209,8 +1209,9 @@ For [constant per-residue scores](shared_core.md#registering-a-constant-per-resi
 define the value and any configurable options in shared Python code.
 
 For [native score registration](shared_core.md#registering-a-native-score),
-declare the execution family in `tmol_core/scoring/channels.py` and the
-native type in the corresponding shared list.
+declare the execution family and C++ kernel together in one `TermSpec`
+in `tmol_core/scoring/channels.py`. The builds generate native bindings
+from this registry.
 Reuse the family dispatch for both frontends. Keep numeric operation IDs
 and exported symbol names stable. Put a new term's validation, topology
 and table order in shared code.

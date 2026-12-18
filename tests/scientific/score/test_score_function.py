@@ -72,10 +72,22 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
 
 
 def test_zero_weight_does_not_construct_energy_term(api, score_function):
+    with pytest.raises(NotImplementedError, match="sentinel"):
+        score_function.get_weight(api.ScoreType.n_score_types)
+    with pytest.raises(NotImplementedError, match="sentinel"):
+        score_function.set_weight(api.ScoreType.n_score_types, 0.0)
+
     constraint = api.ScoreType.constraint
-    score_function.set_weight(constraint, 0.0)
-    assert score_function.all_terms() == []
-    assert score_function.get_weight(constraint) == 0
+    for invalid in (np.nan, np.inf, 1e100):
+        with pytest.raises(ValueError, match="finite"):
+            score_function.set_weight(constraint, invalid)
+        assert score_function.all_terms() == []
+        assert score_function.get_weight(constraint) == 0
+
+    for zero in (0.0, 1e-50):  # Both are zero in the default FP32 storage.
+        score_function.set_weight(constraint, zero)
+        assert score_function.all_terms() == []
+        assert score_function.get_weight(constraint) == 0
 
     score_function.set_weight(constraint, 1.0)
     assert len(score_function.all_terms()) == 1
@@ -86,7 +98,10 @@ def test_zero_weight_does_not_construct_energy_term(api, score_function):
 def test_zero_weight_removes_term_only_after_last_subterm(api, score_function):
     st = api.ScoreType
     score_function.set_weight(st.fa_ljatr, 1.0)
-    score_function.set_weight(st.fa_ljrep, 1.0)
+    score_function.set_weight(st.fa_ljrep, np.float32(1.0))
+    with pytest.raises(ValueError, match="finite"):
+        score_function.set_weight(st.fa_ljrep, -np.inf)
+    assert score_function.get_weight(st.fa_ljrep) == 1
     score_function.set_weight(st.fa_ljrep, 0.0)
     assert len(score_function.all_terms()) == 1
     score_function.set_weight(st.fa_ljatr, 0.0)
@@ -618,6 +633,12 @@ def test_weight_tensor_refresh_preserves_score_type_order(api, backend, score_fu
     assert score_function.all_score_types() is channels
     if backend.framework == "torch":
         assert score_function._weight_indices_tensor is indices
+        weight = backend.module.tensor(
+            2.0, device=score_function.device, requires_grad=True
+        )
+        score_function.set_weight(st.fa_ljrep, weight)
+        score_function.weights_tensor().sum().backward()
+        assert weight.grad.item() == 1
 
 
 def _fused_scorer(backend, score, pose):

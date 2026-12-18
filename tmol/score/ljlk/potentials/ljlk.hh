@@ -11,11 +11,6 @@
 #include <tmol/score/ljlk/potentials/lj.hh>
 #include <tmol/score/ljlk/potentials/lk_isotropic.hh>
 
-// Shared by the CPU, CUDA and Metal entry points. IDs 0 and 2 are reserved
-// for electrostatics and hydrogen bonds in existing Torch graphs.
-#define TMOL_ATOM_PAIR_SCORES(V) \
-  V(ljlk, tmol::score::ljlk::potentials::LJLKPotential, 1)
-
 namespace tmol {
 namespace score {
 namespace ljlk {

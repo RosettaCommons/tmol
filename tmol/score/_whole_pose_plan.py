@@ -6,6 +6,7 @@ from collections import OrderedDict
 
 import torch
 
+from tmol.score.common._cuda_graph import capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
@@ -244,7 +245,7 @@ class WholePosePlan:
                 with torch.cuda.stream(stream):
                     run()
                     graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=stream):
+                    with capture_guard(), torch.cuda.graph(graph, stream=stream):
                         s_e, s_g = run()
                 torch.cuda.current_stream(coords.device).wait_stream(stream)
                 state = [

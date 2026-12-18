@@ -2,11 +2,6 @@
 
 from importlib import import_module
 
-
-class AttachmentMappingError(ValueError):
-    """An attachment atom or hydrogen is missing from the patched residue."""
-
-
 _PUBLIC_MODULES = {
     "ConformerExecution": "execution",
     "FRAGMENT_ID_ANNOTATION": "_fragmentation",
@@ -30,7 +25,7 @@ _PUBLIC_MODULES = {
     "smiles_from_block_type": "_block_type_smiles",
     "smiles_from_pose_stack": "_block_type_smiles",
 }
-__all__ = ["AttachmentMappingError", *_PUBLIC_MODULES]
+__all__ = list(_PUBLIC_MODULES)
 
 
 def __getattr__(name):

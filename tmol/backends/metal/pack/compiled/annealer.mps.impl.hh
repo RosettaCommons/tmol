@@ -4,6 +4,7 @@
 // The three rounds use the same survivor counts as CUDA.
 
 #include <tmol/pack/compiled/annealer_policy.hh>
+#include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/pack/compiled/annealer_ctx.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/pack/compiled/annealer_kernels.hh>
@@ -75,28 +76,17 @@ inline TPack<int64_t, 1, tmol::Device::CPU> build_reverse_chunk_offsets(
   auto reverse_t = TPack<int64_t, 1, tmol::Device::CPU>::zeros({n_edges});
   auto reverse = reverse_t.view;
 
-  auto find_edge = [&](int pose, int block, int neighbor) -> int64_t {
-    int const row = pose * max_n_res + block;
-    int64_t lower = neighbor_row_offsets[row];
-    int64_t upper = neighbor_row_offsets[row + 1];
-    while (lower < upper) {
-      int64_t const middle = lower + (upper - lower) / 2;
-      if (neighbor_blocks[middle] < neighbor) {
-        lower = middle + 1;
-      } else {
-        upper = middle;
-      }
-    }
-    return lower;
-  };
-
   for (int pose = 0; pose < n_poses; ++pose) {
     for (int block = 0; block < max_n_res; ++block) {
       int const row = pose * max_n_res + block;
       for (int64_t edge = neighbor_row_offsets[row];
            edge < neighbor_row_offsets[row + 1];
            ++edge) {
-        int64_t const back = find_edge(pose, neighbor_blocks[edge], block);
+        int64_t const back = ig_find_edge(
+            neighbor_row_offsets,
+            neighbor_blocks,
+            pose * max_n_res + neighbor_blocks[edge],
+            block);
         reverse[edge] = neighbor_chunk_offset_offsets[back];
       }
     }

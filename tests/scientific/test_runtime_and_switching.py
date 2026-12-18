@@ -256,7 +256,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             x64 = jax.config.x64_enabled
             sys.path.insert(0, sys.argv[1])
             import tmol_jax
-            from tmol_jax.score import ScoreFunction
+            from tmol_jax.score import ScoreFunction, EnergyTensorStore
             assert 'torch' not in sys.modules and jax.config.x64_enabled == x64
         """)
     proc = subprocess.run(

@@ -35,6 +35,8 @@ class TermSpec(NamedTuple):
     public_order: tuple[int, ...] = ()
     residue_value: str | None = None
     options: tuple[str, ...] = ()
+    kernel: str | None = None
+    legacy_id: int | None = None
 
     @property
     def public_channels(self):
@@ -59,9 +61,25 @@ _TERMS = {
         ("fa_ljatr", "fa_ljrep", "fa_lk"),
         LJLK_PAIR,
         options=("soft_rep",),
+        kernel="LJLKPotential",
+        legacy_id=1,
     ),
-    "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",), CHARGE_PAIR),
-    "hbond": TermSpec("HBondEnergyTerm", 2, ("hbond",), HBOND_PAIR),
+    "elec": TermSpec(
+        "ElecEnergyTerm",
+        2,
+        ("fa_elec",),
+        CHARGE_PAIR,
+        kernel="ElecPotential",
+        legacy_id=0,
+    ),
+    "hbond": TermSpec(
+        "HBondEnergyTerm",
+        2,
+        ("hbond",),
+        HBOND_PAIR,
+        kernel="hbond_score",
+        legacy_id=2,
+    ),
     "cartbonded": TermSpec(
         "CartBondedEnergyTerm",
         2,
@@ -73,6 +91,8 @@ _TERMS = {
             "cart_hxltorsions",
         ),
         NativeScore("bonded", "cartbonded.CartBondedPalette"),
+        kernel="CartBonded",
+        legacy_id=1,
     ),
     "constraint": TermSpec("ConstraintEnergyTerm", 1, ("constraint",)),
     "disulfide": TermSpec(
@@ -86,6 +106,8 @@ _TERMS = {
             always_gradient=True,
             movable=False,
         ),
+        kernel="Disulfide",
+        legacy_id=4,
     ),
     "backbone_torsion": TermSpec(
         "BackboneTorsionEnergyTerm",
@@ -93,18 +115,23 @@ _TERMS = {
         ("rama", "omega"),
         NativeScore("backbone_torsion", rotamer_name="backbone"),
         public_order=(1, 0),
+        kernel="BackboneTorsion",
+        legacy_id=0,
     ),
     "dunbrack": TermSpec(
         "DunbrackEnergyTerm",
         1,
         ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
         NativeScore("dunbrack"),
+        kernel="Dunbrack",
+        legacy_id=3,
     ),
     "lk_ball": TermSpec(
         "LKBallEnergyTerm",
         2,
         ("lk_ball_iso", "lk_ball", "lk_bridge", "lk_bridge_uncpl"),
         WATER_PAIR,
+        kernel="lk_ball_score",
     ),
     "ref": TermSpec(
         "RefEnergyTerm",
@@ -118,6 +145,8 @@ _TERMS = {
         2,
         ("gen_torsions",),
         NativeScore("bonded", "genbonded.GenBondedPalette"),
+        kernel="GenBonded",
+        legacy_id=2,
     ),
     "na_torsion": TermSpec("NaTorsionEnergyTerm", 2, ("na_torsion", "na_torsion_well")),
     "metal": TermSpec(
@@ -130,6 +159,8 @@ _TERMS = {
             identities=3,
             pose_name="metal_coordination",
         ),
+        kernel="MetalCoordination",
+        legacy_id=5,
     ),
 }
 SCORE_TYPE_NAMES = tuple(

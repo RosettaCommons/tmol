@@ -24,6 +24,7 @@ from tmol.score._mps_offload import (
     to_mps,
 )
 from tmol.score._score_types import ScoreType
+from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
@@ -426,14 +427,38 @@ def _reduce_weighted_fused(
     return _weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
 
 
-def _shared_neighbor_info(modules):
-    indices = tuple(
-        i
-        for i, m in enumerate(modules)
-        if getattr(m, "block_neighbor_cutoff", None) is not None
-    )
-    cutoff = max((modules[i].block_neighbor_cutoff for i in indices), default=None)
-    return indices, cutoff
+class _SharedBlockNeighbors:
+    """Build one neighbor list for active pair terms or a movable subset."""
+
+    def _init_shared_block_neighbors(self):
+        self._shared_neighbor_term_indices = tuple(
+            i
+            for i, term in enumerate(self.term_modules)
+            if getattr(term, "block_neighbor_cutoff", None) is not None
+        )
+        self._shared_neighbor_cutoff = max(
+            (
+                self.term_modules[i].block_neighbor_cutoff
+                for i in self._shared_neighbor_term_indices
+            ),
+            default=None,
+        )
+
+    def _shares_block_neighbors(self) -> bool:
+        return len(self._shared_neighbor_term_indices) >= 2 or (
+            self.movable_blocks is not None and bool(self._shared_neighbor_term_indices)
+        )
+
+    def _build_shared_block_neighbors(
+        self, coords: torch.Tensor
+    ) -> torch.Tensor | None:
+        if not self._shares_block_neighbors():
+            return None
+        return self.term_modules[
+            self._shared_neighbor_term_indices[0]
+        ].build_compact_block_neighbors(
+            coords, self._shared_neighbor_cutoff, movable_blocks=self.movable_blocks
+        )
 
 
 def _fused_ljlk_elec_range(modules):
@@ -502,6 +527,18 @@ class ScoreFunction(ScoreTermLifecycle):
         self._mps_twins = {}
 
     device = property(lambda self: self._device)
+
+    def _prepare_weight(self, weight):
+        dtype = self._weights.dtype
+        if isinstance(weight, torch.Tensor):
+            # Keep the autograd edge when storing a trainable scalar.
+            weight = weight.reshape(()).to(dtype=dtype)
+            return weight, weight.item()
+        if dtype == torch.float32:
+            value = ctypes.c_float(weight).value
+        else:
+            value = torch.as_tensor(weight, dtype=dtype, device="cpu").item()
+        return value, value
 
     def _store_weight(self, channel, weight):
         self._weights[channel.value] = weight
@@ -1040,11 +1077,13 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
         self._masked.enable_cuda_graphs(example_coords, mode=mode)
         return self
 
-    def _graph_capturable_module(self):
-        return self._masked._graph_capturable_module(frozen_offset=self._term_offsets)
+    def _graph_capturable_module(self, example_coords):
+        return self._masked._graph_capturable_module(
+            example_coords, frozen_offset=self._term_offsets
+        )
 
 
-class WholePoseScoringModule(_WholePoseValueAndGrad):
+class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
     """Rendered energy modules that score complete poses."""
 
     def __init__(
@@ -1104,25 +1143,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad):
             - len(self._cpu_sharded_term_indices),
         )
         self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
-        self._shared_neighbor_term_indices, self._shared_neighbor_cutoff = (
-            _shared_neighbor_info(self.term_modules)
-        )
-
-    def _shares_block_neighbors(self, coords: torch.Tensor) -> bool:
-        return len(self._shared_neighbor_term_indices) >= 2 or (
-            self.movable_blocks is not None and bool(self._shared_neighbor_term_indices)
-        )
-
-    def _build_shared_block_neighbors(
-        self, coords: torch.Tensor
-    ) -> torch.Tensor | None:
-        if not self._shares_block_neighbors(coords):
-            return None
-        return self.term_modules[
-            self._shared_neighbor_term_indices[0]
-        ].build_compact_block_neighbors(
-            coords, self._shared_neighbor_cutoff, movable_blocks=self.movable_blocks
-        )
+        self._init_shared_block_neighbors()
 
     def _score_with_gradients(self, coords):
         flat = coords.flatten(0, -2)
@@ -1184,7 +1205,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad):
         needs_gradient = torch.is_grad_enabled() and coords.requires_grad
         if (
             (torch.is_grad_enabled() and self.weights.requires_grad)
-            or not self._shares_block_neighbors(coords)
+            or not self._shares_block_neighbors()
             or self._fused_ljlk_elec_weight_range is None
             or not _use_weighted_fused_score(
                 coords,
@@ -1559,8 +1580,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad):
         if mode in ("forward_backward", "both") and not hasattr(
             self, "_cuda_graphed_autograd"
         ):
-            from tmol.score.common._cuda_graph import CapturedScoringGraph
-
             sample = example_coords.detach().clone().requires_grad_(True)
             with (
                 torch.cuda.device(example_coords.device),
@@ -1572,24 +1591,28 @@ class WholePoseScoringModule(_WholePoseValueAndGrad):
                     message="The AccumulateGrad node's stream does not match",
                 )
                 self._cuda_graphed_autograd = CapturedScoringGraph(
-                    self._graph_capturable_module(), sample
+                    self._graph_capturable_module(sample), sample
                 )
         return self
 
     def _graph_capturable_module(
-        self, frozen_offset=None
+        self, example_coords, frozen_offset=None
     ) -> "_DefaultWholePoseScoringModule":
+        # The scorer owns the capture. Retain the plan and its tensors here,
+        # since retaining the scorer would also keep both graphs alive.
+        with torch.enable_grad():
+            plan = self._get_whole_pose_plan(example_coords)
         return _DefaultWholePoseScoringModule(
             self.weights,
             self._execution_modules,
             movable_blocks=self.movable_blocks,
             frozen_offset=frozen_offset,
             force_weighted_fusion_for_cuda_graph=True,
-            parent_scorer=self,
+            plan=plan,
         )
 
 
-class _DefaultWholePoseScoringModule(torch.nn.Module):
+class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
     """Graph-capturable default reduction for a whole-pose scorer."""
 
     def __init__(
@@ -1600,7 +1623,7 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
         movable_blocks=None,
         frozen_offset=None,
         force_weighted_fusion_for_cuda_graph=False,
-        parent_scorer=None,
+        plan=None,
     ):
         super().__init__()
         self.movable_blocks, self.frozen_offset, self.weights = (
@@ -1609,47 +1632,35 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
             weights,
         )
         self.term_modules = torch.nn.ModuleList(term_modules)
-        self._parent_scorer = parent_scorer
+        self._plan = plan
         self._force_weighted_fusion_for_cuda_graph = (
             force_weighted_fusion_for_cuda_graph
         )
-        nbr_idx, self._shared_neighbor_cutoff = _shared_neighbor_info(self.term_modules)
-        self._shared_neighbor_terms = tuple(self.term_modules[i] for i in nbr_idx)
+        self._init_shared_block_neighbors()
         self._fused_module_index, self._fused_weight_range = _fused_ljlk_elec_range(
             self.term_modules
         )
 
     def forward(self, coords):
-        if self._parent_scorer is not None:
-            plan = self._parent_scorer._get_whole_pose_plan(coords)
-            if plan is not None:
-                weighted_off = (
-                    (self.weights * self.frozen_offset).sum(dim=0)
-                    if self.frozen_offset is not None
-                    else None
-                )
-                return plan(
-                    coords,
-                    self.weights,
-                    frozen_offset=weighted_off,
-                    shared_block_neighbors_fn=self._parent_scorer._build_shared_block_neighbors,
-                )
+        if self._plan is not None:
+            weighted_off = (
+                (self.weights * self.frozen_offset).sum(dim=0)
+                if self.frozen_offset is not None
+                else None
+            )
+            return self._plan(
+                coords,
+                self.weights,
+                frozen_offset=weighted_off,
+                shared_block_neighbors_fn=self._build_shared_block_neighbors,
+            )
         scores = self._score(coords)
         if self.frozen_offset is not None:
             scores = scores + (self.weights * self.frozen_offset).sum(dim=0)
         return scores
 
     def _score(self, coords):
-        shared_nbrs = (
-            self._shared_neighbor_terms[0].build_compact_block_neighbors(
-                coords, self._shared_neighbor_cutoff, movable_blocks=self.movable_blocks
-            )
-            if self._shared_neighbor_terms
-            and (
-                len(self._shared_neighbor_terms) >= 2 or self.movable_blocks is not None
-            )
-            else None
-        )
+        shared_nbrs = self._build_shared_block_neighbors(coords)
         use_wf = (
             self._fused_weight_range is not None
             and shared_nbrs is not None
@@ -1687,7 +1698,7 @@ class _InferenceCUDAGraph:
 
     def __init__(self, module, example_coords):
         self._coords = example_coords.detach().clone()
-        with torch.cuda.device(example_coords.device):
+        with capture_guard(), torch.cuda.device(example_coords.device):
             stream = torch.cuda.Stream()
             stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream), torch.no_grad():
@@ -1716,7 +1727,7 @@ class _InferenceCUDAGraph:
         return self._output
 
 
-class BlockPairScoringModule:
+class BlockPairScoringModule(_SharedBlockNeighbors):
     """Rendered energy modules that retain per-block-pair scores."""
 
     def __init__(
@@ -1728,8 +1739,7 @@ class BlockPairScoringModule:
         self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
         self.term_modules = tuple(term_modules)
         self.movable_blocks, self._interaction_lanes = movable_blocks, None
-        nbr_idx, self._shared_neighbor_cutoff = _shared_neighbor_info(self.term_modules)
-        self._shared_neighbor_terms = tuple(self.term_modules[i] for i in nbr_idx)
+        self._init_shared_block_neighbors()
         self._active_term_modules = tuple(
             m for m in self.term_modules if not isinstance(m, ZeroTermPoseScoringModule)
         )
@@ -1738,15 +1748,6 @@ class BlockPairScoringModule:
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self.term_modules), weights.device
-        )
-
-    def _build_shared_block_neighbors(self, coords: torch.Tensor):
-        if not self._shared_neighbor_terms or (
-            len(self._shared_neighbor_terms) == 1 and self.movable_blocks is None
-        ):
-            return None
-        return self._shared_neighbor_terms[0].build_compact_block_neighbors(
-            coords, self._shared_neighbor_cutoff, movable_blocks=self.movable_blocks
         )
 
     @staticmethod

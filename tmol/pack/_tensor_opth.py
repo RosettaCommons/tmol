@@ -23,7 +23,6 @@ from tmol.score._energy_tensor_plan import (
     _export_scorer,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
-from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.scoring.tensor_store import (
     BaseTensorOptH,
     validate_opth_coords,
@@ -125,26 +124,19 @@ class _OptHConformerPlan:
 
 
 @torch.no_grad()
-def _prepare_conformers(
-    pose: PoseStack, prepared: PreparedOptHTask
-) -> tuple[dict[str, Any], RotamerSet]:
-    """Keep the initial rotamers for scoring setup to avoid rebuilding them."""
+def _export_opth(
+    pose: PoseStack,
+    score: ScoreFunction,
+    parameters: ScoringTensorParameters,
+    *,
+    share_block_types: bool,
+) -> dict[str, Any] | None:
     from tmol.pack.rotamer._build_rotamers import build_rotamers
-    from tmol.pack.rotamer._samplers import (
-        FallbackSampler,
-        IncludeCurrentSampler,
-        OptHSampler,
-    )
 
-    if prepared._flip_NHQ:
-        raise ValueError("Tensor OptH currently requires flip_NHQ=False")
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    if not prepared.enabled:
+        return None
     task = prepared.bind(pose)
-    samplers = tuple(task.conformer_samplers)
-    if task.bump_check or any(
-        type(s) not in (OptHSampler, IncludeCurrentSampler, FallbackSampler)
-        for s in samplers
-    ):
-        raise ValueError("Unsupported tensor OptH task or conformer sampler")
     _, rotamers = build_rotamers(
         pose, task, pose.packed_block_types.chem_db, _annotation_plan=prepared
     )
@@ -155,24 +147,9 @@ def _prepare_conformers(
     if rotamers.correlated_groups or not torch.equal(types, expected_bt):
         raise ValueError("Tensor OptH requires independent fixed-residue proton groups")
 
-    state = conformer_record(
+    conformers = conformer_record(
         pose, task, rotamers, pbt.rotamer_kinforest, copy_counts=torch.clone
     )
-    return state, rotamers
-
-
-@torch.no_grad()
-def _export_opth(
-    pose: PoseStack,
-    score: ScoreFunction,
-    parameters: ScoringTensorParameters,
-    *,
-    prepared=None,
-    share_block_types: bool = False,
-) -> dict[str, Any]:
-    if prepared is None:
-        prepared = PreparedOptHTask(pose, flip_NHQ=False)
-    conformers, rotamers = _prepare_conformers(pose, prepared)
     scoring = _export_scorer(
         score.render_rotamer_scoring_module(pose, rotamers, _allow_mps_offload=False),
         tuple(rotamers.coords.shape),

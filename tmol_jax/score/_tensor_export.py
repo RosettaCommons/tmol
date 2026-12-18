@@ -14,7 +14,8 @@ from tmol_core.io.tensor_plan import (
     rotamer_score_inputs,
 )
 from tmol_core.pack.rotamer_set import RotamerSet
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pack.input_completion import prepare_input_completion_task
+from tmol_core.pack.task import SetPackerTask
 from tmol_core.scoring.channels import (
     NATIVE_SCORES,
     PAIR_LAYOUTS,
@@ -25,9 +26,7 @@ from tmol_core.scoring.channels import (
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
 from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
-from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
@@ -69,7 +68,6 @@ def _export_term_numpy(  # noqa: C901
     zero = {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
 
     cutoff: float | None = None
-    no_grad = False
     args: tuple[Any, ...]
 
     if layout in ("ljlk", "elec"):
@@ -89,7 +87,6 @@ def _export_term_numpy(  # noqa: C901
             )
         else:
             charges, inter, intra = tables
-            no_grad = True
             prefix = (np.ascontiguousarray(charges, np.float32),)
             paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
         args = (
@@ -109,7 +106,6 @@ def _export_term_numpy(  # noqa: C901
         hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
         poly = np.ascontiguousarray(hb[24]).view(np.float64)
         cutoff = float(hbond_neighbor_reach())
-        no_grad = dev.platform == "gpu"
         args = (
             conns,
             near_blocks,
@@ -141,9 +137,6 @@ def _export_term_numpy(  # noqa: C901
             False,
         )
     elif native and native.family != "dunbrack":
-        no_grad = cname == "GenBonded" or (
-            cname == "Disulfide" and dev.platform == "gpu"
-        )
         # The native states start with four pose arguments. Replace them with
         # the common record layout, keeping the backend's own term parameters.
         if native.preparation:
@@ -160,7 +153,6 @@ def _export_term_numpy(  # noqa: C901
         blocks = prepare_dunbrack_blocks(pbt, tables)
         if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
             return zero
-        no_grad = True
         args = (
             conns,
             _as_host_i32(atom_downstream_of_conn(pbt)),
@@ -217,15 +209,8 @@ def _export_term_numpy(  # noqa: C901
     if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
-    if is_rot:
-        entry.update(
-            accepts_shared_dispatch=layout in ("elec", "lk_ball", "hbond"),
-            dispatch_key="sphere_overlap" if layout else None,
-            packing_iterator=layout == "hbond" or bool(native and native.lockstep),
-        )
-    else:
+    if not is_rot:
         entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
-        entry["score_only_in_no_grad"] = no_grad
     return entry
 
 
@@ -274,7 +259,7 @@ def _export_sfxn_numpy(
             )
             weights.extend(w)
     shape = (pose_stack if rotamers is None else rotamers).coords.shape
-    return record.finish(shape, terms, np.asarray(weights, np.float32))
+    return record.finish(shape, terms, np.asarray(weights, dtype=sfxn.weight_dtype))
 
 
 def _export_opth_packing_numpy(
@@ -291,18 +276,14 @@ def _export_opth_packing_numpy(
     )
 
     pbt = pose_stack.packed_block_types
-    opth_s = OptHSampler(flip_NHQ=False)
-    types = pose_stack.block_type_ind
-    enabled = (types >= 0) & opth_s.defines_rotamers_for_block_types(
-        pbt, types.clip(min=0)
+    task = prepare_input_completion_task(
+        pose_stack,
+        np.zeros(pose_stack.block_type_ind.shape, dtype=bool),
+        opth=OptHSampler(flip_NHQ=False),
+        has_missing_atoms=False,
     )
-    if not bool(enabled.any()):
+    if not bool(task.per_block_is_block_type_allowed.any()):
         return None
-
-    task = PackerTask(pose_stack, PackerPalette())
-    task.restrict_to_repacking()
-    task.add_conformer_sampler_by_block_mask(opth_s, enabled)
-    task.disable_packing_by_block_mask((types >= 0) & ~enabled)
     set_task = SetPackerTask.from_packer_task(task)
     _, rotamers = build_rotamers(pose_stack, set_task, pbt.chem_db)
     conformers = conformer_record(
@@ -321,24 +302,3 @@ def _export_opth_packing_numpy(
         "scoring": rot_scoring,
         "topology": packing_topology(pose_stack),
     }
-
-
-def prepare_leaf(pose_stack, source):
-    dev = pose_stack.coords.device
-
-    def run_probe(coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]) -> np.ndarray:
-        c_d = jax.device_put(np.ascontiguousarray(coords_np, np.float32), dev)
-        a_d = tuple(jax.device_put(np.ascontiguousarray(x), dev) for x in args_np)
-        out = dlpack_call_ffi(
-            "tmol_leaf_atoms",
-            (c_d, *a_d),
-            jax.ShapeDtypeStruct(c_d.shape, np.float32),
-            attrs={
-                "operation": np.int64(0),
-                "extent": np.int64(0),
-                "width": np.int64(0),
-            },
-        )
-        return np.asarray(out)
-
-    return prepare_tensor_leaf_plan_numpy(pose_stack, source, run_leaf_probe=run_probe)

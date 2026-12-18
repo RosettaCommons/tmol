@@ -11,7 +11,6 @@ import numpy as np
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
-from tmol.pack._prepared_opth import PreparedOptHTask
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -45,13 +44,12 @@ from tmol_core.scoring.tensor_store import (
     decompress_record_bytes as _decompress_record_bytes,
     is_zstd_tensor_record,
     parse_record_header,
-    write_tensor_record,
+    NP_DTYPES,
 )
 
 _MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
 _Scalar = int | float | bool | None
-_DTYPE_NAMES = "bool uint8 int8 int16 int32 int64 float16 bfloat16 float32 float64"
-_dtypes = {name: getattr(torch, name) for name in _DTYPE_NAMES.split()}
+_dtypes = {name: getattr(torch, name) for name in (*NP_DTYPES, "bfloat16")}
 
 
 def _torch_to_numpy(val: Any) -> np.ndarray | None:
@@ -59,7 +57,7 @@ def _torch_to_numpy(val: Any) -> np.ndarray | None:
         if val.requires_grad:
             raise ValueError("Unsupported or live-gradient tensor in record")
         kind = str(val.dtype).removeprefix("torch.")
-        if kind not in _dtypes or kind == "bfloat16":
+        if kind not in NP_DTYPES:
             raise ValueError("Unsupported or live-gradient tensor in record")
         return val.detach().cpu().contiguous().numpy()
     return None
@@ -115,15 +113,13 @@ def _term_classes():
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per device."""
 
-    def __init__(self, runtime_id: str | None = None) -> None:
-        super().__init__(runtime_id)
-        self._tables_f64: dict[str, torch.Tensor] = {}
+    _move = staticmethod(torch.Tensor.to)
 
     @property
     def nbytes(self) -> int:
         return sum(
             t.numel() * t.element_size()
-            for tm in (self._tables, self._tables_f64)
+            for tm in (self._tables, self._derived)
             for t in tm.values()
         )
 
@@ -153,27 +149,19 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     def _resolve(self, key: str, dtype: torch.dtype) -> torch.Tensor:
         table = self._tables[key]
         if dtype == torch.float64 and table.dtype == torch.float32:
-            if key not in self._tables_f64:
-                self._tables_f64[key] = table.double()
-            return self._tables_f64[key]
+            if key not in self._derived:
+                self._derived[key] = table.double()
+            return self._derived[key]
         return table
 
-    def to(self, device: torch.device | str) -> ScoringTensorParameters:
-        target = self._resolve_device(device)
-        res = type(self)(self.runtime_id)
-        res.device, res._sealed = target, self._sealed
-        res._tables = {k: t.to(target) for k, t in self._tables.items()}
-        res._tables_f64 = {k: t.to(target) for k, t in self._tables_f64.items()}
-        return res
-
-    @staticmethod
-    def _write(target, payload):
+    @classmethod
+    def _write(cls, target, payload):
         if target.suffix == ".pt" or target.name.endswith(".pt.tmp"):
             payload["tables"] = {
                 k: t.detach().cpu() for k, t in payload["tables"].items()
             }
             return torch.save(payload, target)
-        return write_tensor_record(target, payload, to_numpy=_torch_to_numpy)
+        return super()._write(target, payload)
 
     @staticmethod
     def _read(path, max_bytes):
@@ -211,19 +199,12 @@ def _export_one_term(term, record):
         term.block_neighbor_cutoff,
     )
     if rotamers:
-        it = term.packing_score_iterator
-        if it != cls.get_packing_rotamer_score_term_function():
+        if term.packing_score_iterator != cls.get_packing_rotamer_score_term_function():
             raise ValueError("Unsupported packing iterator")
-        entry.update(
-            accepts_shared_dispatch=term.accepts_shared_dispatch,
-            dispatch_key=term.rotamer_dispatch_key,
-            packing_iterator=it is not None,
-        )
     else:
         entry["n_atoms"] = record.encode(
             term._neighbor_block_type_n_atoms, record.share_blocks
         )
-        entry["score_only_in_no_grad"] = term.score_only_in_no_grad
     return entry
 
 
@@ -288,13 +269,13 @@ def _bind_one_term(
     else:
         if common[3].shape[0] != cshape[0]:
             raise ValueError("Incompatible common scoring layout")
+        # WholePoseScoringModule handles torch.no_grad() at call time.
         mod = TermWholePoseScoringModule(
             name,
             _PoseInputs(common, decode(term["n_atoms"]), *topology),
             args,
             cls.get_pose_score_term_function(),
             term["cutoff"],
-            term["score_only_in_no_grad"],
         )
         if name in _MOVABLE_NAMES:
             mod._movable_blocks_slot = len(args) - 1
@@ -442,15 +423,9 @@ class TensorModule(BaseTensorModule):
     def _export_opth(pose, orientation_score, parameters, *, share_block_types):
         from tmol.pack._tensor_opth import _export_opth
 
-        prepared = PreparedOptHTask(pose, flip_NHQ=False)
-        if prepared.enabled:
-            return _export_opth(
-                pose,
-                orientation_score,
-                parameters,
-                prepared=prepared,
-                share_block_types=share_block_types,
-            )
+        return _export_opth(
+            pose, orientation_score, parameters, share_block_types=share_block_types
+        )
 
     @staticmethod
     @torch.no_grad()

@@ -98,11 +98,13 @@ uint64_t tmol_workspace_bytes(
           if (eq("tmol_nonbonded_precise", 3)) return nb(I4{}, 4, true);
           if (eq("tmol_nonbonded_weighted_precise", 3))
             return nb(I1{}, 1, true);
-#define TMOL_PAIR_SIZE(name, type, id)                              \
-  if (eq("tmol_" #name, 2))                                         \
-    return nb(                                                      \
-        std::integral_constant<int, name##_pair::accum_channels>{}, \
-        type::channels,                                             \
+#define TMOL_PAIR_SIZE(name, type, id, charged)               \
+  if (eq("tmol_" #name, 2))                                   \
+    return nb(                                                \
+        std::integral_constant<                               \
+            int,                                              \
+            AtomPairKernel<type, charged>::accum_channels>{}, \
+        type::channels,                                       \
         false);
 #define TMOL_TYPED_PRECISE_SIZE(name, type, id) \
   if (eq("tmol_" #name "_precise", 3))          \

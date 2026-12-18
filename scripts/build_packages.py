@@ -279,6 +279,11 @@ def stage_native(root, stage, source_revision=None):
     copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native", ".py")
     copy_sources(root / "tmol/backends/jax", stage, ".cpp", ".cu", ".hh")
     stage_native_headers(root, stage)
+    subprocess.run(
+        [sys.executable, "-S", "-m", "tmol_core.scoring.native", stage / "include"],
+        cwd=root,
+        check=True,
+    )
     stamp_package(root, stage, "tmol_jax_native", source_revision, sources=stage)
     stage_native_licenses(root, stage)
     (stage / "MANIFEST.in").write_text(

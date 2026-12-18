@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import importlib
-import math
 import weakref
 
 import jax
@@ -332,12 +331,10 @@ class ScoreFunction(ScoreTermLifecycle):
             )
         super().set_options(dict(options))
 
-    def set_weight(self, score_type, weight):
+    def _prepare_weight(self, weight):
         with np.errstate(over="ignore"):
-            weight = np.asarray(weight, dtype=self.weight_dtype).item()
-        if not math.isfinite(weight):
-            raise ValueError("score weights must be finite")
-        super().set_weight(score_type, weight)
+            value = np.asarray(weight, dtype=self.weight_dtype).item()
+        return value, value
 
     def _store_weight(self, channel, weight):
         self._weights[channel] = weight

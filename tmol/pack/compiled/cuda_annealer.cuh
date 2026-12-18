@@ -1,6 +1,6 @@
 #pragma once
 #include <tmol/pack/compiled/cuda_annealer_workspace.hh>
-#include <tmol/pack/compiled/simulated_annealing.hh>
+#include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <moderngpu/cta_reduce.hxx>
 #include <moderngpu/kernel_segsort.hxx>
@@ -115,22 +115,6 @@ struct CudaInteractionGraph {
   MGPU_DEVICE
   TView<Int, 1, D> const& res_for_rot() const { return res_for_rot_; }
 
-  MGPU_DEVICE int64_t
-  find_neighbor_edge(int pose, int block, int neighbor) const {
-    int const row = pose * max_n_res() + block;
-    int64_t lower = neighbor_row_offsets_[row];
-    int64_t upper = neighbor_row_offsets_[row + 1];
-    while (lower < upper) {
-      int64_t const middle = lower + (upper - lower) / 2;
-      if (neighbor_blocks_[middle] < neighbor) {
-        lower = middle + 1;
-      } else {
-        upper = middle;
-      }
-    }
-    return lower;
-  }
-
   template <int ChunkSize, unsigned int n_threads>
   MGPU_DEVICE Real total_energy_for_assignment_parallel(
       int pose,
@@ -149,9 +133,8 @@ struct CudaInteractionGraph {
 
     for (int i = g.thread_rank(); i < n_res; i += n_threads) {
       int const irot_local = rotamer_assignment[i];
-      int const irot_chunk = irot_local / chunk_size;
-      int const irot_in_chunk = irot_local - chunk_size * irot_chunk;
-
+      auto const a =
+          ig_chunk(irot_local, n_rotamers_for_res_[pose][i], chunk_size);
       int const row = pose * max_n_res() + i;
       for (int64_t edge = neighbor_row_offsets_[row];
            edge < neighbor_row_offsets_[row + 1];
@@ -160,25 +143,11 @@ struct CudaInteractionGraph {
         if (j <= i) {
           continue;
         }
-        int const jrot_local = rotamer_assignment[j];
-        int64_t const ij_chunk_offset_offset =
-            neighbor_chunk_offset_offsets_[edge];
-        int const jrot_chunk = jrot_local / chunk_size;
-        int const jrot_in_chunk = jrot_local - chunk_size * jrot_chunk;
-
-        int const jres_n_rots = n_rotamers_for_res_[pose][j];
-        int const jres_n_chunks = (jres_n_rots - 1) / chunk_size + 1;
-        int const jrot_chunk_size =
-            min(chunk_size, jres_n_rots - chunk_size * jrot_chunk);
-        int64_t const ij_chunk_offset = chunk_offsets_
-            [ij_chunk_offset_offset + irot_chunk * jres_n_chunks + jrot_chunk];
-        if (ij_chunk_offset == -1) {
-          continue;
-        }
-
-        float ij_energy = energy2b_
-            [ij_chunk_offset + jrot_chunk_size * irot_in_chunk + jrot_in_chunk];
-        totalE += ij_energy;
+        auto const b = ig_chunk(
+            rotamer_assignment[j], n_rotamers_for_res_[pose][j], chunk_size);
+        int64_t const offset =
+            chunk_offsets_[neighbor_chunk_offset_offsets_[edge] + a.pair(b)];
+        totalE += ig_pair_energy(energy2b_, offset, a, b);
       }
     }
     totalE =
@@ -187,8 +156,7 @@ struct CudaInteractionGraph {
   }
 };
 
-// Preserve the existing mapping, including cuRAND's inclusive upper endpoint.
-// Most products already lie in range. Map cuRAND's inclusive endpoint to zero.
+// Map cuRAND's inclusive upper endpoint to zero.
 MGPU_DEVICE __inline__ int curand_in_range(float uniform, int n) {
   int const index = int(uniform * n);
   return index < n ? index : 0;
@@ -400,17 +368,9 @@ MGPU_DEVICE float warp_wide_sim_annealing(
 
       // --- Compute dE: all 32 threads split the neighbor list ---
       int const ran_res_n_rots = ig.n_rotamers_for_res_[pose][ran_res];
-      int const ran_res_n_chunks = (ran_res_n_rots - 1) / chunk_size + 1;
-
-      int const new_chunk = local_new_rot / chunk_size;
-      int const new_in_chunk = local_new_rot - chunk_size * new_chunk;
-      int const new_chunk_size =
-          min(chunk_size, ran_res_n_rots - chunk_size * new_chunk);
-
-      int const prev_chunk = local_prev_rot / chunk_size;
-      int const prev_in_chunk = local_prev_rot - chunk_size * prev_chunk;
-      int const prev_chunk_size =
-          min(chunk_size, ran_res_n_rots - chunk_size * prev_chunk);
+      auto const proposed = ig_chunk(local_new_rot, ran_res_n_rots, chunk_size);
+      auto const previous =
+          ig_chunk(local_prev_rot, ran_res_n_rots, chunk_size);
 
       // Thread 0 contributes the 1b delta; others start at 0
       float delta_e =
@@ -425,40 +385,18 @@ MGPU_DEVICE float warp_wide_sim_annealing(
       for (int64_t edge = row_begin + g.thread_rank(); edge < row_end;
            edge += 32) {
         int const k = ig.neighbor_blocks_[edge];
-        int const local_k_rot = current_rotamer_assignment[k];
-        int const k_chunk = local_k_rot / chunk_size;
-        int const k_in_chunk = local_k_rot - k_chunk * chunk_size;
-
-        int64_t const k_offset_offset =
-            ig.reverse_neighbor_chunk_offset_offsets_[edge];
-
-        int64_t const k_new_chunk_offset =
-            ig.chunk_offsets_
-                [k_offset_offset + k_chunk * ran_res_n_chunks + new_chunk];
-        float new_contrib = 0.0f;
-        if (k_new_chunk_offset >= 0) {
-          new_contrib = ig.energy2b_
-                            [k_new_chunk_offset + new_chunk_size * k_in_chunk
-                             + new_in_chunk];
-        }
-
-        // The proposed and current rotamers commonly occupy the same chunk.
-        // In that case both table entries share one sparse chunk offset; avoid
-        // repeating this irregular global-memory lookup for every neighbor.
-        int64_t const k_prev_chunk_offset =
-            prev_chunk == new_chunk
-                ? k_new_chunk_offset
-                : ig.chunk_offsets_
-                      [k_offset_offset + k_chunk * ran_res_n_chunks
-                       + prev_chunk];
-        float prev_contrib = 0.0f;
-        if (k_prev_chunk_offset >= 0) {
-          prev_contrib = ig.energy2b_
-                             [k_prev_chunk_offset + prev_chunk_size * k_in_chunk
-                              + prev_in_chunk];
-        }
-
-        delta_e += new_contrib - prev_contrib;
+        auto const neighbor = ig_chunk(
+            current_rotamer_assignment[k],
+            ig.n_rotamers_for_res_[pose][k],
+            chunk_size);
+        auto const move = ig_move_energies(
+            ig.chunk_offsets_,
+            ig.energy2b_,
+            ig.reverse_neighbor_chunk_offset_offsets_[edge],
+            neighbor,
+            proposed,
+            previous);
+        delta_e += move.proposed - move.previous;
       }
 
       // Warp-reduce to sum delta_e across all threads
@@ -550,7 +488,7 @@ void run_cuda_annealer(
     CudaAnnealerWorkspace workspace,
     TView<float, 2, Device::CUDA> scores_fullquench,
     TView<int32_t, 3, Device::CUDA> rotamer_assignments_final,
-    bool independent_pose_seeds = false) {
+    bool independent_pose_seeds) {
   using S = FunnelSchedule;
   int const n_poses = ig.n_poses_cpu(), max_n_res = ig.max_n_res_cpu(),
             max_n_rotamers = ig.max_n_rotamers_per_pose_cpu();
@@ -618,8 +556,11 @@ void run_cuda_annealer(
     for (int64_t edge = ig.neighbor_row_offsets_[row];
          edge < ig.neighbor_row_offsets_[row + 1];
          ++edge) {
-      int64_t const reverse =
-          ig.find_neighbor_edge(pose, ig.neighbor_blocks_[edge], block);
+      int64_t const reverse = ig_find_edge(
+          ig.neighbor_row_offsets_,
+          ig.neighbor_blocks_,
+          pose * max_n_res + ig.neighbor_blocks_[edge],
+          block);
       ig.reverse_neighbor_chunk_offset_offsets_[edge] =
           ig.neighbor_chunk_offset_offsets_[reverse];
     }

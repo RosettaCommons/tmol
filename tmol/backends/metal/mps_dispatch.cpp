@@ -16,7 +16,7 @@
 #include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels_source.h>
 
-#include <tmol/pack/compiled/streaming_interaction_graph_kernels.hh>
+#include <tmol/kernels/pack_ig.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/pose_total_reduce.hh>
 #include <tmol/score/common/tview_binder.hh>
@@ -500,76 +500,31 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
 std::vector<Tensor> MpsDispatch::pack_stream_ig(
     int64_t op, int64_t chunk_size, const std::vector<Tensor>& a) {
   detail::check_mps_f32(a.back(), "pack_stream_ig");
-  using Ctx = pack::compiled::InteractionGraphEntryCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      int64_t>;
-  if (op == 1) {
-    Ctx c{};
-    c.block_ind_for_rot = TCAST(a[0]);
-    c.orig_block_to_molten = TCAST(a[1]);
-    c.block_adjacency = TCAST(a[2]);
-    c.sparse_inds = TCAST(a[3]);
-    c.chunk_size = 0;
-    c.max_n_molten_blocks = Int(c.block_adjacency.size(1));
+  GraphViews<D> in{a};
+  auto launch = [&](char const* shader, auto c) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
-        "ig_note_block_pairs_f32",
+        shader,
         c,
         c.sparse_inds.size(1),
         false,
         256);
+  };
+  if (op == 1) {
+    launch("ig_note_block_pairs_f32", kernels::bind_ig_blocks<D, int64_t>(in));
     return {a[2]};
   }
   if (op == 3) {
-    Ctx c{};
-    c.rot_offset_for_block = TCAST(a[1]);
-    c.block_ind_for_rot = TCAST(a[2]);
-    c.orig_block_to_molten = TCAST(a[3]);
-    c.n_bc_rots_for_molten_block = TCAST(a[4]);
-    c.neighbor_row_offsets = TCAST(a[5]);
-    c.neighbor_blocks = TCAST(a[6]);
-    c.neighbor_chunk_bitset_offsets = TCAST(a[7]);
-    c.chunk_adjacency = TCAST(a[8]);
-    c.sparse_inds = TCAST(a[9]);
-    c.chunk_size = Int(chunk_size);
-    c.max_n_molten_blocks = Int(c.n_bc_rots_for_molten_block.size(1));
-    score::common::mps_launch_if<D>(
-        TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
+    launch(
         "ig_note_chunk_pairs_f32",
-        c,
-        c.sparse_inds.size(1),
-        false,
-        256);
-    return {a[8]};
+        kernels::bind_ig_chunks<D, int64_t>(in, int(chunk_size)));
+    return {a[7]};
   }
   TORCH_CHECK(op == 5, "invalid Metal pack_stream_ig op");
-  Ctx c{};
-  c.rot_offset_for_block = TCAST(a[1]);
-  c.block_ind_for_rot = TCAST(a[2]);
-  c.orig_block_to_molten = TCAST(a[3]);
-  c.rotamer_for_nonmolten_block = TCAST(a[4]);
-  c.n_bc_rots_for_molten_block = TCAST(a[5]);
-  c.bc_rot_offset_for_molten_block = TCAST(a[6]);
-  c.neighbor_row_offsets = TCAST(a[7]);
-  c.neighbor_blocks = TCAST(a[8]);
-  c.neighbor_chunk_offset_offsets = TCAST(a[9]);
-  c.chunk_offsets = TCAST(a[10]);
-  c.bg_bg_energies = TCAST(a[11]);
-  c.energy1b = TCAST(a[12]);
-  c.energy2b = TCAST(a[13]);
-  c.sparse_inds = TCAST(a[14]);
-  c.sparse_energies = TCAST(a[15]);
-  c.chunk_size = Int(chunk_size);
-  c.max_n_molten_blocks = Int(c.n_bc_rots_for_molten_block.size(1));
-  score::common::mps_launch_if<D>(
-      TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
+  launch(
       "ig_accumulate_entries_f32",
-      c,
-      c.sparse_inds.size(1),
-      false,
-      256);
-  return {a[11], a[12], a[13]};
+      kernels::bind_ig_energies<D, int64_t, Real>(in, int(chunk_size)));
+  return {a[12], a[13], a[14]};
 }
 
 std::vector<Tensor> MpsDispatch::pack_anneal(
