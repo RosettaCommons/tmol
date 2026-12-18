@@ -11,7 +11,6 @@ import attr
 import numpy
 
 from .atom_types import atom_type_parameters, block_type_indices
-from .tiling import tile_subset_indices
 
 from .atom_types import HYBRIDIZATION_NAMES
 
@@ -275,93 +274,65 @@ def prepare_hbond_block(block_type, chemistry, indexed_bonds, bond_spans, tile_s
     atom_type_idx = block_type_indices(
         chemistry.atom_names, block_type, lookup=chemistry.atom_name_lookup
     )
-    atom_acceptor_hybridization = chemistry.hybridization[atom_type_idx][None, :]
     acc_type = chemistry.acceptor_types[atom_type_idx]
     don_type = chemistry.donor_types[atom_type_idx]
-    is_acc, is_don = acc_type != -1, don_type != -1
-
-    A_idx = numpy.nonzero(is_acc)[0].astype(dtype=numpy.int32)
     is_hydrogen = chemistry.is_hydrogen[atom_type_idx]
-
-    tiled_acc_orig_inds, tile_n_acc = tile_subset_indices(
-        A_idx, tile_size, True, block_type.n_atoms - 1
+    acceptors = numpy.flatnonzero(acc_type != -1).astype(numpy.int32)
+    donors = numpy.flatnonzero(don_type != -1).astype(numpy.int32)
+    hydrogens, heavy, ordinal, counts = attached_H_for_don(
+        is_hydrogen, donors, indexed_bonds, bond_spans
     )
+    attached = numpy.zeros(block_type.n_atoms, dtype=numpy.int32)
+    attached[donors] = counts
 
-    n_tiles = tile_n_acc.shape[0]
-    tiled_acc_orig_inds = tiled_acc_orig_inds.reshape(n_tiles, tile_size)
-    is_tiled_acc = tiled_acc_orig_inds != -1
-    tile_acc_inds = numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32)
-    tile_acceptor_type = numpy.copy(tile_acc_inds)
-    tile_acceptor_hybridization = numpy.copy(tile_acc_inds)
-    tile_acc_inds[is_tiled_acc] = A_idx % tile_size
-    tile_acceptor_type[is_tiled_acc] = acc_type[A_idx]
-    tile_acceptor_hybridization[is_tiled_acc] = atom_acceptor_hybridization[0, A_idx]
+    n_tiles = (block_type.n_atoms + tile_size - 1) // tile_size
+    tile_ends = numpy.arange(1, n_tiles + 1, dtype=numpy.int32) * tile_size
 
-    # now lets get the list of attached hydrogen atoms:
-    D_idx = numpy.nonzero(is_don)[0].astype(dtype=numpy.int32)
-    H_idx, D_for_H, which_H_for_Hs_D, n_H_for_D = attached_H_for_don(
-        is_hydrogen,
-        D_idx,
-        indexed_bonds,
-        bond_spans,
+    def tile(atoms, *columns):
+        # Sorted atom lists make each tile a contiguous slice of every column.
+        sizes = numpy.empty(n_tiles, dtype=numpy.int32)
+        columns = (atoms % tile_size, *columns)
+        fields = [
+            numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32) for _ in columns
+        ]
+        start = 0
+        for i, stop in enumerate(atoms.searchsorted(tile_ends)):
+            sizes[i] = stop - start
+            for field, column in zip(fields, columns):
+                field[i, : stop - start] = column[start:stop]
+            start = stop
+        return sizes, *fields
+
+    n_acc, acc, types, hybridization, n_attached = tile(
+        acceptors,
+        acc_type[acceptors],
+        chemistry.hybridization[atom_type_idx[acceptors]],
+        attached[acceptors],
     )
-    donH_type = don_type[D_for_H]
-    n_H_for_at = numpy.zeros(block_type.n_atoms, dtype=numpy.int32)
-    n_H_for_at[D_idx] = n_H_for_D
-    tile_acceptor_n_attached_H = numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32)
-    tile_acceptor_n_attached_H[is_tiled_acc] = n_H_for_at[A_idx]
-
-    tiled_donH_orig_inds, tile_n_donH = tile_subset_indices(
-        H_idx, tile_size, True, block_type.n_atoms - 1
+    # A hydrogen may belong to a different tile from its donor. Keep its
+    # heavy atom index relative to the residue for water generation.
+    n_h, h, h_donors, h_types, h_ordinals = tile(
+        hydrogens, heavy, don_type[heavy], ordinal
     )
-    tiled_don_hvy_orig_inds, tile_n_don_hvy = tile_subset_indices(
-        D_idx, tile_size, True, block_type.n_atoms - 1
-    )
-
-    assert tile_n_donH.shape[0] == n_tiles
-    assert tile_n_don_hvy.shape[0] == n_tiles
-    tiled_donH_orig_inds = tiled_donH_orig_inds.reshape((n_tiles, tile_size))
-    is_tiled_donH = tiled_donH_orig_inds != -1
-    tiled_don_hvy_orig_inds = tiled_don_hvy_orig_inds.reshape((n_tiles, tile_size))
-    is_tiled_don_hvy = tiled_don_hvy_orig_inds != -1
-
-    tile_donH_inds = numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32)
-    tile_don_hvy_inds = numpy.copy(tile_donH_inds)
-    tile_donH_hvy_inds = numpy.copy(tile_donH_inds)
-    tile_donorH_type = numpy.copy(tile_donH_inds)
-    tile_which_donH_of_donH_hvy = numpy.copy(tile_donH_inds)
-
-    tile_donH_inds[is_tiled_donH] = H_idx % tile_size
-    tile_don_hvy_inds[is_tiled_don_hvy] = D_idx % tile_size
-    # NB: store the donor heavy atom's *block-local* (global-within-block)
-    # index, NOT a tile-local one. This array is tiled by the donor
-    # HYDROGEN (lk_ball water generation processes each donH in its H's
-    # tile), but the heavy atom may live in a different tile -- so a
-    # %tile_size value would be unrecoverable. lk_ball's load_coord/write
-    # paths consume this as a block-centric atom index (it handles the
-    # out-of-tile fetch). hbond scoring does not use this array.
-    tile_donH_hvy_inds[is_tiled_donH] = D_for_H
-    tile_donorH_type[is_tiled_donH] = donH_type
-    tile_which_donH_of_donH_hvy[is_tiled_donH] = which_H_for_Hs_D
-    hbbt_params = HBondBlockTypeParams(
-        donH_inds=H_idx,
-        don_hvy_inds=D_idx,
-        acc_inds=A_idx,
-        tile_n_donH=tile_n_donH,
-        tile_n_don_hvy=tile_n_don_hvy,
-        tile_n_acc=tile_n_acc,
-        tile_donH_inds=tile_donH_inds,
-        tile_donH_hvy_inds=tile_donH_hvy_inds,
-        tile_don_hvy_inds=tile_don_hvy_inds,
-        tile_which_donH_of_donH_hvy=tile_which_donH_of_donH_hvy,
-        tile_acc_inds=tile_acc_inds,
-        tile_donorH_type=tile_donorH_type,
-        tile_acceptor_type=tile_acceptor_type,
-        tile_acceptor_hybridization=tile_acceptor_hybridization,
-        tile_acceptor_n_attached_H=tile_acceptor_n_attached_H,
+    n_don, don = tile(donors)
+    return HBondBlockTypeParams(
+        donH_inds=hydrogens,
+        don_hvy_inds=donors,
+        acc_inds=acceptors,
+        tile_n_donH=n_h,
+        tile_n_don_hvy=n_don,
+        tile_n_acc=n_acc,
+        tile_donH_inds=h,
+        tile_donH_hvy_inds=h_donors,
+        tile_don_hvy_inds=don,
+        tile_which_donH_of_donH_hvy=h_ordinals,
+        tile_acc_inds=acc,
+        tile_donorH_type=h_types,
+        tile_acceptor_type=types,
+        tile_acceptor_hybridization=hybridization,
+        tile_acceptor_n_attached_H=n_attached,
         is_hydrogen=is_hydrogen,
     )
-    return hbbt_params
 
 
 def pack_hbond_blocks(blocks, max_n_atoms=None, tile_size=32):
