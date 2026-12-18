@@ -80,6 +80,7 @@ from tmol_core.scoring.dunbrack_topology import (  # noqa: F401
 from tmol_core.scoring.elec import (  # noqa: F401
     ElecBlockGeometry as _BlockGeometry,
     ElecBlockParameters as _BlockParameters,
+    charge_override_settings,
     native_elec_global_parameters,
     pack_elec_parameters,
     prepare_elec_block,
@@ -308,6 +309,18 @@ class _PackedElecParameters:
     block_geometry: tuple
 
 
+_ELEC_FIELDS = (
+    "elec_partial_charge",
+    "elec_inter_repr_path_distance",
+    "elec_intra_repr_path_distance",
+)
+
+
+def _elec_key(key, block_types):
+    settings = charge_override_settings(block_types)
+    return AnnotationKey(key.sources, key.settings + settings) if settings else key
+
+
 class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     _term_key = "elec"
     _rotamer_dispatch_key = "sphere_overlap"
@@ -344,11 +357,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
 
     def setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters:
         super().setup_block_type(block_type)
-        fields = (
-            "elec_partial_charge",
-            "elec_inter_repr_path_distance",
-            "elec_intra_repr_path_distance",
-        )
 
         def build():
             prev = _latest_annotation(block_type, "_elec_annotation")
@@ -367,9 +375,9 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         return _get_or_store_annotation(
             block_type,
             "_elec_annotation",
-            self._block_annotation_key,
+            _elec_key(self._block_annotation_key, (block_type,)),
             build,
-            fields=fields,
+            fields=_ELEC_FIELDS,
         )
 
     def setup_packed_block_types(
@@ -377,11 +385,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     ) -> _PackedElecParameters:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        bt_fields = (
-            "elec_partial_charge",
-            "elec_inter_repr_path_distance",
-            "elec_intra_repr_path_distance",
-        )
 
         def build():
             prev = _latest_annotation(pbt, "_elec_annotation")
@@ -397,13 +400,12 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
                 and len(geom) == len(prev.block_geometry)
                 and all(a is b for a, b in zip(geom, prev.block_geometry))
             )
-            reuse_lig = prev is not None and prev.rosetta_typed == self.rosetta_typed
             packed = pack_elec_parameters(
                 pbt.active_block_types,
                 blocks,
                 pbt.max_n_atoms,
                 include_geometry=not reuse_geom,
-                include_ligand_flags=not reuse_lig,
+                include_ligand_flags=prev is None,
             )
             charges = torch.as_tensor(packed.charges, device=self.device)
             inter = (
@@ -418,7 +420,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             )
             all_lig = (
                 prev.all_ligand_typed
-                if reuse_lig
+                if prev is not None
                 else torch.as_tensor(packed.all_ligand_typed, device=self.device)
             )
             pbt.elec_partial_charge, pbt.elec_inter_repr_path_distance = charges, inter
@@ -433,10 +435,10 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         return _get_or_store_annotation(
             pbt,
             "_elec_annotation",
-            self._packed_annotation_key,
+            _elec_key(self._packed_annotation_key, pbt.active_block_types),
             build,
-            fields=(*bt_fields, "elec_all_atoms_ligand_typed"),
-            block_fields=bt_fields,
+            fields=(*_ELEC_FIELDS, "elec_all_atoms_ligand_typed"),
+            block_fields=_ELEC_FIELDS,
         )
 
     def get_score_term_attributes(

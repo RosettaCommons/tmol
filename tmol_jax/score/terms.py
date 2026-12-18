@@ -25,7 +25,10 @@ from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
 )
-from tmol_core.scoring.elec import prepare_electrostatic_parameters
+from tmol_core.scoring.elec import (
+    charge_override_settings,
+    prepare_electrostatic_parameters,
+)
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
     LK_BALL_TILE_FIELDS,
@@ -147,7 +150,6 @@ def _ljlk_parameters(pose, database, *, soft_repulsive=False):
 def _electrostatic_parameters(pose, database):
     pbt = pose.packed_block_types
     types = pbt.active_block_types
-    overrides = tuple(getattr(bt, "elec_partial_charges", None) for bt in types)
     return prepared_palette(
         pbt,
         database,
@@ -157,12 +159,9 @@ def _electrostatic_parameters(pose, database):
             pbt.max_n_atoms,
             database.scoring.elec,
             database.scoring.genbonded.rosetta_typed,
-            charge_overrides=overrides,
             chem_db=pbt.chem_db,
         ),
-        settings=(
-            tuple(None if r is None else tuple(sorted(r.items())) for r in overrides),
-        ),
+        settings=charge_override_settings(types),
     )
 
 
