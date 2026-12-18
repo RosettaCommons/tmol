@@ -8,37 +8,6 @@ from typing import NamedTuple
 
 from tmol_core.cache import AnnotationKey, PreparationCache
 
-# Append channels before the sentinel; existing indices are a public contract.
-SCORE_TYPE_NAMES = (
-    "fa_ljatr",
-    "fa_ljrep",
-    "fa_lk",
-    "fa_elec",
-    "hbond",
-    "cart_lengths",
-    "cart_angles",
-    "cart_torsions",
-    "cart_impropers",
-    "cart_hxltorsions",
-    "constraint",
-    "disulfide",
-    "omega",
-    "rama",
-    "dunbrack_rot",
-    "dunbrack_rotdev",
-    "dunbrack_semirot",
-    "lk_ball_iso",
-    "lk_ball",
-    "lk_bridge",
-    "lk_bridge_uncpl",
-    "ref",
-    "gen_torsions",
-    "na_torsion",
-    "na_torsion_well",
-    "metal_coordination",
-    "n_score_types",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class NativeScore:
@@ -63,6 +32,13 @@ class TermSpec(NamedTuple):
     bodies: int
     channels: tuple[str, ...]
     native: NativeScore | None = None
+    public_order: tuple[int, ...] = ()
+
+    @property
+    def public_channels(self):
+        if not self.public_order:
+            return self.channels
+        return tuple(self.channels[i] for i in self.public_order)
 
 
 # Terms with the same layout share chemistry, options and neighbor selection.
@@ -72,8 +48,8 @@ HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
 WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
 
 
-# Each frontend uses the same class names and native lane order. The latter
-# can differ from the public index order, e.g. rama precedes omega.
+# Append terms here. Existing public indices are serialized in weight tensors.
+# Channels follow kernel order, which differs from public order for the backbone.
 _TERMS = {
     "ljlk": TermSpec("LJLKEnergyTerm", 2, ("fa_ljatr", "fa_ljrep", "fa_lk"), LJLK_PAIR),
     "elec": TermSpec("ElecEnergyTerm", 2, ("fa_elec",), CHARGE_PAIR),
@@ -108,6 +84,7 @@ _TERMS = {
         2,
         ("rama", "omega"),
         NativeScore("backbone_torsion", rotamer_name="backbone"),
+        public_order=(1, 0),
     ),
     "dunbrack": TermSpec(
         "DunbrackEnergyTerm",
@@ -141,6 +118,9 @@ _TERMS = {
         ),
     ),
 }
+SCORE_TYPE_NAMES = tuple(
+    name for term in _TERMS.values() for name in term.public_channels
+) + ("n_score_types",)
 TERM_CLASSES = MappingProxyType({k: t.name for k, t in _TERMS.items()})
 TERM_N_BODIES = MappingProxyType({k: t.bodies for k, t in _TERMS.items()})
 TERM_CHANNELS = MappingProxyType({k: t.channels for k, t in _TERMS.items()})
@@ -151,6 +131,10 @@ PAIR_LAYOUTS = MappingProxyType(
 TERM_FOR_CHANNEL = MappingProxyType(
     {channel: key for key, names in TERM_CHANNELS.items() for channel in names}
 )
+if "n_score_types" in TERM_FOR_CHANNEL or sorted(SCORE_TYPE_NAMES[:-1]) != sorted(
+    TERM_FOR_CHANNEL
+):
+    raise ValueError("Each public score channel must have exactly one term")
 NATIVE_CHANNEL_ORDER = MappingProxyType(
     {name: i for i, name in enumerate(TERM_FOR_CHANNEL)}
 )
