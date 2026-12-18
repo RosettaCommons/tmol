@@ -185,10 +185,15 @@ def _ljlk_distances(pose, database):
 
 def _pose_topology(pose, *, spatial=True):
     """Build the native indices without requiring neighbor tables for bonded terms."""
-    cache_key = "_native_nonbonded_topology" if spatial else "_native_bonded_topology"
-    cached = getattr(pose, cache_key, None)
-    if cached is not None:
-        return cached
+    if spatial and not all(
+        isinstance(v, jax.Array) for v in (pose.near_blocks, pose.bondsep)
+    ):
+        return _build_pose_topology(pose, spatial)
+    key = "native_nonbonded_topology" if spatial else "native_bonded_topology"
+    return pose._cached(key, lambda: _build_pose_topology(pose, spatial))
+
+
+def _build_pose_topology(pose, spatial):
     offsets, first, indices, connections = pose_arguments(pose)
     poses, blocks = indices.shape
     if spatial:
@@ -199,7 +204,7 @@ def _pose_topology(pose, *, spatial=True):
             poses, blocks, connections.shape[2], n_slots=0
         )
         near, sep = empty.near_blocks, empty.bondsep
-    topology = jax.device_put(
+    return jax.device_put(
         (
             offsets,
             first,
@@ -211,9 +216,6 @@ def _pose_topology(pose, *, spatial=True):
         ),
         device=pose.coords.device,
     )
-    if not spatial or all(isinstance(v, jax.Array) for v in (near, sep)):
-        object.__setattr__(pose, cache_key, topology)
-    return topology
 
 
 def pose_block_neighbors(coords, topology, reach, movable_blocks=None):

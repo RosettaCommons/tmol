@@ -191,9 +191,10 @@ def precise_coordinate_energy(
 
 def pose_arguments(pose):
     """Flattened coordinate offsets and pose/block indices for native kernels."""
-    cached = getattr(pose, "_native_pose_arguments", None)
-    if cached is not None:
-        return cached
+    return pose._cached("native_pose_arguments", lambda: _pose_arguments(pose))
+
+
+def _pose_arguments(pose):
     bti = np.asarray(pose.block_type_ind)
     poses, blocks = bti.shape
     first = np.where(
@@ -202,7 +203,7 @@ def pose_arguments(pose):
     offsets = np.asarray(pose.block_coord_offset) + (
         np.arange(poses, dtype=np.int32)[:, None] * pose.coords.shape[1]
     )
-    arguments = jax.device_put(
+    return jax.device_put(
         (
             offsets.reshape(-1),
             first,
@@ -211,8 +212,6 @@ def pose_arguments(pose):
         ),
         device=pose.coords.device,
     )
-    object.__setattr__(pose, "_native_pose_arguments", arguments)
-    return arguments
 
 
 def _pad_axis1(arr, width):
