@@ -4,11 +4,13 @@ This module contains the concrete preparation pipeline implementation.
 `tmol.ligand.__init__` re-exports the public API from here.
 """
 
+import contextlib
+import functools
 import hashlib
 import itertools
 import logging
 from dataclasses import replace
-from typing import Optional
+from typing import Literal, Optional
 
 import attr
 from atomworks.constants import METAL_ELEMENTS
@@ -56,6 +58,144 @@ from tmol.ligand._rotamer_reference import _cached_profiles
 logger = logging.getLogger(__name__)
 
 
+LigandPreparationStage = Literal[
+    "unsupported", "preparation", "connection", "fragment", "database", "params"
+]
+LigandPreparationStep = Literal[
+    "bond_orders",
+    "free_molecule",
+    "smiles",
+    "conformer",
+    "atom_typing",
+    "residue_build",
+    "atom_names",
+    "hydrogen_states",
+    "polymer_residue",
+]
+ComponentDefinition = Literal["input", "ccd"]
+
+# Attribute a step tags onto an exception passing out of it; see _step.
+_STEP_ATTRIBUTE = "_tmol_ligand_preparation_step"
+
+
+@attr.s(auto_attribs=True, frozen=True, slots=True)
+class LigandPreparationFailure:
+    """Why one non-standard residue could not be prepared or kept.
+
+    A failure describes a residue *name*: preparation builds one type for
+    every copy of a name, so a failure applies to all copies with that name.
+    Every failure is logged at DEBUG on the ``"tmol.ligand.failures"`` logger
+    (:data:`FAILURE_LOGGER_NAME`), with the record as the log record's
+    ``ligand_failure`` attribute. This covers skipped residues
+    (``strict_ligands=False``) and failures that raise
+    :class:`LigandPreparationError`, which carries the same records in
+    ``failures``. The logger is silent until its own level is set to DEBUG
+    (a DEBUG level inherited from the root logger doesn't count), so recording
+    failures changes nothing users see and costs nothing until then. A
+    handler that raises is reported once as a warning and otherwise ignored:
+    preparation goes on, and strict loads raise their own error. To receive
+    the records without affecting other output, enable only that logger and
+    stop it propagating::
+
+        failure_logger = logging.getLogger("tmol.ligand.failures")
+        failure_logger.setLevel(logging.DEBUG)
+        failure_logger.propagate = False
+        failure_logger.addHandler(handler)
+
+    Fields describing the residue's atoms are read from its first copy, as
+    preparation saw it: an input without hydrogens has them added at the
+    requested pH first, so they count hydrogens and charges the file did not
+    state. A field is None where the residue's atoms are not known.
+
+    Attributes:
+        res_name: Residue name (three-letter code) of the failed residue.
+        stage: Where preparation failed:
+
+            - ``"unsupported"``: detected, but its chemistry is not supported
+              (for example metal atoms or unresolved chemistry).
+            - ``"preparation"``: building its residue type raised; ``step``
+              says which part.
+            - ``"connection"``: covalently bonded to a residue that was not
+              prepared, so the connection cannot be parameterized.
+            - ``"fragment"``: its fragment annotation or fragment names are
+              inconsistent.
+            - ``"database"``: the parameter database already defines the name
+              with chemistry that does not match this input.
+            - ``"params"``: the ``params_files`` given conflict, with each
+              other or with the database, over this residue's definition or
+              something it uses, such as an atom type or patch.
+        message: Human-readable reason, as logged or raised.
+        step: For the ``"preparation"`` stage, the part that raised, or None
+            where it is not known:
+
+            - ``"bond_orders"``: the input gives no chemical bond orders.
+            - ``"free_molecule"``: building the free molecule of a bonded or
+              incomplete copy.
+            - ``"smiles"``: deriving a SMILES from the input atoms and bonds.
+            - ``"conformer"``: protonation, 3D conformer and partial charges.
+            - ``"atom_typing"``: assigning TMol atom types and names.
+            - ``"residue_build"``: building the residue type and its
+              parameters.
+            - ``"atom_names"``: the generated chemistry lacks atoms the input
+              names.
+            - ``"hydrogen_states"``: types for the copies' other hydrogen
+              states.
+            - ``"polymer_residue"``: preparing a polymer residue (a modified
+              amino acid or nucleotide) outside the steps above.
+        component_type: Chemical component type the input declares, or None
+            where it is not known.
+        cause: The exception that made preparation fail, or None.
+        smiles: SMILES that :func:`ligand_smiles_from_atom_array` derives
+            from the residue's atoms and bonds, or None where its chemistry
+            gives none (often the reason preparation failed). It can leave out
+            atoms that derivation does not represent, such as a metal;
+            ``formula`` counts every atom.
+        formula: Element formula of the residue's atoms in Hill order, such as
+            ``"C6H12O6"``.
+        n_atoms: Number of atoms in the residue.
+        connections: Covalent bonds to other residues, as sorted
+            ``(atom_name, partner_res_name, partner_atom_name)`` triples.
+        coordinating_atom_names: Atoms bonded to a metal, sorted. Metal bonds
+            are not in ``connections``.
+        formal_charges: Nonzero formal charges the residue's atoms carry, as
+            sorted ``(atom_name, charge)`` pairs. ``smiles`` is derived
+            separately and can state charges these do not.
+        net_charge: Sum of the residue's formal charges.
+        component_definition: Where a component definition for this residue
+            name was found: ``"input"`` where the input supplies one (its
+            component tables, or a PDB's own atoms and bonds), ``"ccd"`` where
+            the Chemical Component Dictionary TMol can read has an entry with
+            that code, or None where neither does. A ``"ccd"`` entry is only
+            the same molecule if the input uses the code as the CCD does.
+        has_bond_orders: Whether the input gives the residue chemical bond
+            orders, which preparation requires.
+    """
+
+    res_name: str
+    stage: LigandPreparationStage
+    message: str
+    step: Optional[LigandPreparationStep] = attr.ib(default=None, kw_only=True)
+    component_type: Optional[str] = attr.ib(default=None, kw_only=True)
+    cause: Optional[BaseException] = attr.ib(default=None, eq=False, kw_only=True)
+    smiles: Optional[str] = attr.ib(default=None, kw_only=True)
+    formula: Optional[str] = attr.ib(default=None, kw_only=True)
+    n_atoms: Optional[int] = attr.ib(default=None, kw_only=True)
+    connections: Optional[tuple[tuple[str, str, str], ...]] = attr.ib(
+        default=None, kw_only=True
+    )
+    coordinating_atom_names: Optional[tuple[str, ...]] = attr.ib(
+        default=None, kw_only=True
+    )
+    formal_charges: Optional[tuple[tuple[str, int], ...]] = attr.ib(
+        default=None, kw_only=True
+    )
+    net_charge: Optional[int] = attr.ib(default=None, kw_only=True)
+    component_definition: Optional[ComponentDefinition] = attr.ib(
+        default=None, kw_only=True
+    )
+    has_bond_orders: Optional[bool] = attr.ib(default=None, kw_only=True)
+
+
 class LigandPreparationError(RuntimeError):
     """A detected ligand could not be prepared, registered, or retained.
 
@@ -63,22 +203,393 @@ class LigandPreparationError(RuntimeError):
     paths) when ``strict_ligands=True`` and a non-standard residue is skipped
     or fails preparation, instead of silently dropping it. Pass
     ``strict_ligands=False`` to downgrade these failures to warnings.
+
+    Attributes:
+        failures: The residues that failed, one
+            :class:`LigandPreparationFailure` per residue name. Empty when
+            the error does not concern particular residues.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        failures: tuple[LigandPreparationFailure, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.failures = tuple(failures)
 
-def _skip_or_raise(strict_ligands: bool, message: str) -> None:
+
+@contextlib.contextmanager
+def _step(name: LigandPreparationStep):
+    """Tag an exception leaving this block with the preparation step ``name``.
+
+    The innermost step wins: an exception already tagged by a nested step
+    keeps its tag. Errors re-raised as another exception keep theirs on the
+    original, which :func:`_failed_step` finds through the cause chain.
+    """
+    try:
+        yield
+    except Exception as err:
+        if not hasattr(err, _STEP_ATTRIBUTE):
+            try:
+                setattr(err, _STEP_ATTRIBUTE, name)
+            except AttributeError:  # an extension exception without __dict__
+                pass
+        raise
+
+
+def _failed_step(err: BaseException) -> Optional[LigandPreparationStep]:
+    """The innermost preparation step tagged on ``err`` or its causes."""
+    found = None
+    seen = set()
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        found = getattr(err, _STEP_ATTRIBUTE, found)
+        err = err.__cause__ or err.__context__
+    return found
+
+
+def _hill_formula(elements) -> str:
+    """Element formula in Hill order: C, then H, then the rest alphabetically.
+
+    Without carbon every element, hydrogen included, is alphabetical.
+    """
+    counts: dict[str, int] = {}
+    for element in elements:
+        symbol = str(element).strip().capitalize()
+        counts[symbol] = counts.get(symbol, 0) + 1
+    first = ("C", "H") if "C" in counts else ()
+    order = [e for e in first if e in counts]
+    order += sorted(e for e in counts if e not in first)
+    return "".join(e + (str(counts[e]) if counts[e] > 1 else "") for e in order)
+
+
+def _first_residue_bounds(structure, res_name: str) -> Optional[tuple[int, int]]:
+    """``(start, stop)`` of the first residue called ``res_name``, or None."""
+    names = np.char.strip(structure.res_name.astype(str))
+    hits = np.flatnonzero(names == res_name)
+    if not len(hits):
+        return None
+    starts = struc.get_residue_starts(structure, add_exclusive_stop=True)
+    i = np.searchsorted(starts, hits[0], side="right") - 1
+    return int(starts[i]), int(starts[i + 1])
+
+
+def _connections(structure, start: int, stop: int) -> tuple[tuple[str, str, str], ...]:
+    """Bonds from atoms ``start:stop`` of ``structure`` to other residues."""
+    if structure.bonds is None:
+        return ()
+    bonds = structure.bonds.as_array()[:, :2]
+    inside = (bonds >= start) & (bonds < stop)
+    crossing = bonds[inside[:, 0] != inside[:, 1]]
+    found = set()
+    for a, b in crossing:
+        own, other = (a, b) if start <= a < stop else (b, a)
+        found.add(
+            (
+                str(structure.atom_name[own]),
+                str(structure.res_name[other]).strip(),
+                str(structure.atom_name[other]),
+            )
+        )
+    return tuple(sorted(found))
+
+
+def _has_bond_orders(residue) -> bool:
+    """Whether ``residue`` carries bonds with chemical orders, as required."""
+    if residue.array_length() <= 1:
+        return True
+    bonds = residue.bonds
+    return (
+        bonds is not None
+        and bonds.get_bond_count() > 0
+        and not np.any(bonds.as_array()[:, 2] == struc.BondType.ANY)
+    )
+
+
+def _component_definition(res_name: str, residue) -> Optional[ComponentDefinition]:
+    """Whether the input or the readable CCD defines component ``res_name``."""
+    if res_name.upper() in getattr(residue, "_custom_ccd_registry", {}):
+        return "input"
+    from atomworks.io.utils.ccd import atom_array_from_ccd_code
+
+    try:
+        atom_array_from_ccd_code(res_name, ccd_mirror_path=None)
+    except Exception:  # noqa: BLE001  absent from the CCD this setup can read
+        return None
+    return "ccd"
+
+
+def _failure(
+    res_name: str,
+    stage: LigandPreparationStage,
+    message: str,
+    *,
+    structure=None,
+    residue=None,
+    coordinating_atoms: Optional[dict[str, frozenset[str]]] = None,
+    component_type: Optional[str] = None,
+    cause: Optional[BaseException] = None,
+) -> LigandPreparationFailure:
+    """A failure record, with the residue's chemistry and context filled in.
+
+    The residue is the first copy of ``res_name`` in ``structure`` where that
+    is given, which also gives its bonds to other residues; otherwise it is
+    ``residue``. Everything read from it is best effort: the residue that
+    failed is often the one whose chemistry cannot be read, and the record
+    must still be built.
+    """
+    try:
+        details = _failure_details(res_name, structure, residue, coordinating_atoms)
+    except Exception:  # noqa: BLE001  the record must not replace the failure
+        details = {}
+    return LigandPreparationFailure(
+        res_name=res_name,
+        stage=stage,
+        message=message,
+        step=None if cause is None else _failed_step(cause),
+        component_type=component_type,
+        cause=cause,
+        **details,
+    )
+
+
+def _failure_details(res_name, structure, residue, coordinating_atoms) -> dict:
+    """The fields of a failure record read from the residue's atoms."""
+    connections = None
+    bounds = None if structure is None else _first_residue_bounds(structure, res_name)
+    if bounds is not None:
+        residue = structure[bounds[0] : bounds[1]]
+        connections = _connections(structure, *bounds)
+        if not hasattr(residue, "_custom_ccd_registry") and hasattr(
+            structure, "_custom_ccd_registry"
+        ):
+            residue._custom_ccd_registry = structure._custom_ccd_registry
+    details = {}
+    if residue is not None and residue.array_length():
+        try:
+            smiles = ligand_smiles_from_atom_array(residue, res_name=res_name)
+        except Exception:  # noqa: BLE001  the failing chemistry may have none
+            smiles = None
+        charges = (
+            residue.charge.astype(int)
+            if "charge" in residue.get_annotation_categories()
+            else None
+        )
+        details = dict(
+            smiles=smiles,
+            formula=_hill_formula(residue.element),
+            n_atoms=int(residue.array_length()),
+            connections=connections,
+            coordinating_atom_names=tuple(
+                sorted((coordinating_atoms or {}).get(res_name, ()))
+            ),
+            formal_charges=(
+                None
+                if charges is None
+                else tuple(
+                    sorted(
+                        (str(name), int(charge))
+                        for name, charge in zip(residue.atom_name, charges)
+                        if charge
+                    )
+                )
+            ),
+            net_charge=None if charges is None else int(charges.sum()),
+            component_definition=_component_definition(res_name, residue),
+            has_bond_orders=_has_bond_orders(residue),
+        )
+    return details
+
+
+def _polymer_preparation_error(atom_array, message: str) -> LigandPreparationError:
+    """A preparation error naming the polymer residue ``atom_array`` holds."""
+    res_name = str(atom_array.res_name[0])
+    return LigandPreparationError(
+        f"{res_name}: {message}",
+        failures=(_failure(res_name, "preparation", message, residue=atom_array),),
+    )
+
+
+# Failure records go only to this logger, at DEBUG. It is silent until enabled,
+# so recording failures never changes what users see; see LigandPreparationFailure.
+FAILURE_LOGGER_NAME = "tmol.ligand.failures"
+_failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+
+
+def _recording_failures() -> bool:
+    """Whether failure records are wanted.
+
+    Only a level set on the failure logger itself turns recording on. A DEBUG
+    level inherited from the root logger, as ``logging.basicConfig(level=
+    logging.DEBUG)`` sets, would otherwise pay for the chemistry lookups and
+    send records to handlers that never asked for them.
+    """
+    level = _failure_logger.level
+    return level != logging.NOTSET and _failure_logger.isEnabledFor(logging.DEBUG)
+
+
+_handler_error_reported = False
+
+
+def _report_recording_error(error: Exception) -> None:
+    """Warn, once per process, that recording a failure raised ``error``.
+
+    Recording is for collecting failures in the background, so it must never
+    change what a load does: a handler that raises, for example writing to a
+    full or unmounted share, is reported and otherwise ignored.
+    """
+    global _handler_error_reported
+    if not _handler_error_reported:
+        _handler_error_reported = True
+        logger.warning(
+            "Recording a ligand failure on %r raised %s: %s; preparation goes "
+            "on, and further errors are not reported",
+            FAILURE_LOGGER_NAME,
+            type(error).__name__,
+            error,
+        )
+
+
+def _record_failure(failure: LigandPreparationFailure) -> None:
+    """Log ``failure`` on the failure logger, as the record's ``ligand_failure``."""
+    if not _recording_failures():
+        return
+    try:
+        _failure_logger.debug(
+            "%s: %s failure: %s",
+            failure.res_name,
+            failure.stage,
+            failure.message,
+            extra={"ligand_failure": failure},
+        )
+    except Exception as error:  # noqa: BLE001  see _report_recording_error
+        _report_recording_error(error)
+
+
+def _skip(build_failure, message: str, *args) -> None:
+    """Warn that a residue is skipped, and record its failure if anyone listens.
+
+    ``build_failure`` makes the record. It is only called when the failure
+    logger is enabled: reading the residue's chemistry costs a SMILES
+    derivation and a component lookup that nobody would see.
+    """
+    logger.warning(message, *args)
+    if _recording_failures():
+        try:
+            failure = build_failure()
+        except Exception as error:  # noqa: BLE001  see _report_recording_error
+            _report_recording_error(error)
+        else:
+            _record_failure(failure)
+
+
+def _failure_error(
+    message: str, failures: tuple[LigandPreparationFailure, ...]
+) -> LigandPreparationError:
+    """The error to raise for ``failures``, each recorded first.
+
+    The error carries the same records, so a listener and a caller catching
+    the error see identical objects.
+    """
+    for failure in failures:
+        _record_failure(failure)
+    return LigandPreparationError(message, failures=failures)
+
+
+def _fragment_annotation_error(
+    res_name: str,
+    err: Exception,
+    *,
+    structure: struc.AtomArray,
+    component_type: Optional[str] = None,
+) -> LigandPreparationError:
+    """The recorded error for an invalid fragment annotation on ``res_name``."""
+    from tmol.ligand._fragmentation import FRAGMENT_ID_ANNOTATION
+
+    message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
+    return _failure_error(
+        f"{res_name}: {message}",
+        (
+            _failure(
+                res_name,
+                "fragment",
+                message,
+                structure=structure,
+                component_type=component_type,
+                cause=err,
+            ),
+        ),
+    )
+
+
+def _conflicting_residues(err, preparations) -> list[str]:
+    """The residues in ``preparations`` that a params conflict concerns.
+
+    A conflict names a residue, or something residues use: an atom type, a
+    patch or a bonded-parameter set. With neither, the whole set of files was
+    rejected, so every residue in it is.
+    """
+    names = [prep.residue_type.name for prep in preparations]
+    if err.name in names:
+        return [err.name]
+    users = [
+        prep.residue_type.name
+        for prep in preparations
+        if err.name in (prep.atom_type_elements or {})
+        or err.name in (prep.additional_cartbonded_params or {})
+        or err.name in (prep.variant_partial_charges or {})
+        or any(variant.name == err.name for variant in prep.adds_patches)
+    ]
+    return sorted(set(users or names)) or [err.name]
+
+
+def _params_conflict_error(err, preparations, params_files, structure):
+    """A recorded "params" failure for each residue ``err`` concerns."""
+    files = ", ".join(map(str, params_files))
+    message = f"params_files conflict over {err.kind} {err.name!r} ({files}): {err}"
+    names = _conflicting_residues(err, preparations)
+    return _failure_error(
+        message,
+        tuple(
+            _failure(name, "params", message, structure=structure, cause=err)
+            for name in names
+        ),
+    )
+
+
+def _skip_or_raise(
+    strict_ligands: bool,
+    message: str,
+    *,
+    res_name: str,
+    structure=None,
+    coordinating_atoms: Optional[dict[str, frozenset[str]]] = None,
+    component_type: Optional[str] = None,
+) -> None:
     """Raise :class:`LigandPreparationError` if strict, else log a warning.
 
     Centralizes the strict-versus-lenient handling for ligands that
     :func:`prepare_ligands` cannot register. The lenient branch appends a hint
     so the warning matches the strict error's guidance.
     """
+    build_failure = functools.partial(
+        _failure,
+        res_name,
+        "unsupported",
+        message,
+        structure=structure,
+        coordinating_atoms=coordinating_atoms,
+        component_type=component_type,
+    )
     if strict_ligands:
-        raise LigandPreparationError(
+        raise _failure_error(
             f"{message}. Pass strict_ligands=False to skip it with a warning, "
-            "or supply prebuilt params via ligand_params_files."
+            "or supply prebuilt params via ligand_params_files.",
+            (build_failure(),),
         )
-    logger.warning("Skipping %s", message)
+    _skip(build_failure, "Skipping %s", message)
 
 
 def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
@@ -102,18 +613,30 @@ def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
     if not unprepared:
         return atom_array, frozenset()
     listed = ", ".join(sorted(unprepared))
-    if strict_ligands:
-        raise LigandPreparationError(
-            f"{listed}: covalently bonded but not prepared, so the connection "
-            "cannot be parameterized. Pass strict_ligands=False to cut the bond "
-            "and skip it with a warning, or supply prebuilt params via "
-            "ligand_params_files"
-        )
-    logger.warning(
-        "Cutting covalent bonds to unprepared residue(s) %s; their connections "
-        "are not parameterized",
-        listed,
+    message = (
+        "covalently bonded but not prepared, so the connection cannot be "
+        "parameterized"
     )
+    builders = {
+        name: functools.partial(
+            _failure, name, "connection", message, structure=atom_array
+        )
+        for name in sorted(unprepared)
+    }
+    if strict_ligands:
+        raise _failure_error(
+            f"{listed}: {message}. Pass strict_ligands=False to cut the bond "
+            "and skip it with a warning, or supply prebuilt params via "
+            "ligand_params_files",
+            tuple(build() for build in builders.values()),
+        )
+    for name, build_failure in builders.items():
+        _skip(
+            build_failure,
+            "Cutting covalent bonds to unprepared residue %s; its connections "
+            "are not parameterized",
+            name,
+        )
     return _without_cross_bonds_to(atom_array, unprepared), frozenset(unprepared)
 
 
@@ -219,9 +742,10 @@ def _assert_fragment_names_available(param_db, fragment_preparations) -> None:
             or previous_charges != prep.partial_charges
             or previous_cartbonded != prep.cartbonded_params
         ):
-            raise LigandPreparationError(
-                f"{prep.residue_type.name}: generated fragment name already "
-                "exists with different chemistry"
+            message = "generated fragment name already exists with different chemistry"
+            raise _failure_error(
+                f"{prep.residue_type.name}: {message}",
+                (_failure(prep.residue_type.name, "fragment", message),),
             )
 
 
@@ -251,11 +775,21 @@ def _assert_prepared_names_cover(atom_array, param_db) -> None:
             uncovered.setdefault(name, set()).update(names - set(known[name]))
     if uncovered:
         listing = "; ".join(f"{n}: {sorted(a)}" for n, a in sorted(uncovered.items()))
-        raise LigandPreparationError(
+        raise _failure_error(
             "The parameter database already prepared residue types that lack heavy "
             f"atoms this input has ({listing}); a prepared name is not prepared "
             "again. Build this structure's context from a database that does not "
-            "define them."
+            "define them.",
+            tuple(
+                _failure(
+                    name,
+                    "database",
+                    "the parameter database already prepared this residue "
+                    f"type without heavy atoms {sorted(atoms)}",
+                    structure=atom_array,
+                )
+                for name, atoms in sorted(uncovered.items())
+            ),
         )
 
 
@@ -460,118 +994,123 @@ def prepare_single_ligand(
     from tmol.ligand._atom_typing import _sanitize_tolerant
     from tmol.ligand._generated_geometry import _correct_generated_geometry
 
-    protonated = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
-    _sanitize_tolerant(protonated)
+    with _step("atom_typing"):
+        protonated = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
+        _sanitize_tolerant(protonated)
 
-    # The generated conformer has correct chemistry but wrong local geometry.
-    # Repair it before computing icoors
-    for applied in _correct_generated_geometry(protonated):
-        logger.info("%s: %s", ligand_info.res_name, applied)
+        # The generated conformer has correct chemistry but wrong local geometry.
+        # Repair it before computing icoors
+        for applied in _correct_generated_geometry(protonated):
+            logger.info("%s: %s", ligand_info.res_name, applied)
 
-    # typing promotes conjugated and amide single bonds; keep the Lewis orders
-    chemical_orders = _kekule_bond_orders(protonated)
-    atom_types, typing_state = _assign_tmol_atom_types(protonated, return_state=True)
-
-    # Charges come straight from the SMILES -> mol2 step, carried on
-    # ``ligand_info`` in source-atom order. Map them onto atoms by stable RDKit
-    # index *before* renaming so they are wholly independent of atom naming --
-    # no name-based bridging and no force-field recomputation.
-    charge_by_index = _authoritative_charges_by_index(
-        ligand_info.atom_names,
-        ligand_info.partial_charges,
-        protonated,
-        ligand_name=ligand_info.res_name,
-    )
-
-    atom_types = _rename_atoms_to_cif(
-        protonated,
-        atom_types,
-        name_source if name_source is not None else ligand_info,
-        ligand_info.source_atom_order,
-    )
-    source = name_source if name_source is not None else ligand_info
-    from_source = (
-        _name_hydrogens_from_source(protonated, atom_types, name_source)
-        if name_source is not None and input_hydrogen_names
-        else None
-    )
-    atom_types = (
-        from_source
-        if from_source is not None
-        else _name_hydrogens_by_parent(protonated, atom_types)
-    )
-
-    template = getattr(source.atom_array, "_custom_ccd_registry", {}).get(
-        source.res_name
-    )
-    frame_excluded = frozenset()
-    if (
-        template is not None
-        and "is_leaving_atom" in template.get_annotation_categories()
-    ):
-        frame_excluded = frozenset(template.atom_name[template.is_leaving_atom])
-    restype = _build_residue_type(
-        protonated,
-        ligand_info.res_name,
-        atom_types,
-        typing_state=typing_state,
-        assign_ring_chis=assign_ring_chis,
-        generate_heavy_chi_samples=generate_heavy_chi_samples,
-        original_single_bonds=ligand_info.original_single_bonds,
-        frame_excluded_atoms=frame_excluded,
-    )
-    index_by_name = {at.atom_name: at.index for at in atom_types}
-    restype = attr.evolve(
-        restype,
-        io_bond_orders=tuple(
-            (a, b, chemical)
-            for a, b, order, *_ in restype.bonds
-            if (
-                chemical := chemical_orders.get(
-                    frozenset((index_by_name[a], index_by_name[b]))
-                )
-            )
-            is not None
-            and chemical != str(order).upper()
-        ),
-    )
-
-    atom_type_elements: dict[str, str] = {}
-    for at in atom_types:
-        prev = atom_type_elements.get(at.atom_type)
-        if prev is not None and prev != at.element:
-            raise RuntimeError(
-                f"{ligand_info.res_name}: inconsistent element assignment for atom type "
-                f"{at.atom_type} ({prev} vs {at.element})"
-            )
-        atom_type_elements[at.atom_type] = at.element
-
-    restype_atom_names = {a.name for a in restype.atoms}
-    charges = {
-        at.atom_name: charge_by_index[at.index]
-        for at in atom_types
-        if at.atom_name in restype_atom_names
-    }
-    missing_names = sorted(restype_atom_names - set(charges))
-    if missing_names:
-        raise RuntimeError(
-            f"{ligand_info.res_name}: missing partial charges for atoms: {missing_names}"
+        # typing promotes conjugated and amide single bonds; keep the Lewis orders
+        chemical_orders = _kekule_bond_orders(protonated)
+        atom_types, typing_state = _assign_tmol_atom_types(
+            protonated, return_state=True
         )
 
-    coords: dict[str, tuple[float, float, float]] = {}
-    if protonated.GetNumConformers() > 0:
-        conf = protonated.GetConformer()
-        for at in atom_types:
-            if at.atom_name in restype_atom_names:
-                p = conf.GetAtomPosition(at.index)
-                coords[at.atom_name] = (float(p.x), float(p.y), float(p.z))
+        # Charges come straight from the SMILES -> mol2 step, carried on
+        # ``ligand_info`` in source-atom order. Map them onto atoms by stable RDKit
+        # index *before* renaming so they are wholly independent of atom naming --
+        # no name-based bridging and no force-field recomputation.
+        charge_by_index = _authoritative_charges_by_index(
+            ligand_info.atom_names,
+            ligand_info.partial_charges,
+            protonated,
+            ligand_name=ligand_info.res_name,
+        )
 
-    return LigandPreparation(
-        residue_type=restype,
-        partial_charges=charges,
-        cartbonded_params=_build_cartbonded_params(restype, coords=coords),
-        atom_type_elements=atom_type_elements,
-    )
+        atom_types = _rename_atoms_to_cif(
+            protonated,
+            atom_types,
+            name_source if name_source is not None else ligand_info,
+            ligand_info.source_atom_order,
+        )
+        source = name_source if name_source is not None else ligand_info
+        from_source = (
+            _name_hydrogens_from_source(protonated, atom_types, name_source)
+            if name_source is not None and input_hydrogen_names
+            else None
+        )
+        atom_types = (
+            from_source
+            if from_source is not None
+            else _name_hydrogens_by_parent(protonated, atom_types)
+        )
+
+    with _step("residue_build"):
+        template = getattr(source.atom_array, "_custom_ccd_registry", {}).get(
+            source.res_name
+        )
+        frame_excluded = frozenset()
+        if (
+            template is not None
+            and "is_leaving_atom" in template.get_annotation_categories()
+        ):
+            frame_excluded = frozenset(template.atom_name[template.is_leaving_atom])
+        restype = _build_residue_type(
+            protonated,
+            ligand_info.res_name,
+            atom_types,
+            typing_state=typing_state,
+            assign_ring_chis=assign_ring_chis,
+            generate_heavy_chi_samples=generate_heavy_chi_samples,
+            original_single_bonds=ligand_info.original_single_bonds,
+            frame_excluded_atoms=frame_excluded,
+        )
+        index_by_name = {at.atom_name: at.index for at in atom_types}
+        restype = attr.evolve(
+            restype,
+            io_bond_orders=tuple(
+                (a, b, chemical)
+                for a, b, order, *_ in restype.bonds
+                if (
+                    chemical := chemical_orders.get(
+                        frozenset((index_by_name[a], index_by_name[b]))
+                    )
+                )
+                is not None
+                and chemical != str(order).upper()
+            ),
+        )
+
+        atom_type_elements: dict[str, str] = {}
+        for at in atom_types:
+            prev = atom_type_elements.get(at.atom_type)
+            if prev is not None and prev != at.element:
+                raise RuntimeError(
+                    f"{ligand_info.res_name}: inconsistent element assignment for atom type "
+                    f"{at.atom_type} ({prev} vs {at.element})"
+                )
+            atom_type_elements[at.atom_type] = at.element
+
+        restype_atom_names = {a.name for a in restype.atoms}
+        charges = {
+            at.atom_name: charge_by_index[at.index]
+            for at in atom_types
+            if at.atom_name in restype_atom_names
+        }
+        missing_names = sorted(restype_atom_names - set(charges))
+        if missing_names:
+            raise RuntimeError(
+                f"{ligand_info.res_name}: missing partial charges for atoms: {missing_names}"
+            )
+
+        coords: dict[str, tuple[float, float, float]] = {}
+        if protonated.GetNumConformers() > 0:
+            conf = protonated.GetConformer()
+            for at in atom_types:
+                if at.atom_name in restype_atom_names:
+                    p = conf.GetAtomPosition(at.index)
+                    coords[at.atom_name] = (float(p.x), float(p.y), float(p.z))
+
+        prep = LigandPreparation(
+            residue_type=restype,
+            partial_charges=charges,
+            cartbonded_params=_build_cartbonded_params(restype, coords=coords),
+            atom_type_elements=atom_type_elements,
+        )
+    return prep
 
 
 def _with_sampling_reference(residue_type, profile, param_db, atom_type_elements):
@@ -649,17 +1188,17 @@ def _prepare_polymer_residue(
     if profile is None:
         if connection_atoms and len(connection_atoms) == 1:
             known = next(iter(connection_atoms))
-            raise LigandPreparationError(
-                f"{atom_array.res_name[0]}: bonded to a neighbour only at "
-                f"{known}, and its chemistry does not say where the "
-                "backbone's other end is. Prepare it "
+            raise _polymer_preparation_error(
+                atom_array,
+                f"bonded to a neighbour only at {known}, and its chemistry does "
+                "not say where the backbone's other end is. Prepare it "
                 "once with prepare_polymer_residue(..., connection_atoms="
                 f'("{known}", <other end>)), save it with write_params_file, '
-                "and pass that file as params_files"
+                "and pass that file as params_files",
             )
-        raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: declared a polymer residue but its atoms "
-            "match no supported backbone"
+        raise _polymer_preparation_error(
+            atom_array,
+            "declared a polymer residue but its atoms match no supported backbone",
         )
 
     # CCD geometry uses source names before backbone renaming or cap donation.
@@ -696,13 +1235,14 @@ def _prepare_polymer_residue(
             )
             if missing
         )
-        raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: {', '.join(unresolved)} are declared "
-            "but unresolved, and no component definition can place them. "
+        raise _polymer_preparation_error(
+            atom_array,
+            f"{', '.join(unresolved)} are declared but unresolved, and no "
+            "component definition can place them. "
             "Preparing the residue without them would define a different "
             "molecule, and placing them arbitrarily would assert a "
             "stereochemistry nothing observed. Supply a structure that "
-            "resolves them, or prebuilt params via params_files"
+            "resolves them, or prebuilt params via params_files",
         )
     atom_array = resolved
 
@@ -710,9 +1250,10 @@ def _prepare_polymer_residue(
     # the capped molecule is built here, so its completeness is not in doubt
     detected = _detect_nonstandard_residues(capped, canonical_ordering)
     if not detected:
-        raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: capped residue was not detected as "
-            "non-standard; is its name already in the database?"
+        raise _polymer_preparation_error(
+            atom_array,
+            "capped residue was not detected as non-standard; is its name "
+            "already in the database?",
         )
     prep = _prepare_ligand_via_smiles(
         detected[0],
@@ -998,21 +1539,23 @@ def _prepare_ligand_via_smiles(
         elements=tuple(array.element),
         coords=array.coord,
     )
-    smiles = ligand_smiles_from_atom_array(
-        array,
-        res_name=ligand_info.res_name,
-        with_atom_map=True,
-        keep_hydrogens=not protonate and not ligand_info.covalently_linked,
-    )
+    with _step("smiles"):
+        smiles = ligand_smiles_from_atom_array(
+            array,
+            res_name=ligand_info.res_name,
+            with_atom_map=True,
+            keep_hydrogens=not protonate and not ligand_info.covalently_linked,
+        )
 
     try:
-        smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
-            smiles,
-            res_name=ligand_info.res_name,
-            ph=ph,
-            protonate=protonate,
-            seed=seed,
-        )
+        with _step("conformer"):
+            smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
+                smiles,
+                res_name=ligand_info.res_name,
+                ph=ph,
+                protonate=protonate,
+                seed=seed,
+            )
         prep = prepare_single_ligand(
             smiles_info,
             name_source=ligand_info,
@@ -1029,11 +1572,12 @@ def _prepare_ligand_via_smiles(
         _missing_cif_heavy_atom_names(prep, _cif_heavy_atom_names(ligand_info))
     )
     if missing_heavy_names:
-        raise ValueError(
-            f"{ligand_info.res_name}: generated chemistry does not cover authored "
-            "source heavy-atom names: "
-            f"{', '.join(missing_heavy_names)}"
-        )
+        with _step("atom_names"):
+            raise ValueError(
+                f"{ligand_info.res_name}: generated chemistry does not cover "
+                "authored source heavy-atom names: "
+                f"{', '.join(missing_heavy_names)}"
+            )
     return prep
 
 
@@ -1895,6 +2439,12 @@ def prepare_ligands(  # noqa: C901
             covalently linked) or fails preparation, instead of silently
             dropping it. If False, such residues are logged as warnings and
             skipped, leaving them to be filtered out during pose construction.
+            Either way each failure is described by a
+            :class:`LigandPreparationFailure`. A raised error carries them in
+            its ``failures``; in both modes each is also logged at DEBUG on the
+            logger named :data:`FAILURE_LOGGER_NAME`, as the
+            ``ligand_failure`` attribute of the record. That logger is silent
+            unless a handler is attached and its level set to DEBUG.
         return_cut_partners: Internal option. If True, append the residue
             names whose covalent bonds were cut. A ligand skipped under
             ``strict_ligands=False`` loses its bonds here, and a caller
@@ -1964,7 +2514,12 @@ def prepare_ligands(  # noqa: C901
         if not has_fragments and ligand_name in first_residue_by_name:
             continue
         residue = atom_array[start:end]
-        fragment_ids = _fragment_ids_from_atom_array(residue)
+        try:
+            fragment_ids = _fragment_ids_from_atom_array(residue)
+        except ValueError as err:
+            raise _fragment_annotation_error(
+                ligand_name, err, structure=atom_array
+            ) from err
         layout = (
             None
             if fragment_ids is None
@@ -1974,9 +2529,13 @@ def prepare_ligands(  # noqa: C901
             ligand_name in fragment_layouts_by_name
             and fragment_layouts_by_name[ligand_name] != layout
         ):
-            raise LigandPreparationError(
-                f"{ligand_name}: all residues with the same name must use the "
-                f"same {FRAGMENT_ID_ANNOTATION} annotation"
+            message = (
+                "all residues with the same name must use the same "
+                f"{FRAGMENT_ID_ANNOTATION} annotation"
+            )
+            raise _failure_error(
+                f"{ligand_name}: {message}",
+                (_failure(ligand_name, "fragment", message, structure=atom_array),),
             )
         fragment_layouts_by_name[ligand_name] = layout
         first_residue_by_name.setdefault(ligand_name, residue)
@@ -1984,13 +2543,19 @@ def prepare_ligands(  # noqa: C901
     params_preparations: list[LigandPreparation] = []
     if params_files:
         from tmol.ligand._params_file import _load_params_files
+        from tmol.ligand._registry import ParamsConflictError
 
-        params_preparations = _load_params_files(params_files)
-        param_db = _inject_ligand_preparations(
-            param_db,
-            params_preparations,
-            strict_atom_types=strict_atom_types,
-        )
+        try:
+            params_preparations = _load_params_files(params_files)
+            param_db = _inject_ligand_preparations(
+                param_db,
+                params_preparations,
+                strict_atom_types=strict_atom_types,
+            )
+        except ParamsConflictError as err:
+            raise _params_conflict_error(
+                err, params_preparations, params_files, atom_array
+            ) from err
 
     fragment_source_preparations = {
         prep.residue_type.name: prep for prep in params_preparations
@@ -2031,9 +2596,8 @@ def prepare_ligands(  # noqa: C901
             try:
                 definition = _build_ligand_fragment_definition(prep, source)
             except Exception as err:
-                raise LigandPreparationError(
-                    f"{prep.residue_type.name}: invalid "
-                    f"{FRAGMENT_ID_ANNOTATION} annotation ({err})"
+                raise _fragment_annotation_error(
+                    prep.residue_type.name, err, structure=atom_array
                 ) from err
             add_fragment_definition(prep.residue_type.name, definition)
         if fragment_definitions_by_name:
@@ -2108,7 +2672,14 @@ def prepare_ligands(  # noqa: C901
         is_polymer = _routes_to_polymer_path(lig, param_db.chemical, conjugations)
         reason = _ligand_unsupported_reason(lig, supported_elements, is_polymer)
         if reason:
-            _skip_or_raise(strict_ligands, reason)
+            _skip_or_raise(
+                strict_ligands,
+                reason,
+                res_name=lig.res_name,
+                structure=atom_array,
+                coordinating_atoms=coordinating_atoms,
+                component_type=lig.component_type,
+            )
             continue
 
         logger.info(
@@ -2117,32 +2688,30 @@ def prepare_ligands(  # noqa: C901
             lig.component_type,
         )
         try:
-            bonds = lig.atom_array.bonds
-            if len(lig.atom_array) > 1 and (
-                bonds is None
-                or bonds.get_bond_count() == 0
-                or np.any(bonds.as_array()[:, 2] == struc.BondType.ANY)
-            ):
-                raise ValueError(
-                    f"{lig.res_name}: parameter generation requires chemical bond orders. "
-                    "Supply a typed CIF/MOL2 or a CCD component code, "
-                    "or load its prepared .tmol parameters with params_files."
-                )
+            with _step("bond_orders"):
+                if not _has_bond_orders(lig.atom_array):
+                    raise ValueError(
+                        f"{lig.res_name}: parameter generation requires chemical "
+                        "bond orders. Supply a typed CIF/MOL2 or a CCD component "
+                        "code, or load its prepared .tmol parameters with "
+                        "params_files."
+                    )
             if is_polymer:
-                prep = _prepare_polymer_residue(
-                    lig.atom_array,
-                    canonical_ordering,
-                    param_db,
-                    ph=ph,
-                    # An attached sidechain (e.g. BCX's disulfide SG) does
-                    # not change the polymer backbone's two endpoints.
-                    connection_atoms=(
-                        lig.connection_atom_names - conjugations
-                        if lig.connection_atom_names is not None
-                        else None
-                    ),
-                    seed=seed,
-                )
+                with _step("polymer_residue"):
+                    prep = _prepare_polymer_residue(
+                        lig.atom_array,
+                        canonical_ordering,
+                        param_db,
+                        ph=ph,
+                        # An attached sidechain (e.g. BCX's disulfide SG) does
+                        # not change the polymer backbone's two endpoints.
+                        connection_atoms=(
+                            lig.connection_atom_names - conjugations
+                            if lig.connection_atom_names is not None
+                            else None
+                        ),
+                        seed=seed,
+                    )
             else:
                 # a type describes the free molecule its bonded copies patch,
                 #    with every atom and hydrogen its copies may resolve
@@ -2155,7 +2724,8 @@ def prepare_ligands(  # noqa: C901
                     or not np.isfinite(lig.atom_array.coord).all()
                     or _open_valence(lig.atom_array, bonded_out).any()
                 ):
-                    lig = _as_free_molecule(lig, ph, bonded_out)
+                    with _step("free_molecule"):
+                        lig = _as_free_molecule(lig, ph, bonded_out)
                 prep = _prepare_ligand_via_smiles(
                     lig,
                     ph=ph,
@@ -2164,37 +2734,53 @@ def prepare_ligands(  # noqa: C901
                     generate_heavy_chi_samples=bool(conjugations),
                     input_hydrogen_names=input_hydrogen_names,
                 )
-                variants = _state_variants(
-                    source,
-                    prep,
-                    atom_array,
-                    ph,
-                    seed,
-                    bool(conjugations),
-                    input_hydrogen_names,
-                )
-        except LigandPreparationError as err:
-            # strict_ligands=False means "drop what you cannot prepare". That has
-            # to hold for ligands too, not just polymer residues: a conjugated
-            # residue whose partner needs unsupported chemistry raises here, and
-            # re-raising regardless of the flag turned a skip into a crash.
-            if strict_ligands:
-                raise
-            kind = "polymer residue" if is_polymer else "ligand"
-            logger.warning(
-                "Skipping %s: %s preparation failed (%s)", lig.res_name, kind, err
-            )
-            continue
+                with _step("hydrogen_states"):
+                    variants = _state_variants(
+                        source,
+                        prep,
+                        atom_array,
+                        ph,
+                        seed,
+                        bool(conjugations),
+                        input_hydrogen_names,
+                    )
         except Exception as err:  # noqa: BLE001  SMILES/typing/build failure
             kind = "polymer residue" if is_polymer else "ligand"
+            known = isinstance(err, LigandPreparationError) and err.failures
+            build_failure = functools.partial(
+                _failure,
+                lig.res_name,
+                "preparation",
+                (
+                    err.failures[0].message
+                    if known
+                    else f"{kind} preparation failed ({err})"
+                ),
+                structure=atom_array,
+                coordinating_atoms=coordinating_atoms,
+                component_type=lig.component_type,
+                cause=err,
+            )
+            # strict_ligands=False means "drop what you cannot prepare". That has
+            # to hold for ligands too, not just polymer residues: a conjugated
+            # residue whose partner needs unsupported chemistry raises a
+            # LigandPreparationError here, and re-raising regardless of the
+            # flag turned a skip into a crash.
             if strict_ligands:
-                raise LigandPreparationError(
+                if isinstance(err, LigandPreparationError):
+                    raise _failure_error(str(err), (build_failure(),)) from err
+                raise _failure_error(
                     f"{lig.res_name}: failed to prepare {kind} ({err}). Pass "
                     "strict_ligands=False to skip it with a warning, or supply "
-                    "prebuilt params via ligand_params_files."
+                    "prebuilt params via ligand_params_files.",
+                    (build_failure(),),
                 ) from err
-            logger.warning(
-                "Skipping %s: %s preparation failed (%s)", lig.res_name, kind, err
+            _skip(
+                build_failure,
+                "Skipping %s: %s preparation failed (%s)",
+                lig.res_name,
+                kind,
+                err,
             )
             continue
         preparations.append(prep)
@@ -2271,9 +2857,11 @@ def prepare_ligands(  # noqa: C901
             try:
                 definition = _build_ligand_fragment_definition(prep, lig.atom_array)
             except Exception as err:
-                raise LigandPreparationError(
-                    f"{lig.res_name}: invalid {FRAGMENT_ID_ANNOTATION} annotation "
-                    f"({err})"
+                raise _fragment_annotation_error(
+                    lig.res_name,
+                    err,
+                    structure=atom_array,
+                    component_type=lig.component_type,
                 ) from err
             if add_fragment_definition(lig.res_name, definition):
                 preparations.extend(definition.fragment_preparations)

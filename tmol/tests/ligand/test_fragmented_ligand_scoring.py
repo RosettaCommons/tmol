@@ -419,6 +419,50 @@ def test_prepare_ligands_rejects_unassigned_fragment_atoms_public_path():
         )
 
 
+@pytest.mark.parametrize("strict_ligands", [True, False])
+@pytest.mark.parametrize(
+    "dtype, value, reason",
+    [(np.int32, -1, "non-negative"), (np.float64, 1.0, "must be integers")],
+    ids=["negative", "float"],
+)
+def test_malformed_fragment_ids_are_recorded_failures(
+    strict_ligands, dtype, value, reason, caplog
+):
+    import logging
+
+    from tmol.ligand import FAILURE_LOGGER_NAME, LigandPreparationError
+    from tmol.ligand import prepare_ligands
+
+    structure, params_path, _ = _load_fixture("egfr")
+    # The ligand alone: a float annotation is rejected on whichever residue
+    # is read first, and here that must be the ligand.
+    annotated = structure[structure.res_name == LIGAND_NAME]
+    fragment_ids = np.full(annotated.array_length(), 2, dtype=dtype)
+    fragment_ids[annotated.atom_name == "C1"] = value
+    annotated.set_annotation(FRAGMENT_ID_ANNOTATION, fragment_ids)
+
+    caplog.set_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME)
+    with pytest.raises(LigandPreparationError, match=reason) as raised:
+        prepare_ligands(
+            annotated,
+            params_files=[str(params_path)],
+            strict_ligands=strict_ligands,
+            return_fragment_definitions=True,
+        )
+
+    (failure,) = raised.value.failures
+    assert failure.res_name == LIGAND_NAME
+    assert failure.stage == "fragment"
+    assert isinstance(failure.cause, ValueError)
+    assert isinstance(raised.value.__cause__, ValueError)
+    logged = [
+        record.ligand_failure
+        for record in caplog.records
+        if record.name == FAILURE_LOGGER_NAME
+    ]
+    assert logged == [failure] and logged[0] is failure
+
+
 def test_fragment_validation_rejects_unsupported_layouts():
     from tmol.ligand._fragmentation import (
         _fragment_atom_tree,
