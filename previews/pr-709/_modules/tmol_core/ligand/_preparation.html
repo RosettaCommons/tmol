@@ -506,6 +506,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.context</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomAlias</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.ideal_coords</span><span class="w"> </span><span class="kn">import</span> <span class="n">full_ideal_coords</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">CONJUGATION_PREFIX</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.protonation_input</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -1430,13 +1431,8 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_ideal_coords_by_name</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Conformer positions by atom name, rebuilt from the residue's icoors."""</span>
-    <span class="kn">import</span><span class="w"> </span><span class="nn">cattr</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.restypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span>
-
-    <span class="n">refined</span> <span class="o">=</span> <span class="n">cattr</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">cattr</span><span class="o">.</span><span class="n">unstructure</span><span class="p">(</span><span class="n">residue_type</span><span class="p">),</span> <span class="n">RefinedResidueType</span><span class="p">)</span>
-    <span class="n">xyz</span> <span class="o">=</span> <span class="n">refined</span><span class="o">.</span><span class="n">compute_ideal_coords</span><span class="p">()</span>
-    <span class="k">return</span> <span class="p">{</span><span class="n">ic</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">xyz</span><span class="p">[</span><span class="n">i</span><span class="p">])</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">ic</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">refined</span><span class="o">.</span><span class="n">icoors</span><span class="p">)}</span>
+<span class="w">    </span><span class="sd">"""Retain the single precision used for polymer geometry."""</span>
+    <span class="k">return</span> <span class="n">full_ideal_coords</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_cif_heavy_atom_names</span><span class="p">(</span><span class="n">ligand_info</span><span class="p">:</span> <span class="n">NonStandardResidueInfo</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>

@@ -538,6 +538,7 @@
     <span class="n">VariantType</span><span class="p">,</span>
     <span class="n">_normalize_bond_tuples</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.bond_orders</span><span class="w"> </span><span class="kn">import</span> <span class="n">_order_name</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">CONJUGATION_PREFIX</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="n">CartRes</span><span class="p">,</span> <span class="n">ConnectionCartRes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.elec</span><span class="w"> </span><span class="kn">import</span> <span class="n">PartialCharges</span>
@@ -704,7 +705,11 @@
             <span class="k">continue</span>
         <span class="n">types</span> <span class="o">=</span> <span class="p">{</span><span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">a</span><span class="o">.</span><span class="n">genbonded_type</span> <span class="ow">or</span> <span class="n">a</span><span class="o">.</span><span class="n">atom_type</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">atoms</span><span class="p">}</span>
         <span class="k">for</span> <span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">in_ring</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">bonds</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">order</span> <span class="o">!=</span> <span class="s2">"SINGLE"</span> <span class="ow">or</span> <span class="n">in_ring</span> <span class="ow">or</span> <span class="p">{</span><span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span><span class="p">}</span><span class="o">.</span><span class="n">isdisjoint</span><span class="p">(</span><span class="n">roots</span><span class="p">):</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">in_ring</span>
+                <span class="ow">or</span> <span class="p">{</span><span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span><span class="p">}</span><span class="o">.</span><span class="n">isdisjoint</span><span class="p">(</span><span class="n">roots</span><span class="p">)</span>
+                <span class="ow">or</span> <span class="n">_order_name</span><span class="p">(</span><span class="n">order</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"SINGLE"</span>
+            <span class="p">):</span>
                 <span class="k">continue</span>
             <span class="k">if</span> <span class="n">types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">nitrogen</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"CDp"</span><span class="p">:</span>
                 <span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span> <span class="o">=</span> <span class="n">nitrogen</span><span class="p">,</span> <span class="n">carbon</span>
