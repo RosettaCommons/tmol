@@ -224,7 +224,6 @@ def build_streaming_interaction_graph(
     for _, indices, values in iter_entries(topology_only=True):
         (chunk_topology[4],) = execution._note_interaction_graph_chunk_topology(
             chunk_size,
-            n_rots_for_block,
             rot_offset_for_block,
             block_ind_for_rot,
             orig_block_to_molten,
@@ -259,10 +258,11 @@ def build_streaming_interaction_graph(
             values = accumulate_cast(values)
         base[9], base[10], base[15] = execution._accumulate_interaction_graph_entries(
             chunk_size,
-            n_rots_for_block,
-            rot_offset_for_block,
+            indices,
+            values,
             block_ind_for_rot,
             orig_block_to_molten,
+            rot_offset_for_block,
             base[7],
             base[4],
             base[5],
@@ -270,8 +270,6 @@ def build_streaming_interaction_graph(
             base[9],
             base[10],
             base[15],
-            indices,
-            values,
         )
         del indices, values
     if finalize_cast is not None:

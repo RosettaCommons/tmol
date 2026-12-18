@@ -5,7 +5,7 @@
 // direction because each writes both transposes. A parallel prefix must
 // contain distinct unordered pairs. Its duplicate tail runs serially on CPU.
 #include <tmol/pack/compiled/interaction_graph_topology.hh>
-#include <tmol/pack/compiled/streaming_interaction_graph_kernels.hh>
+#include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/counting.hh>

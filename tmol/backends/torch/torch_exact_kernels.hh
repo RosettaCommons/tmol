@@ -1650,24 +1650,18 @@ inline std::vector<Tensor> pack_build_ig_typed(
     const std::vector<Tensor>& a) {
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
-  TView<Int, 1, D> n_rots_for_pose = TCAST(a[0]);
-  int const n_poses = int(n_rots_for_pose.size(0));
   // Preserve native precision for bump-checked tables. Otherwise sum CUDA
   // duplicates in double and round once, without widening the input table.
   auto [ret, graph, bg_tp, e1_tp, e2_tp] =
       kernels::build_complete_ig<D, Real, Int, TorchPack>(
           mgr,
+          GraphViews<D>{a},
           int(chunk_size_in),
           bump_check,
           n_unique_entries,
-          !bump_check,
-          TCAST(a[1]),
-          TCAST(a[2]),
-          TCAST(a[3]),
-          TCAST(a[4]),
-          TCAST(a[5]),
-          TCAST(a[6]),
-          TCAST(a[7]));
+          /*wide_cuda=*/!bump_check,
+          /*validate_entries=*/false);
+  int const n_poses = int(ret.rotamer_pose_counts.view.size(0));
   int64_t const max_bc_pose = int64_t(
       KernelOps<D>::reduce(
           mgr,
@@ -1701,10 +1695,7 @@ inline std::vector<Tensor> pack_stream_ig_typed(
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
   using namespace pack::compiled;
-  using Ctx = InteractionGraphEntryCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      Int>;
+  GraphViews<D> in{a};
   int const cs = int(chunk_size_in);
   LAUNCH_BOX_32;
   if (op == 0) {
@@ -1717,18 +1708,8 @@ inline std::vector<Tensor> pack_stream_ig_typed(
     return {adj.tensor, o2m.tensor};
   }
   if (op == 1) {
-    Ctx c{};
-    c.block_ind_for_rot = TCAST(a[0]);
-    c.orig_block_to_molten = TCAST(a[1]);
-    c.block_adjacency = TCAST(a[2]);
-    c.sparse_inds = TCAST(a[3]);
-    c.max_n_molten_blocks = int(c.block_adjacency.size(1));
-    int n = score::common::checked_dispatch_size(
-        c.sparse_inds.size(1), "streaming interaction-graph topology");
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
-          ig_note_block_pair<KernelOps, D>(c, idx);
-        });
+    kernels::run_ig_note<D, launch_t, false>(
+        mgr, kernels::bind_ig_blocks<D, Int>(in));
     return {a[2]};
   }
   if (op == 2) {
@@ -1742,25 +1723,9 @@ inline std::vector<Tensor> pack_stream_ig_typed(
         r.ch_adj.tensor};
   }
   if (op == 3) {
-    Ctx c{};
-    c.rot_offset_for_block = TCAST(a[1]);
-    c.block_ind_for_rot = TCAST(a[2]);
-    c.orig_block_to_molten = TCAST(a[3]);
-    c.n_bc_rots_for_molten_block = TCAST(a[4]);
-    c.neighbor_row_offsets = TCAST(a[5]);
-    c.neighbor_blocks = TCAST(a[6]);
-    c.neighbor_chunk_bitset_offsets = TCAST(a[7]);
-    c.chunk_adjacency = TCAST(a[8]);
-    c.sparse_inds = TCAST(a[9]);
-    c.chunk_size = cs;
-    c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
-    int n = score::common::checked_dispatch_size(
-        c.sparse_inds.size(1), "streaming interaction-graph chunk topology");
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
-          ig_note_chunk_pair<KernelOps, D>(c, idx);
-        });
-    return {a[8]};
+    kernels::run_ig_note<D, launch_t, true>(
+        mgr, kernels::bind_ig_chunks<D, Int>(in, cs));
+    return {a[7]};
   }
   if (op == 4) {
     auto r = kernels::stream_ig_finalize_chunks<D, Int, TorchPack>(
@@ -1777,25 +1742,9 @@ inline std::vector<Tensor> pack_stream_ig_typed(
     return {r.ch_off.tensor, e2.tensor};
   }
   if (op == 5) {
-    kernels::run_ig_accumulate<D, Real, Real, Int>(
-        mgr,
-        cs,
-        TCAST(a[14]),
-        TCAST(a[15]),
-        TCAST(a[2]),
-        TCAST(a[3]),
-        TCAST(a[1]),
-        TCAST(a[4]),
-        TCAST(a[5]),
-        TCAST(a[6]),
-        TCAST(a[7]),
-        TCAST(a[8]),
-        TCAST(a[9]),
-        TCAST(a[10]),
-        TCAST(a[11]),
-        TCAST(a[12]),
-        TCAST(a[13]));
-    return {a[11], a[12], a[13]};
+    kernels::run_ig_accumulate<D>(
+        mgr, kernels::bind_ig_energies<D, Int, Real>(in, cs));
+    return {a[12], a[13], a[14]};
   }
   TORCH_CHECK(false, "invalid pack_stream_ig op");
 }
@@ -2371,18 +2320,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         max_n_rots_per_pose,
         chunk_size_in,
         n_hitemp_traj,
-        TCAST(a[0]),
-        TCAST(a[1]),
-        TCAST(a[2]),
-        TCAST(a[3]),
-        TCAST(a[4]),
-        TCAST(a[5]),
-        TCAST(a[6]),
-        TCAST(a[7]),
-        TCAST(a[8]),
-        TCAST(a[9]),
-        TCAST(a[10]),
-        TCAST(a[11]),
+        GraphViews<D>{a},
         cuda_seeds,
         cpu_seed,
         cpu_threads,
