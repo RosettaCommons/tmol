@@ -980,11 +980,13 @@
     <span class="n">_sanitize_tolerant</span><span class="p">(</span><span class="n">protonated</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">geometry</span> <span class="o">==</span> <span class="s2">"optimize"</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._rdkit_backend</span><span class="w"> </span><span class="kn">import</span> <span class="n">MINIMIZE_STEPS</span><span class="p">,</span> <span class="n">_forcefield_minimize</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._rdkit_backend</span><span class="w"> </span><span class="kn">import</span> <span class="n">_forcefield_minimize</span>
 
+        <span class="c1"># A supplied conformer can be far from equilibrium. Allow RDKit's</span>
+        <span class="c1"># full default budget here, keeping the short cleanup for new embeds.</span>
         <span class="c1"># MMFF typing can change aromaticity. Transfer only the positions.</span>
         <span class="n">relaxed</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">(</span><span class="n">protonated</span><span class="p">)</span>
-        <span class="n">_forcefield_minimize</span><span class="p">(</span><span class="n">relaxed</span><span class="p">,</span> <span class="n">steps</span><span class="o">=</span><span class="n">MINIMIZE_STEPS</span><span class="p">)</span>
+        <span class="n">_forcefield_minimize</span><span class="p">(</span><span class="n">relaxed</span><span class="p">,</span> <span class="n">steps</span><span class="o">=</span><span class="mi">200</span><span class="p">)</span>
         <span class="n">positions</span> <span class="o">=</span> <span class="n">relaxed</span><span class="o">.</span><span class="n">GetConformer</span><span class="p">()</span><span class="o">.</span><span class="n">GetPositions</span><span class="p">()</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">positions</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">ligand_info</span><span class="o">.</span><span class="n">res_name</span><span class="si">}</span><span class="s2">: nonfinite optimized coordinates"</span><span class="p">)</span>
