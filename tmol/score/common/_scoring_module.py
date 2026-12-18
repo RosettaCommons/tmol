@@ -52,41 +52,32 @@ def _precompute_connected_rotamer_dispatch(common, conns):
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
-    """Attach a no-op coordinate edge without launching a device kernel."""
+    """Preserve the score gradient and optionally return a zero coordinate derivative."""
 
     @staticmethod
-    def forward(ctx, coords, score):
+    def forward(ctx, coords, score, materialize):
+        ctx.shape = coords.shape if materialize else None
         return score
 
     @staticmethod
     def backward(ctx, grad_output):
-        return None, grad_output
+        grad = None if ctx.shape is None else grad_output.new_zeros(ctx.shape)
+        return grad, grad_output, None
 
 
 def _coordinate_independent_score(
-    coords: torch.Tensor, score: torch.Tensor
+    coords: torch.Tensor, score: torch.Tensor, *, materialize=False
 ) -> torch.Tensor:
-    """Preserve backward compatibility for a coordinate-independent score.
-
-    Args:
-        coords: Coordinates accepted by the score term.
-        score: A score with no mathematical dependence on ``coords``.
-
-    Returns:
-        ``score`` with a no-op autograd edge only when ``coords`` requires one.
-    """
+    """Absent terms need a zero derivative even when scored on their own."""
     if torch.is_grad_enabled() and coords.requires_grad:
-        return _CoordinateIndependentScore.apply(coords, score)
+        return _CoordinateIndependentScore.apply(coords, score, materialize)
     return score
 
 
 class ZeroTermPoseScoringModule(torch.nn.Module):
-    """A zero-cost placeholder for a score term absent from a pose topology.
+    """Keep absent terms in channel order without running the native scorer.
 
-    The scalar buffers expand to the requested output shape without allocating
-    or launching a device kernel. Keeping the module in the score-function
-    output preserves score-type ordering for callers requesting per-term
-    energies.
+    Inference expands a scalar buffer without allocating the output matrix.
     """
 
     def __init__(self, classname, n_score_types, n_poses, device, max_n_blocks=None):
@@ -110,11 +101,9 @@ class ZeroTermPoseScoringModule(torch.nn.Module):
 
     def forward(self, coords):
         zero = self._zero_f64 if coords.dtype == torch.float64 else self._zero_f32
-        # Some callers benchmark or inspect a single energy term by calling
-        # backward() even when that term has no coordinate dependence. Attach
-        # a custom no-op edge so that convention remains valid without a
-        # reduction kernel or a persistent leaf gradient.
-        return _coordinate_independent_score(coords, zero.expand(self.shape))
+        return _coordinate_independent_score(
+            coords, zero.expand(self.shape), materialize=True
+        )
 
 
 class TermScoringModule(torch.nn.Module):

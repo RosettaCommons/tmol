@@ -51,11 +51,7 @@ void backbone_torsion_pose(
     if (type < 0) return;
     int const j = in.neighbor(pose, i, in.tables.upper[type]);
     if (j < 0 || in.first_type[pose][j] < 0) return;
-    if (movable.size(0) && !movable[pose][i] && !movable[pose][j]) {
-      // Phi also depends on the previous residue.
-      int const prev = in.neighbor(pose, i, in.tables.lower[type]);
-      if (prev < 0 || !movable[pose][prev]) return;
-    }
+    if (in.frozen(movable, pose, i, j, type)) return;
 
     int const row = pairs ? min(i, j) : 0;
     int const col = pairs ? max(i, j) : 0;

@@ -12,6 +12,8 @@ from .elec import assert_coulomb_result, assert_elec, coulomb, isolated_charge_d
 
 def _databases(database, change):
     base = isolated_charge_database(database, 0.5)
+    if change == "override":
+        return base, base
     if change == "charge":
         return base, isolated_charge_database(database, 0.75)
     scoring = base.scoring
@@ -35,18 +37,38 @@ def _databases(database, change):
 @pytest.mark.parametrize("changed_first", [False, True])
 @pytest.mark.parametrize("block_pairs", [False, True])
 @pytest.mark.parametrize(
-    "change", ["charge", "representative", "ligand_mask", "globals"]
+    "change", ["charge", "override", "representative", "ligand_mask", "globals"]
 )
 def test_charge_database_reuse_energy_and_gradient(
-    api, backend, default_database, device, changed_first, block_pairs, change
+    api,
+    backend,
+    default_database,
+    device,
+    changed_first,
+    block_pairs,
+    change,
+    monkeypatch,
 ):
     pose = api.extended_pose_stack_from_sequences(["AA", "AAA"], device=device)
     databases = _databases(default_database, change)
 
+    if change == "override":
+        bt = pose.block_type(0, 0)
+        overrides = {atom.name: 0.0 for atom in bt.atoms}
+        monkeypatch.setattr(bt, "elec_partial_charges", overrides, raising=False)
+
     def setup(i):
-        return backend.term_renderer(
+        render = backend.term_renderer(
             "elec", databases[i], pose, block_pairs=block_pairs
         )
+        if change != "override":
+            return render
+
+        def with_override():
+            overrides["CB"] = 0.75 if i else 0.5
+            return render()
+
+        return with_override
 
     coords = to_numpy(pose.coords).astype(np.float64)
     pairs = []
@@ -67,7 +89,7 @@ def test_charge_database_reuse_energy_and_gradient(
             pose.n_poses * n * n, dtype=backend.xp.float32, device=device
         ).reshape(pose.n_poses, n, n)
         for module, state in switched_modules(setup, changed_first):
-            q = 0.75 if change == "charge" and state else 0.5
+            q = 0.75 if change in ("charge", "override") and state else 0.5
             scaled = (change == "representative" and state) or (
                 change == "ligand_mask" and not state
             )
@@ -91,6 +113,10 @@ def test_charge_database_reuse_energy_and_gradient(
                 return (values * weights).sum() if block_pairs else values.sum()
 
             assert_elec(backend, score, coords, reference)
+        if change == "override":
+            del overrides["CB"]
+            with pytest.raises(KeyError, match="ALA:nterm,CB"):
+                backend.term_renderer("elec", databases[0], pose)()
 
 
 @pytest.mark.parametrize("changed_first", [False, True])

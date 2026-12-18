@@ -10,7 +10,6 @@ import torch
 
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
-    _free_ion_frames_numpy,
     compute_free_ion_displacements_numpy,
     hydrogen_positions,
     place_context_frames,
@@ -30,12 +29,6 @@ def _move_tensor_state(value: Any, device: torch.device) -> Any:
     if type(value) in (int, float, bool, str, type(None)):
         return value
     raise ValueError(f"Unexpected tensor state value: {type(value).__name__}")
-
-
-def _free_ion_frames(pose: Any) -> tuple[tuple[Any, ...], torch.Tensor]:
-    frames, virtual = _free_ion_frames_numpy(pose)
-    dev = getattr(pose, "device", torch.device("cpu"))
-    return _move_tensor_state(frames, dev), torch.from_numpy(virtual).to(dev)
 
 
 def _place_free_ions(coords: torch.Tensor, frames: tuple[Any, ...]) -> torch.Tensor:
@@ -64,12 +57,14 @@ class _TensorLeafPlan:
     metal_frames: tuple[Any, ...] = ()
     post_leaf_steps: tuple[Any, ...] = ()
 
-    @classmethod
+    @staticmethod
     @torch.no_grad()
-    def from_pose(cls, pose: PoseStack, source: torch.Tensor) -> _TensorLeafPlan:
+    def prepare(
+        pose: PoseStack, source: torch.Tensor | None
+    ) -> tuple[dict[str, Any], np.ndarray]:
         from .compiled._compiled import _gen_pose_leaf_atoms
 
-        if (
+        if source is not None and (
             source.dtype != torch.long
             or source.ndim != 1
             or source.device != pose.device
@@ -86,10 +81,7 @@ class _TensorLeafPlan:
             )
             return _gen_pose_leaf_atoms(c_t, *a_t).detach().cpu().numpy()
 
-        raw = prepare_tensor_leaf_plan_numpy(
-            pose, source.detach().cpu().numpy(), run_leaf_probe=run_probe
-        )
-        return cls(**_move_tensor_state(raw, pose.device))
+        return prepare_tensor_leaf_plan_numpy(pose, source, run_leaf_probe=run_probe)
 
     def __call__(
         self, heavy: torch.Tensor, *, _check_finite: bool = True

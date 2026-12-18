@@ -1,4 +1,29 @@
-"""Named backbone torsion ownership shared by native scoring frontends."""
+"""Bonded torsion paths and ownership shared by the scoring terms."""
+
+import numpy
+
+
+def proper_torsions(neighbors):
+    """Enumerate four distinct bonded atoms once, preserving neighbor order."""
+    return [
+        (i, j, k, last)
+        for i, adjacent in neighbors.items()
+        for j in adjacent
+        for k in neighbors[j]
+        if i != k
+        for last in neighbors[k]
+        if j != last and i < last
+    ]
+
+
+def rosetta_atom_mask(block_types, rosetta_typed):
+    """Physical atom ownership in native palette order, with zero padding."""
+    width = max((bt.n_atoms for bt in block_types), default=0)
+    mask = numpy.zeros((len(block_types), max(width, 1)), dtype=numpy.int32)
+    for i, block in enumerate(block_types):
+        for j, atom in enumerate(block.atoms):
+            mask[i, j] = atom.atom_type in rosetta_typed
+    return mask
 
 
 def _omega_connection(block_type):

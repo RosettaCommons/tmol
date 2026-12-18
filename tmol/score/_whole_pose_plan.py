@@ -6,18 +6,12 @@ from collections import OrderedDict
 
 import torch
 
+from tmol.score.common._cuda_graph import capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import (
-    _hbond_tiles,
-    _lk_ball_tiles,
-    _lk_ball_scoring_tiles,
-    _water_torsions,
-)
-from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
@@ -30,63 +24,11 @@ from tmol_core.scoring.plan import (
     PLAN_LK_BALL,
     PLAN_SPATIAL,
     PLAN_SPEC_BY_CLASSNAME,
+    PairTopology,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
     plan_weight_slots,
 )
-
-
-def _hbond_arguments(term):
-    pose, hb, base_inds = term.term_parameters[:3]
-    pbt, bs = pose.packed_block_types, pose.inter_block_bondsep
-    owner = term.term_score_poses.__self__
-    tables = owner._param_tables(torch.float32)
-    return (
-        pose.inter_residue_connections,
-        bs.near_blocks,
-        bs.bondsep,
-        *native_bond_inputs(pbt),
-        pbt.bond_separation,
-        *_hbond_tiles(hb),
-        hb.is_hydrogen,
-        *tables,
-        getattr(pose, "_hbond_allow_split_pairs", False),
-        base_inds.to(torch.int32).contiguous(),
-    )
-
-
-def _lk_ball_arguments(term):
-    pose, hb, lk = term.term_parameters[:3]
-    pbt, bs = pose.packed_block_types, pose.inter_block_bondsep
-    owner = term.term_score_poses.__self__
-    gp = owner.ljlk_param_resolver.global_params
-    return (
-        pose.inter_residue_connections,
-        *native_bond_inputs(pbt),
-        *_lk_ball_tiles(hb),
-        hb.is_hydrogen,
-        owner._lk_ball_water_gen_global_params,
-        *_water_torsions(gp),
-        bs.near_blocks,
-        bs.bondsep,
-        *_lk_ball_scoring_tiles(lk),
-        pbt.bond_separation,
-        owner._lk_ball_global_params,
-        owner._max_dis,
-        getattr(pose, "_lk_ball_no_lockstep", False),
-        getattr(pose, "_lk_ball_allow_split_backward", False),
-    )
-
-
-def _water_parameters(term):
-    """Live and stored scorers feed the same ordered tensors to the native plan."""
-    if isinstance(term.term_parameters[0], torch.Tensor):
-        return term.term_parameters
-    return (
-        _hbond_arguments(term)
-        if term.classname == "HBond"
-        else _lk_ball_arguments(term)
-    )
 
 
 def _c(t):
@@ -128,7 +70,7 @@ def _bonded_payload(module, bit, ports):
 
 
 def _hydrogen_bond_payload(module, bit, ports):
-    p = _water_parameters(module)
+    p = module.term_parameters
     if bit == PLAN_HBOND:
         return (
             _i32(p[4]),
@@ -303,7 +245,7 @@ class WholePosePlan:
                 with torch.cuda.stream(stream):
                     run()
                     graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=stream):
+                    with capture_guard(), torch.cuda.graph(graph, stream=stream):
                         s_e, s_g = run()
                 torch.cuda.current_stream(coords.device).wait_stream(stream)
                 state = [
@@ -389,9 +331,7 @@ class WholePosePlan:
             tp = m.term_parameters
             # Older archive records may lack precomputed base indices. Their
             # regular term kernel derives indices from the current coordinates.
-            if tp[2] is None or (
-                isinstance(tp[0], torch.Tensor) and (len(tp) < 23 or tp[22] is None)
-            ):
+            if len(tp) < 23 or tp[22] is None:
                 del by_key["hbond"]
                 extra_terms.append((m, r, r + m.n_score_types))
 
@@ -403,7 +343,8 @@ class WholePosePlan:
 
         anchor = next(iter(by_key.values()))[0]
         cp = anchor.common_parameters
-        device = cp[3].device
+        offsets, _, first, types, block, pose = cp[:6]
+        device = types.device
         conns = _i32(anchor._inter_residue_connections)
         poses, blocks, ports, _ = conns.shape
         if device.type not in ("cpu", "cuda") or ports > 12:
@@ -439,13 +380,13 @@ class WholePosePlan:
         except _UnsupportedPlan:
             return None
         head, tail, flags = assemble_plan_operands(
-            header=(
-                _i32(cp[0]),
-                _i32(cp[2]),
-                _i32(cp[3]),
+            header=PairTopology(
+                _i32(offsets),
+                _i32(first),
+                _i32(types),
                 conns,
-                _i32(cp[4]),
-                _i32(cp[5]),
+                _i32(block),
+                _i32(pose),
                 _i32(sep.near_blocks),
                 _c(sep.bondsep),
                 _i32(anchor._neighbor_block_type_n_atoms),

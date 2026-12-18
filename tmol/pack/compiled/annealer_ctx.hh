@@ -1,23 +1,8 @@
 #pragma once
 
-// The state the ported simulated-annealing kernels read.
-//
-// The CUDA annealer reaches its energy tables through an InteractionGraph
-// struct of TViews and takes a cooperative_groups tile for its warp-wide
-// reductions. Neither can appear in a Metal translation unit: TView lives in
-// the torch tensor layer, and Metal has no cooperative groups. This context
-// holds the same fields behind the project's View template, and the energy
-// accessors below take a WorkgroupLane instead of a tile, so one body serves
-// every backend.
-//
-// Templated on the view so the field list is declared once: host and CUDA
-// instantiate with TView, a Metal translation unit with
-// tmol::portable::MetalView.
-
-// Deliberately not device_operations.hh: it reaches the torch tensor layer,
-// which a Metal translation unit cannot include. The context is pure data
-// plus accessors; the workgroup primitives live in the kernel body.
+// Host and Metal views of the same interaction graph and trajectory state.
 #include <tmol/backends/metal/score/common/mps_layout.hh>
+#include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/metal_view.hh>
 
@@ -25,11 +10,6 @@ namespace tmol {
 namespace pack {
 namespace compiled {
 
-// The interaction graph plus the per-trajectory scratch the annealer writes.
-//
-// `assignment` is reached through a raw pointer rather than a view: a
-// trajectory's assignments live either in a threadgroup cache or in a slice of
-// a global buffer, and the body should not care which.
 template <template <typename, int> class View, typename Real, typename Int>
 struct AnnealerCtxT {
   // ── interaction graph ──────────────────────────────────────────────────
@@ -50,7 +30,9 @@ struct AnnealerCtxT {
   View<Real, 1> energy2b;
 
   // ── per-trajectory state, [n_poses, n_traj, ...] ───────────────────────
-  View<float, 2> scores;
+  // [best, current] x poses x trajectories. At the end of a round the
+  // first plane holds the exact score used for ranking.
+  View<float, 3> scores;
   View<int32_t, 3> current_assignments;
   View<int32_t, 3> best_assignments;
   // The previous round's results, read-only. Separate from best_assignments
@@ -72,9 +54,11 @@ struct AnnealerCtxT {
   // Phase selector: 0 = high temperature from a random start, 1 = low
   // temperature seeded from a ranked survivor, 2 = greedy quench.
   int phase = {};
-  // For phase 1 and 2, the ranking that selects which trajectory each unit
-  // continues from. Bound to `scores` when unused so no view is undefined.
+  // Parent indices for the seeded rounds. Unused during random starts.
   View<int32_t, 2> seed_ranking;
+  // Half-open interval of proposals in this command buffer.
+  int step_begin = {};
+  int step_end = {};
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
@@ -100,8 +84,6 @@ struct AnnealerCtxT {
 
   enum { n_views = 18 };
 
-  // Named slots for the launch scalars carried in the metadata buffer, so the
-  // launcher and the Metal entry never repeat a bare index.
   // Launch scalars in the order the host writes and the shader reads.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_scalars(F f) {
@@ -116,48 +98,11 @@ struct AnnealerCtxT {
     f(high_temp);
     f(low_temp);
     f(cooling_factor);
-  }
-
-  // ── portable interaction-graph accessors ───────────────────────────────
-
-  // The two-body energy for (ires, irot) against (jres, jrot), or 0 when the
-  // chunk pair carries no support. Factored out because the total energy and
-  // the per-move delta both need exactly this lookup.
-  TMOL_HOST_DEVICE_FUNC Real two_body(
-      int pose, int ires, int irot_local, int64_t edge, int j, int jrot_local)
-      const {
-    int const irot_chunk = irot_local / chunk_size;
-    int const irot_in_chunk = irot_local - chunk_size * irot_chunk;
-    int const jrot_chunk = jrot_local / chunk_size;
-    int const jrot_in_chunk = jrot_local - chunk_size * jrot_chunk;
-
-    int const jres_n_rots = n_rotamers_for_res[pose][j];
-    int const jres_n_chunks = (jres_n_rots - 1) / chunk_size + 1;
-    int const jrot_chunk_size =
-        chunk_size < jres_n_rots - chunk_size * jrot_chunk
-            ? chunk_size
-            : jres_n_rots - chunk_size * jrot_chunk;
-
-    int64_t const ij_chunk_offset_offset = neighbor_chunk_offset_offsets[edge];
-    int64_t const ij_chunk_offset = chunk_offsets
-        [ij_chunk_offset_offset + irot_chunk * jres_n_chunks + jrot_chunk];
-    if (ij_chunk_offset == -1) {
-      return Real(0);
-    }
-    return energy2b
-        [ij_chunk_offset + jrot_chunk_size * irot_in_chunk + jrot_in_chunk];
+    f(step_begin);
+    f(step_end);
   }
 
   // This lane's share of the total energy of an assignment.
-  //
-  // Deliberately not the whole reduction: WorkgroupLane carries no lane index
-  // on the host and CUDA backends -- lanes arrive as the argument of
-  // for_each_in_workgroup -- so the body owns the striding and the reduction
-  // and the context stays a plain data accessor. See annealer_kernels.hh.
-  // Assignment is a template parameter rather than a pointer type: a
-  // trajectory's assignments live either in a threadgroup cache or in a slice
-  // of a global view, both of which index with operator[], and Metal folds
-  // the address space into a pointer type so one spelling cannot serve both.
   template <typename Assignment>
   TMOL_HOST_DEVICE_FUNC Real partial_energy(
       int pose,
@@ -172,6 +117,8 @@ struct AnnealerCtxT {
       if (irot_local < 0) continue;
       totalE += energy1b[irot_local + oneb_offsets[pose][i]];
 
+      auto const a =
+          ig_chunk(irot_local, n_rotamers_for_res[pose][i], chunk_size);
       int const row = pose * max_n_res + i;
       for (int64_t edge = neighbor_row_offsets[row];
            edge < neighbor_row_offsets[row + 1];
@@ -180,20 +127,17 @@ struct AnnealerCtxT {
         if (j <= i) continue;  // count each pair once
         int const jrot_local = assignment[j];
         if (jrot_local < 0) continue;
-        totalE += two_body(pose, i, irot_local, edge, j, jrot_local);
+        auto const b =
+            ig_chunk(jrot_local, n_rotamers_for_res[pose][j], chunk_size);
+        int64_t const offset =
+            chunk_offsets[neighbor_chunk_offset_offsets[edge] + a.pair(b)];
+        totalE += ig_pair_energy(energy2b, offset, a, b);
       }
     }
     return totalE;
   }
 
   // This lane's share of the energy change from moving `res` to `new_rot`.
-  //
-  // A faithful translation of the CUDA annealer's delta loop, including its
-  // two subtleties: the lookup goes through the *reverse* chunk-offset table,
-  // because a move indexes its neighbours as [neighbour][moved residue]; and
-  // when the proposed and current rotamers share a chunk the two table
-  // entries share one sparse offset, so the irregular global read is done
-  // once rather than per neighbour.
   template <typename Assignment>
   TMOL_HOST_DEVICE_FUNC Real partial_delta_energy(
       int pose,
@@ -204,20 +148,8 @@ struct AnnealerCtxT {
       int lane,
       int n_lanes) const {
     int const res_n_rots = n_rotamers_for_res[pose][res];
-    int const res_n_chunks = (res_n_rots - 1) / chunk_size + 1;
-
-    int const new_chunk = new_rot / chunk_size;
-    int const new_in_chunk = new_rot - chunk_size * new_chunk;
-    int const new_chunk_size = chunk_size < res_n_rots - chunk_size * new_chunk
-                                   ? chunk_size
-                                   : res_n_rots - chunk_size * new_chunk;
-
-    int const prev_chunk = prev_rot / chunk_size;
-    int const prev_in_chunk = prev_rot - chunk_size * prev_chunk;
-    int const prev_chunk_size =
-        chunk_size < res_n_rots - chunk_size * prev_chunk
-            ? chunk_size
-            : res_n_rots - chunk_size * prev_chunk;
+    auto const proposed = ig_chunk(new_rot, res_n_rots, chunk_size);
+    auto const previous = ig_chunk(prev_rot, res_n_rots, chunk_size);
 
     int const base = oneb_offsets[pose][res];
     Real dE = (lane == 0) ? energy1b[new_rot + base] - energy1b[prev_rot + base]
@@ -231,33 +163,16 @@ struct AnnealerCtxT {
       int const k = neighbor_blocks[edge];
       int const k_rot = assignment[k];
       if (k_rot < 0) continue;
-      int const k_chunk = k_rot / chunk_size;
-      int const k_in_chunk = k_rot - k_chunk * chunk_size;
-
-      int64_t const k_offset_offset =
-          reverse_neighbor_chunk_offset_offsets[edge];
-
-      int64_t const k_new_chunk_offset =
-          chunk_offsets[k_offset_offset + k_chunk * res_n_chunks + new_chunk];
-      Real new_contrib = Real(0);
-      if (k_new_chunk_offset >= 0) {
-        new_contrib = energy2b
-            [k_new_chunk_offset + new_chunk_size * k_in_chunk + new_in_chunk];
-      }
-
-      int64_t const k_prev_chunk_offset =
-          prev_chunk == new_chunk
-              ? k_new_chunk_offset
-              : chunk_offsets
-                    [k_offset_offset + k_chunk * res_n_chunks + prev_chunk];
-      Real prev_contrib = Real(0);
-      if (k_prev_chunk_offset >= 0) {
-        prev_contrib = energy2b
-            [k_prev_chunk_offset + prev_chunk_size * k_in_chunk
-             + prev_in_chunk];
-      }
-
-      dE += new_contrib - prev_contrib;
+      auto const neighbor =
+          ig_chunk(k_rot, n_rotamers_for_res[pose][k], chunk_size);
+      auto const move = ig_move_energies(
+          chunk_offsets,
+          energy2b,
+          reverse_neighbor_chunk_offset_offsets[edge],
+          neighbor,
+          proposed,
+          previous);
+      dE += move.proposed - move.previous;
     }
     return dE;
   }

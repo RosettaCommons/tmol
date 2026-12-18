@@ -20,6 +20,10 @@ def beta2016_score_function(param_db=None, *, device=None):
 
 
 __all__ = [
+    "TensorModule",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
     "BoundEnergyTensors",
     "EnergyTensorPlan",
     "EnergyTensorStore",
@@ -37,6 +41,10 @@ __all__ = [
 _LAZY_ATTRS = dict.fromkeys(
     (
         "BoundEnergyTensors",
+        "TensorModule",
+        "render_leaf_atom_module",
+        "render_opt_h_module",
+        "render_scoring_module",
         "EnergyTensorPlan",
         "EnergyTensorStore",
         "ScoringTensorParameters",

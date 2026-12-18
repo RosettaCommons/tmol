@@ -93,33 +93,22 @@ def test_entire_tmol_core_package_is_framework_free():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize(
-    "installed, expected",
-    [
-        ({"tmol", "torch", "tmol_jax", "jax"}, "torch"),
-        ({"tmol", "torch"}, "torch"),
-        ({"tmol_jax", "jax"}, "jax"),
-        ({"tmol", "tmol_jax", "jax"}, "jax"),
-        (set(), "torch"),
-    ],
-)
-def test_initial_backend(monkeypatch, installed, expected):
-    monkeypatch.setattr(
-        backend_registry, "find_spec", lambda name: name if name in installed else None
-    )
-    monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
-    assert backend_registry._initial_backend() == expected
-    monkeypatch.setenv(backend_registry.ENV_VAR, " JAX ")
-    assert backend_registry._initial_backend() == "jax"
-
-
-def test_backend_registry_and_caches():
+def test_backend_registry_and_caches(monkeypatch):
     assert backend_registry.BACKENDS == ("torch", "jax")
     assert backend_registry._normalize(" JAX ") == "jax"
     with pytest.raises(ValueError, match="unknown TMol backend"):
         backend_registry._normalize("cupy")
     with pytest.raises(TypeError, match="backend name must be a string"):
         backend_registry._normalize(42)
+    monkeypatch.setenv(backend_registry.ENV_VAR, "jax")
+    assert backend_registry._initial_backend() == "jax"
+    monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        backend_registry, "available_backends", lambda: ("torch", "jax")
+    )
+    assert backend_registry._initial_backend() == "torch"
+    monkeypatch.setattr(backend_registry, "available_backends", lambda: ("jax",))
+    assert backend_registry._initial_backend() == "jax"
 
     o1, o2 = type("O", (), {})(), type("O", (), {})()
     it = iter(range(1, 9))

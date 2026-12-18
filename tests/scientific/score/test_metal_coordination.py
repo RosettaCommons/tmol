@@ -10,6 +10,7 @@ from tmol_core.database.metal_coordination import MetalWellDepth
 from tmol_core.runtime import get_runtime, to_numpy
 from tests.scientific.io.metal_fixtures import EXPECTED, FIXTURE_DIR, residue_key
 from . import metal_oracle
+from .masks import block_mask
 from .metal_oracle import global_index
 
 
@@ -344,7 +345,9 @@ def test_built_fan_is_at_rest(metal_fixture, default_database):
         assert np.linalg.norm(xyz_a - xyz_b) == pytest.approx(l0, abs=1e-4)
 
 
-def test_block_pair_sums_to_whole_pose(api, backend, metal_fixture, default_database):
+def test_block_pair_sums_to_whole_pose(
+    api, backend, metal_fixture, default_database, monkeypatch
+):
     pose_stack, _ = metal_fixture("mg_one_donor_4e3y")
     score = metal_score(api, pose_stack, default_database)
     coords, site_rows = idealized(default_database, pose_stack)
@@ -354,6 +357,30 @@ def test_block_pair_sums_to_whole_pose(api, backend, metal_fixture, default_data
     whole = score.render_whole_pose_scoring_module(pose_stack)(coords)
     pairs = score.render_block_pair_scoring_module(pose_stack)(coords)
     assert_close(to_numpy(pairs).sum(axis=(1, 2)), to_numpy(whole))
+
+    assert np.count_nonzero(to_numpy(whole))
+    frozen = score.render_block_pair_scoring_module(
+        pose_stack, movable_blocks=block_mask(pose_stack, [])
+    )
+    values, grad = backend.scorer_value_and_grad(frozen, coords)
+    np.testing.assert_array_equal(values, 0)
+    np.testing.assert_array_equal(grad, 0)
+
+    # The same applicability check must disable a nonzero term in both views.
+    disabled = metal_score(api, pose_stack, default_database)
+    (term,) = disabled.all_terms()
+    monkeypatch.setattr(term, "applies", lambda types, indices: False)
+    for render, expected in (
+        (disabled.render_whole_pose_scoring_module, whole),
+        (disabled.render_block_pair_scoring_module, pairs),
+    ):
+        scorer = render(pose_stack)
+        result = scorer(coords, sum_terms=False)
+        _, grad = backend.scorer_value_and_grad(scorer, coords)
+        np.testing.assert_array_equal(grad, 0)
+        np.testing.assert_array_equal(
+            to_numpy(result), np.zeros_like(to_numpy(expected))[None], strict=True
+        )
 
 
 def test_beta2016_includes_metal_coordination(api, device):

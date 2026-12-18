@@ -15,7 +15,6 @@ from tmol_core.scoring.channels import TERM_CLASSES
 
 # Import in topological order: dependencies before dependents.
 from . import _score_types  # noqa: F401
-from . import _bonded_atom  # noqa: F401
 from . import _chemical_database  # noqa: F401
 from . import _energy_term  # noqa: F401
 from . import _atom_type_dependent_term  # noqa: F401
@@ -83,6 +82,10 @@ def beta2016_score_function(
 
 __all__ = [
     *sorted(TERM_CLASSES.values()),
+    "TensorModule",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
     "BoundEnergyTensors",
     "EnergyTensorPlan",
     "EnergyTensorStore",
@@ -101,7 +104,15 @@ __all__ = [
 _LAZY_ATTRS = {
     **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
     **dict.fromkeys(
-        ("BoundEnergyTensors", "EnergyTensorPlan", "ScoringTensorParameters"),
+        (
+            "BoundEnergyTensors",
+            "EnergyTensorPlan",
+            "ScoringTensorParameters",
+            "TensorModule",
+            "render_leaf_atom_module",
+            "render_opt_h_module",
+            "render_scoring_module",
+        ),
         "tmol.score._energy_tensor_plan",
     ),
     "EnergyTensorStore": "tmol.score._energy_tensor_store",

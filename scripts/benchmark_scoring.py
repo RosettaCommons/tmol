@@ -1,4 +1,4 @@
-"""Benchmark synchronized beta2016 scoring in one frontend per process."""
+"""Time beta2016 scoring or compare FastRelax outcomes with one scorer."""
 
 import argparse
 from functools import partial
@@ -39,6 +39,12 @@ def parse_args():
     reference.add_argument(
         "--reference", type=Path, help="reuse saved coordinates and check results"
     )
+    reference.add_argument(
+        "--relaxed",
+        type=Path,
+        nargs="+",
+        help="rescore these endpoints and the input with beta2016 instead of timing",
+    )
     args = parser.parse_args()
     if min(args.batches) < 1 or args.repeats < 1:
         parser.error("batch sizes and repeats must be positive")
@@ -61,6 +67,45 @@ def check_result(mode, result, expected, batch, host):
         energy, grad = result
         check(energy, expected[0], 5e-3)
         check(grad, expected[1], 0.05)
+
+
+def render_scorer(sfxn, platform, structure):
+    scorer = sfxn.render_whole_pose_scoring_module(structure)
+    if platform == "mps" and not hasattr(scorer, "gpu"):
+        raise RuntimeError("Metal offload is unavailable")
+    return scorer
+
+
+def compare_relaxed(pose, paths, read, render, host):
+    def sequence(structure):
+        # Match the packer's residue identity, including DNA and noncanonical types.
+        types = structure.packed_block_types.active_block_types
+        return [types[i].name3 for i in host(structure.block_type_ind)[0] if i >= 0]
+
+    # Repacking can change residue variants and atom order. Render each
+    # structure against its own topology with the same full score weights.
+    def energy(structure):
+        scorer = render(structure)
+        value = host(scorer(structure.coords)).item()
+        if not np.isfinite(value):
+            raise ValueError("nonfinite beta2016 energy")
+        return value
+
+    start = energy(pose)
+    residues = sequence(pose)
+    connections = host(pose.inter_residue_connections)
+    chains = host(pose.chain_id)
+    drops = []
+    for path in paths:
+        end = read(path)
+        if sequence(end) != residues or not np.array_equal(host(end.chain_id), chains):
+            raise ValueError(f"{path} has a different sequence or chain layout")
+        if not np.array_equal(host(end.inter_residue_connections), connections):
+            raise ValueError(f"{path} has different inter-residue connections")
+        final = energy(end)
+        drops.append(start - final)
+        print(f"{path} start={start:.6f} final={final:.6f} decrease={drops[-1]:.6f}")
+    print(f"n={len(drops)} mean_decrease={np.mean(drops):.6f}")
 
 
 def main():
@@ -105,8 +150,14 @@ def main():
             partial(jax.device_put, device=device),
         )
 
-    pose = api.pose_stack_from_file(args.pdb, device=device, optimize_hydrogens=False)
+    read = partial(api.pose_stack_from_file, device=device, optimize_hydrogens=False)
+    pose = read(args.pdb)
     sfxn = api.beta2016_score_function(device=device)
+    render = partial(render_scorer, sfxn, platform)
+    if args.relaxed:
+        compare_relaxed(pose, args.relaxed, read, render, host)
+        return
+
     xyz = host(pose.coords)
     expected = None
     if args.reference:
@@ -120,9 +171,7 @@ def main():
 
     for batch in args.batches:
         poses = api.PoseStackBuilder.from_poses([pose] * batch, device=device)
-        scorer = sfxn.render_whole_pose_scoring_module(poses)
-        if platform == "mps" and not hasattr(scorer, "gpu"):
-            raise RuntimeError("Metal offload is unavailable")
+        scorer = render(poses)
         coords = put(np.repeat(xyz, batch, axis=0))
         grad = scorer.value_and_grad
         if frontend == "jax":

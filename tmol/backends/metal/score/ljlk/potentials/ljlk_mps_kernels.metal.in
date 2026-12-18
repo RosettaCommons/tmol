@@ -38,7 +38,7 @@ typedef LJLKSharedMem<float, ljlk_tile_size, ljlk_max_n_conn, launch_t> LJLKShar
 // PREAMBLE runs once the context is built and WORK is the index the body
 // decodes: the threadgroup itself for rotamer pairs, the candidate read from
 // the block-neighbor list for whole poses.
-#define TMOL_LJLK_ENTRY_AT(ENTRY_NAME, MODE, CTX_T, PREAMBLE, WORK)         \
+#define TMOL_LJLK_ENTRY_AT(ENTRY_NAME, POT, MODE, CTX_T, PREAMBLE, WORK)         \
   kernel void ENTRY_NAME(                                                   \
       device const int64_t* meta [[buffer(0)]],                             \
       TMOL_MPS_BIND_22,                                                     \
@@ -57,21 +57,25 @@ typedef LJLKSharedMem<float, ljlk_tile_size, ljlk_max_n_conn, launch_t> LJLKShar
     /* The CPU-only per-pose accumulator has no counterpart here; an int    \
        keeps the parameter dependent so `if constexpr` discards its branch */\
     ljlk_evaluate_pair<                                                     \
-        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS>(     \
+        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS, POT>( \
         ctx, shared, WORK, 0, lane);                                        \
   }
 
 // Whole-pose entries walk the compact block-neighbor list.
-#define TMOL_LJLK_POSE_ENTRY(ENTRY_NAME, MODE)                              \
+#define TMOL_LJLK_POSE_ENTRY(ENTRY_NAME, POT, MODE)                              \
   TMOL_LJLK_ENTRY_AT(                                                       \
-      ENTRY_NAME,                                                           \
+      ENTRY_NAME, POT,                                                      \
       MODE,                                                                 \
       PoseCtx,                                                              \
       TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                                    \
           candidate, ctx.shared_compact_block_neighbors, cta),              \
       candidate)
 
-TMOL_LJLK_POSE_ENTRY(ljlk_eval_energies_by_block_f32, Energy)
-TMOL_LJLK_POSE_ENTRY(ljlk_eval_energies_f32, EnergyAndDerivatives)
-TMOL_LJLK_ENTRY_AT(
-    ljlk_eval_rotamer_energies_by_block_f32, Energy, RotCtx, (void)0, int(cta))
+#define TMOL_PAIR_ENTRIES(name, type, id)                                     \
+  TMOL_LJLK_POSE_ENTRY(name##_eval_energies_by_block_f32, type, Energy)       \
+  TMOL_LJLK_POSE_ENTRY(name##_eval_energies_f32, type, EnergyAndDerivatives)  \
+  TMOL_LJLK_ENTRY_AT(                                                         \
+      name##_eval_rotamer_energies_by_block_f32, type, Energy, RotCtx,         \
+      (void)0, int(cta))
+TMOL_ATOM_PAIR_SCORES(TMOL_PAIR_ENTRIES)
+#undef TMOL_PAIR_ENTRIES

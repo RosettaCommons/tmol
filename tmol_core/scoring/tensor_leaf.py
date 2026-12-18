@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from tmol_core.chemical import _metal_table
+from tmol_core.runtime import Array, to_numpy
 from tmol_core.io.context import _BlockBuild, _geometry, context_frame_xyz
 from tmol_core.io.metal_geometry import _best_rotation, _unit
 from tmol_core.io.missing_atoms import (
@@ -17,49 +18,10 @@ from tmol_core.io.missing_atoms import (
 )
 
 
-def _np(x: Any, dtype: Any = None) -> np.ndarray:
-    if hasattr(x, "detach"):
-        x = x.detach().cpu().numpy()
-    return np.asarray(x, dtype=dtype) if dtype is not None else np.asarray(x)
-
-
-def pose_atom_masks_numpy(pose_stack: Any) -> tuple[np.ndarray, np.ndarray]:
-    if int(pose_stack.coords.shape[0]) != 1:
-        raise ValueError(
-            "EnergyTensorPlan requires a singleton PoseStack (n_poses == 1)"
-        )
-    pbt = pose_stack.packed_block_types
-    host = pbt._ensure_host_data()
-    types = _np(pose_stack.block_type_ind, dtype=np.int64)
-    bt = np.maximum(types, 0)
-    grid = np.arange(pbt.max_n_atoms, dtype=np.int64)[None, None, :]
-    real = (types >= 0)[..., None] & (grid < host.n_atoms[bt][..., None])
-    is_h = host.atom_is_hydrogen[bt].astype(bool) & real
-    return real, is_h
-
-
-def default_physical_heavy_indices_numpy(pose_stack: Any) -> np.ndarray:
-    real, is_h = pose_atom_masks_numpy(pose_stack)
-    pbt = pose_stack.packed_block_types
-    types = _np(pose_stack.block_type_ind, dtype=np.int64)
-    virt = np.zeros_like(real)
-    for b_idx, t_idx in enumerate(types[0].tolist()):
-        if t_idx >= 0:
-            bt = pbt.active_block_types[t_idx]
-            for vname in bt.properties.virtual:
-                virt[0, b_idx, bt.atom_to_idx[vname]] = True
-    real_packed = _np(pose_stack.real_atoms, dtype=bool)[0]
-    return np.flatnonzero(real_packed)[~(is_h | virt)[real]].astype(np.int64)
-
-
-def _free_ion_frames_numpy(pose: Any) -> tuple[tuple[Any, ...], np.ndarray]:
+def _free_ion_frames_numpy(pbt, types, offsets, conns, shape):
+    """Build free-ion frames from the host arrays already used by the leaf plan."""
     vertices = {g["name"]: g["vertices"] for g in _metal_table()["geometries"]}
-    pbt = pose.packed_block_types
-    raw_types = getattr(pose, "block_type_ind", getattr(pose, "block_type_ind64"))
-    types = _np(raw_types, dtype=np.int64)[0].tolist()
-    offsets = _np(pose.block_coord_offset, dtype=np.int64)[0].tolist()
-    conns = _np(pose.inter_residue_connections, dtype=np.int64)[0].tolist()
-    virtual = np.zeros(_np(pose.real_atoms).shape, dtype=bool)
+    virtual = np.zeros(shape, dtype=bool)
     frames = []
     for block, tidx in enumerate(types):
         if tidx < 0 or not (bt := pbt.active_block_types[tidx]).properties.virtual:
@@ -107,7 +69,10 @@ def _free_ion_frames_numpy(pose: Any) -> tuple[tuple[Any, ...], np.ndarray]:
 
 
 def _fixed_context_frames_numpy(
-    pose: Any,
+    pbt: Any,
+    types: np.ndarray,
+    offsets: np.ndarray,
+    conns: np.ndarray,
     missing_packed: np.ndarray,
     targets: np.ndarray,
     *,
@@ -115,13 +80,8 @@ def _fixed_context_frames_numpy(
 ) -> tuple[Any, ...]:
     if not bool(targets.any()):
         return ()
-    pbt = pose.packed_block_types
-    host = pbt._ensure_host_data()
     atom_types = {at.name: at for at in pbt.chem_db.atom_types}
-    types = _np(pose.block_type_ind, dtype=np.int32)
-    offsets = _np(pose.block_coord_offset, dtype=np.int32)
-    conns = _np(pose.inter_residue_connections, dtype=np.int32)
-    ports = _np(host.conn_atom, dtype=np.int32)
+    ports = np.asarray(pbt._ensure_host_data().conn_atom, dtype=np.int32)
     anchors = np.zeros((missing_packed.shape[1], 3), dtype=np.float64)
     anchors[missing_packed[0]] = np.nan
     geom = {
@@ -185,7 +145,7 @@ def _hydrogen_frames_numpy(
     types: np.ndarray,
     conns: np.ndarray,
 ) -> tuple[Any, ...]:
-    bt = np.maximum(types.astype(np.int64), 0)
+    bt = np.maximum(types, 0)
     p, b, a = np.where(h_ann.eligible[bt] & leaf & (types >= 0)[..., None])
     if p.size == 0:
         return ()
@@ -276,44 +236,53 @@ def compute_free_ion_displacements_numpy(
 
 def prepare_tensor_leaf_plan_numpy(
     pose: Any,
-    source: np.ndarray,
+    source: Array | None,
     *,
     run_leaf_probe: Callable[[np.ndarray, tuple[np.ndarray, ...]], np.ndarray],
-) -> dict[str, Any]:
-    real_atoms = _np(pose.real_atoms, dtype=bool)
-    if pose.n_poses != 1 or not bool(real_atoms.all()):
+) -> tuple[dict[str, Any], np.ndarray]:
+    """Build leaf frames and packed hydrogen indices from one unpadded layout."""
+    if pose.n_poses != 1:
+        raise ValueError(
+            "EnergyTensorPlan requires a singleton PoseStack (n_poses == 1)"
+        )
+    real_atoms = to_numpy(pose.real_atoms, dtype=bool)
+    if not real_atoms.all():
         raise ValueError("Leaf plans require one unpadded pose")
-    src = _np(source)
-    if (
-        src.dtype != np.int64
-        or src.ndim != 1
-        or np.unique(src).size != src.size
-        or bool(((src < 0) | (src >= pose.max_n_pose_atoms)).any())
-    ):
-        raise ValueError("Invalid heavy-atom mapping")
 
     pbt = pose.packed_block_types
     host = pbt._ensure_host_data()
-    types = _np(pose.block_type_ind, dtype=np.int32)
-    types64 = types.astype(np.int64)
-    bt = np.maximum(types64, 0)
-    offsets = _np(pose.block_coord_offset, dtype=np.int32)
-    conns = _np(pose.inter_residue_connections, dtype=np.int32)
-
-    grid = np.arange(pbt.max_n_atoms, dtype=np.int64)[None, None, :]
-    real = (types64 >= 0)[..., None] & (grid < host.n_atoms[bt][..., None])
-    packed_missing = np.ones_like(real_atoms)
-    packed_missing[0, src] = False
-    metal_frames, virtual = _free_ion_frames_numpy(pose)
-    if bool(virtual[0, src].any()):
-        raise ValueError("Source atoms must exclude virtual atoms")
-    packed_missing &= ~virtual
-    missing = np.zeros_like(real)
-    missing[real] = packed_missing.reshape(-1)
+    types = to_numpy(pose.block_type_ind, dtype=np.int32)
+    offsets = to_numpy(pose.block_coord_offset, dtype=np.int32)
+    conns = to_numpy(pose.inter_residue_connections, dtype=np.int32)
+    metal_frames, virtual = _free_ion_frames_numpy(
+        pbt, types[0], offsets[0], conns[0], real_atoms.shape
+    )
+    bt = np.maximum(types, 0)
+    grid = np.arange(pbt.max_n_atoms)[None, None, :]
+    real = (types >= 0)[..., None] & (grid < host.n_atoms[bt][..., None])
     hydrogen = host.atom_is_hydrogen[bt].astype(bool) & real
-    if bool((hydrogen & ~missing).any()):
-        raise ValueError("Source atoms must exclude hydrogens")
+    packed_hydrogen = hydrogen[real]
+    if source is None:
+        src = np.flatnonzero(~(packed_hydrogen | virtual[0]))
+    else:
+        src = to_numpy(source)
+        if (
+            src.dtype.kind not in "iu"
+            or src.ndim != 1
+            or np.unique(src).size != src.size
+            or ((src < 0) | (src >= pose.max_n_pose_atoms)).any()
+        ):
+            raise ValueError("Invalid heavy-atom mapping")
+        src = src.astype(np.int64, copy=False)
+        if virtual[0, src].any():
+            raise ValueError("Source atoms must exclude virtual atoms")
+        if packed_hydrogen[src].any():
+            raise ValueError("Source atoms must exclude hydrogens")
 
+    mask = ~virtual
+    mask[0, src] = False
+    missing = np.zeros_like(real)
+    missing[real] = mask[0]
     inputs = (pbt.active_block_types, host.atom_is_hydrogen, pbt.max_n_atoms)
     meta = prepare_leaf_atom_flags(*inputs)
     is_leaf_bt = meta.is_leaf_atom[bt] & real
@@ -322,9 +291,8 @@ def prepare_tensor_leaf_plan_numpy(
     sib_clamp = np.maximum(sib_bt, 0)
     sib_present = ~np.take_along_axis(missing, sib_clamp, axis=-1)
     leaf = (is_leaf_bt | (has_sib & sib_present)) & missing
-    mask = packed_missing.copy()
 
-    targets = leaf.copy()
+    targets = leaf
     terminal: tuple[Any, ...] = ()
     context = np.zeros_like(missing)
     if meta.has_conformer_frames and meta.conformer_atoms is not None:
@@ -332,7 +300,9 @@ def prepare_tensor_leaf_plan_numpy(
             missing & meta.conformer_types[bt][..., None] & meta.conformer_atoms[bt]
         )
         context = rebuild & ~hydrogen
-        terminal = _fixed_context_frames_numpy(pose, mask, context)
+        terminal = _fixed_context_frames_numpy(
+            pbt, types, offsets, conns, mask, context
+        )
         mask[0] &= ~context[real]
         targets = (targets | rebuild) & ~context
     if not np.array_equal(targets[real], mask.reshape(-1)):
@@ -369,7 +339,7 @@ def prepare_tensor_leaf_plan_numpy(
         and meta.conformer_atoms is not None
         and bool((meta.conformer_types[bt][..., None] & (missing & ~context)).any())
     ):
-        pose_coords = _np(pose.coords, dtype=np.float32)
+        pose_coords = to_numpy(pose.coords, dtype=np.float32)
         sample = pose_coords[0, src]
         if not bool(np.isfinite(sample).all()):
             sample = np.sin(np.arange(src.size * 3, dtype=np.float32).reshape(-1, 3))
@@ -397,7 +367,13 @@ def prepare_tensor_leaf_plan_numpy(
             if bool((rem_targets & ~hydrogen).any()):
                 raise ValueError("Missing atoms require additional live context")
             ctx = _fixed_context_frames_numpy(
-                pose, missing_pose, rem_targets, allow_hydrogen_axes=True
+                pbt,
+                types,
+                offsets,
+                conns,
+                missing_pose,
+                rem_targets,
+                allow_hydrogen_axes=True,
             )
             probe = nxt.copy()
             place_context_frames(probe, ctx, np)
@@ -409,7 +385,7 @@ def prepare_tensor_leaf_plan_numpy(
         if bool((np.isnan(probe).any(axis=-1) & ~virtual).any()):
             raise ValueError("Missing atoms require additional live context")
 
-    return {
+    plan = {
         "source": src.copy(),
         "leaf_args": args,
         "terminal_frames": terminal,
@@ -417,3 +393,4 @@ def prepare_tensor_leaf_plan_numpy(
         "metal_frames": metal_frames,
         "post_leaf_steps": tuple(post_steps),
     }
+    return plan, np.flatnonzero(packed_hydrogen)

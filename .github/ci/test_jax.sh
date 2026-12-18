@@ -61,7 +61,7 @@ export JAX_ENABLE_X64=true
 version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
 (
   cd "$destination"
-  "$py" -I -m pytest --benchmark-disable --backend "jax-$device" -ra tests
+  "$py" -I -m pytest --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
   "$py" -I "$root/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
     --device "$device" --expect-no-torch --manifest "$work/release.json"

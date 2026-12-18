@@ -44,7 +44,7 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
     _, single_grad = backend.score_and_grad(short_pose, ljlk)
     upstream = np.array([0.25, -1.5, 2.0], dtype=np.float32)
     scorer = ljlk.render_whole_pose_scoring_module(stack)
-    _, stack_grad = backend.scorer_value_and_grad(
+    scores, stack_grad = backend.scorer_value_and_grad(
         scorer, stack.coords, weights=backend.array(upstream)
     )
     np.testing.assert_allclose(
@@ -56,12 +56,38 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
         strict=True,
     )
 
+    # A wider atom stride changes flattened offsets after the first pose.
+    original = stack.coords
+    stack.coords = backend.array(np.pad(to_numpy(original), ((0, 0), (0, 1), (0, 0))))
+    padded_scores, padded_grad = backend.scorer_value_and_grad(
+        ljlk.render_whole_pose_scoring_module(stack),
+        stack.coords,
+        weights=backend.array(upstream),
+    )
+    close = dict(atol=1e-5, rtol=1e-5, strict=True, equal_nan=False)
+    np.testing.assert_allclose(padded_scores, scores, **close)
+    np.testing.assert_allclose(padded_grad[:, :-1], stack_grad, **close)
+    np.testing.assert_array_equal(padded_grad[:, -1], 0)
+    np.testing.assert_allclose(to_numpy(scorer(original)), scores, **close)
+
 
 def test_zero_weight_does_not_construct_energy_term(api, score_function):
+    with pytest.raises(NotImplementedError, match="sentinel"):
+        score_function.get_weight(api.ScoreType.n_score_types)
+    with pytest.raises(NotImplementedError, match="sentinel"):
+        score_function.set_weight(api.ScoreType.n_score_types, 0.0)
+
     constraint = api.ScoreType.constraint
-    score_function.set_weight(constraint, 0.0)
-    assert score_function.all_terms() == []
-    assert score_function.get_weight(constraint) == 0
+    for invalid in (np.nan, np.inf, 1e100):
+        with pytest.raises(ValueError, match="finite"):
+            score_function.set_weight(constraint, invalid)
+        assert score_function.all_terms() == []
+        assert score_function.get_weight(constraint) == 0
+
+    for zero in (0.0, 1e-50):  # Both are zero in the default FP32 storage.
+        score_function.set_weight(constraint, zero)
+        assert score_function.all_terms() == []
+        assert score_function.get_weight(constraint) == 0
 
     score_function.set_weight(constraint, 1.0)
     assert len(score_function.all_terms()) == 1
@@ -72,7 +98,10 @@ def test_zero_weight_does_not_construct_energy_term(api, score_function):
 def test_zero_weight_removes_term_only_after_last_subterm(api, score_function):
     st = api.ScoreType
     score_function.set_weight(st.fa_ljatr, 1.0)
-    score_function.set_weight(st.fa_ljrep, 1.0)
+    score_function.set_weight(st.fa_ljrep, np.float32(1.0))
+    with pytest.raises(ValueError, match="finite"):
+        score_function.set_weight(st.fa_ljrep, -np.inf)
+    assert score_function.get_weight(st.fa_ljrep) == 1
     score_function.set_weight(st.fa_ljrep, 0.0)
     assert len(score_function.all_terms()) == 1
     score_function.set_weight(st.fa_ljatr, 0.0)
@@ -97,7 +126,21 @@ def test_replacing_options_restores_default_scores(
         for name, weight in default_database.scoring.ref.weights.items()
     }
     score_function.set_options({"ref_weights": override, "soft_rep": True})
-    assert not np.allclose(score(), original, rtol=1e-5, atol=1e-8)
+    updated = score()
+    assert not np.allclose(updated, original, rtol=1e-5, atol=1e-8)
+
+    if channel == "ref":
+        previous = score_function.render_whole_pose_scoring_module(short_pose)
+        changed = override.copy()
+        override.update(default_database.scoring.ref.weights)
+        np.testing.assert_array_equal(score(), original)
+        pairs = score_function.render_block_pair_scoring_module(short_pose)
+        np.testing.assert_allclose(
+            to_numpy(pairs(short_pose.coords)).sum(axis=(1, 2)), original, atol=1e-5
+        )
+        np.testing.assert_array_equal(to_numpy(previous(short_pose.coords)), updated)
+        override.update(changed)
+        np.testing.assert_array_equal(score(), updated)
 
     # Replacing options must also reset previously configured terms and annotations.
     score_function.set_options({})
@@ -590,6 +633,12 @@ def test_weight_tensor_refresh_preserves_score_type_order(api, backend, score_fu
     assert score_function.all_score_types() is channels
     if backend.framework == "torch":
         assert score_function._weight_indices_tensor is indices
+        weight = backend.module.tensor(
+            2.0, device=score_function.device, requires_grad=True
+        )
+        score_function.set_weight(st.fa_ljrep, weight)
+        score_function.weights_tensor().sum().backward()
+        assert weight.grad.item() == 1
 
 
 def _fused_scorer(backend, score, pose):

@@ -21,7 +21,6 @@ from ._pose_stack_from_biotite import (  # noqa: F401
     pose_stack_from_canonical_aa_atom37,
     prepare_atom37_pose_builder,
 )
-from ._rebuild_missing_atoms import rebuild_missing_atoms
 
 __all__ = [
     "METHYL_NAMING_PROTOCOL",
@@ -41,5 +40,4 @@ __all__ = [
     "pose_stack_from_atom37_and_topology",
     "pose_stack_from_canonical_aa_atom37",
     "prepare_atom37_pose_builder",
-    "rebuild_missing_atoms",
 ]

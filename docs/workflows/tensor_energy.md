@@ -34,6 +34,42 @@ To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
 
+## Use the stages independently
+
+For a custom loss, render only the stages you need. Both frontends accept
+the same calls. The builder takes heavy coordinates in angstroms. OptH and
+the scorer take complete coordinates shaped `[1, n_atoms, 3]`.
+
+```python
+from tmol import beta2016_score_function
+from tmol.score import TensorModule, render_leaf_atom_module, render_opt_h_module
+
+builder = render_leaf_atom_module(pose)
+opth = render_opt_h_module(pose)
+sfxn = beta2016_score_function(device=device)
+score = sfxn.render_whole_pose_scoring_module(pose)
+x = pose.coords[0, builder.source_heavy_to_packed].detach().requires_grad_()
+energy = score(opth(builder(x), seed=42))
+energy.sum().backward()
+assert torch.isfinite(x.grad).all()
+
+opth.save("opth.bin")
+opth = TensorModule.load("opth.bin", device=device)
+```
+
+The standalone stages use float32 coordinates. To save the scorer, use
+`score = render_scoring_module(pose, sfxn)` from the same score package.
+The builder, OptH and this portable scorer each support `.save(path)` and
+`.to(device)`. Load each file with `TensorModule.load` in either frontend.
+OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
+`jax.value_and_grad`.
+
+For repeated training calls use the plan or store. The plan prepares the
+shared leaf geometry once and preserves float64 heavy coordinates for scoring.
+Plans preserve the score function's weight precision on disk. Bind with
+`dtype=torch.float64` or `dtype=jnp.float64` to score in double precision.
+Enable JAX x64 first. The store can anneal several poses together on CUDA.
+
 ## Score a batch
 
 Prepare the store once offline. Here two coordinate samples share one plan.
@@ -70,5 +106,6 @@ pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_pose
 Call `EnergyTensorStore.seal("store")` after all writers finish.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
-same binary plans and sealed stores when runtime IDs match. Only PyTorch can
-read legacy `parameters.pt` tables.
+same binary plans and sealed stores when runtime IDs match. Rebuild a store
+if its runtime ID changes. This protects against reusing outdated hydrogen
+geometry or scoring parameters. Only PyTorch reads legacy `parameters.pt` tables.

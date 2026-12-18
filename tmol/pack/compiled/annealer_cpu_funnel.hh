@@ -3,6 +3,7 @@
 #include <tmol/pack/compiled/annealer_workspace.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <numeric>
 #include <utility>
@@ -38,80 +39,16 @@ struct CpuFunnelWorkspace : AnnealerWorkspace<Device::CPU> {
 };
 
 namespace detail {
-// Multi-trajectory schedule, used when at least min_threads are available.
-// Phases and rules follow the CUDA annealer; lengths follow the MPS one.
-struct FunnelSchedule {
-  static constexpr int min_threads = 8;
-  static constexpr int lotemp_expansions = 10;
-  static constexpr float round1_cut = 0.25f;
-  static constexpr float round2_cut = 0.25f;
-  static constexpr int outer_hitemp = 5;
-  static constexpr int outer_lotemp = 5;
-  static constexpr float inner_mult_hitemp = 0.4f;
-  static constexpr float inner_mult_lotemp = 0.15f;
-  static constexpr float high_temp_initial = 30.0f;
-  static constexpr float low_temp_initial = 0.3f;
-  static constexpr float high_temp_later = 0.2f;
-  static constexpr float low_temp_later = 0.1f;
-  static constexpr float cooling_factor = 0.35f;
-  static constexpr int quench_lite_stride = 31;
-};
-
 inline std::mt19937_64 trajectory_rng(uint64_t seed, int pose, int traj) {
   std::seed_seq seq{
       uint32_t(seed), uint32_t(seed >> 32), uint32_t(pose), uint32_t(traj)};
   return std::mt19937_64(seq);
 }
 
-template <tmol::Device D>
 struct FunnelAnnealer {
-  using Assignment = TensorAccessor<int, 1, D>;
-
-  TView<int, 1, D> pose_n_res;
-  TView<int, 1, D> n_rotamers_for_pose;
-  TView<int, 1, D> rotamer_offset_for_pose;
-  TView<int, 2, D> n_rotamers_for_res;
-  TView<int, 2, D> oneb_offsets;
-  TView<int, 1, D> res_for_rot;
-  int32_t chunk_size;
-  int max_n_res;
-  TView<int64_t, 1, D> neighbor_row_offsets;
-  TView<int32_t, 1, D> neighbor_blocks;
-  TView<int64_t, 1, D> neighbor_chunk_offset_offsets;
-  TView<int64_t, 1, D> chunk_offsets;
-  TView<float, 1, D> energy1b;
-  TView<float, 1, D> energy2b;
-  std::vector<std::vector<std::vector<Neighbor>>> neighbors;
-
-  float total(int pose, Assignment a) const {
-    return total_energy_for_assignment(
-        n_rotamers_for_res[pose],
-        oneb_offsets[pose],
-        chunk_size,
-        pose,
-        max_n_res,
-        neighbor_row_offsets,
-        neighbor_blocks,
-        neighbor_chunk_offset_offsets,
-        chunk_offsets,
-        energy1b,
-        energy2b,
-        a);
-  }
-
-  double delta(int pose, Assignment cur, int res, int new_rot) const {
-    return rotamer_delta(
-        chunk_size,
-        n_rotamers_for_res[pose][res],
-        oneb_offsets[pose][res],
-        cur[res],
-        new_rot,
-        cur,
-        neighbors[pose][res],
-        chunk_offsets,
-        energy1b,
-        energy2b);
-  }
+  using Assignment = CpuInteractionGraph::Assignment;
+  CpuAnnealerContext const& graph;
+  std::vector<CpuInteractionGraph::Neighbors> neighbors;
 
   // Metropolis annealing with geometric cooling from hi toward lo; best holds
   // the lowest-energy assignment seen and must equal cur on entry.
@@ -124,24 +61,26 @@ struct FunnelAnnealer {
       float lo,
       int n_outer,
       int n_inner) const {
-    int const n_res = pose_n_res[pose];
-    int const n_rots = n_rotamers_for_pose[pose];
-    int const rot_offset = rotamer_offset_for_pose[pose];
+    int const n_res = graph.pose_n_res[pose];
+    int const n_rots = graph.n_rotamers_for_pose[pose];
+    int const rot_offset = graph.rotamer_offset_for_pose[pose];
     std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
 
-    double current_e = total(pose, cur);
+    double current_e = graph.total(pose, n_res, cur);
     double best_e = current_e;
     int n_steps = 0;
     float temperature = hi;
     for (int i = 0; i < n_outer; ++i) {
       for (int j = 0; j < n_inner; ++j) {
-        int const res = res_for_rot[random_below(rng, n_rots) + rot_offset];
-        int const new_rot = random_below(rng, n_rotamers_for_res[pose][res]);
+        int const res =
+            graph.res_for_rot[random_below(rng, n_rots) + rot_offset];
+        int const new_rot =
+            random_below(rng, graph.n_rotamers_for_res[pose][res]);
         float const accept_rand = uniform(rng);
         if (new_rot == cur[res]) {
           continue;
         }
-        double const d = delta(pose, cur, res, new_rot);
+        double const d = graph.delta(pose, cur, res, new_rot, neighbors[pose]);
         if (d < 0 || accept_rand < std::exp(-d / temperature)) {
           cur[res] = new_rot;
           current_e += d;
@@ -154,7 +93,7 @@ struct FunnelAnnealer {
         }
         if (++n_steps > 10000) {
           n_steps = 0;
-          current_e = total(pose, cur);
+          current_e = graph.total(pose, n_res, cur);
         }
       }
       temperature = FunnelSchedule::cooling_factor * (temperature - lo) + lo;
@@ -171,14 +110,16 @@ struct FunnelAnnealer {
       bool lite) const {
     int const stride = lite ? FunnelSchedule::quench_lite_stride : 1;
     order.clear();
-    for (int res = 0; res < pose_n_res[pose]; ++res) {
-      for (int rot = 0; rot < n_rotamers_for_res[pose][res]; rot += stride) {
+    for (int res = 0; res < graph.pose_n_res[pose]; ++res) {
+      for (int rot = 0; rot < graph.n_rotamers_for_res[pose][res];
+           rot += stride) {
         order.emplace_back(res, rot);
       }
     }
     std::shuffle(order.begin(), order.end(), rng);
     for (auto [res, rot] : order) {
-      if (rot != cur[res] && delta(pose, cur, res, rot) < 0) {
+      if (rot != cur[res]
+          && graph.delta(pose, cur, res, rot, neighbors[pose]) < 0) {
         cur[res] = rot;
       }
     }
@@ -204,15 +145,13 @@ std::vector<std::vector<int>> rank_trajectories(
 // best of those fully quenched; trajectories run in parallel.
 template <typename ParallelFor>
 void run_funnel(
-    FunnelAnnealer<Device::CPU> const& a,
+    FunnelAnnealer const& a,
     CpuFunnelWorkspace& w,
-    TView<float, 2, Device::CPU> scores,
-    TView<int32_t, 3, Device::CPU> assignments,
     uint64_t seed,
     ParallelFor parallel_for) {
-  int const n_poses = scores.size(0), n_hi = w.counts.high;
+  auto const& graph = a.graph;
+  int const n_poses = graph.pose_n_res.size(0), n_hi = w.counts.high;
   using S = FunnelSchedule;
-  int const max_n_res = a.max_n_res;
   int const n_lo = w.counts.low;
   int const n_fq = w.counts.final;
 
@@ -229,7 +168,7 @@ void run_funnel(
         });
   };
   auto copy = [&](int pose, auto from, auto to) {
-    for (int r = 0; r < a.pose_n_res[pose]; ++r) {
+    for (int r = 0; r < graph.pose_n_res[pose]; ++r) {
       to[r] = from[r];
     }
   };
@@ -239,13 +178,13 @@ void run_funnel(
   auto hi_score = w.hi_score;
   for_each_trajectory(n_hi, [&](int pose, int t, auto& order) {
     auto rng = trajectory_rng(seeds[0], pose, t);
-    for (int r = 0; r < a.pose_n_res[pose]; ++r) {
-      int const n = a.n_rotamers_for_res[pose][r];
+    for (int r = 0; r < graph.pose_n_res[pose]; ++r) {
+      int const n = graph.n_rotamers_for_res[pose][r];
       int const rot = n == 0 ? -1 : random_below(rng, n);
       hi_cur[pose][t][r] = rot;
       hi_best[pose][t][r] = rot;
     }
-    int const n_rots = a.n_rotamers_for_pose[pose];
+    int const n_rots = graph.n_rotamers_for_pose[pose];
     if (n_rots == 0) {
       return;
     }
@@ -257,11 +196,12 @@ void run_funnel(
         S::high_temp_initial,
         S::low_temp_initial,
         S::outer_hitemp,
-        int(n_rots * S::inner_mult_hitemp));
+        int(n_rots * float(S::inner_mult_hitemp)));
     // The unquenched best seeds the next phase; its quench-lite ranks it.
     copy(pose, hi_best[pose][t], hi_cur[pose][t]);
     a.quench(pose, rng, hi_best[pose][t], order, true);
-    hi_score[pose][t] = a.total(pose, hi_best[pose][t]);
+    hi_score[pose][t] =
+        graph.total(pose, graph.pose_n_res[pose], hi_best[pose][t]);
   });
   auto hi_rank = rank_trajectories(hi_score, n_poses, n_hi);
 
@@ -273,7 +213,7 @@ void run_funnel(
     int const source = hi_rank[pose][t / S::lotemp_expansions];
     copy(pose, hi_cur[pose][source], lo_cur[pose][t]);
     copy(pose, hi_cur[pose][source], lo_best[pose][t]);
-    int const n_rots = a.n_rotamers_for_pose[pose];
+    int const n_rots = graph.n_rotamers_for_pose[pose];
     if (n_rots == 0) {
       return;
     }
@@ -285,10 +225,11 @@ void run_funnel(
         S::high_temp_later,
         S::low_temp_later,
         S::outer_lotemp,
-        int(n_rots * S::inner_mult_lotemp));
+        int(n_rots * float(S::inner_mult_lotemp)));
     copy(pose, lo_best[pose][t], lo_cur[pose][t]);
     a.quench(pose, rng, lo_cur[pose][t], order, true);
-    lo_score[pose][t] = a.total(pose, lo_cur[pose][t]);
+    lo_score[pose][t] =
+        graph.total(pose, graph.pose_n_res[pose], lo_cur[pose][t]);
   });
   auto lo_rank = rank_trajectories(lo_score, n_poses, n_lo);
 
@@ -297,31 +238,30 @@ void run_funnel(
   for_each_trajectory(n_fq, [&](int pose, int t, auto& order) {
     auto rng = trajectory_rng(seeds[2], pose, t);
     copy(pose, lo_cur[pose][lo_rank[pose][t]], fq[pose][t]);
-    if (a.n_rotamers_for_pose[pose] == 0) {
+    if (graph.n_rotamers_for_pose[pose] == 0) {
       return;
     }
     a.quench(pose, rng, fq[pose][t], order, false);
-    fq_score[pose][t] = a.total(pose, fq[pose][t]);
+    fq_score[pose][t] = graph.total(pose, graph.pose_n_res[pose], fq[pose][t]);
   });
   auto fq_rank = rank_trajectories(fq_score, n_poses, n_fq);
 
   for (int pose = 0; pose < n_poses; ++pose) {
     for (int t = 0; t < n_fq; ++t) {
       int const source = fq_rank[pose][t];
-      scores[pose][t] = fq_score[pose][source];
-      copy(pose, fq[pose][source], assignments[pose][t]);
+      graph.scores[pose][t] = fq_score[pose][source];
+      copy(pose, fq[pose][source], graph.best_rotamer_assignments[pose][t]);
     }
   }
 }
 
 }  // namespace detail
-template <typename Context, typename ParallelFor>
+template <typename ParallelFor>
 void run_cpu_funnel(
-    Context const& c,
+    CpuAnnealerContext const& c,
     CpuFunnelWorkspace& w,
     uint64_t seed,
     ParallelFor parallel_for) {
-  constexpr Device D = Device::CPU;
   int const poses = c.pose_n_res.size(0),
             residues = c.n_rotamers_for_res.size(1);
   if (c.scores.size(0) != poses || c.scores.size(1) != w.counts.final
@@ -340,32 +280,10 @@ void run_cpu_funnel(
         c.best_rotamer_assignments.data(),
         0,
         int64_t(poses) * w.counts.final * residues * sizeof(int32_t));
-  detail::FunnelAnnealer<D> a{
-      c.pose_n_res,
-      c.n_rotamers_for_pose,
-      c.rotamer_offset_for_pose,
-      c.n_rotamers_for_res,
-      c.oneb_offsets,
-      c.res_for_rot,
-      c.chunk_size,
-      residues,
-      c.neighbor_row_offsets,
-      c.neighbor_blocks,
-      c.neighbor_chunk_offset_offsets,
-      c.chunk_offsets,
-      c.energy1b,
-      c.energy2b,
-      {}};
+  detail::FunnelAnnealer a{c, {}};
+  a.neighbors.reserve(poses);
   for (int pose = 0; pose < poses; ++pose)
-    a.neighbors.push_back(
-        detail::pose_neighbors(
-            pose,
-            c.pose_n_res[pose],
-            residues,
-            c.neighbor_row_offsets,
-            c.neighbor_blocks,
-            c.neighbor_chunk_offset_offsets));
-  detail::run_funnel(
-      a, w, c.scores, c.best_rotamer_assignments, seed, parallel_for);
+    a.neighbors.push_back(c.neighbors(pose, c.pose_n_res[pose]));
+  detail::run_funnel(a, w, seed, parallel_for);
 }
 }  // namespace tmol::pack::compiled
