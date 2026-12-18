@@ -684,6 +684,32 @@ def test_pipes_in_a_change_are_escaped_for_the_table(repo):
     assert entry["old_call"] == check_api_signatures.OLD_CALL  # still one row
 
 
+def test_unescaped_pipe_in_a_call_is_explained(repo, capsys):
+    _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    main(["--root", str(repo)])
+    path = repo / "changes/+tmol.Thing.inherited.breaking.md"
+    text = path.read_text().replace(check_api_signatures.NEW_CALL, "`t.inherited(1.0)`")
+    path.write_text(text.replace(check_api_signatures.OLD_CALL, "`t.inherited(a | b)`"))
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert (
+        "tmol.Thing.inherited has 4 cells in its migration entry's row, not 3; "
+        "write | inside a call as \\|"
+    ) in out
+    assert "`t.inherited(a | b)`" in path.read_text()  # left for the developer
+
+    # Changing the signature again keeps the developer's row too.
+    _edit(repo, "def inherited(self, n: float)", "def inherited(self, n: str)")
+    main(["--root", str(repo)])
+    assert "`t.inherited(a | b)`" in path.read_text()
+
+    path.write_text(path.read_text().replace("a | b", "a \\| b"))
+    _edit(repo, "def inherited(self, n: str)", "def inherited(self, n: float)")
+    assert main(["--root", str(repo)]) == 1  # accepted and recorded
+    assert main(["--root", str(repo)]) == 0
+
+
 def test_removed_signature_entry_has_no_after(repo):
     _edit(repo, "    def __call__(self, coords):\n        pass\n", "")
     assert main(["--root", str(repo)]) == 1

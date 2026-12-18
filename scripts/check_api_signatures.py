@@ -493,7 +493,13 @@ def _parse_entry(text: str) -> dict:
     data = json.loads(match.group(1)) if match else {}
     cells = _cells(text[match.end() :] if match else text)
     old_call, new_call, change = cells if cells and len(cells) == 3 else ("", "", "")
-    return {**data, "old_call": old_call, "new_call": new_call, "change": change}
+    return {
+        **data,
+        "old_call": old_call,
+        "new_call": new_call,
+        "change": change,
+        "cells": len(cells) if cells else None,
+    }
 
 
 def _escape(text: str) -> str:
@@ -543,6 +549,12 @@ def _entry_problem(entry: dict | None, after: list[str]) -> str | None:
     """Why ``entry`` doesn't yet accept a break whose signature is now ``after``."""
     if entry is None:
         return "has no migration entry"
+    if entry.get("cells") not in (None, 3):
+        # Markdown splits cells at every |, even inside backticks.
+        return (
+            f"has {entry['cells']} cells in its migration entry's row, not 3; "
+            "write | inside a call as \\|"
+        )
     if entry.get("after") != after:
         return "changed again since its migration entry was written"
     if not _filled(entry["old_call"]):
@@ -626,7 +638,9 @@ def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
             print()
         print(f"  {key} {problem}: {path}")
         pending.append(str(path))
-        if write_templates and (entry is None or entry.get("after") != after):
+        rewrite = entry is None or entry.get("after") != after
+        # A row with the wrong number of cells still holds the calls.
+        if write_templates and rewrite and (entry or {}).get("cells") in (None, 3):
             # A signature that changed again keeps its first recorded form and
             # its calls, which need a second look; its reasons are from that
             # first form, which is what callers of the last release use.
