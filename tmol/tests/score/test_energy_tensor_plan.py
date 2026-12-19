@@ -163,6 +163,24 @@ def test_inference_then_training(tmp_path, torch_device, monkeypatch):
         torch.testing.assert_close(bound(h), direct(h))
 
 
+def test_fork_reuses_term_setup_with_independent_execution(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    original = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False).bind()
+    h = original.heavy_coords(pose).requires_grad_()
+    expected = original(h)
+    with torch.inference_mode():
+        local = original.fork()
+    assert local.scorer._execution_modules is original.scorer._execution_modules
+    assert local.scorer._cuda_graphs is not original.scorer._cuda_graphs
+    if (plan := original.scorer._whole_pose_plan) is not None:
+        other = local.scorer._whole_pose_plan
+        assert other is not plan and other._tail_f64 is plan._tail_f64
+        assert other._vg_graphs is not plan._vg_graphs and other._pw_cache is None
+    local.scorer.weights.mul_(2)
+    _check_grad(local(h), 2 * expected, h)
+    torch.testing.assert_close(original(h), expected)
+
+
 def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
     params = ScoringTensorParameters()
     cases = []

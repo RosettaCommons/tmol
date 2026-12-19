@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from copy import copy
 
 import torch
 
@@ -136,10 +137,19 @@ class WholePosePlan:
         self._tail_f64: tuple[torch.Tensor, ...] | None = None
         self._extra_terms, self._device = extra_terms, device
         self.precise_gradient = False
+        self._reset_caches()
+
+    def _reset_caches(self):
         self._vg_graphs: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
         )
+
+    def _fork(self):
+        """Reuse the fixed operands, including any expanded float64 tables."""
+        plan = copy(self)
+        plan._reset_caches()
+        return plan
 
     def _validate_inputs(self, coords, weights, frozen_offset) -> None:
         for label, t in (

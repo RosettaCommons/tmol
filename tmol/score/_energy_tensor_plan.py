@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import copy
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -267,6 +267,14 @@ class _BoundWholePoseScorer(WholePoseScoringModule):
         super().__init__(weights, terms)
         self.coordinate_shape = shape
         self._score_dtype = dtype
+
+    def _fork(self):
+        scorer = copy(self)
+        scorer._init_weights(self.weights)
+        scorer._reset_cuda_state()
+        if self._whole_pose_plan is not None:
+            scorer._whole_pose_plan = self._whole_pose_plan._fork()
+        return scorer
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         validate_pose_coords(
@@ -564,13 +572,9 @@ class BoundEnergyTensors(_BoundCoordinates):
     """Callable fixed-topology completion, OptH and differentiable scorer."""
 
     def fork(self) -> BoundEnergyTensors:
-        res = copy.copy(self)
-        res.scorer = _BoundWholePoseScorer(
-            self.scorer.weights.flatten(),
-            self.scorer.term_modules,
-            self.coordinate_shape,
-            self._score_dtype,
-        )
+        """Share prepared terms and topology, with independent weights and execution."""
+        res = copy(self)
+        res.scorer = self.scorer._fork()
         return res
 
     @staticmethod

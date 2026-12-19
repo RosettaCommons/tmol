@@ -431,10 +431,13 @@ class _RenderedTerms:
     """Own the score weights and track edits to rendered term parameters."""
 
     @_reusable_setup
-    def _init_terms(self, weights, term_modules):
+    def _init_weights(self, weights):
         self._weights = torch.nn.Parameter(
             weights.detach().clone(), requires_grad=False
         )
+
+    def _init_terms(self, weights, term_modules):
+        self._init_weights(weights)
         self.term_modules = tuple(term_modules)
         self._score_parameters = _parameter_versions(
             p
@@ -1095,9 +1098,7 @@ class _WholePoseValueAndGrad:
         if plan is None:
             return None
         if use_graph is None:
-            use_graph = "autograd" in self._cuda_graphs or getattr(
-                self, "_use_plan_cuda_graph", False
-            )
+            use_graph = "autograd" in self._cuda_graphs or self._use_plan_cuda_graph
         return plan.value_and_grad(
             coords,
             self.weights,
@@ -1195,7 +1196,6 @@ class WholePoseScoringModule(
         self._native_whole_pose_plan_op = getattr(_native, "_whole_pose_plan", None)
         self._whole_pose_plan = None
         self._whole_pose_plan_checked = False
-        self._cuda_graphs = {}
         self._capture_score_terms = (
             sum(_can_capture_score_term(t) for t in self._execution_modules) >= 2
         )
@@ -1224,8 +1224,15 @@ class WholePoseScoringModule(
             + len(self._execution_modules)
             - len(self._cpu_sharded_term_indices),
         )
-        self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
         self._init_shared_block_neighbors()
+        self._reset_cuda_state()
+
+    def _reset_cuda_state(self):
+        self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
+        self._cuda_graphs = {}
+        self._use_plan_cuda_graph = False
+        self._cuda_forward_graph_uses_fused_execution = False
+        self._cuda_forward_graph_uses_weighted_fusion = False
 
     def _score_with_gradients(self, coords):
         flat = coords.flatten(0, -2)
