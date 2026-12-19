@@ -8,6 +8,42 @@ from tmol import ScoreFunction, ScoreType
 from tests.scientific.score.constraints import jagged_constraints
 
 
+def test_prepared_constraints_reuse_indices_and_read_current_parameters(
+    default_database, torch_device, monkeypatch
+):
+    from tmol.score.constraint.potentials import _compiled
+
+    pose = tmol.extended_pose_stack_from_sequences("VVVV", device=torch_device)
+    term = tmol.score.ConstraintEnergyTerm(default_database, device=torch_device)
+
+    def custom(atoms, params):
+        return (atoms[:, :, 0] * params).sum(dim=1)
+
+    cs = tmol.ConstraintSet.create_empty(device=torch_device).add_constraints(
+        custom,
+        torch.tensor([[[0, 0, 1], [0, 1, 0]]], device=torch_device),
+        torch.ones((1, 4), device=torch_device),
+    )
+    with torch.inference_mode():
+        module = term.render_whole_pose_scoring_module(pose.replace(constraint_set=cs))
+    params = cs.constraint_params.requires_grad_()
+    x = pose.coords.detach().requires_grad_()
+    for step in (0, 1):
+        with torch.no_grad():
+            params[:, 0].add_(step)
+        expected, _ = term.constraint_pose_scores(
+            x.flatten(0, 1), *module.common_parameters, cs, None, _sparse_rotamers=False
+        )
+        with monkeypatch.context() as m:
+            m.setattr(_compiled, "_expand_constraint_candidates", pytest.fail)
+            actual = module(x)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), (x, params)),
+            torch.autograd.grad(expected.sum(), (x, params)),
+        )
+
+
 def test_cpu_parallel_score_keeps_restraint_gradients(
     default_database, torch_device, monkeypatch
 ):

@@ -59,16 +59,15 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
             return ()
         if not isinstance(cs, ConstraintSet):
             raise TypeError("coordinate constraints require a JAX ConstraintSet")
+        groups, atoms, poses = prepare_geometric_constraint_groups(pose_stack, cs)
         return tuple(
             (
                 fn,
-                jnp.asarray(atoms, device=pose_stack.device),
+                jnp.asarray(atoms[rows], device=pose_stack.device),
                 cs.constraint_params[rows],
-                jnp.asarray(poses, device=pose_stack.device),
+                jnp.asarray(poses[rows], device=pose_stack.device),
             )
-            for fn, rows, atoms, poses in prepare_geometric_constraint_groups(
-                pose_stack, cs
-            )
+            for fn, rows in groups
         )
 
     @classmethod

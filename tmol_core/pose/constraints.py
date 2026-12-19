@@ -190,7 +190,7 @@ def merge_constraint_functions(registries):
 
 
 def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
-    """Validate geometric constraint topology and resolve flat atom indices per callback."""
+    """Validate topology and group callbacks without reordering the atom table."""
     n_poses, max_n_atoms = pose.coords.shape[:2]
     if constraints.n_poses != n_poses:
         raise ValueError("constraint pose count does not match the molecular batch")
@@ -266,8 +266,8 @@ def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
             raise ValueError("constraint callback is missing required atoms")
         if params.shape[1] < getattr(function, "_tmol_constraint_parameters", 0):
             raise ValueError("constraint callback is missing required parameters")
-        groups.append((function, rows, flat_atoms[rows], p[rows, 0]))
-    return tuple(groups)
+        groups.append((function, rows))
+    return tuple(groups), flat_atoms, p[:, 0]
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
