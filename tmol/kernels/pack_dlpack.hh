@@ -12,8 +12,7 @@
 #include <tmol/kernels/dlpack.hh>
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/pack_ig.hh>
-#include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
-#include <tmol/score/common/connected_rotamer_dispatch.hh>
+#include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/score/common/rotamer_dispatch.hh>
 #include <tmol/score/constraint/potentials/constraint_topology.hh>
 
@@ -529,43 +528,7 @@ void execute_dlpack_rotamer_candidates(
     // connected_candidates: (blk_r, pose_r, bti_r, nr_b, grp_b, conns, ro_b) ->
     // (owners, indices)
     check(in_span.size() == 7, "rot_cand op=2 expects 7 inputs");
-    auto blk_r = in.template v<I, 1>(0, {-1});
-    int64_t rots = blk_r.size(0);
-    auto pose_r = in.template v<I, 1>(1, {rots});
-    auto bti_r = in.template v<I, 1>(2, {rots});
-    auto nr_b = in.template v<I, 2>(3, {-1, -1});
-    int64_t p = nr_b.size(0), b = nr_b.size(1);
-    auto grp_b = in.template v<I, 2>(4, {p, b});
-    auto conns = in.template v<Vec<I, 2>, 3>(5, {p, b, -1});
-    auto ro_b = in.template v<I, 2>(6, {p, b});
-    int cnt = score::common::checked_dispatch_product(
-        rots, conns.size(2) + 1, "connected cand count");
-    auto counts = OwnedPack<int64_t, 1, D>::zeros({cnt});
-    score::common::connected_rotamer_count_native<KernelOps, D, float, I>(
-        mgr, blk_r, pose_r, bti_r, nr_b, grp_b, conns, counts.view);
-    auto offs = OwnedPack<int64_t, 1, D>::zeros({cnt});
-    int64_t total_64 = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr,
-        counts.view.data(),
-        offs.view.data(),
-        cnt,
-        tmol::portable::plus_t<int64_t>());
-    int total = score::common::checked_dispatch_size(total_64, "conn total");
-    auto owners = OwnedPack<I, 1, D>::zeros({total});
-    KernelOps<D>::load_balance_into(
-        mgr, total, offs.view.data(), cnt, owners.view.data());
-    auto indices = OwnedPack<I, 2, D>::zeros({3, total});
-    score::common::connected_rotamer_fill_native<KernelOps, D, float, I>(
-        mgr,
-        ro_b,
-        blk_r,
-        pose_r,
-        grp_b,
-        conns,
-        offs.view,
-        owners.view,
-        indices.view);
+    auto [owners, indices] = connected_rotamer_dispatch<D, OwnedPack>(mgr, in);
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
     out_ptrs[1] = std::move(indices).release_dlpack(false);
@@ -573,42 +536,16 @@ void execute_dlpack_rotamer_candidates(
     // backbone_candidates: (nr_b, fbt, conns, upper_conn, ro_b, grp_b) ->
     // (owners, indices)
     check(in_span.size() == 6, "rot_cand op=3 expects 6 inputs");
-    using namespace score::backbone_torsion::potentials;
     auto nr_b = in.template v<I, 2>(0, {-1, -1});
     int64_t p = nr_b.size(0), b = nr_b.size(1);
-    int cells = score::common::checked_dispatch_product(p, b, "bb cells");
-    auto fbt = in.template v<I, 2>(1, {p, b});
-    auto conns = in.template v<Vec<I, 2>, 3>(2, {p, b, -1});
-    auto upper = in.template v<I, 1>(3, {-1});
-    auto ro_b = in.template v<I, 2>(4, {p, b});
-    auto grp_b = in.template v<I, 2>(5, {p, b});
-    auto counts = OwnedPack<int64_t, 2, D>::zeros({p, b});
-    backbone_rotamer_count_native<KernelOps, D, float, I>(
-        mgr, nr_b, fbt, conns, upper, counts.view, grp_b);
-    auto offs = OwnedPack<int64_t, 2, D>::zeros({p, b});
-    int64_t total_64 = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
+    auto [owners, indices] = backbone_rotamer_dispatch<D, OwnedPack>(
         mgr,
-        counts.view.data(),
-        offs.view.data(),
-        cells,
-        tmol::portable::plus_t<int64_t>());
-    int total = score::common::checked_dispatch_size(total_64, "bb total");
-    auto owners = OwnedPack<I, 1, D>::zeros({total});
-    KernelOps<D>::load_balance_into(
-        mgr, total, offs.view.data(), cells, owners.view.data());
-    auto indices = OwnedPack<I, 2, D>::zeros({3, total});
-    backbone_rotamer_fill_native<KernelOps, D, float, I>(
-        mgr,
-        ro_b,
         nr_b,
-        fbt,
-        conns,
-        upper,
-        offs.view,
-        owners.view,
-        indices.view,
-        grp_b);
+        in(1, {p, b}),
+        in(2, {p, b, -1}),
+        in(3, {-1}),
+        in(4, {p, b}),
+        in(5, {-1, -1}));
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
     out_ptrs[1] = std::move(indices).release_dlpack(false);
@@ -630,17 +567,8 @@ void execute_dlpack_rotamer_candidates(
     auto counts = OwnedPack<int64_t, 1, D>::zeros({rows});
     constraint_candidate_count_native<KernelOps, D>(mgr, ctx, counts.view);
     auto offs = OwnedPack<int64_t, 1, D>::zeros({rows});
-    int64_t total_64 = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr,
-        counts.view.data(),
-        offs.view.data(),
-        rows,
-        tmol::portable::plus_t<int64_t>());
-    int total = score::common::checked_dispatch_size(total_64, "cnst total");
-    auto owners = OwnedPack<I, 1, D>::zeros({total});
-    KernelOps<D>::load_balance_into(
-        mgr, total, offs.view.data(), rows, owners.view.data());
+    auto [total, owners] = expand_counts<OwnedPack<I, 1, D>>(
+        mgr, counts.view, offs.view, rows, "cnst total");
     auto c_idx = OwnedPack<I, 1, D>::zeros({total});
     auto c_atoms = OwnedPack<Vec<I, 4>, 1, D>::zeros({total});
     auto indices = OwnedPack<Vec<I, 3>, 1, D>::zeros({total});
