@@ -176,11 +176,11 @@ class OffloadedWholePoseScoringModule:
         return (self.weights * self.plan.unsplit_lanes(host, gpu.cpu())).sum(dim=0)
 
     def _get_host_twin(self):
-        """A separately rendered CPU term cannot run hooks attached to the GPU term."""
-        if self.gpu._has_custom_calls():
+        """A separate CPU term cannot see changes made to a rendered GPU term."""
+        if self.gpu._requires_eager_terms():
             raise ValueError(
-                "Metal score hooks require float32 coordinates and fixed weights. "
-                "Set TMOL_MPS_OFFLOAD=0 before rendering to run these hooks on CPU."
+                "Metal score hooks and parameter edits require float32 coordinates "
+                "and fixed weights. Set TMOL_MPS_OFFLOAD=0 before rendering on CPU."
             )
         if self._host_twin is None:
             self._host_twin = self._render_host_twin()

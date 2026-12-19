@@ -38,6 +38,10 @@ def test_float64_static_parameters_are_built_lazily() -> None:
         assert torch.autograd.grad(scale.sum(), weight)[0].item() == 1
         with torch.no_grad():
             weight.add_(1)
+    weight.requires_grad_(False)
+    assert module._static_tail_for_coords(coords)[0].item() == 3
+    weight.add_(1)
+    assert module._static_tail_for_coords(coords)[0].item() == 4
 
 
 def test_custom_scorer_can_enable_grad_in_no_grad(ubq_pdb, torch_device):

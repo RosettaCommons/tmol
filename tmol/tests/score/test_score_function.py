@@ -310,9 +310,8 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
 ):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
 
-    # This test edits the rendered weight buffer, which shares storage with
-    # its score function. Keep those edits out of the memoized beta2016 object.
-    fused = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(pose)
+    sfxn = beta2016_score_function(device=torch_device)
+    fused = sfxn.render_whole_pose_scoring_module(pose)
 
     assert [term.classname for term in fused.term_modules][:2] == ["LJLK", "Elec"]
     assert fused._execution_modules[0].classname == "LJLK+Elec"
@@ -353,6 +352,9 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
     assert fused.weights.grad is not None
     assert torch.isfinite(fused.weights.grad).all()
     assert torch.count_nonzero(fused.weights.grad[:4]) != 0
+    captured = fused._graph_capturable_module(pose.coords)
+    (grad,) = torch.autograd.grad(captured(pose.coords).sum(), fused.weights)
+    torch.testing.assert_close(grad, fused.weights.grad, atol=2e-5, rtol=2e-5)
 
 
 def test_cpu_fused_shard_planner_preserves_fallbacks(
@@ -934,6 +936,27 @@ def test_cpu_whole_pose_preserves_trainable_term_gradients(monkeypatch):
     torch.testing.assert_close(coords.grad, 10 * coords.detach())
     for term in terms:
         torch.testing.assert_close(term.scale.grad, coords.detach().square().sum())
+
+
+def test_trainable_reference_after_double_precision_inference(monkeypatch):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
+    pose = tmol.extended_pose_stack_from_sequences("LSVA", device="cpu")
+    sfxn = beta2016_score_function(device=pose.device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.double().requires_grad_()
+    with torch.inference_mode():
+        initial = scorer(coords)
+
+    ref = next(t for t in scorer.term_modules if t.classname == "Ref")
+    parameter = ref.term_parameters[1].requires_grad_()
+    (grad,) = torch.autograd.grad(scorer(coords).sum(), parameter)
+    torch.testing.assert_close(grad, torch.ones_like(parameter))
+    with torch.no_grad():
+        parameter.add_(2)
+        torch.testing.assert_close(scorer(coords), initial + 2)
+    parameter.requires_grad_(False)
+    torch.testing.assert_close(scorer(coords), initial + 2)
 
 
 @pytest.mark.parametrize(

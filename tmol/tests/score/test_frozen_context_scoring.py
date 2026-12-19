@@ -98,6 +98,10 @@ def test_graph_module_restores_frozen_energy(pose, torch_device, monkeypatch):
             rtol=1e-5,
             atol=1e-3,
         )
+    weights = masked.weights.requires_grad_()
+    captured = masked._graph_capturable_module(pose.coords)
+    (grad,) = torch.autograd.grad(captured(pose.coords).sum(), weights)
+    torch.testing.assert_close(grad, masked.unweighted_scores(pose.coords))
 
 
 def test_frozen_scores_restore_term_lanes_after_reweighting(
@@ -108,8 +112,9 @@ def test_frozen_scores_restore_term_lanes_after_reweighting(
     full = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
     with torch.no_grad():
-        # The two rendered modules can share the source weight storage.
+        original = masked.weights[0].clone()
         full.weights[0].fill_(0.37)
+        torch.testing.assert_close(masked.weights[0], original)
         masked.weights[0].fill_(0.37)
         for sum_terms in (True, False):
             for apply_weights in (True, False):

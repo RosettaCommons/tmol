@@ -127,7 +127,7 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         if (
             cuda_graph
             and pose_stack.device.type == "cuda"
-            and not wpsm._has_custom_calls()
+            and not wpsm._requires_eager_terms()
         ):
             enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
             if not (enable_plan is not None and enable_plan(pose_stack.coords)):
@@ -391,7 +391,9 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             | None
         ) = None
         self._cuda_graphs: dict[str, object] = {}
-        if cuda_graph and not (self.masked_dofs.is_cuda and wpsm._has_custom_calls()):
+        if cuda_graph and not (
+            self.masked_dofs.is_cuda and wpsm._requires_eager_terms()
+        ):
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if not (
                 mode == "forward_backward" and self._enable_direct_plan_cuda_graph(plan)
@@ -483,7 +485,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
 
     def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
         if self._direct_cg is not None:
-            if self.whole_pose_scoring_module._has_custom_calls():
+            if self.whole_pose_scoring_module._requires_eager_terms():
                 return None
             graph, static_in, static_e, static_g, captured_weights = self._direct_cg
             if self.whole_pose_scoring_module.weights is captured_weights:
@@ -607,7 +609,11 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
     def forward(self) -> torch.Tensor:
         grad = torch.is_grad_enabled()
         graph = self._cuda_graphs.get("autograd" if grad else "forward")
-        if graph is not None and not self.whole_pose_scoring_module._has_custom_calls():
+        if (
+            graph is not None
+            and not self.whole_pose_scoring_module._requires_eager_terms()
+            and (not grad or graph.matches_trainable())
+        ):
             scores = graph(self.masked_dofs)
             return scores.clone() if grad else scores
         return self._kinematic_scoring(self.masked_dofs)

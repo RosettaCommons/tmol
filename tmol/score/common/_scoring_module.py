@@ -26,6 +26,22 @@ def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
     return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
 
 
+def _parameter_versions(tensors):
+    """Track the floating inputs baked into a cast, plan or graph."""
+    return {
+        t: None if t.is_inference() else t._version
+        for t in tensors
+        if isinstance(t, torch.Tensor) and t.is_floating_point()
+    }
+
+
+def _parameters_changed(versions):
+    return any(
+        t.requires_grad or version is None or t._version != version
+        for t, version in versions.items()
+    )
+
+
 class _CoordinateIndependentScore(torch.autograd.Function):
     """Preserve the score gradient and optionally return a zero coordinate derivative."""
 
@@ -107,17 +123,14 @@ class TermScoringModule(torch.nn.Module):
             block_pair_scoring,
         )
         self._static_tail_f64 = None
+        self._parameter_versions = _parameter_versions(self.term_parameters)
 
     def _static_tail_for_coords(self, coords: torch.Tensor) -> tuple[object, ...]:
         if coords.dtype != torch.float64:
             return self._static_tail_f32
         # A detached cast would lose the gradient, and a cached one would
         # keep the pre-update parameter value across training steps.
-        if any(
-            isinstance(t, torch.Tensor) and t.requires_grad
-            for t in self.term_parameters
-        ):
-            self._static_tail_f64 = None
+        if _parameters_changed(self._parameter_versions):
             return self._double_tail()
         if self._static_tail_f64 is None:
             self._static_tail_f64 = self._double_tail()
