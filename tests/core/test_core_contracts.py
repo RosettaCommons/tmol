@@ -205,6 +205,26 @@ def test_chemical_and_scoring_host_contracts(chemistry):
     ).prepare_packed(bts, chemistry.atom_types, max_n_conn=max_c)
 
 
+def test_plan_rows_include_inactive_and_standalone_terms():
+    from tmol_core.scoring.plan import split_plan_terms
+
+    terms = [
+        ("Dunbrack", None, 3),
+        ("Elec", "charge", 1),
+        ("HBond", "first", 1),
+        ("HBond", "second", 1),
+        (None, "custom", 2),
+    ]
+    native, extra = split_plan_terms(terms)
+    assert native == {"hbond": ("first", 4)}
+    assert extra == [("second", 5, 6), ("custom", 6, 8), ("charge", 3, 4)]
+    native, extra = split_plan_terms([*terms, ("LJLK", "pair", 3)])
+    assert native["elec"] == ("charge", 3)
+    assert native["ljlk"] == ("pair", 8)
+    assert extra == [("second", 5, 6), ("custom", 6, 8)]
+    assert split_plan_terms([("LJLK", "custom", 1)]) == ({}, [("custom", 0, 1)])
+
+
 def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, ordering):
     amap = atomworks_encoding.atomworks_restype_map(ordering)
     assert (

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from functools import cache, partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 
@@ -88,6 +88,14 @@ class _PairScoreOps:
         self.rotamer = partial(_pair_rotamer, key, shared_dispatch)
 
 
+class _ScoreKernels(NamedTuple):
+    """Calls that need only prepared tensors, with no live term or database."""
+
+    pose: Callable
+    rotamer: Callable
+    packing: Callable | None = None
+
+
 class EnergyTerm(ScoreTerm):
     """Base protocol for topology setup and rendering of one energy term."""
 
@@ -120,10 +128,18 @@ class EnergyTerm(ScoreTerm):
     def rotamer_dispatch_key(self) -> Hashable | None:
         return self._rotamer_dispatch_key
 
+    @classmethod
+    def _prepared_kernels(cls):
+        ops = cls._score_ops
+        if ops is None:
+            raise NotImplementedError()
+        packing = (
+            ops.packing if isinstance(ops, _ExactScoreOps) and ops.lockstep else None
+        )
+        return _ScoreKernels(ops.pose, ops.rotamer, packing)
+
     def get_packing_rotamer_score_term_function(self) -> Callable | None:
-        if isinstance(self._score_ops, _ExactScoreOps) and self._score_ops.lockstep:
-            return self._score_ops.packing
-        return None
+        return self._prepared_kernels().packing if self._score_ops else None
 
     def setup_block_type(self, block_type: RefinedResidueType) -> None:
         pass
@@ -138,14 +154,10 @@ class EnergyTerm(ScoreTerm):
         raise NotImplementedError()
 
     def get_pose_score_term_function(self):
-        if self._score_ops is None:
-            raise NotImplementedError()
-        return self._score_ops.pose
+        return self._prepared_kernels().pose
 
     def get_rotamer_score_term_function(self):
-        if self._score_ops is None:
-            raise NotImplementedError()
-        return self._score_ops.rotamer
+        return self._prepared_kernels().rotamer
 
     def get_block_neighbor_cutoff(self) -> float | None:
         return None
@@ -187,7 +199,11 @@ class EnergyTerm(ScoreTerm):
             self.class_name(),
             pose_stack,
             attrs,
-            self.get_pose_score_term_function(),
+            (
+                self._prepared_kernels().pose
+                if self._native and self._is_stock
+                else self.get_pose_score_term_function()
+            ),
             self.get_block_neighbor_cutoff(),
             **extra,
         )
@@ -231,10 +247,16 @@ class EnergyTerm(ScoreTerm):
     def render_rotamer_scoring_module(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
     ) -> TermRotamerScoringModule:
-        try:
-            f = self.get_rotamer_score_term_function()
-        except NotImplementedError:
-            f = self.get_score_term_function()
+        if self._native and self._is_stock:
+            kernels = self._prepared_kernels()
+            f, packing = kernels.rotamer, kernels.packing
+        else:
+            # Keep custom term implementations and their instance overrides.
+            try:
+                f = self.get_rotamer_score_term_function()
+            except NotImplementedError:
+                f = self.get_score_term_function()
+            packing = self.get_packing_rotamer_score_term_function()
         return TermRotamerScoringModule(
             self.class_name(),
             rotamer_set,
@@ -244,5 +266,5 @@ class EnergyTerm(ScoreTerm):
             self.get_block_neighbor_cutoff(),
             self.accepts_shared_rotamer_dispatch(),
             self.rotamer_dispatch_key(),
-            self.get_packing_rotamer_score_term_function(),
+            packing,
         )

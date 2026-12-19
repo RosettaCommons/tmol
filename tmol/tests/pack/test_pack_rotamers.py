@@ -67,6 +67,20 @@ def test_packing_chunk_size_counts_cached_allocator_memory(monkeypatch):
     assert packing_pose_chunk_size(pose_stack) == 10
 
 
+def test_rotamer_waters_follow_parameter_edits(rotamer_scorer, monkeypatch):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    rotamers, scorer = rotamer_scorer(10)
+    term = next(m for m in scorer.term_modules if m.classname == "LKBall")
+    x = rotamers.coords.detach()
+    before, _ = term(x)
+    # Keep the same coordinates and change the water distance.
+    term.term_parameters[16][0, 0].mul_(0.9)
+    after, _ = term(x)
+    fresh, _ = term(x.clone())
+    assert not torch.allclose(before, fresh)
+    torch.testing.assert_close(after, fresh)
+
+
 def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
     rotamer_scorer, torch_device
 ):
