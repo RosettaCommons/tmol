@@ -333,3 +333,81 @@ def test_aromatic_acyl_cap_keeps_every_heavy_atom_in_its_tree(build_context):
     assert observed <= set(residue.atom_to_idx)
     assert observed <= {ic.name for ic in residue.icoors}
     assert np.isfinite(residue.compute_ideal_coords()).all()
+
+
+def test_missing_ligand_carbon_reconstructs_deterministically_with_chirality(
+    api, device, build_context, build_pose
+):
+    """5HS6 J3Z missing C6 reconstructs identically across atom/bond order and keeps chirality."""
+    from atomworks.io.tools.rdkit import atom_array_to_rdkit
+    from rdkit import Chem
+
+    array = atom_array_from_file(DATA / "missing_ligand_carbon_5hs6.cif.zst")
+    array = array[(np.char.upper(array.element) != "NA") & (array.res_name != "HOH")]
+    ligand = array[array.res_name == "J3Z"]
+    assert int((ligand.atom_name == "C6").sum()) == 1
+    assert np.isnan(ligand.coord[ligand.atom_name == "C6"]).all()
+
+    context = build_context(array, prepare_ligands=True, ligand_seed=20260909)
+    pose = build_pose(array, context=context)
+    types = pose.packed_block_types.active_block_types
+    block = next(
+        i
+        for i, t in enumerate(to_numpy(pose.block_type_ind)[0])
+        if types[int(t)].name == "J3Z"
+    )
+    residue = types[int(to_numpy(pose.block_type_ind)[0, block])]
+    offset = int(to_numpy(pose.block_coord_offset)[0, block])
+    observed = np.isfinite(ligand.coord).all(axis=-1)
+    indices = [residue.atom_to_idx[name] for name in ligand.atom_name[observed]]
+    score_and_minimize(pose, context)
+
+    # Fresh preparation must agree across atom order and bond order.
+    other = atom_array_from_file(DATA / "missing_ligand_carbon_5hs6.cif.zst")
+    other = other[other.res_name == "J3Z"]
+    fresh = []
+    for order in (slice(None), slice(None, None, -1)):
+        reordered = other[order]
+        reordered.bonds = struc.BondList(
+            len(reordered), other[order].bonds.as_array()[order]
+        )
+        fresh.append(
+            api.pose_stack_from_atom_array(
+                reordered,
+                device=device,
+                prepare_ligands=True,
+                ligand_seed=20260909,
+                optimize_hydrogens=False,
+            )
+        )
+    assert np.isfinite(to_numpy(fresh[0].coords)[to_numpy(fresh[0].real_atoms)]).all()
+    np.testing.assert_allclose(
+        to_numpy(fresh[1].coords), to_numpy(fresh[0].coords), rtol=0, atol=0
+    )
+
+    pose_lig_coords = to_numpy(pose.coords)[0, offset : offset + residue.n_atoms]
+    np.testing.assert_allclose(
+        pose_lig_coords[indices], ligand.coord[observed], rtol=0, atol=0
+    )
+    hydrogen_types = {
+        t.name
+        for t in context.parameter_database.chemical.atom_types
+        if t.element == "H"
+    }
+    heavy = [
+        j
+        for j, atom in enumerate(residue.atoms)
+        if atom.atom_type not in hydrogen_types
+    ]
+    np.testing.assert_allclose(
+        to_numpy(fresh[1].coords)[0, heavy], pose_lig_coords[heavy], rtol=0, atol=0
+    )
+
+    complete = ligand.copy()
+    complete.coord = pose_lig_coords[
+        [residue.atom_to_idx[name] for name in ligand.atom_name]
+    ]
+    molecule = atom_array_to_rdkit(complete)
+    assert {
+        complete.atom_name[i]: code for i, code in Chem.FindMolChiralCenters(molecule)
+    } == {"C2": "S", "C5": "S", "C10": "S", "C12": "R"}

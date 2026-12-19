@@ -10,7 +10,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import fits_int32
-from tmol_core.cache import AnnotationKey
 from tmol_core.io.atom37 import canonical_atom_indices
 from tmol_core.io.canonical import prepare_conjugations
 from tmol_core.io.canonical_ordering import histidine_atom_indices
@@ -244,33 +243,33 @@ def grow_palette(pbt, co, patches, metal_classes):
     from tmol_jax.chemical.restypes import _refined_from_raw
     from tmol_jax.pose.packed_block_types import PackedBlockTypes
 
-    active_classes = {t.io_equiv_class for t in pbt.active_block_types}
-    known = {patch.name for patch in pbt.chem_db.variants}
+    root = getattr(pbt, "_donor_patch_root", pbt)
+    newest = getattr(root, "_donor_patch_newest", root)
+    if newest.n_atoms.device != pbt.n_atoms.device:
+        newest = pbt
+    if not patches and set(metal_classes) <= {
+        t.io_equiv_class for t in pbt.active_block_types
+    }:
+        return pbt
+    active_classes = {t.io_equiv_class for t in newest.active_block_types}
+    known = {patch.name for patch in newest.chem_db.variants}
     extra = tuple(patch for patch in patches if patch.name not in known)
     if not extra and set(metal_classes) <= active_classes:
-        return pbt
-    key = AnnotationKey.from_sources(
-        co,
-        pbt.chem_db,
-        *pbt.active_block_types,
-        settings=(
-            tuple(p.name for p in extra),
-            tuple(sorted(metal_classes)),
-            pbt.n_atoms.device,
-        ),
-    )
-    cached = getattr(pbt, "_canonical_grown_palette", None)
-    if cached is not None and cached[0].matches(key):
-        return cached[1]
-    chemistry = pbt.chem_db.with_variants_applied(extra)
+        return newest
+    chemistry = newest.chem_db.with_variants_applied(extra)
     object.__setattr__(
-        chemistry, "_base_chem_db", getattr(pbt.chem_db, "_base_chem_db", pbt.chem_db)
+        chemistry,
+        "_base_chem_db",
+        getattr(newest.chem_db, "_base_chem_db", newest.chem_db),
+    )
+    existing = {t.name: t for t in newest.active_block_types}
+    refined = tuple(newest.active_block_types) + tuple(
+        _refined_from_raw(t) for t in chemistry.residues if t.name not in existing
     )
     with jax.default_device(pbt.n_atoms.device):
-        expanded = PackedBlockTypes.from_restypes(
-            chemistry, tuple(_refined_from_raw(t) for t in chemistry.residues)
-        )
-    object.__setattr__(pbt, "_canonical_grown_palette", (key, expanded))
+        expanded = PackedBlockTypes.from_restypes(chemistry, refined)
+    object.__setattr__(expanded, "_donor_patch_root", root)
+    object.__setattr__(root, "_donor_patch_newest", expanded)
     return expanded
 
 
