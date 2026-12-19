@@ -811,9 +811,14 @@ part of the intended scoring convention.</p>
 <p><code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> is strict by default. An unpreparable ligand raises
 <code class="docutils literal notranslate"><span class="pre">LigandPreparationError</span></code> rather than silently disappearing. Pass
 <code class="docutils literal notranslate"><span class="pre">strict_ligands=False</span></code> only when dropping unprepared ligands is acceptable.</p>
-<p>If pose construction says <code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">3lc</span> <span class="pre">&lt;NAME&gt;</span></code>, the residue code was not in
-the active <code class="docutils literal notranslate"><span class="pre">CanonicalOrdering</span></code>. Usually this means the ligand was not prepared
-or was skipped under lenient preparation.</p>
+<p>If pose construction warns about omitted unrecognized residues or logs
+<code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">3lc</span> <span class="pre">&lt;NAME&gt;</span> <span class="pre">(omitted</span> <span class="pre">...)</span></code>, the residue code was not in the active
+<code class="docutils literal notranslate"><span class="pre">CanonicalOrdering</span></code> and was dropped under the default <code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;drop&quot;</span></code>
+policy. Usually this means the ligand was not prepared (<code class="docutils literal notranslate"><span class="pre">prepare_ligands=False</span></code>)
+or was skipped under lenient preparation (<code class="docutils literal notranslate"><span class="pre">strict_ligands=False</span></code>). Pass
+<code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> (or supply parameters via <code class="docutils literal notranslate"><span class="pre">ligand_params_files=</span></code> /
+<code class="docutils literal notranslate"><span class="pre">param_db=</span></code>) to retain it, or pass <code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;raise&quot;</span></code> to reject
+unrecognized residues with a <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <p>If a ligand appears to score as zero, make sure the score function was built
 from the ligand-extended database:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="p">)</span>

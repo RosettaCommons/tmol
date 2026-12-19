@@ -625,6 +625,13 @@ is explicitly passed.</p></li>
 <li><p>Supports PDB, mmCIF/BCIF, MOL2, SDF, AtomWorks/Biotite <code class="docutils literal notranslate"><span class="pre">AtomArray</span></code>,
 noncanonical residues, D-amino acids, nucleic acids, metals, disulfides,
 cyclic peptides, and automatic/fragmented ligands via <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code>.</p></li>
+<li><p>Public readers (<code class="docutils literal notranslate"><span class="pre">pose_stack_from_file</span></code>, <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array</span></code>,
+<code class="docutils literal notranslate"><span class="pre">pose_stack_from_pdb</span></code>, <code class="docutils literal notranslate"><span class="pre">io.pose_stack_from_biotite</span></code>,
+<code class="docutils literal notranslate"><span class="pre">io.canonical_form_from_biotite</span></code>, <code class="docutils literal notranslate"><span class="pre">io.canonical_form_from_pdb</span></code>) share
+PyTorch’s <code class="docutils literal notranslate"><span class="pre">unknown_residues</span></code> policy: <code class="docutils literal notranslate"><span class="pre">&quot;drop&quot;</span></code> (default) omits unrecognized
+non-solvent residues with a <code class="docutils literal notranslate"><span class="pre">UserWarning</span></code> and <code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">3lc</span></code> log naming
+every omitted residue, while <code class="docutils literal notranslate"><span class="pre">&quot;raise&quot;</span></code> raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>. Pass
+<code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> or supplied residue parameters to retain them.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">tmol_jax.ligand</span></code> exposes the shared SMILES/MOL2/structure ligand preparation
 pipeline. Pass the returned <code class="docutils literal notranslate"><span class="pre">context.parameter_database</span></code> into
 <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> / <code class="docutils literal notranslate"><span class="pre">beta2016_score_function</span></code>.</p></li>
