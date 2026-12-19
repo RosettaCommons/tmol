@@ -126,6 +126,17 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
                 dataset(keys, xs.at[1, 0].set(np.nan))
 
 
+def test_leaf_source_order_accepts_integer_indices(api, backend, pose):
+    render = api.score.render_leaf_atom_module
+    builder = render(pose)
+    ids = builder.source_heavy_to_packed
+    reverse = backend.array(backend.numpy(ids)[::-1].copy(), np.int32)
+    rebuilt = render(pose, reverse)(pose.coords[0, reverse])
+    backend.assert_close(rebuilt, builder(pose.coords[0, ids]))
+    with pytest.raises(ValueError, match="heavy-atom mapping"):
+        render(pose, backend.array(backend.numpy(ids), np.float32))
+
+
 def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     from .io.metal_fixtures import residue_index
 

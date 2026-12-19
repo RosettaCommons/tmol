@@ -54,7 +54,6 @@ DEFAULT_SQLITE_THRESHOLD = 4096
 ALIGNMENT = 64
 HEADER_LIMIT = 16 * 2**20
 _TABLE_CHUNK = 256 * 1024
-STRUCTURE_SUFFIXES = frozenset({".pdb", ".cif", ".mmcif", ".bcif"})
 NP_DTYPES: dict[str, np.dtype[Any]] = {
     "bool": np.dtype(np.bool_),
     "uint8": np.dtype(np.uint8),
@@ -1158,6 +1157,8 @@ def verify_store_record(
 def discover_structure_files(
     files: Mapping[str, str | Path] | Sequence[str | Path] | str | Path,
 ) -> list[tuple[str, Path]]:
+    from tmol_core.io.structure_io import _format_from_extension, _uncompressed_path
+
     if isinstance(files, Mapping):
         items = [(str(k), Path(v)) for k, v in files.items()]
     elif isinstance(files, (str, Path)):
@@ -1166,15 +1167,18 @@ def discover_structure_files(
             found = sorted(
                 p
                 for p in base.rglob("*")
-                if p.is_file() and p.suffix.lower() in STRUCTURE_SUFFIXES
+                if p.is_file() and _format_from_extension(p) in ("pdb", "cif")
             )
-            items = [(p.relative_to(base).with_suffix("").as_posix(), p) for p in found]
+            items = [
+                (_uncompressed_path(p).relative_to(base).with_suffix("").as_posix(), p)
+                for p in found
+            ]
         elif base.is_file():
-            items = [(base.stem, base)]
+            items = [(_uncompressed_path(base).stem, base)]
         else:
             raise FileNotFoundError(base)
     elif isinstance(files, Sequence):
-        items = [(p.stem, p) for p in map(Path, files)]
+        items = [(_uncompressed_path(p).stem, p) for p in map(Path, files)]
     else:
         raise TypeError(
             "files must be a directory path, sequence of paths, or {key: path} mapping"

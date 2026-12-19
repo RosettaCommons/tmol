@@ -84,6 +84,24 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
     assert not (tmp_path / "store").exists()
 
 
+def test_bulk_preparation_uses_structure_extensions_and_relative_keys(tmp_path):
+    subdir = tmp_path / "set.1"
+    subdir.mkdir()
+    names = ("a.ent", "b.v2.pdb.gz", "c.cif.gzip", "d.mmcif.zst", "e.bcif")
+    files = [subdir / name for name in names]
+    for path in [*files, subdir / "readme.gz", subdir / "extra.mol2"]:
+        path.touch()
+    keys = ["a", "b.v2", "c", "d", "e"]
+    assert ts.discover_structure_files(tmp_path) == [
+        (f"set.1/{key}", path) for key, path in zip(keys, files, strict=True)
+    ]
+    assert ts.discover_structure_files(files) == list(zip(keys, files, strict=True))
+    assert ts.discover_structure_files(files[1]) == [("b.v2", files[1])]
+    (subdir / "b.v2.pdb").touch()
+    with pytest.raises(ValueError, match="Duplicate"):
+        ts.discover_structure_files(tmp_path)
+
+
 @pytest.mark.parametrize(
     "field", ["schema", "runtime_id", "parameters", "rows", "rows_sqlite"]
 )

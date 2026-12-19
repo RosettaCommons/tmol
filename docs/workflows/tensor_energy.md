@@ -104,8 +104,11 @@ with EnergyTensorStore(root, device=device) as store:
 
 ## Prepare a dataset
 
-`EnergyTensorStore.from_files("store", "structures/")` uses relative paths without
-extensions as keys. Pass a mapping of unique keys to paths if names collide.
+`EnergyTensorStore.from_files("store", "structures/")` finds PDB and CIF files
+recursively, including `.ent`, `.mmcif`, `.bcif` and files compressed with gzip
+or Zstandard. Keys omit the format and compression suffixes:
+`structures/set.1/sample.v2.pdb.gz` becomes `set.1/sample.v2`.
+Pass a mapping of unique keys to paths if names collide.
 For incremental preparation use `EnergyTensorStore.writer`. For parallel preparation
 pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
 Call `EnergyTensorStore.seal("store")` after all writers finish.
