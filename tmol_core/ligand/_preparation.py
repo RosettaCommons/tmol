@@ -422,10 +422,10 @@ def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
     *,
+    geometry: str | None = None,
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
-    geometry: str | None = None,
 ) -> LigandPreparation:
     """Build a :class:`LigandPreparation` from a SMILES-derived ligand.
 
@@ -453,12 +453,14 @@ def prepare_single_ligand(
             adopt (mapped to the prepared heavy atoms via the atom-order map). On
             the unified CIF path this is the original CIF ligand. Defaults to
             ``ligand_info``.
-        input_hydrogen_names: Name hydrogens after name_source's where they pair
-            up parent by parent; otherwise name them by parent.
         geometry: By default the supplied conformer is already optimized and
             only generated-geometry corrections apply. Use ``"optimize"`` to
             relax a copy first, or ``"keep"`` to use the coordinates from
             ``name_source`` (by default ``ligand_info``) directly.
+        assign_ring_chis: Include single bonds in non-aromatic rings as chi angles.
+        generate_heavy_chi_samples: Generate samples for heavy-atom chi angles.
+        input_hydrogen_names: Reuse hydrogen names from ``name_source`` when
+            they match by parent atom. Otherwise name hydrogens by parent.
 
     Raises:
         ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
