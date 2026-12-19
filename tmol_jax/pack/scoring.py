@@ -756,6 +756,13 @@ class _ScoreEntry(NamedTuple):
         return self.channels, self.evaluate, candidate
 
 
+def _empty_entries(coords, channels=None):
+    """Use empty input slices so JAX retains the device when there are no pairs."""
+    empty = coords[:0]
+    shape = (0,) if channels is None else (len(channels), 0)
+    return empty.reshape(shape), empty.T.astype(jnp.int32)
+
+
 class RotamerScorer:
     """Eager candidate selection with a separately transformable evaluator."""
 
@@ -907,7 +914,7 @@ class RotamerScorer:
                     else:
                         all_values[index] = entry.combine(vals, all_values[index])
                 if not all_values:
-                    return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
+                    return _empty_entries(x)
                 if len(all_values) == 1:
                     return all_values[0], all_indices[0]
                 return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
@@ -1169,11 +1176,8 @@ def _compiled_rotamer_execution(
                 all_values[slot] = (
                     all_values[slot].at[lanes].set(values, unique_indices=True)
                 )
-        if not all_values:
-            return (
-                jnp.zeros((0,) if sum_terms else (len(channels), 0), x.dtype),
-                jnp.zeros((3, 0), jnp.int32),
-            )
+        if not any(v.shape[-1] for v in all_values):
+            return _empty_entries(x, None if sum_terms else channels)
         return jnp.concatenate(all_values, axis=-1), jnp.concatenate(
             all_indices, axis=1
         )

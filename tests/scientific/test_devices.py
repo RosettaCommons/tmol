@@ -205,6 +205,26 @@ def test_native_score_and_gradient_follow_pose_device(api, other_device):
     assert np.isfinite(energy).all() and np.isfinite(grad).all()
 
 
+@pytest.mark.jax_only
+@pytest.mark.parametrize("channel", [None, "disulfide", "constraint"])
+def test_empty_scores_follow_pose_device(
+    backend, api, default_database, other_device, channel
+):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=other_device)
+    score = api.ScoreFunction(default_database, device=other_device)
+    if channel:
+        score.set_weight(api.ScoreType[channel], 1.0)
+    whole = score.render_whole_pose_scoring_module(pose)
+    pairs = score.render_block_pair_scoring_module(pose)
+    values, indices = pairs.pair_values(pose.coords)
+    assert values.device == other_device
+    assert all(idx.device == other_device for idx in indices)
+    for scorer in (whole, pairs):
+        total = backend.module.jit(scorer)(pose.coords)
+        assert total.device == other_device
+        np.testing.assert_array_equal(total, 0)
+
+
 def test_packed_block_types_infers_device_from_atom_counts(
     api, backend, counts, device, other_device
 ):

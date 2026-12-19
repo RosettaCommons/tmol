@@ -67,6 +67,7 @@ from tmol_core.scoring.ref import reference_energies
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
+from tmol_jax.score._execution import zero_scores
 from tmol_jax.score._native import (
     PreciseTermState,
     atom_downstream_of_conn,
@@ -867,7 +868,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
                 attributes=term_state.attributes,
             )
             if term_state.parameters
-            else jnp.zeros((2, coords.shape[0]), coords.dtype)
+            else zero_scores(coords, (2, coords.shape[0]))
         )
         return dict(zip(cls.score_types_provided(), vals))
 

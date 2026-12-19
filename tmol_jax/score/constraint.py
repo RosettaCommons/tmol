@@ -9,6 +9,7 @@ import jax.numpy as jnp
 
 from tmol_core.scoring import constraints as common
 from tmol_jax.pose.constraint_set import ConstraintSet
+from tmol_jax.score._execution import zero_scores
 from tmol_jax.score._native import coordinate_energy, register
 from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.score_types import ScoreType
@@ -63,7 +64,7 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
     def evaluate(
         cls, term_state: tuple, coords: jax.Array
     ) -> dict[ScoreType, jax.Array]:
-        values, flat = jnp.zeros(coords.shape[0], coords.dtype), coords.reshape(-1, 3)
+        values, flat = zero_scores(coords, (coords.shape[0],)), coords.reshape(-1, 3)
         for fn, atom_indices, params, pose_indices in term_state:
             penalties = common.constraint_scores(
                 fn, flat[atom_indices], params.astype(coords.dtype)
