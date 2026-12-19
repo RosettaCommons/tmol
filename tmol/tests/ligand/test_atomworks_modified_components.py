@@ -1,6 +1,5 @@
 """Torch reconstruction of a missing ligand carbon."""
 
-import biotite.structure as struc
 import numpy as np
 import pytest
 import torch
@@ -65,49 +64,8 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
 
     rebuilt = rebuild(source)
     assert torch.isfinite(rebuilt.coords[rebuilt.real_atoms]).all()
-    # Fresh preparation must agree across atom order and bond order; the
-    #    tensor route builds hydrogens that AtomWorks places from structures.
-    other = atom_array_from_file(DATA / "missing_ligand_carbon_5hs6.cif.zst")
-    other = other[other.res_name == "J3Z"]
-    fresh = []
-    for order in (slice(None), slice(None, None, -1)):
-        reordered = other[order]
-        reordered.bonds = struc.BondList(
-            len(reordered), other[order].bonds.as_array()[order]
-        )
-        fresh.append(
-            pose_stack_from_atom_array(
-                reordered,
-                device=torch_device,
-                prepare_ligands=True,
-                ligand_seed=20260909,
-                optimize_hydrogens=False,
-            )
-        )
-    torch.testing.assert_close(fresh[1].coords, fresh[0].coords, rtol=0, atol=0)
-    heavy = [
-        j
-        for j, atom in enumerate(residue.atoms)
-        if atom.atom_type not in hydrogen_types
-    ]
-    torch.testing.assert_close(
-        fresh[1].coords[0, heavy], rebuilt.coords[0, heavy], rtol=0, atol=0
-    )
-
-    from atomworks.io.tools.rdkit import atom_array_to_rdkit
-    from rdkit import Chem
-
-    complete = ligand.copy()
-    complete.coord = (
-        rebuilt.coords[0, [residue.atom_to_idx[name] for name in ligand.atom_name]]
-        .detach()
-        .cpu()
-        .numpy()
-    )
-    molecule = atom_array_to_rdkit(complete)
-    assert {
-        complete.atom_name[i]: code for i, code in Chem.FindMolChiralCenters(molecule)
-    } == {"C2": "S", "C5": "S", "C10": "S", "C12": "R"}
+    # Public order-invariance, chirality, and minimization assertions live in
+    # tests/scientific/io/test_atomworks_modified_components.py.
     torch.testing.assert_close(
         rebuilt.coords[0, indices],
         torch.as_tensor(ligand.coord[observed], device=torch_device),

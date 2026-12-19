@@ -162,3 +162,19 @@ def test_memoization_of_packed_block_types(backend):
 
 def test_device_of_packed_block_types(backend, device):
     assert backend.atomworks_metadata()[2].device == device
+
+
+def test_damaged_sidechain_rebuilds_when_backprop_disabled(api, backend, ubq_atomworks):
+    """Non-backprop atom37 loading rebuilds missing distal sidechain atoms."""
+    atom37, res_type, chain_iid = ubq_atomworks
+    damaged = to_numpy(atom37).copy()
+    damaged[0, 1, 5:, :] = np.nan
+    rebuilt = api.io.pose_stack_from_canonical_aa_atom37(
+        backend.array(damaged),
+        res_type,
+        chain_iid,
+        backprop_compatible_rebuild=False,
+        optimize_hydrogens=False,
+        packer_seed=3,
+    )
+    assert np.isfinite(to_numpy(rebuilt.coords)[to_numpy(rebuilt.real_atoms)]).all()

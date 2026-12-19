@@ -3,7 +3,7 @@
 import numpy
 import torch
 
-from tmol import atom_array_from_pose_stack, pose_stack_from_atom_array
+from tmol import pose_stack_from_atom_array
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 from tests.data import data_path
 
@@ -39,23 +39,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
         return_context=True,
         optimize_hydrogens=False,
     )
-    assert torch.isfinite(pose_stack.coords[pose_stack.real_atoms]).all()
-    lg1 = next(
-        rt for rt in context.parameter_database.chemical.residues if rt.name == "LG1"
-    )
-    assert lg1.torsions
-    assert lg1.chi_samples
-    exported = atom_array_from_pose_stack(pose_stack, context.canonical_ordering)
-    assert exported.element[exported.atom_name == "QZ"].tolist() == ["C"]
-    rebuilt = pose_stack_from_atom_array(
-        exported,
-        device=torch_device,
-        context=context,
-        optimize_hydrogens=False,
-        ligand_hydrogens="input",
-    )
-    torch.testing.assert_close(rebuilt.coords, pose_stack.coords, rtol=0, atol=0)
-
+    # Public finite-coords/element round-trip parity lives in tests/scientific/io/.
     from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
 
     canonical = _canonical_form_from_pose_stack(context.canonical_ordering, pose_stack)

@@ -51,36 +51,51 @@ def test_na_sampling_pucker_matches_scoring(backend):
         np.testing.assert_array_equal(actual, expected[:count])
 
 
-@pytest.mark.jax_only
 def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
-    """Verify sparse rotamer scoring matches whole-pose beta2016 and imposition AD is finite."""
-    import jax
-    import jax.numpy as jnp
-    from tmol_jax.pack import IncludeCurrentSampler, PackerPalette, PackerTask
-    from tmol_jax.pack.imposition import prepare_pose_imposition
-    from tmol_jax.pack.interaction_graph import build_interaction_graph
-    from tmol_jax.pack.rotamers import build_rotamers
+    """Verify sparse rotamer scoring matches whole-pose beta2016 (and JAX imposition AD)."""
+    from tmol_core.pack.task import SetPackerTask
 
     backend.molecule(DOMAIN_CASES["mixed_batch"], terms=())
     backend.use_beta2016()
+    api = backend.api()
     pose, sfxn = backend.pose, backend.score_function
-    task = PackerTask(pose, PackerPalette())
+    task = api.PackerTask(pose, api.PackerPalette())
     task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    _, rotamers = build_rotamers(pose, task)
-    vals, idx = sfxn.render_rotamer_scoring_module(pose, rotamers)(rotamers.coords)
-    assert np.isfinite(np.asarray(vals)).all()
-    wp = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+    task.add_conformer_sampler(api.pack.IncludeCurrentSampler())
+    snap = SetPackerTask.from_packer_task(task)
+    built, rotamers = api.pack.build_rotamers(pose, snap, sfxn.param_db.chemical)
+    wp = backend.numpy(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+
+    if backend.framework == "torch":
+        sparse = sfxn.render_rotamer_scoring_module(built, rotamers)(
+            rotamers.coords
+        ).coalesce()
+        vals = backend.numpy(sparse.values())
+        idx = backend.numpy(sparse.indices())
+    else:
+        raw_vals, raw_idx = sfxn.render_rotamer_scoring_module(built, rotamers)(
+            rotamers.coords
+        )
+        vals = backend.numpy(raw_vals)
+        idx = backend.numpy(raw_idx)
+
+    assert np.isfinite(vals).all()
     np.testing.assert_allclose(
-        np.bincount(
-            np.asarray(idx[0]), weights=np.asarray(vals), minlength=pose.n_poses
-        ),
+        np.bincount(idx[0], weights=vals, minlength=pose.n_poses),
         wp,
         rtol=2e-4,
         atol=5e-3,
     )
 
-    graph = build_interaction_graph(rotamers, vals, idx, chunk_size=16)
+    if backend.framework != "jax":
+        return
+
+    import jax
+    import jax.numpy as jnp
+    from tmol_jax.pack.imposition import prepare_pose_imposition
+    from tmol_jax.pack.interaction_graph import build_interaction_graph
+
+    graph = build_interaction_graph(rotamers, raw_vals, raw_idx, chunk_size=16)
     plan = prepare_pose_imposition(
         pose,
         rotamers,

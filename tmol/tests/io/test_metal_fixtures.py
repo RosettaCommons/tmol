@@ -8,16 +8,14 @@ from tmol.io._metal_coordination import (
     _add_metal_coordination,
     _remove_metal_coordination,
 )
-from tmol import atom_array_from_file, pose_stack_from_atom_array, PoseStackBuilder
+from tmol import pose_stack_from_atom_array
 from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 from tests.scientific.pose import block_type_names
 from tests.scientific.io.metal_fixtures import (
     EXPECTED,
     EXPECTED_ZINC_DONORS,
-    FIXTURE_DIR,
     build_metal_fixture,
-    labeled_metal_bonds,
     metal_bonds,
     residue_index,
     zinc_with_declared_bonds,
@@ -87,40 +85,14 @@ def test_one_atom_bridges_two_metals(built):
     assert sum(c.atom == "ND1" and not c.kinematic for c in bt.connections) == 2
 
 
-def test_donor_forms_accumulate_and_stack():
-    # built from the default context, the second structure's donors extend
-    #    the first's packed set rather than starting a new one
-    def build(stem):
-        structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
-        return pose_stack_from_atom_array(
-            structure, device=torch.device("cpu"), optimize_hydrogens=False
-        )
-
-    zinc = build("zn_tetrahedral_3ks3")
-    iron = build("fe_rubredoxin_30oh")
-    first, grown = zinc.packed_block_types, iron.packed_block_types
-    n = len(first.chem_db.residues)
-    assert n <= len(grown.chem_db.residues)
-    assert all(
-        a is b for a, b in zip(grown.chem_db.residues[:n], first.chem_db.residues)
-    )
-
-    # a structure needing nothing new reuses the newest packed set as is
-    assert build("zn_tetrahedral_3ks3").packed_block_types is grown
-
-    stacked = PoseStackBuilder.from_poses([zinc, iron], device=torch.device("cpu"))
-    assert stacked.packed_block_types is grown
-    assert block_type_names(stacked)[: zinc.max_n_blocks] == block_type_names(zinc)
-
-
 @pytest.mark.parametrize(
     "bond_type",
     [struc.BondType.ANY, struc.BondType.COORDINATION],
     ids=["pdb_conect", "cif_metalc"],
 )
-def test_declared_metal_bonds_are_coordination(built, bond_type):
-    # a PDB lists coordination in CONECT; a CIF's metalc reads as COORDINATION
-    pose_stack, _ = built("zn_tetrahedral_3ks3")
+def test_declared_metal_bonds_are_not_canonical_covalent_bonds(built, bond_type):
+    # Torch canonical-form deconstruction keeps metal coordination distinct
+    # from covalent_bonds (public coordination parity lives in tests/scientific/).
     structure, _ = zinc_with_declared_bonds(EXPECTED_ZINC_DONORS, bond_type)
     rebuilt, context = pose_stack_from_atom_array(
         structure,
@@ -129,6 +101,5 @@ def test_declared_metal_bonds_are_coordination(built, bond_type):
         return_context=True,
         optimize_hydrogens=False,
     )
-    assert labeled_metal_bonds(rebuilt) == labeled_metal_bonds(pose_stack)
     cf = _canonical_form_from_pose_stack(context.canonical_ordering, rebuilt)
     assert cf.covalent_bonds is None

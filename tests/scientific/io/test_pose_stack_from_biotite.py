@@ -533,3 +533,48 @@ def test_disulfide_input_authority_through_scoring(source, build_pose, backend):
     types = [palette[i] for i in pose.block_type_ind[0].tolist()]
     assert all(bt.base_name == "CYD" and "HG" not in bt.atom_to_idx for bt in types)
     assert_finite_score(backend, pose)
+
+
+def test_ligand_proton_chi_samples_build_finite_coords(api, device):
+    """Ligand proton-chi samples build finite coords and round-trip renamed elements."""
+    from atomworks.io.utils.io_utils import read_any
+
+    cif_path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
+    bt_struct = struc.io.pdbx.get_structure(
+        read_any(cif_path), model=1, include_bonds=True, extra_fields=["partial_charge"]
+    )
+    if isinstance(bt_struct, struc.AtomArrayStack):
+        bt_struct = bt_struct[0]
+
+    carbon = np.flatnonzero((bt_struct.res_name == "LG1") & (bt_struct.element == "C"))[
+        0
+    ]
+    assert "QZ" not in bt_struct.atom_name
+    bt_struct.atom_name[carbon] = "QZ"
+
+    pose_stack, context = api.pose_stack_from_atom_array(
+        bt_struct,
+        device=device,
+        prepare_ligands=True,
+        param_db=api.ParameterDatabase.get_default(),
+        return_context=True,
+        optimize_hydrogens=False,
+    )
+    assert np.isfinite(real_coords(pose_stack)).all()
+    lg1 = next(
+        rt for rt in context.parameter_database.chemical.residues if rt.name == "LG1"
+    )
+    assert lg1.torsions
+    assert lg1.chi_samples
+    exported = api.atom_array_from_pose_stack(pose_stack, context.canonical_ordering)
+    assert exported.element[exported.atom_name == "QZ"].tolist() == ["C"]
+    rebuilt = api.pose_stack_from_atom_array(
+        exported,
+        device=device,
+        context=context,
+        optimize_hydrogens=False,
+        ligand_hydrogens="input",
+    )
+    np.testing.assert_allclose(
+        to_numpy(rebuilt.coords), to_numpy(pose_stack.coords), rtol=0, atol=0
+    )
