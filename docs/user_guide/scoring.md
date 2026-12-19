@@ -28,7 +28,10 @@ block types, connectivity, atom offsets or batch layout. Scorers accept
 dense or sparse bond distances and copy NumPy topology arrays at render time.
 Set score options and edit parameters before rendering. Rendering again
 applies the new settings while existing scorers keep their original pair
-parameters. Each scorer has its own weights.
+parameters. Each scorer has its own weights. To change them in place, use
+`scorer.weights.copy_(new_weights)` under `torch.no_grad()`. Assigning a
+tensor created in `torch.inference_mode()` copies it so the scorer can
+track further edits and compute coordinate gradients.
 
 If you plan to differentiate later, create the pose outside
 `torch.inference_mode()`. You can render and evaluate the scorer under

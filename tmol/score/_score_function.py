@@ -30,7 +30,6 @@ from tmol.score.common._scoring_module import (
     _parameter_versions,
     _parameters_changed,
     _reusable_setup,
-    _scoring_weights,
 )
 from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
 from tmol.score.terms import ScoreTermFactory
@@ -428,15 +427,32 @@ def _reduce_weighted_fused(
 
 
 class _RenderedTerms:
-    """Track term hooks and edits, including tensors in native argument lists."""
+    """Own the score weights and track edits to rendered term parameters."""
 
-    def _init_terms(self, term_modules):
+    @_reusable_setup
+    def _init_terms(self, weights, term_modules):
+        self._weights = torch.nn.Parameter(
+            weights.detach().clone(), requires_grad=False
+        )
         self.term_modules = tuple(term_modules)
         self._score_parameters = _parameter_versions(
             p
             for term in self.term_modules
             for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
         )
+
+    @property
+    def weights(self):
+        return self._weights
+
+    @weights.setter
+    def weights(self, value):
+        # Plans and Metal transfers check the version. An inference tensor has
+        # no counter and cannot be saved for coordinate gradients either.
+        if value.is_inference():
+            with torch.inference_mode(False):
+                value = value.clone()
+        self._weights = value
 
     def _has_custom_calls(self):
         # Hooks can be installed on individual terms after rendering or capture.
@@ -454,7 +470,7 @@ class _RenderedTerms:
         return any(p.requires_grad for p in self._score_parameters)
 
 
-class _SharedBlockNeighbors(_RenderedTerms):
+class _SharedBlockNeighbors:
     """Build one neighbor list for active pair terms or a movable subset."""
 
     def _init_shared_block_neighbors(self):
@@ -1109,7 +1125,9 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
         )
 
 
-class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
+class WholePoseScoringModule(
+    _WholePoseValueAndGrad, _SharedBlockNeighbors, _RenderedTerms
+):
     """Rendered energy modules that score complete poses."""
 
     def __init__(
@@ -1118,8 +1136,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
     ):
-        self.weights = _scoring_weights(weights.unsqueeze(1))
-        self._init_terms(term_modules)
+        self._init_terms(weights.unsqueeze(1), term_modules)
         self.movable_blocks = movable_blocks
         self._execution_modules = _whole_pose_execution_modules(self.term_modules)
         from tmol._cpp_lib import _native
@@ -1689,7 +1706,7 @@ class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
         )
 
 
-class BlockPairScoringModule(_SharedBlockNeighbors):
+class BlockPairScoringModule(_SharedBlockNeighbors, _RenderedTerms):
     """Rendered energy modules that retain per-block-pair scores."""
 
     def __init__(
@@ -1701,8 +1718,7 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         max_n_blocks: int = 0,
     ):
         self.max_n_blocks = max_n_blocks
-        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self._init_terms(term_modules)
+        self._init_terms(weights.view(-1, 1, 1, 1), term_modules)
         self.movable_blocks, self._interaction_lanes = movable_blocks, None
         self._init_shared_block_neighbors()
         self._active_term_modules = tuple(
@@ -2007,8 +2023,7 @@ class RotamerScoringModule(_RenderedTerms):
         weights: Tensor[torch.float32][:],
         term_modules: Sequence[torch.nn.Module],
     ):
-        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self._init_terms(term_modules)
+        self._init_terms(weights.view(-1, 1, 1, 1), term_modules)
         fused = _fused_ljlk_elec_rotamer_module(self.term_modules)
         (
             self._fused_ljlk_elec,

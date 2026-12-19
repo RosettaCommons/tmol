@@ -37,6 +37,14 @@ def test_inference_weights_can_change(pose, default_database, monkeypatch, offlo
         scorer.weights.zero_()
         torch.testing.assert_close(scorer(pose.coords), torch.zeros_like(before))
         torch.testing.assert_close(sfxn.weights_tensor(), original)
+        # A tensor created here has no version counter for cache invalidation.
+        scorer.weights = original.reshape_as(scorer.weights) * 0.5
+        torch.testing.assert_close(scorer(pose.coords), before * 0.5)
+        scorer.weights.zero_()
+        torch.testing.assert_close(scorer(pose.coords), torch.zeros_like(before))
+    coords = pose.coords.detach().requires_grad_()
+    (grad,) = torch.autograd.grad(scorer(coords, sum_terms=False).sum(), coords)
+    torch.testing.assert_close(grad, torch.zeros_like(coords))
 
 
 @pytest.mark.parametrize("kinematic", [False, True])

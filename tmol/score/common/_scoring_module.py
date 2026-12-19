@@ -21,12 +21,6 @@ def _reusable_setup(fn):
     return setup
 
 
-@_reusable_setup
-def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
-    """Own a versioned copy so in-place updates cannot change sibling scorers."""
-    return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
-
-
 class _PoseInputs(NamedTuple):
     common: tuple
     n_atoms: torch.Tensor
