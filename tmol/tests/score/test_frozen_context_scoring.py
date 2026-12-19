@@ -104,6 +104,23 @@ def test_graph_module_restores_frozen_energy(pose, torch_device, monkeypatch):
     torch.testing.assert_close(grad, masked.unweighted_scores(pose.coords))
 
 
+def test_replacing_weights_updates_the_movable_and_frozen_scores(
+    pose, torch_device, default_database
+):
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
+    scorer = sfxn.render_whole_pose_scoring_module(
+        pose, movable_blocks=block_mask(pose, [5])
+    )
+    lanes = scorer.unweighted_scores(pose.coords)
+    scorer.weights = torch.nn.Parameter(0.5 * scorer.weights)
+    energy = scorer(pose.coords)
+    (grad,) = torch.autograd.grad(energy.sum(), scorer.weights)
+    torch.testing.assert_close(
+        energy, (lanes * scorer.weights).sum(0), atol=1e-3, rtol=1e-5
+    )
+    torch.testing.assert_close(grad, lanes.sum(1, keepdim=True), atol=1e-3, rtol=1e-5)
+
+
 def test_frozen_scores_restore_term_lanes_after_reweighting(
     pose, torch_device, default_database
 ):

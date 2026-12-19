@@ -22,7 +22,6 @@ from tmol.score._mps_offload import (
     OffloadedRotamerScoringModule,
     OffloadedWholePoseScoringModule,
     mps_offload_enabled,
-    to_mps,
 )
 
 CPU = torch.device("cpu")
@@ -81,7 +80,7 @@ def test_lk_ball_metal_water_derivatives(offload, default_database, ubq_stack):
     coords = ubq_stack.coords.clone()
     coords[1, ::7, 0] += 0.05
     results = []
-    for pose in (ubq_stack, to_mps(ubq_stack)):
+    for pose in (ubq_stack, ubq_stack.to("mps")):
         score = ScoreFunction(default_database, device=pose.device)
         for term in (ScoreType.lk_ball, ScoreType.lk_ball_iso, ScoreType.lk_bridge):
             score.set_weight(term, 1.0)
@@ -165,14 +164,39 @@ def test_float64_coordinates_score_entirely_on_host(
     torch.testing.assert_close(offloaded(coords), host(coords))
 
 
+def test_offload_and_host_fallback_share_rendered_options(
+    offload, default_database, ubq_stack
+):
+    score = ScoreFunction(default_database, device=CPU)
+    score.set_weight(ScoreType.fa_ljrep, 1)
+    score.all_terms()[0].type_params.lj_radius.mul_(1.07)
+    host, split = _host_and_offloaded(
+        lambda: score.render_whole_pose_scoring_module(ubq_stack)
+    )
+    # A subsequent render may change the term's options. The first scorer's
+    # CPU fallback must still use the same parameters as its Metal kernels.
+    score.set_option("soft_rep", True)
+    soft = score.render_whole_pose_scoring_module(ubq_stack)
+    coords = ubq_stack.coords
+    assert not torch.allclose(soft(coords), host(coords))
+    torch.testing.assert_close(split(coords), host(coords), rtol=1e-5, atol=1e-3)
+    torch.testing.assert_close(split(coords.double()), host(coords.double()))
+
+
 def test_host_fallback_cannot_skip_changes_to_metal_terms(
     offload, default_database, ubq_stack
 ):
     score = ScoreFunction(default_database, device=CPU)
     score.set_weight(ScoreType.fa_elec, 1)
-    split = score.render_whole_pose_scoring_module(ubq_stack)
+    host, split = _host_and_offloaded(
+        lambda: score.render_whole_pose_scoring_module(ubq_stack)
+    )
     coords = ubq_stack.coords
     before = split(coords)
+    expected = host(coords.double())
+    host.term_modules[0].term_parameters[3].zero_()
+    torch.testing.assert_close(host(coords), torch.zeros_like(before))
+    torch.testing.assert_close(split(coords.double()), expected)
     with split.gpu.term_modules[0].register_forward_hook(lambda m, args, out: out + 7):
         torch.testing.assert_close(split(coords), before + 7)
         with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
@@ -192,9 +216,8 @@ def test_host_fallback_cannot_skip_changes_to_metal_terms(
         charges.copy_(original)
 
 
-def test_rotamer_pair_energies_match_host(
-    offload, default_database, ubq_pdb, dun_sampler
-):
+@pytest.fixture
+def repacking_case(default_database, ubq_pdb, dun_sampler):
     one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
     stack = PoseStackBuilder.from_poses([one, one], device=CPU)
     task = PackerTask(stack, PackerPalette())
@@ -204,8 +227,16 @@ def test_rotamer_pair_energies_match_host(
     task.add_conformer_sampler(FixedAAChiSampler())
     task = SetPackerTask.from_packer_task(task)
     stack, rotamer_set = build_rotamers(stack, task, default_database.chemical)
+    return stack, task, rotamer_set
 
+
+@pytest.mark.parametrize("radius_scale", [1.0, 1.07])
+def test_rotamer_pair_energies_match_host(
+    offload, default_database, repacking_case, radius_scale
+):
+    stack, _, rotamer_set = repacking_case
     sfxn = beta2016_score_function(device=CPU, param_db=default_database)
+    sfxn.all_terms()[0].type_params.lj_radius.mul_(radius_scale)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_rotamer_scoring_module(stack, rotamer_set)
     )
@@ -227,6 +258,32 @@ def test_rotamer_pair_energies_match_host(
     assert torch.unique(keys).numel() == prefix
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_rotamer_gradients_and_weights_use_the_original_host_terms(
+    offload, default_database, repacking_case, dtype
+):
+    stack, _, rotamers = repacking_case
+    score = beta2016_score_function(device=CPU, param_db=default_database)
+    host, split = _host_and_offloaded(
+        lambda: score.render_rotamer_scoring_module(stack, rotamers)
+    )
+    assert [t.classname for t in split.term_modules] == [
+        t.classname for t in host.term_modules
+    ]
+
+    def evaluate(scorer):
+        x = rotamers.coords.to(dtype).detach().requires_grad_()
+        scorer.weights.mul_(0.75)
+        scorer.weights.requires_grad_()
+        energy = scorer(x).coalesce().values().sum()
+        return energy, *torch.autograd.grad(energy, (x, scorer.weights))
+
+    torch.testing.assert_close(evaluate(split), evaluate(host))
+    with split.gpu.term_modules[0].register_forward_hook(lambda *args: None):
+        with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
+            split(rotamers.coords.requires_grad_())
+
+
 def test_offload_can_be_switched_off(default_database, ubq_stack, monkeypatch):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     sfxn = beta2016_score_function(device=CPU, param_db=default_database)
@@ -244,21 +301,13 @@ def test_host_only_score_functions_are_not_split(offload, default_database, ubq_
 
 
 def test_packer_energy_tables_match_host(
-    offload, default_database, ubq_pdb, dun_sampler, monkeypatch
+    offload, default_database, repacking_case, monkeypatch
 ):
     # The packer takes the split scorer's raw entries and its distinct-key
     # prefix straight into the interaction-graph builder.
     from tmol.pack._pack_rotamers import _calculate_packer_energies
 
-    one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
-    stack = PoseStackBuilder.from_poses([one, one], device=CPU)
-    task = PackerTask(stack, PackerPalette())
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    task.add_conformer_sampler(dun_sampler)
-    task.add_conformer_sampler(FixedAAChiSampler())
-    task = SetPackerTask.from_packer_task(task)
-    stack, rotamer_set = build_rotamers(stack, task, default_database.chemical)
+    stack, task, rotamer_set = repacking_case
     sfxn = beta2016_score_function(device=CPU, param_db=default_database)
 
     tables = {}

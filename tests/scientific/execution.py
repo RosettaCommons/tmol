@@ -197,14 +197,9 @@ class Execution:
         self.scorer = self.score_function.render_whole_pose_scoring_module(self.pose)
         if self.requested_device == "mps":
             plan = getattr(self.scorer, "plan", None)
-            gpu = (
-                set(st for term in plan.gpu_terms for st in term.score_types())
-                if plan
-                else set()
-            )
-            expected = (
-                set(self.score_function.all_score_types()) & WHOLE_POSE_SCORE_TYPES
-            )
+            channels = self.score_function.all_score_types()
+            gpu = {channels[i] for i in plan.gpu_lanes} if plan else set()
+            expected = set(channels) & WHOLE_POSE_SCORE_TYPES
             if expected != gpu:
                 raise AssertionError(
                     f"requested Metal terms were not offloaded: {expected - gpu}"
@@ -847,20 +842,14 @@ class Execution:
 
         scorer = render(pose, rotamers)
         terms = score.all_terms()
-        n_host = len(terms)
-        if self.requested_device == "mps":
-            from tmol.score._mps_offload import ROTAMER_SCORE_TYPES, OffloadPlan
-
-            plan = OffloadPlan.for_terms(terms, ROTAMER_SCORE_TYPES)
-            n_host = len(plan.host_terms)
-            terms = (*plan.host_terms, *plan.gpu_terms)
+        plan = getattr(scorer, "plan", None)
+        gpu_coords = coords.to("mps") if plan else None
         for i, (term, module) in enumerate(
             zip(terms, scorer.term_modules, strict=True)
         ):
-            if i == n_host:
-                coords = coords.to("mps")
+            x = gpu_coords if plan and i in plan.gpu_indices else coords
             with self.module.no_grad():
-                values, indices = map(to_numpy, module(coords))
+                values, indices = map(to_numpy, module(x))
             for name, lane in zip(term.score_types(), values, strict=True):
                 yield name, lane, indices
 

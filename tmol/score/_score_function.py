@@ -21,7 +21,6 @@ from tmol.score._mps_offload import (
     OffloadedWholePoseScoringModule,
     OffloadPlan,
     mps_offload_enabled,
-    to_mps,
 )
 from tmol.score._score_types import ScoreType
 from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
@@ -429,14 +428,35 @@ def _reduce_weighted_fused(
     return _weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
 
 
-class _SharedBlockNeighbors:
-    """Build one neighbor list for active pair terms or a movable subset."""
+class _RenderedTerms:
+    """Track term hooks and edits, including tensors in native argument lists."""
+
+    def _init_terms(self, term_modules):
+        self.term_modules = tuple(term_modules)
+        self._score_parameters = _parameter_versions(
+            p
+            for term in self.term_modules
+            for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
+        )
 
     def _has_custom_calls(self):
         # Hooks can be installed on individual terms after rendering or capture.
         return _global_score_hooks() or any(
             _score_module_has_custom_call(m) for m in self.term_modules
         )
+
+    def _requires_eager_terms(self):
+        # A caller can enable gradients after rendering. Native plans cache
+        # casts even in inference, and parallel backward returns only dE/dxyz.
+        return self._has_custom_calls() or _parameters_changed(self._score_parameters)
+
+    @property
+    def _has_trainable_term_parameters(self):
+        return any(p.requires_grad for p in self._score_parameters)
+
+
+class _SharedBlockNeighbors(_RenderedTerms):
+    """Build one neighbor list for active pair terms or a movable subset."""
 
     def _init_shared_block_neighbors(self):
         self._shared_neighbor_term_indices = tuple(
@@ -519,7 +539,6 @@ class ScoreFunction(ScoreTermLifecycle):
         self._prepared_versions = self._prepared_block_type_ids = None
         self._prepared_packed_annotation_names = ()
         self._setup_token = object()
-        self._mps_twins = {}
 
     device = property(lambda self: self._device)
 
@@ -598,49 +617,15 @@ class ScoreFunction(ScoreTermLifecycle):
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
-        term_modules = self._render_terms(
-            plan.host_terms if plan else self.all_terms(),
-            lambda t: t.render_whole_pose_scoring_module(pose_stack),
+        terms = self.all_terms()
+        modules = self._render_terms(
+            terms, lambda t: t.render_whole_pose_scoring_module(pose_stack)
+        )
+        scoring_module = _whole_pose_module(
+            self.weights_tensor(), modules, pose_stack, mask, include_frozen_energy
         )
         if plan is not None:
-            weights = self.weights_tensor()
-            host = (
-                _whole_pose_module(
-                    weights[plan.host_lanes],
-                    term_modules,
-                    pose_stack,
-                    mask,
-                    include_frozen_energy,
-                )
-                if term_modules
-                else None
-            )
-            gpu = self._mps_twin(plan).render_whole_pose_scoring_module(
-                to_mps(pose_stack),
-                movable_blocks=None if mask is None else to_mps(mask),
-                include_frozen_energy=include_frozen_energy,
-            )
-
-            def render_host_twin():
-                self.pre_work_initialization(pose_stack)
-                modules = self._render_terms(
-                    plan.gpu_terms,
-                    lambda t: t.render_whole_pose_scoring_module(pose_stack),
-                )
-                return _whole_pose_module(
-                    weights[plan.gpu_lanes],
-                    modules,
-                    pose_stack,
-                    mask,
-                    include_frozen_energy,
-                )
-
-            return OffloadedWholePoseScoringModule(
-                plan, weights, host, gpu, render_host_twin
-            )
-        scoring_module = _whole_pose_module(
-            self.weights_tensor(), term_modules, pose_stack, mask, include_frozen_energy
-        )
+            return _offload_whole_pose(plan, terms, scoring_module)
         if cuda_graph:
             scoring_module.enable_cuda_graphs(
                 pose_stack.coords, mode="both" if cuda_graph is True else cuda_graph
@@ -701,22 +686,21 @@ class ScoreFunction(ScoreTermLifecycle):
         plan = self._mps_offload_plan(
             pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
         )
-        term_modules = self._render_terms(
-            plan.host_terms if plan else self.all_terms(),
-            lambda t: t.render_rotamer_scoring_module(pose_stack, rotamer_set),
+        terms = self.all_terms()
+        modules = self._render_terms(
+            terms, lambda t: t.render_rotamer_scoring_module(pose_stack, rotamer_set)
         )
-        if plan is not None:
-            weights = self.weights_tensor()
-            host = (
-                RotamerScoringModule(weights[plan.host_lanes], term_modules)
-                if term_modules
-                else None
-            )
-            gpu = self._mps_twin(plan).render_rotamer_scoring_module(
-                *to_mps((pose_stack, rotamer_set))
-            )
-            return OffloadedRotamerScoringModule(host, gpu)
-        return RotamerScoringModule(self.weights_tensor(), term_modules)
+        weights = self.weights_tensor()
+        cpu = RotamerScoringModule(weights, modules)
+        if plan is None:
+            return cpu
+        host, gpu = plan.split_modules(terms, modules)
+        return OffloadedRotamerScoringModule(
+            plan,
+            cpu,
+            RotamerScoringModule(weights[plan.host_lanes], host) if host else None,
+            RotamerScoringModule(weights[plan.gpu_lanes].to("mps"), gpu),
+        )
 
     def _mps_offload_plan(self, pose_stack, offloadable, *, rotamer_set=None):
         if (
@@ -730,22 +714,6 @@ class ScoreFunction(ScoreTermLifecycle):
         ):
             return None
         return OffloadPlan.for_terms(self.all_terms(), offloadable)
-
-    def _mps_twin(self, plan):
-        score_types = tuple(st for t in plan.gpu_terms for st in t.score_types())
-        twin = self._mps_twins.get(score_types)
-        if twin is None:
-            twin = self._mps_twins[score_types] = ScoreFunction(
-                self._param_db, device=torch.device("mps")
-            )
-            twin._source_options_version = None
-        for st in score_types:
-            twin.set_weight(st, float(self._weights[st.value]))
-        if twin._source_options_version != self._options_version:
-            twin.set_options(dict(self.term_options))
-            twin._source_options_version = self._options_version
-        assert tuple(twin.all_score_types()) == score_types
-        return twin
 
     @_reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
@@ -1022,6 +990,31 @@ def _whole_pose_module(
     return FrozenContextScoringModule(masked, offset)
 
 
+def _offload_whole_pose(plan, terms, cpu):
+    """Split a finished scorer so both devices use the same frozen reference."""
+    host, gpu = plan.split_modules(terms, cpu.term_modules)
+
+    def part(modules, lanes, device):
+        mask = cpu.movable_blocks
+        scorer = WholePoseScoringModule(
+            cpu.weights[lanes, 0].to(device),
+            modules,
+            movable_blocks=None if mask is None else mask.to(device),
+        )
+        if isinstance(cpu, FrozenContextScoringModule):
+            return FrozenContextScoringModule(
+                scorer, cpu._term_offsets[lanes].to(device)
+            )
+        return scorer
+
+    return OffloadedWholePoseScoringModule(
+        plan,
+        cpu,
+        part(host, plan.host_lanes, "cpu") if host else None,
+        part(gpu, plan.gpu_lanes, "mps"),
+    )
+
+
 class _WholePoseValueAndGrad:
     """Direct scoring for both ordinary and frozen-context whole-pose plans."""
 
@@ -1056,6 +1049,15 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
     def __init__(self, masked, offset: torch.Tensor):
         self._masked, self._term_offsets = masked, offset
         self._cached_offset = self._cached_weights_key = None
+
+    @property
+    def weights(self):
+        return self._masked.weights
+
+    @weights.setter
+    def weights(self, value):
+        # A replacement must reach both the movable score and the frozen offset.
+        self._masked.weights = value
 
     @property
     def offset(self):
@@ -1118,7 +1120,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         movable_blocks: torch.Tensor | None = None,
     ):
         self.weights = _scoring_weights(weights.unsqueeze(1))
-        self.term_modules = tuple(term_modules)
+        self._init_terms(term_modules)
         self.movable_blocks = movable_blocks
         self._execution_modules = _whole_pose_execution_modules(self.term_modules)
         from tmol._cpp_lib import _native
@@ -1128,11 +1130,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         self._native_whole_pose_plan_op = getattr(_native, "_whole_pose_plan", None)
         self._whole_pose_plan = None
         self._whole_pose_plan_checked = False
-        self._score_parameters = _parameter_versions(
-            p
-            for term in self.term_modules
-            for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
-        )
         self._capture_score_terms = (
             sum(_can_capture_score_term(t) for t in self._execution_modules) >= 2
         )
@@ -1245,11 +1242,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         return _reduce_weighted_fused(
             score_lanes, self.weights, self._fused_ljlk_elec_weight_range
         )
-
-    def _requires_eager_terms(self):
-        # A caller can enable gradients after rendering. Native plans cache
-        # casts even in inference, and parallel backward returns only dE/dxyz.
-        return self._has_custom_calls() or _parameters_changed(self._score_parameters)
 
     def _get_whole_pose_plan(self, coords: torch.Tensor):
         if (
@@ -1761,14 +1753,11 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
     ):
         self.max_n_blocks = max_n_blocks
         self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self.term_modules = tuple(term_modules)
+        self._init_terms(term_modules)
         self.movable_blocks, self._interaction_lanes = movable_blocks, None
         self._init_shared_block_neighbors()
         self._active_term_modules = tuple(
             m for m in self.term_modules if not isinstance(m, ZeroTermPoseScoringModule)
-        )
-        self._has_trainable_term_parameters = any(
-            p.requires_grad for m in self.term_modules for p in m.parameters()
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self.term_modules), weights.device
@@ -2069,7 +2058,7 @@ def _fused_ljlk_elec_rotamer_module(term_modules):
     return None
 
 
-class RotamerScoringModule:
+class RotamerScoringModule(_RenderedTerms):
     """Rendered energy modules that build sparse rotamer-pair energy tables."""
 
     def __init__(
@@ -2078,7 +2067,7 @@ class RotamerScoringModule:
         term_modules: Sequence[torch.nn.Module],
     ):
         self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self.term_modules = tuple(term_modules)
+        self._init_terms(term_modules)
         fused = _fused_ljlk_elec_rotamer_module(self.term_modules)
         (
             self._fused_ljlk_elec,
@@ -2086,9 +2075,6 @@ class RotamerScoringModule:
             self._fused_ljlk_elec_weight_offset,
         ) = (
             fused if fused is not None else (None, None, None)
-        )
-        self._has_trainable_term_parameters = any(
-            p.requires_grad for m in self.term_modules for p in m.parameters()
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self.term_modules), weights.device

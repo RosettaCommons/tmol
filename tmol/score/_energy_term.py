@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, NamedTuple
 import torch
 
 from tmol.chemical import RefinedResidueType
-from tmol_core.scoring.channels import PAIR_LAYOUTS, TERM_CLASSES, ScoreTerm
+from tmol_core.scoring.channels import (
+    MOVABLE_BLOCK_TERMS,
+    PAIR_LAYOUTS,
+    TERM_CLASSES,
+    ScoreTerm,
+)
 from tmol.score._score_types import ScoreType
 from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
@@ -18,6 +23,7 @@ from tmol.score.common._scoring_module import (
     TermRotamerScoringModule,
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _RotamerInputs,
     _reusable_setup,
     _shared_rotamer_tensors,
 )
@@ -182,6 +188,32 @@ class EnergyTerm(ScoreTerm):
         slot = len(attrs)
         attrs.append(torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device))
         return attrs, slot
+
+    @classmethod
+    def _bind_prepared(cls, inputs, args, cutoff, *, score_only_in_no_grad=False):
+        """Bind native arguments after a device transfer or archive load."""
+        name = cls.class_name()
+        kernels = cls._prepared_kernels()
+        if isinstance(inputs, _RotamerInputs):
+            module = TermRotamerScoringModule(
+                name,
+                inputs,
+                args,
+                kernels.rotamer,
+                None,
+                cutoff,
+                cls._shared_rotamer_dispatch,
+                cls._rotamer_dispatch_key,
+                kernels.packing,
+            )
+        else:
+            module = TermWholePoseScoringModule(
+                name, inputs, args, kernels.pose, cutoff, score_only_in_no_grad
+            )
+            if cls._term_key in MOVABLE_BLOCK_TERMS:
+                module._movable_blocks_slot = len(args) - 1
+        module.n_score_types = len(cls.score_types())
+        return module
 
     @_reusable_setup
     def _render_module(

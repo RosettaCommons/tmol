@@ -354,7 +354,7 @@ def test_custom_kernel_keeps_its_gradient_and_stays_on_host(
         score.set_weight(ScoreType.fa_ljatr, 0.5)
         score.set_weight(ScoreType.fa_elec, 0.75)
     plan = OffloadPlan.for_terms(custom.all_terms(), WHOLE_POSE_SCORE_TYPES)
-    assert plan.host_terms == (custom.all_terms()[1],)
+    assert plan.host_indices == (1,)
     expected = original.render_whole_pose_scoring_module(pose)(coords)
     expected = expected + 0.75 * (7 + coords[:, 0, 0])
     actual = custom.render_whole_pose_scoring_module(pose)(coords)
