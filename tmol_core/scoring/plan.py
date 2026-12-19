@@ -121,9 +121,36 @@ def rotamer_score_inputs(rot, groups):
     )
 
 
+# Each radial term ends with seven palette tables and a scalar cutoff. The
+# topology prefix includes heavy-atom tiles only for LJ/LK.
+RADIAL_TABLES = slice(-8, -1)
+
+
+def ljlk_tables(pbt, atom_types, paths, ligand_typed, params):
+    """Palette order shared by Torch, JAX and portable radial scores."""
+    return atom_types, pbt.n_conn, pbt.conn_atom, paths, ligand_typed, params
+
+
+def elec_tables(pbt, elec):
+    return (
+        elec.charges,
+        pbt.n_conn,
+        pbt.conn_atom,
+        elec.inter,
+        elec.intra,
+        elec.all_ligand_typed,
+    )
+
+
+def fused_radial_tables(lj, elec):
+    """Both palettes include a final global row and share connection tables."""
+    charges, _, _, inter, intra, _, globals_ = elec
+    return (*lj, charges, inter, intra, globals_)
+
+
 def ljlk_elec_payload(lj, elec):
-    """Fused pair parameters for live and archived pose and rotamer scores."""
-    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
+    """Drop the common topology, LJ/LK tiles and trailing neighbor cutoff."""
+    return fused_radial_tables(lj[RADIAL_TABLES], elec[RADIAL_TABLES])
 
 
 def _native_hbond_blocks(tables):

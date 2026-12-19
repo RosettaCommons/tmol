@@ -119,7 +119,12 @@ from tmol_core.scoring.metal import (  # noqa: F401
     MetalCoordinationPreparation,
     validate_donors,
 )
-from tmol_core.scoring.plan import pose_score_inputs, rotamer_score_indices
+from tmol_core.scoring.plan import (
+    elec_tables,
+    ljlk_tables,
+    pose_score_inputs,
+    rotamer_score_indices,
+)
 from tmol_core.scoring.ref import reference_energies
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
@@ -311,14 +316,8 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
             sep.near_blocks,
             sep.bondsep,
             pbt.n_atoms,
-            ann[0],
-            ann[1],
-            ann[2],
-            pbt.n_conn,
-            pbt.conn_atom,
-            ann[3],
-            ann[4],
-            type_params,
+            *ann[:2],
+            *ljlk_tables(pbt, *ann[2:], type_params),
             global_params,
             self._max_dis,
         ]
@@ -487,12 +486,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             sep.near_blocks,
             sep.bondsep,
             pbt.n_atoms,
-            p.charges,
-            pbt.n_conn,
-            pbt.conn_atom,
-            p.inter,
-            p.intra,
-            p.all_ligand_typed,
+            *elec_tables(pbt, p),
             self._scoring_global_params,
             self._max_dis,
         )
