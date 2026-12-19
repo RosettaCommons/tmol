@@ -196,6 +196,15 @@ def test_tensor_input_device_wins_over_default_device(api, counts, other_device)
     assert real.device == other_device
 
 
+@pytest.mark.jax_only
+def test_native_score_and_gradient_follow_pose_device(api, other_device):
+    pose = api.extended_pose_stack_from_sequences("LSVL", device=other_device)
+    score = api.beta2016_score_function(device=other_device)
+    energy, grad = score.jitted_value_and_grad(pose)(pose.coords)
+    assert energy.device == grad.device == other_device
+    assert np.isfinite(energy).all() and np.isfinite(grad).all()
+
+
 def test_packed_block_types_infers_device_from_atom_counts(
     api, backend, counts, device, other_device
 ):

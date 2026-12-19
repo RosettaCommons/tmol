@@ -163,10 +163,14 @@ def _invoke(
     platform = _platform_for(inputs) if platform is None else platform
     fn = _dlpack_fn(platform, name)
     is_cuda = platform == "cuda"
+    device = None
     capsules = []
     in_ptrs = (_C_VOID * max(len(inputs), 1))()
     for i, a in enumerate(inputs):
         if isinstance(a, jax.Array):
+            # DLPack reports CPU 0 for every logical JAX CPU device.
+            if device is None:
+                device = a.device
             cap = a.__dlpack__(stream=1) if is_cuda else a.__dlpack__()
         else:
             arr = np.ascontiguousarray(a)
@@ -195,7 +199,9 @@ def _invoke(
                 int(mt.contents.dl_tensor.device.device_id),
             )
             cap = _PyCapsule_New(ptr, _CAPSULE_NAME, None)
-            results.append(jax.dlpack.from_dlpack(_DLPackExport(cap, dev)))
+            results.append(
+                jax.dlpack.from_dlpack(_DLPackExport(cap, dev), device=device)
+            )
     except BaseException:
         # The consumer may have taken ownership before conversion failed.
         if cap is not None and not _PyCapsule_IsValid(cap, _CAPSULE_NAME):

@@ -369,7 +369,7 @@ def test_eager_error_releases_partial_outputs(monkeypatch, failure):
         outputs[1] = ctypes.addressof(tensors[1])
         return 0
 
-    def consume(export):
+    def consume(export, *, device):
         if failure == "after":
             # A DLPack consumer renames the capsule when it takes ownership.
             ctypes.pythonapi.PyCapsule_SetName(
