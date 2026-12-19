@@ -1,9 +1,4 @@
-"""Corrections to the generated 3D structure.
-
-In some cases, generated conformers are incorrect in known,
-predicible ways.  This module handles those predictions, correcting
-very specific geometry issues before generating parameters.
-"""
+"""Prepare reference coordinates and correct known conformer defects."""
 
 from __future__ import annotations
 
@@ -23,6 +18,34 @@ _SP2_BONDS = (Chem.BondType.DOUBLE, Chem.BondType.AROMATIC)
 _SP2_HALF_ANGLE = math.radians(60.0)
 
 
+def _restore_input_geometry(mol, atom_types, source, *, keep_hydrogens):
+    """Map a trusted reference onto the regenerated chemistry by atom name."""
+    coords = dict(zip(source.atom_name, source.coord))
+    conf = mol.GetConformer()
+    for atom in atom_types:
+        if atom.element != "H" or keep_hydrogens:
+            if atom.atom_name not in coords:
+                raise ValueError(f"No input coordinates for atom {atom.atom_name}")
+            conf.SetAtomPosition(atom.index, coords[atom.atom_name].tolist())
+    if keep_hydrogens:
+        return
+
+    # If protonation changed, place H in the input frame. Removing H preserves
+    # the heavy-atom order, even when H atoms were interleaved with their parents.
+    rebuilt = Chem.AddHs(Chem.RemoveHs(mol), addCoords=True)
+    positions = rebuilt.GetConformer()
+
+    def parents(molecule):
+        return (a for a in molecule.GetAtoms() if a.GetAtomicNum() != 1)
+
+    def hydrogens(atom):
+        return [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
+
+    for atom, parent in zip(parents(mol), parents(rebuilt), strict=True):
+        for h, new_h in zip(hydrogens(atom), hydrogens(parent), strict=True):
+            conf.SetAtomPosition(h, positions.GetAtomPosition(new_h))
+
+
 def _unit(v):
     n = float(np.linalg.norm(v))
     return None if n < 1e-6 else v / n
@@ -36,7 +59,6 @@ def _is_sp2(atom) -> bool:
 def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
     """Make -NH2 groups conjugated to an sp2 center planar.
 
-    Correct proton geomoetry around amine N bound to sp2 heavy atoms.
     Both hydrogens are rebuilt in the neighbor's plane, 120 deg off the C-N
     bond, preserving each N-H bond length and each hydrogen's original side so
     the correction is minimal.

@@ -308,6 +308,7 @@ def write_params_from_mol2(
     res_name: str | None = None,
     ph: float = 7.4,
     mode: str = "auto",
+    geometry: str = "optimize",
     seed: int | None = None,
     conformer_execution=None,
 ) -> None:
@@ -320,6 +321,8 @@ def write_params_from_mol2(
         ph: Target pH for protonation.
         mode: ``"keep"``, ``"auto"`` (default), or ``"regenerate"``,
             as in :func:`prepare_ligand_from_mol2`.
+        geometry: ``"optimize"`` (default) or ``"keep"`` for the reference
+            coordinates, independent of protonation and charge selection.
         seed: Reproducible conformer seed when charges must be generated.
     """
     from tmol_core.ligand._preparation import _prepare_mol2
@@ -329,6 +332,7 @@ def write_params_from_mol2(
         res_name,
         ph=ph,
         mode=mode,
+        geometry=geometry,
         seed=seed,
         conformer_execution=conformer_execution,
     )

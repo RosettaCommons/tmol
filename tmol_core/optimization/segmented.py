@@ -244,14 +244,7 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
                 f"  done={n_done}/{self._n_segments}"
                 + (f"  stalled={n_stalled}" if n_stalled else "")
             )
-        if n_done == self._n_segments:
-            if self.verbose:
-                print(
-                    f"  finished: {self._n_segments - n_stalled} converged,"
-                    f" {n_stalled} stalled"
-                )
-            return True
-        return False
+        return n_done == self._n_segments
 
     def step(self, closure, value_only_closure=None):
         """
@@ -299,10 +292,20 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
                 break
 
         if self.verbose:
+            # The last accepted gradient already excludes frozen variables.
+            grad = ctx.flat_grad
+            peak = float(self._abs(grad).max()) if len(grad) else 0.0
+            converged = (
+                "unchecked"
+                if ctx.fixed_iterations or not n_iter
+                else f"{self._count_true(ctx.converged)}/{self._n_segments}"
+            )
             print(
                 f"  LBFGS_Armijo done: {n_iter} iters,"
-                f" {current_evals} func evals,"
-                f" E={ctx.loss:.4f}"
+                f" {current_evals} func evals, E={ctx.loss:.4f}"
+                f"  max_grad={peak:.6g}  gradtol={ctx.gradtol}"
+                f"  converged={converged}"
+                f"  stalled={self._count_true(ctx.stalled)}"
             )
 
         ctx.state.update((name, getattr(ctx, name)) for name in self._step_fields)

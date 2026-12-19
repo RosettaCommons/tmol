@@ -76,17 +76,59 @@ is not mutated.
 
 MOL2 and CIF input use their bond tables to derive chemistry; source heavy-atom
 names are retained. CIF and SMILES preparation apply pH-dependent protonation
-(default pH 7.4), generate conformers and calculate MMFF94 charges.
+(default pH 7.4) and generate conformers. TMol applies generated charges by
+atom index, using MMFF94 and warning when it falls back to EEM.
 
-MOL2 preparation and `write_params_from_mol2()` share three modes:
+For both `prepare_ligand_from_mol2()` and `write_params_from_mol2()`,
+`mode` selects the protonation state and partial charges.
 
-- `mode="auto"` (default): preserve complete inputs with supported, finite,
-  charge-conserving partial charges; otherwise run the preparation pipeline.
+- `mode="auto"` (default): preserve complete inputs with explicit hydrogens
+  and finite partial charges from a supported charge model; otherwise run
+  the preparation pipeline.
 - `mode="keep"`: require prepared input and preserve its protonation and charges.
 - `mode="regenerate"`: always run pH-dependent preparation, including for
   neutralized phosphate inputs with explicit hydrogens and valid partial charges.
 
+Check the net charge and protonation state before reusing input charges.
+The reader can accept partial charges that do not sum to the formal charge.
 A MOL2 charge-model label alone does not establish the intended protonation pH.
+
+### Choose a reference for minimization
+
+`geometry` independently selects the reference for equilibrium bond lengths,
+angles and internal coordinates.
+
+- `geometry="optimize"` (default) relaxes a copy of a prepared conformer with
+  MMFF94 or UFF. When TMol generates charges, it reuses the optimized conformer
+  from that step. This avoids treating a stretched bond as its own target.
+- `geometry="keep"` uses the supplied coordinates. Choose this for a trusted
+  reference. If protonation changes which hydrogens are present, TMol rebuilds
+  them on the input heavy atoms.
+
+For example, to keep the supplied charges while relaxing the reference, use
+`mode="keep"` with the default `geometry="optimize"`. To keep the input
+coordinates while assigning new charges at the requested pH, use
+`mode="regenerate", geometry="keep"`.
+
+To preserve both, prepare a trusted reference once and load each starting pose
+with the same residue name, atom names and chemistry. Use `tmol_jax` in place
+of `tmol` for JAX.
+
+```python
+from tmol import pose_stack_from_file
+from tmol.ligand import prepare_ligand_from_mol2
+
+param_db, _ = prepare_ligand_from_mol2(
+    "reference.mol2", res_name="L_1", mode="keep", geometry="keep"
+)
+pose = pose_stack_from_file("start.pdb", param_db=param_db)
+```
+
+Preparation and parameter export require finite ligand reference coordinates,
+covalent bond lengths within 50% of the sum of the two covalent radii, and
+bond angles of at least 40°. These checks catch gross errors. Always verify
+the bond table after editing connectivity. The starting pose can be distorted
+and is unaffected by reference optimization.
 
 <span id="loading-complexes"></span>
 
