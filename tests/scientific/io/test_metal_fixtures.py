@@ -360,3 +360,47 @@ def test_written_pdb_has_no_virtual_atoms(backend, metal_fixture, tmp_path):
         if line[17:20].strip() == "ZN"
     ]
     assert zinc == ["ZN"]
+
+
+def test_donor_forms_accumulate_and_stack(api, device):
+    """Metal donor forms monotonically extend the default palette and stack."""
+
+    def build(stem):
+        structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
+        return api.pose_stack_from_atom_array(
+            structure, device=device, optimize_hydrogens=False
+        )
+
+    zinc = build("zn_tetrahedral_3ks3")
+    iron = build("fe_rubredoxin_30oh")
+    first, grown = zinc.packed_block_types, iron.packed_block_types
+    n = len(first.chem_db.residues)
+    assert n <= len(grown.chem_db.residues)
+    assert all(
+        a is b for a, b in zip(grown.chem_db.residues[:n], first.chem_db.residues)
+    )
+
+    # A structure needing nothing new reuses the newest packed set as is.
+    assert build("zn_tetrahedral_3ks3").packed_block_types is grown
+
+    stacked = api.PoseStackBuilder.from_poses([zinc, iron], device=device)
+    assert stacked.packed_block_types is grown
+    assert block_type_names(stacked)[: zinc.max_n_blocks] == block_type_names(zinc)
+
+
+@pytest.mark.parametrize(
+    "bond_type",
+    [struc.BondType.ANY, struc.BondType.COORDINATION],
+    ids=["pdb_conect", "cif_metalc"],
+)
+def test_declared_metal_bonds_are_coordination(api, device, metal_fixture, bond_type):
+    """Declared PDB CONECT and CIF metalc bonds become metal coordination links."""
+    pose_stack, _ = metal_fixture("zn_tetrahedral_3ks3")
+    structure, _ = zinc_with_declared_bonds(EXPECTED_ZINC_DONORS, bond_type)
+    rebuilt = api.pose_stack_from_atom_array(
+        structure,
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+    )
+    assert labeled_metal_bonds(rebuilt) == labeled_metal_bonds(pose_stack)

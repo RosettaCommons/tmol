@@ -272,32 +272,27 @@ def test_constraint_angle_and_input_widths(backend):
         cs.add_constraints(term.harmonic_angle, a, p[:, :1])
 
 
-@pytest.mark.jax_only
 def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
-    """Test 1.1.0 movable_blocks parity, soft_rep, weight updates, constraints, and batching."""
-    import jax.numpy as jnp
-    import tmol_jax as tj
-    from tmol_jax.pose.constraint_set import ConstraintSet
-    from tmol_jax.score.constraint import harmonic
-    from tmol_jax.score.score_types import ScoreType
-
-    pose = tj.pose_stack_from_file(
-        str(DATA / "pdb/1ubq.pdb"), residue_start=0, residue_end=12
+    """Test movable_blocks parity, soft_rep, weight updates, constraints, and batching."""
+    api = backend.api()
+    pose = api.pose_stack_from_file(
+        str(DATA / "pdb/1ubq.pdb"),
+        device=backend.device,
+        residue_start=0,
+        residue_end=12,
     )
-    sfxn = tj.beta2016_score_function()
-    full_v, full_g = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
-        pose.coords
-    )
+    param_db = api.ParameterDatabase.get_default()
+    sfxn = api.beta2016_score_function(param_db=param_db, device=backend.device)
+    full_v, full_g = backend.score_and_grad(pose, sfxn)
 
     movable = np.zeros(pose.block_type_ind.shape, dtype=bool)
     movable[0, 3:7] = True
-    masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=movable)
-    part_v, part_g = masked.value_and_grad()(pose.coords)
-    np.testing.assert_allclose(
-        np.asarray(part_v), np.asarray(full_v), rtol=1e-4, atol=2e-3
-    )
+    movable_dev = backend.array(movable)
+    masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=movable_dev)
+    part_v, part_g = backend.scorer_value_and_grad(masked, pose.coords)
+    np.testing.assert_allclose(part_v, full_v, rtol=1e-4, atol=2e-3)
     bti, off, na = map(
-        np.asarray,
+        backend.numpy,
         (
             pose.block_type_ind,
             pose.block_coord_offset,
@@ -307,48 +302,63 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
     for b in range(3, 7):
         s = int(off[0, b])
         np.testing.assert_allclose(
-            np.asarray(part_g)[0, s : s + int(na[bti[0, b]])],
-            np.asarray(full_g)[0, s : s + int(na[bti[0, b]])],
+            part_g[0, s : s + int(na[bti[0, b]])],
+            full_g[0, s : s + int(na[bti[0, b]])],
             rtol=2e-4,
             atol=5e-3,
         )
 
-    sfxn.set_weight(ScoreType.fa_ljrep, 0.25)
-    rew = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
-    assert np.isfinite(rew).all() and not np.allclose(rew, np.asarray(full_v))
+    sfxn.set_weight(api.ScoreType.fa_ljrep, 0.25)
+    rew = backend.numpy(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+    assert np.isfinite(rew).all() and not np.allclose(rew, full_v)
 
-    reweighted = masked.with_weights(sfxn)
-    np.testing.assert_allclose(
-        np.asarray(reweighted(pose.coords)), rew, rtol=1e-4, atol=2e-3
-    )
-    np.testing.assert_allclose(
-        np.asarray(reweighted(pose.coords, sum_terms=False)).sum(axis=0),
-        rew,
-        rtol=1e-4,
-        atol=2e-3,
-    )
+    if backend.framework == "jax":
+        reweighted = masked.with_weights(sfxn)
+        np.testing.assert_allclose(
+            backend.numpy(reweighted(pose.coords)), rew, rtol=1e-4, atol=2e-3
+        )
+        np.testing.assert_allclose(
+            backend.numpy(reweighted(pose.coords, sum_terms=False)).sum(axis=0),
+            rew,
+            rtol=1e-4,
+            atol=2e-3,
+        )
 
-    soft = tj.beta2016_score_function()
+    soft = api.beta2016_score_function(param_db=param_db, device=backend.device)
     soft.set_options({"soft_rep": True})
     assert np.isfinite(
-        np.asarray(soft.render_whole_pose_scoring_module(pose)(pose.coords))
+        backend.numpy(soft.render_whole_pose_scoring_module(pose)(pose.coords))
     ).all()
 
-    cs = ConstraintSet.create_empty(pose.n_poses, device=pose.device).add_constraints(
-        harmonic,
-        jnp.array([[[0, 0, 0], [0, 1, 0]]], jnp.int32),
-        jnp.array([[2.5, 1.0]], pose.coords.dtype),
+    import attr
+
+    c_sfxn = api.beta2016_score_function(param_db=param_db, device=backend.device)
+    c_sfxn.set_weight(api.ScoreType.constraint, 1.0)
+    constraint_term = next(t for t in c_sfxn.all_terms() if hasattr(t, "harmonic"))
+    cs = api.ConstraintSet.create_empty(
+        pose.n_poses, device=pose.device
+    ).add_constraints(
+        constraint_term.harmonic,
+        backend.array(np.array([[[0, 0, 0], [0, 1, 0]]], dtype=np.int32)),
+        backend.array(np.array([[2.5, 1.0]], dtype=np.float32)),
     )
-    c_sfxn = tj.beta2016_score_function()
-    c_sfxn.set_weight(ScoreType.constraint, 1.0)
-    cv, cg = c_sfxn.render_whole_pose_scoring_module(
-        pose, constraint_set=cs
-    ).value_and_grad()(pose.coords)
-    assert np.isfinite(np.asarray(cv)).all() and np.isfinite(np.asarray(cg)).all()
+    constrained_pose = attr.evolve(pose, constraint_set=cs)
+    cv, cg = backend.scorer_value_and_grad(
+        c_sfxn.render_whole_pose_scoring_module(constrained_pose),
+        constrained_pose.coords,
+    )
+    assert np.isfinite(cv).all() and np.isfinite(cg).all()
+    if backend.framework == "jax":
+        cv_kw, cg_kw = backend.scorer_value_and_grad(
+            c_sfxn.render_whole_pose_scoring_module(pose, constraint_set=cs),
+            pose.coords,
+        )
+        np.testing.assert_allclose(cv_kw, cv, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(cg_kw, cg, rtol=1e-6, atol=1e-6)
     assert np.isfinite(
-        np.asarray(sfxn.render_block_pair_scoring_module(pose)(pose.coords))
+        backend.numpy(sfxn.render_block_pair_scoring_module(pose)(pose.coords))
     ).all()
-    batched = tj.PoseStackBuilder.from_poses([pose, pose], device=pose.device)
+    batched = api.PoseStackBuilder.from_poses([pose, pose], device=pose.device)
     assert (
         batched.n_poses == 2
         and batched[0].n_poses == 1

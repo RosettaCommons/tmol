@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import warnings
 
 import numpy
 import biotite.structure
@@ -23,6 +24,55 @@ from tmol_core.io.atom_array import (
 
 logger = logging.getLogger(__name__)
 RESIDUE_ANNOTATIONS = ("hetero", "is_polymer", "chain_type")
+UNKNOWN_RESIDUE_POLICIES = ("drop", "raise")
+_SOLVENT_RESIDUE_NAMES = frozenset({"HOH", "WAT", "DOD"})
+
+
+def _validate_unknown_residues_policy(unknown_residues: str) -> str:
+    if unknown_residues not in UNKNOWN_RESIDUE_POLICIES:
+        raise ValueError(
+            f"unknown_residues must be one of {UNKNOWN_RESIDUE_POLICIES}, "
+            f"got {unknown_residues!r}"
+        )
+    return unknown_residues
+
+
+def _format_unknown_residues(unknown_by_name: dict[str, list[str]]) -> str:
+    return ", ".join(
+        f"{name} ({', '.join(labels)})" for name, labels in unknown_by_name.items()
+    )
+
+
+def handle_unknown_residues(
+    unknown_by_name: dict[str, list[str]],
+    unknown_residues: str = "drop",
+    *,
+    warn: bool = True,
+    stacklevel: int = 3,
+) -> None:
+    """Apply the shared unknown-residue policy (``"drop"`` or ``"raise"``)."""
+    _validate_unknown_residues_policy(unknown_residues)
+    if not unknown_by_name:
+        return
+    summary = _format_unknown_residues(unknown_by_name)
+    if unknown_residues == "raise":
+        raise ValueError(
+            "Unrecognized residues not in CanonicalOrdering: "
+            f"{summary}. Pass prepare_ligands=True, supply residue parameters "
+            "(ligand_params_files/param_db/canonical_ordering), or pass "
+            "unknown_residues='drop' to omit them."
+        )
+    if not warn:
+        return
+    for name, labels in unknown_by_name.items():
+        logger.warning("Unrecognized 3lc %s (omitted %s)", name, ", ".join(labels))
+    warnings.warn(
+        "Omitting unrecognized residues not in CanonicalOrdering: "
+        f"{summary}. Pass prepare_ligands=True, supply residue parameters, or pass "
+        "unknown_residues='raise' to reject unrecognized residues.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def _get_all_residue_positions(array):
@@ -398,19 +448,32 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
     *,
     filter_missing_mainchain: bool = True,
     cut_partners: frozenset[str] = frozenset(),
+    unknown_residues: str = "drop",
 ):
-    biotite_residues = biotite.structure.get_residues(biotite_structure)[1]
-    to_remove = {"HOH"}
-    known_residue_names = set(co.restype_io_equiv_classes)
-    for i_3lc in biotite_residues:
-        if i_3lc in to_remove:
-            continue
-        if i_3lc not in known_residue_names:
-            logger.warning("Unrecognized 3lc %s", i_3lc)
-            to_remove.add(i_3lc)
-
+    _validate_unknown_residues_policy(unknown_residues)
+    template = _template_array(biotite_structure)
     res_names = _res_names_for_structure(biotite_structure)
     biotite_residue_starts = biotite.structure.get_residue_starts(biotite_structure)
+    biotite_residues = res_names[biotite_residue_starts]
+    to_remove = set(_SOLVENT_RESIDUE_NAMES)
+    known_residue_names = set(co.restype_io_equiv_classes)
+    unknown_by_name: dict[str, list[str]] = {}
+    ins_codes = (
+        template.ins_code
+        if "ins_code" in template.get_annotation_categories()
+        else None
+    )
+    for start, i_3lc in zip(biotite_residue_starts, biotite_residues):
+        name = str(i_3lc)
+        if name in _SOLVENT_RESIDUE_NAMES:
+            continue
+        if name not in known_residue_names:
+            to_remove.add(name)
+            ins = "" if ins_codes is None else str(ins_codes[start]).strip()
+            label = f"{template.chain_id[start]}:{int(template.res_id[start])}{ins}"
+            unknown_by_name.setdefault(name, []).append(label)
+    handle_unknown_residues(unknown_by_name, unknown_residues, stacklevel=4)
+
     valid_res = numpy.array([name not in to_remove for name in res_names], dtype=bool)[
         biotite_residue_starts
     ]
@@ -462,6 +525,11 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
             "mainchain atoms (a CA-only or P-only trace model?) and were dropped. "
             "A PoseStack needs resolved backbones; rebuild them first or pass "
             "complete coordinates."
+        )
+    if unknown_by_name and not valid_res.any():
+        raise ValueError(
+            "No supported residues remain after omitting unrecognized residues: "
+            f"{_format_unknown_residues(unknown_by_name)}."
         )
 
     atom_res = _get_all_residue_positions(biotite_structure)

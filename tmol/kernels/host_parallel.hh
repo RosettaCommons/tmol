@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <stdexcept>
 #include <thread>
@@ -103,14 +104,25 @@ struct ThreadExecutor {
   }
 };
 
+inline int eager_host_thread_count() {
+  int hw = int(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
+  if (char const* env = std::getenv("OMP_NUM_THREADS")) {
+    char* end = nullptr;
+    long req = std::strtol(env, &end, 10);
+    if (end != env && req > 0) {
+      return int(std::clamp<long>(req, 1, hw));
+    }
+  }
+  return hw;
+}
+
 inline HostParallelHook eager_host_parallel() {
   auto run =
       [](void*, int count, int threads, ParallelRangeBody body, void* ctx) {
         ThreadExecutor{threads}(
             0, count, 1, [=](int b, int e) { body(ctx, b, e); });
       };
-  int threads = int(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
-  return {run, nullptr, threads};
+  return {run, nullptr, eager_host_thread_count()};
 }
 
 }  // namespace tmol::kernels::detail

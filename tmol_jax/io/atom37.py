@@ -493,8 +493,10 @@ def _run_eager_atom37(
     return (result, context) if return_context else result
 
 
-def prepare_atom37_pose_builder(structure, context):
-    topology = prepare_atom37_biotite_topology(structure, context)
+def prepare_atom37_pose_builder(structure, context, *, unknown_residues="drop"):
+    topology = prepare_atom37_biotite_topology(
+        structure, context, unknown_residues=unknown_residues
+    )
     template = _canonical_form_from_plan(topology.plan)
     template.update(
         find_additional_disulfides=False, find_additional_cyclic_closures=False
@@ -513,6 +515,7 @@ def pose_stack_from_atom37_and_topology(
     biotite_structure,
     context,
     *,
+    unknown_residues="drop",
     optimize_hydrogens=True,
     optH_minimize=False,
     backprop_compatible_rebuild=True,
@@ -528,7 +531,9 @@ def pose_stack_from_atom37_and_topology(
         raise TypeError(
             "unsupported Atom37 constructor options: " + ", ".join(sorted(unknown))
         )
-    builder = prepare_atom37_pose_builder(biotite_structure, context)
+    builder = prepare_atom37_pose_builder(
+        biotite_structure, context, unknown_residues=unknown_residues
+    )
     builder.template.update(canonical_options)
     return _run_eager_atom37(
         builder,
