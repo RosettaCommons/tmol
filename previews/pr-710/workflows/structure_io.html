@@ -625,6 +625,28 @@ and surrounding coordinates when no internal-coordinate frame is available.
 Supplied coordinates remain unchanged. This reconstructs the selected chemical
 type; it does not add hydrogens to a different graph or infer protonation.
 An unanchored component remains unresolved and normal missing-atom checks apply.</p>
+<section id="unrecognized-residues">
+<h3>Unrecognized residues<a class="headerlink" href="#unrecognized-residues" title="Link to this heading">#</a></h3>
+<p>Across both PyTorch and JAX public structure readers (<code class="docutils literal notranslate"><span class="pre">pose_stack_from_file()</span></code>,
+<code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array()</span></code>, <code class="docutils literal notranslate"><span class="pre">io.canonical_form_from_biotite()</span></code>, and the JAX
+PDB/Biotite canonical helpers), water (<code class="docutils literal notranslate"><span class="pre">HOH</span></code>, <code class="docutils literal notranslate"><span class="pre">WAT</span></code>, <code class="docutils literal notranslate"><span class="pre">DOD</span></code>) is omitted silently
+and any other residue code absent from the active <code class="docutils literal notranslate"><span class="pre">CanonicalOrdering</span></code> is
+governed by <code class="docutils literal notranslate"><span class="pre">unknown_residues</span></code>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;drop&quot;</span></code> (default): omit unrecognized residues, emit a
+<code class="docutils literal notranslate"><span class="pre">UserWarning</span></code> listing every omitted residue code and location
+(<code class="docutils literal notranslate"><span class="pre">&lt;name&gt;</span> <span class="pre">(&lt;chain&gt;:&lt;res_id&gt;&lt;ins_code&gt;)</span></code>), and log <code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">3lc</span> <span class="pre">&lt;NAME&gt;</span> <span class="pre">(omitted</span> <span class="pre">...)</span></code>. Raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if no supported residues remain or if
+dropping a residue would break a declared covalent bond to a retained residue.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;raise&quot;</span></code>: raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> naming every unrecognized
+residue and location instead of omitting them.</p></li>
+</ul>
+<p>To retain ligands or noncanonical residues, pass <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> or
+supply their parameters via <code class="docutils literal notranslate"><span class="pre">ligand_params_files=</span></code>, <code class="docutils literal notranslate"><span class="pre">param_db=</span></code>, <code class="docutils literal notranslate"><span class="pre">context=</span></code>, or
+an extended <code class="docutils literal notranslate"><span class="pre">canonical_ordering=</span></code>. Callers that previously relied on silent
+filtering can keep the default (<code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;drop&quot;</span></code>), inspect the warning
+or log to see which residues were omitted, or migrate to
+<code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;raise&quot;</span></code> (or <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code>) for strict validation.</p>
+</section>
 <section id="explicit-polymer-gaps">
 <h3>Explicit polymer gaps<a class="headerlink" href="#explicit-polymer-gaps" title="Link to this heading">#</a></h3>
 <p>Pass <code class="docutils literal notranslate"><span class="pre">res_not_connected</span></code> to <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file</span></code> or
@@ -822,6 +844,7 @@ ligand bond, noncanonical residue, or preparation decision.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-six-functions">The six functions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#read-a-structure">Read a structure</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#unrecognized-residues">Unrecognized residues</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#explicit-polymer-gaps">Explicit polymer gaps</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reuse-prepared-ligand-parameters">Reuse prepared ligand parameters</a></li>
 </ul>
