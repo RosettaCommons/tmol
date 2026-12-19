@@ -542,6 +542,9 @@
 <p>Minimize a prepared <code class="docutils literal notranslate"><span class="pre">pose_stack</span></code> with a matching score function <code class="docutils literal notranslate"><span class="pre">sfxn</span></code>.
 Cartesian minimization moves atoms; kinematic minimization changes torsions and
 rigid-body degrees of freedom. FastRelax alternates packing and minimization.</p>
+<p>On PyTorch, <code class="docutils literal notranslate"><span class="pre">run_cart_min()</span></code> and <code class="docutils literal notranslate"><span class="pre">run_kin_min()</span></code> use CUDA graphs by default
+when the pose is on CUDA and the optimizer is <code class="docutils literal notranslate"><span class="pre">LBFGS_Armijo</span></code>. Pass
+<code class="docutils literal notranslate"><span class="pre">cuda_graph=False</span></code> for eager execution. CPU minimization always runs eagerly.</p>
 <section id="cartesian-minimization">
 <h2>Cartesian minimization<a class="headerlink" href="#cartesian-minimization" title="Link to this heading">#</a></h2>
 <p>Use <code class="docutils literal notranslate"><span class="pre">run_cart_min()</span></code> to optimize coordinates directly:</p>

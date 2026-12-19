@@ -664,6 +664,10 @@ table and channel counts, accumulation policy and table binder. See
 mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.</p>
+<p>New connection scores start with the connection table. Leave
+<code class="docutils literal notranslate"><span class="pre">block_type_prefix</span></code> at its default. This flag preserves the leading block
+types in two older layouts. The registry supplies the same offset to the
+Python renderer and the generated native dispatch.</p>
 <p>For terms that support <code class="docutils literal notranslate"><span class="pre">movable_blocks</span></code>, share the native dependency check
 between whole-pose and block-pair scoring. A torsion can depend on a movable
 neighbor even if both blocks in its output pair are frozen. Compare the sum
@@ -689,9 +693,10 @@ shift can use the following method.</p>
 preserve annotation identity and mutable parameters. A new execution
 family needs an adapter for its calling convention.</p>
 <p><a class="reference internal" href="workflows/tensor_energy.html"><span class="std std-doc">Tensor modules and plans</span></a> use the same registry.
-A term using an existing pattern works through the ordinary scorer, including
-when other terms are fused. The fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>
-only changes when extending fusion. The shared <code class="docutils literal notranslate"><span class="pre">test_individual_native_module</span></code>
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/score_record.py</span></code> derives the portable topology and shared
+tables from each execution pattern. A new term using an existing pattern
+works alongside fused terms. Only a change to fusion requires updating the
+fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>. The shared <code class="docutils literal notranslate"><span class="pre">test_individual_native_module</span></code>
 in <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_shared_tensor_energy_store.py</span></code> compares each registered
 native term’s energy and coordinate gradient with its portable module.</p>
 <p>Rebuild both native extensions and run the stock term contract in
@@ -755,7 +760,7 @@ planning; both frontends rebuild moved hydrogens through the same native
 <li><p><strong>Torch-free JAX execution</strong>: Plain PDB loading (<code class="docutils literal notranslate"><span class="pre">pose_stack_from_pdb</span></code>),
 sequence construction, and <code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> import neither <code class="docutils literal notranslate"><span class="pre">torch</span></code> nor
 <code class="docutils literal notranslate"><span class="pre">atomworks</span></code>. Full mmCIF/AtomWorks preparation uses <code class="docutils literal notranslate"><span class="pre">biotite==2.0.0</span></code> and
-<code class="docutils literal notranslate"><span class="pre">atomworks&gt;=3.1.0</span></code> without requiring PyTorch when PyTorch is absent.</p></li>
+<code class="docutils literal notranslate"><span class="pre">atomworks&gt;=3.1.2</span></code>. AtomWorks can import PyTorch if it is installed.</p></li>
 <li><p><strong>Bounded host caches</strong>: <code class="docutils literal notranslate"><span class="pre">PreparationCache(max_entries=8)</span></code> retains prepared
 host metadata under weak source identity without owning device synchronization.</p></li>
 </ul>

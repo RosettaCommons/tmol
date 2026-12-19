@@ -661,15 +661,18 @@ and are applied by atom index. There is no charge-mode switch.</p>
 </section>
 <section id="containers">
 <h2>Containers<a class="headerlink" href="#containers" title="Link to this heading">#</a></h2>
+<p>Use a base image that meets the <a class="reference internal" href="#local-setup"><span class="std std-ref">build requirements</span></a>. These
+recipes install development dependencies. Inside the container, run the
+local setup commands from <code class="docutils literal notranslate"><span class="pre">/tmol_host</span></code> starting with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span></code>.
+This builds the matching <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> from the mounted checkout.</p>
 <p>Docker:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>tmol-dev<span class="w"> </span>-f<span class="w"> </span>containers/docker/tmol-dev.Dockerfile<span class="w"> </span>.
-docker<span class="w"> </span>run<span class="w"> </span>--gpus<span class="w"> </span>all<span class="w"> </span>-it<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">pwd</span><span class="k">)</span><span class="s2">:/tmol_host"</span><span class="w"> </span>-w<span class="w"> </span>/tmol_host<span class="w"> </span>tmol-dev<span class="w"> </span>bash
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>-e<span class="w"> </span>.
+docker<span class="w"> </span>run<span class="w"> </span>--gpus<span class="w"> </span>all<span class="w"> </span>-it<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/tmol_host"</span><span class="w"> </span>--entrypoint<span class="w"> </span>bash<span class="w"> </span>tmol-dev
 </pre></div>
 </div>
 <p>Apptainer:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>apptainer<span class="w"> </span>build<span class="w"> </span>tmol-dev.sif<span class="w"> </span>containers/apptainer/tmol-dev.def
-apptainer<span class="w"> </span>run<span class="w"> </span>--nv<span class="w"> </span>--bind<span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">pwd</span><span class="k">)</span><span class="s2">:/tmol_host"</span><span class="w"> </span>tmol-dev.sif
+apptainer<span class="w"> </span>shell<span class="w"> </span>--nv<span class="w"> </span>--bind<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/tmol_host"</span><span class="w"> </span>--pwd<span class="w"> </span>/tmol_host<span class="w"> </span>tmol-dev.sif
 </pre></div>
 </div>
 </section>
@@ -713,22 +716,23 @@ can differ from releases before this refactor.</p>
 <h2>Releasing<a class="headerlink" href="#releasing" title="Link to this heading">#</a></h2>
 <p>Versioned wheel and sdist publication happens from <code class="docutils literal notranslate"><span class="pre">v*</span></code> tags. The tag version
 must match <code class="docutils literal notranslate"><span class="pre">[project].version</span></code> in <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>.</p>
-<p><code class="docutils literal notranslate"><span class="pre">scripts/release_matrix.py</span></code> defines 21 wheels: 9 CPU/API wheels and 12 CUDA
+<p><code class="docutils literal notranslate"><span class="pre">scripts/release_matrix.py</span></code> defines 21 native wheels: 9 CPU/API wheels and 12 CUDA
 operator wheels across Python 3.12–3.14 and supported platforms. CUDA builds
 use a toolkit floor of 12.8 or 13.0, independent of the build-time Torch minor.
-All three project versions and the extras/dependencies must agree.</p>
-<p>CI audits each wheel for unstable PyTorch C++ imports and tests the <strong>same
+The source build also produces one platform-independent <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> wheel
+and its source distribution. All install checks and publication use the same
+core wheel. Recovery requires the original run’s <code class="docutils literal notranslate"><span class="pre">core-dist</span></code>, <code class="docutils literal notranslate"><span class="pre">sdist</span></code> and
+native wheel artifacts. Keep the root, CUDA and JAX versions and dependency
+pins in sync; the core package takes its version from the root project.</p>
+<p>CI audits native wheels for unstable PyTorch C++ imports and tests the <strong>same
 binary</strong> against PyTorch 2.11 and 2.14 where CUDA availability permits. It also
 checks native scoring/gradients, actual pip resolution through staging indexes,
-source metadata, wheel contents, and RECORD hashes before publication. All
-three distributions go to PyPI without renaming wheels or adding local versions.
-The existing <code class="docutils literal notranslate"><span class="pre">PYPI_API_TOKEN</span></code> repository secret must cover <code class="docutils literal notranslate"><span class="pre">tmol-ops-cu12</span></code> and
-<code class="docutils literal notranslate"><span class="pre">tmol-ops-cu13</span></code> as well as <code class="docutils literal notranslate"><span class="pre">tmol</span></code>. For the first upload, an account-scoped token
-can create both new projects; a token scoped only to <code class="docutils literal notranslate"><span class="pre">tmol</span></code> cannot. The workflow
-uploads both CUDA distributions before the base release, so missing project
-access stops publication before new base extras become visible. No separate
-package index or user-side build is needed. Publication remains gated on the
-complete wheel matrix and CPU/GPU installation checks.</p>
+source metadata, wheel contents, and RECORD hashes before publication.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">PYPI_API_TOKEN</span></code> repository secret must cover <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol-ops-cu12</span></code>,
+<code class="docutils literal notranslate"><span class="pre">tmol-ops-cu13</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol</span></code>, including permission to create any new project
+on its first upload. The workflow publishes the core and both CUDA distributions
+before <code class="docutils literal notranslate"><span class="pre">tmol</span></code> so all pinned dependencies are available. For JAX packages,
+follow the <a class="reference internal" href="../jax.html"><span class="std std-doc">source build instructions</span></a>.</p>
 </section>
 <section id="code-style">
 <h2>Code style<a class="headerlink" href="#code-style" title="Link to this heading">#</a></h2>
