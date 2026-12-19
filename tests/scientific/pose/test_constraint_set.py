@@ -7,7 +7,7 @@ import pytest
 
 from tmol_core.runtime import get_runtime, to_numpy
 from tests.data import data_path
-from tests.scientific.score import pdb_pose, single_term
+from tests.scientific.score import pdb_pose, repack_rotamers, single_term
 from . import pdb_fragment
 
 
@@ -102,6 +102,79 @@ def test_constraint_set_validates_inputs(api, backend, device):
 @pytest.fixture
 def score(api, default_database, device):
     return single_term(api, default_database, device, "constraint")
+
+
+@pytest.fixture
+def repacked_valines(api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("VVVV", device=device)
+    return repack_rotamers(api, pose, default_database)
+
+
+def test_single_coordinate_constraint_scores_each_rotamer(
+    api, backend, device, repacked_valines, score
+):
+    pose, rots = repacked_valines
+    (term,) = score.all_terms()
+    atom = pose.block_type(0, 0).atom_to_idx["CG1"]
+    cs = api.ConstraintSet.create_empty(device=device).add_constraints(
+        term.harmonic_coordinate,
+        backend.array([[[0, 0, atom]]], np.int32),
+        backend.array([[0, 0, 0, 0, 1]], np.float32),
+    )
+    module = score.render_rotamer_scoring_module(pose.replace(constraint_set=cs), rots)
+    values, (_, i, j) = backend.sparse_scores(module, rots.coords)
+    n = int(rots.n_rots_for_block[0, 0])
+    assert n > 1
+    np.testing.assert_array_equal(i, np.arange(n))
+    np.testing.assert_array_equal(j, i)
+    xyz = to_numpy(rots.coords)[to_numpy(rots.coord_offset_for_rot)[:n] + atom]
+    np.testing.assert_allclose(values, (xyz**2).sum(-1), rtol=2e-6)
+
+
+def test_constraint_preserves_interleaved_atom_order(
+    api, backend, device, repacked_valines, score
+):
+    pose, rots = repacked_valines
+    (term,) = score.all_terms()
+    # The angle spans two blocks, with its vertex on the second block.
+    atoms = [[0, 0, 0], [0, 1, 0], [0, 0, 1]]
+    cs = api.ConstraintSet.create_empty(device=device).add_constraints(
+        term.harmonic_angle,
+        backend.array([atoms], np.int32),
+        backend.array([[0, 1]], np.float32),
+    )
+    module = score.render_rotamer_scoring_module(pose.replace(constraint_set=cs), rots)
+    values, (_, i, j) = backend.sparse_scores(module, rots.coords)
+    assert len(values) == np.prod(to_numpy(rots.n_rots_for_block)[0, :2])
+    xyz, start = to_numpy(rots.coords), to_numpy(rots.coord_offset_for_rot)
+    u = xyz[start[i]] - xyz[start[j]]
+    v = xyz[start[i] + 1] - xyz[start[j]]
+    angle = np.arctan2(np.linalg.norm(np.cross(u, v), axis=-1), (u * v).sum(-1))
+    np.testing.assert_allclose(values, angle**2, rtol=2e-5, atol=1e-6)
+
+
+def test_constraint_render_checks_atoms_and_sparse_block_count(
+    api, backend, device, repacked_valines, score
+):
+    pose, rots = repacked_valines
+    cs = api.ConstraintSet.create_empty(device=device)
+    # This index would silently borrow the first atom of the next residue.
+    padding = pose.block_type(0, 0).n_atoms
+    invalid = cs.add_constraints(_one_constraint, backend.array([[[0, 0, padding]]]))
+    bad_pose = pose.replace(constraint_set=invalid)
+    with pytest.raises(ValueError, match="molecular padding"):
+        score.render_whole_pose_scoring_module(bad_pose)
+    with pytest.raises(ValueError, match="molecular padding"):
+        score.render_rotamer_scoring_module(bad_pose, rots)
+    three = cs.add_constraints(
+        _one_constraint, backend.array([[[0, i, 0] for i in range(3)]])
+    )
+    pose = pose.replace(constraint_set=three)
+    np.testing.assert_allclose(
+        to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords)), [1]
+    )
+    with pytest.raises(NotImplementedError, match="more than two blocks"):
+        score.render_rotamer_scoring_module(pose, rots)
 
 
 @pytest.fixture

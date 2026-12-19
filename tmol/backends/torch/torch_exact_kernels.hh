@@ -844,7 +844,14 @@ std::vector<Tensor> expand_constraint_typed(
       tv<Int, 1, D>(a[3]),
       tv<Vec<Int, 3>, 1, D>(a[2]),
       tv<Int, 2, D>(a[4]),
-      tv<Int, 2, D>(a[5])};
+      tv<Int, 2, D>(a[5]),
+      a.size() == 7 ? tv<Int, 2, D>(a[6]) : TView<Int, 2, D>{}};
+  auto groups = ctx.lockstep_group_for_block;
+  TORCH_CHECK(
+      groups.size(0) == 0
+          || (groups.size(0) == ctx.n_conformers.size(0)
+              && groups.size(1) == ctx.n_conformers.size(1)),
+      "lockstep groups must match the block layout");
   int const n =
       score::common::checked_dispatch_size(a[0].size(0), "constraint rows");
   ContextManager mgr;
