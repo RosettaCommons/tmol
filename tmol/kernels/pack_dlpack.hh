@@ -14,7 +14,6 @@
 #include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/score/common/rotamer_dispatch.hh>
-#include <tmol/score/constraint/potentials/constraint_topology.hh>
 
 namespace tmol::kernels {
 
@@ -552,35 +551,9 @@ void execute_dlpack_rotamer_candidates(
   } else if (op == 4) {
     // constraint_candidates: 7 inputs -> (owners, c_idx, c_atoms, indices)
     check(in_span.size() == 7, "rot_cand op=4 expects 7 inputs");
-    using namespace score::constraint::potentials;
-    auto a0 = in.template v<Vec<I, 3>, 2>(0, {-1, 4});
-    int64_t n = a0.size(0);
-    auto a1 = in.template v<I, 1>(1, {n});
-    auto a2 = in.template v<Vec<I, 3>, 1>(2, {n});
-    auto a3 = in.template v<I, 1>(3, {-1});
-    auto a4 = in.template v<I, 2>(4, {-1, -1});
-    int64_t p = a4.size(0), b = a4.size(1);
-    auto a5 = in.template v<I, 2>(5, {p, b});
-    auto a6 = in.template v<I, 2>(6, {p, b});
-    ConstraintCandidateTopology<I, D> ctx{a0, a1, a3, a2, a4, a5, a6};
-    int rows = score::common::checked_dispatch_product(n, 2, "cnst rows");
-    auto counts = OwnedPack<int64_t, 1, D>::zeros({rows});
-    constraint_candidate_count_native<KernelOps, D>(mgr, ctx, counts.view);
-    auto offs = OwnedPack<int64_t, 1, D>::zeros({rows});
-    auto [total, owners] = expand_counts<OwnedPack<I, 1, D>>(
-        mgr, counts.view, offs.view, rows, "cnst total");
-    auto c_idx = OwnedPack<I, 1, D>::zeros({total});
-    auto c_atoms = OwnedPack<Vec<I, 4>, 1, D>::zeros({total});
-    auto indices = OwnedPack<Vec<I, 3>, 1, D>::zeros({total});
-    constraint_candidate_fill_native<KernelOps, D>(
-        mgr,
-        ctx,
-        true,
-        offs.view,
-        owners.view,
-        c_idx.view,
-        c_atoms.view,
-        indices.view);
+    auto [owners, c_idx, c_atoms, indices] =
+        constraint_rotamer_dispatch<OwnedPack, I>(
+            mgr, bind_constraint_topology<I>(in));
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
     out_ptrs[1] = std::move(c_idx).release_dlpack(false);

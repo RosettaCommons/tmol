@@ -11,13 +11,14 @@
 #include <tmol/score/common/connected_rotamer_dispatch.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/load_balance.hh>
+#include <tmol/score/constraint/potentials/constraint_topology.hh>
 
 namespace tmol::kernels {
 
 namespace detail {
-template <Device D>
+template <typename Int, Device D>
 void check_rotamer_groups(
-    TView<int32_t, 2, D> groups, int64_t poses, int64_t blocks) {
+    TView<Int, 2, D> groups, int64_t poses, int64_t blocks) {
   check(
       groups.size(0) == 0
           || (groups.size(0) == poses && groups.size(1) == blocks),
@@ -50,7 +51,8 @@ auto expand_counts(
     const char* label) {
   int total = scan_counts(mgr, counts, offsets, cells, label);
   if constexpr (D == Device::CUDA)
-    score::common::checked_load_balance_extent(total, cells);
+    score::common::checked_load_balance_extent(
+        total, cells, KernelOps<D>::load_balance_spacing());
   auto owners = Owners::empty({total});
   if (total)
     KernelOps<D>::load_balance_into(
@@ -143,6 +145,67 @@ auto backbone_rotamer_dispatch(
         indices.view,
         groups);
   return std::make_tuple(std::move(owners), std::move(indices));
+}
+
+// Both frontends pass the same six topology tensors. The optional seventh
+// identifies blocks whose conformers must move together.
+template <typename Int, Device D>
+auto bind_constraint_topology(Views<D> in) {
+  auto atoms = in.template v<Vec<Int, 3>, 2>(0, {-1, 4});
+  auto counts = in.template v<Int, 2>(4, {-1, -1});
+  int64_t n = atoms.size(0), p = counts.size(0), b = counts.size(1);
+  TView<Int, 2, D> groups{};
+  if (in.size() == 7) {
+    groups = in.template v<Int, 2>(6, {-1, -1});
+    detail::check_rotamer_groups(groups, p, b);
+  }
+  return score::constraint::potentials::ConstraintCandidateTopology<Int, D>{
+      atoms,
+      in(1, {n}),
+      in(3, {-1}),
+      in(2, {n}),
+      counts,
+      in(5, {p, b}),
+      groups};
+}
+
+// Two-body rows precede one-body rows. Keep the source row for gathering
+// live callback parameters, even when several rows share a rotamer pair.
+template <
+    template <typename, size_t, Device> class Pack,
+    typename Index,
+    typename Int,
+    Device D>
+auto constraint_rotamer_dispatch(
+    ContextManager& mgr,
+    score::constraint::potentials::ConstraintCandidateTopology<Int, D> ctx) {
+  using namespace score::constraint::potentials;
+  int cells = score::common::checked_dispatch_product(
+      ctx.atoms.size(0), 2, "constraint count dispatch");
+  auto counts = Pack<int64_t, 1, D>::empty({cells});
+  auto offsets = Pack<int64_t, 1, D>::empty({cells});
+  if (cells)
+    constraint_candidate_count_native<KernelOps, D>(mgr, ctx, counts.view);
+  auto [total, owners] = expand_counts<Pack<Int, 1, D>>(
+      mgr, counts.view, offsets.view, cells, "expanded constraint rows");
+  auto sources = Pack<Int, 1, D>::empty({total});
+  auto atoms = Pack<Vec<Int, 4>, 1, D>::empty({total});
+  auto indices = Pack<Vec<Index, 3>, 1, D>::empty({total});
+  if (total)
+    constraint_candidate_fill_native<KernelOps, D>(
+        mgr,
+        ctx,
+        true,
+        offsets.view,
+        owners.view,
+        sources.view,
+        atoms.view,
+        indices.view);
+  return std::make_tuple(
+      std::move(owners),
+      std::move(sources),
+      std::move(atoms),
+      std::move(indices));
 }
 
 }  // namespace tmol::kernels

@@ -838,51 +838,29 @@ std::vector<Tensor> expand_constraint_typed(
     const std::vector<Tensor>& args_in, bool expanded) {
   using namespace score::constraint::potentials;
   auto a = contig_vec(args_in);
-  ConstraintCandidateTopology<Int, D> ctx{
-      tv<Vec<Int, 3>, 2, D>(a[0]),
-      tv<Int, 1, D>(a[1]),
-      tv<Int, 1, D>(a[3]),
-      tv<Vec<Int, 3>, 1, D>(a[2]),
-      tv<Int, 2, D>(a[4]),
-      tv<Int, 2, D>(a[5]),
-      a.size() == 7 ? tv<Int, 2, D>(a[6]) : TView<Int, 2, D>{}};
-  auto groups = ctx.lockstep_group_for_block;
-  TORCH_CHECK(
-      groups.size(0) == 0
-          || (groups.size(0) == ctx.n_conformers.size(0)
-              && groups.size(1) == ctx.n_conformers.size(1)),
-      "lockstep groups must match the block layout");
-  int const n =
-      score::common::checked_dispatch_size(a[0].size(0), "constraint rows");
+  std::array<TensorRef, 7> refs;
+  for (size_t i = 0; i < a.size(); ++i) {
+    TORCH_CHECK(
+        a[i].device() == a[0].device()
+            && a[i].scalar_type() == a[0].scalar_type(),
+        "constraint indices must share a device and dtype");
+    refs[i] = to_ref(a[i]);
+  }
+  auto ctx =
+      kernels::bind_constraint_topology<Int, D>({{refs.data(), a.size()}});
   ContextManager mgr;
-  if (!expanded) {
-    auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({n});
-    auto srcs = TPack<Int, 1, D>::empty({n});
-    auto inds = TPack<Vec<Int, 3>, 1, D>::empty({n});
-    constraint_candidate_fill_native<KernelOps, D, Int, Int>(
-        mgr, ctx, false, {}, {}, srcs.view, atoms.view, inds.view);
+  if (expanded) {
+    auto [owners, srcs, atoms, inds] =
+        kernels::constraint_rotamer_dispatch<TorchPack, int64_t>(mgr, ctx);
     return {atoms.tensor, srcs.tensor, inds.tensor};
   }
-  int const gens =
-      score::common::checked_dispatch_product(n, 2, "constraint gens");
-  auto counts = TPack<int64_t, 1, D>::empty({gens});
-  auto offsets = TPack<int64_t, 1, D>::zeros({gens});
-  if (gens)
-    constraint_candidate_count_native<KernelOps, D>(mgr, ctx, counts.view);
-  auto [total, owners] = kernels::expand_counts<TPack<Int, 1, D>>(
-      mgr, counts.view, offsets.view, gens, "expanded constraint rows");
-  auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({total});
-  auto srcs = TPack<Int, 1, D>::empty({total});
-  auto inds = TPack<Vec<int64_t, 3>, 1, D>::empty({total});
-  constraint_candidate_fill_native<KernelOps, D, Int, int64_t>(
-      mgr,
-      ctx,
-      true,
-      offsets.view,
-      owners.view,
-      srcs.view,
-      atoms.view,
-      inds.view);
+  int const n = score::common::checked_dispatch_size(
+      ctx.atoms.size(0), "constraint rows");
+  auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({n});
+  auto srcs = TPack<Int, 1, D>::empty({n});
+  auto inds = TPack<Vec<Int, 3>, 1, D>::empty({n});
+  constraint_candidate_fill_native<KernelOps, D, Int, Int>(
+      mgr, ctx, false, {}, {}, srcs.view, atoms.view, inds.view);
   return {atoms.tensor, srcs.tensor, inds.tensor};
 }
 
