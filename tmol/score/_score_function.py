@@ -610,8 +610,8 @@ class ScoreFunction(ScoreTermLifecycle):
         return modules
 
     def _prepare_pose(self, pose_stack):
-        # Share one snapshot of mutable host indices across all rendered terms.
-        pose_stack = pose_stack._snapshot_host_topology()
+        # All terms must see the same layout, including during a later backward.
+        pose_stack = pose_stack._snapshot_host_topology(versioned=True)
         self.pre_work_initialization(pose_stack)
         return pose_stack
 

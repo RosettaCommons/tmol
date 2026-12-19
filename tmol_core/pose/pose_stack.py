@@ -208,18 +208,25 @@ class PoseStack:
     near_blocks = property(lambda self: self._ensure_bondsep().near_blocks)
     bondsep = property(lambda self: self._ensure_bondsep().bondsep)
 
-    def _snapshot_host_topology(self) -> PoseStack:
-        """Copy mutable NumPy indices before caching a layout by array identity."""
+    def _snapshot_host_topology(self, *, versioned: bool = False) -> PoseStack:
+        """Copy host indices and, for reusable tasks, unversioned device arrays."""
+        b = self._backend()
 
         def copies(obj, names):
-            # A CPU transfer can share storage with its NumPy input.
-            return {
-                name: self._backend().from_numpy(value.copy(), device=self.device)
-                for name in names
-                if isinstance(value := getattr(obj, name), np.ndarray)
-            }
+            result = {}
+            for name in names:
+                value = getattr(obj, name)
+                if isinstance(value, np.ndarray):
+                    # A CPU transfer can share storage with its NumPy input.
+                    result[name] = b.from_numpy(value.copy(), device=self.device)
+                elif versioned and b.array_version(value) is None:
+                    result[name] = b.clone(value)
+            return result
 
-        updates = copies(self, _TOPOLOGY_ARRAYS)
+        indices = _TOPOLOGY_ARRAYS
+        if self._chain_id is not None:
+            indices += ("chain_id",)
+        updates = copies(self, indices)
         sep = self.inter_block_bondsep
         if isinstance(sep, np.ndarray):
             updates["inter_block_bondsep"] = self._ensure_bondsep()
@@ -227,6 +234,8 @@ class PoseStack:
             fields = copies(sep, ("near_blocks", "bondsep"))
             if fields:
                 updates["inter_block_bondsep"] = attr.evolve(sep, **fields)
+        elif versioned and sep is not None and b.array_version(sep) is None:
+            updates["inter_block_bondsep"] = b.clone(sep)
         return self.replace(**updates) if updates else self
 
     # ---------- Lazy rotamer-view attributes ----------

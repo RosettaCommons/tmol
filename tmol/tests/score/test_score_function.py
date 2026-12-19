@@ -661,14 +661,21 @@ def test_large_cpu_spatial_neighbor_build_is_deterministic(
     torch.testing.assert_close(compact_scores, legacy_scores, atol=1e-5, rtol=1e-5)
 
 
-def test_block_pair_gradients_after_inference_setup(default_database, torch_device):
+@pytest.mark.parametrize("inference_indices", [False, True])
+def test_block_pair_gradients_after_inference_setup(
+    default_database, torch_device, inference_indices
+):
     pose = tmol.extended_pose_stack_from_sequences("LSVA", device=torch_device)
+    other = tmol.extended_pose_stack_from_sequences("ISVA", device=torch_device)
     score = ScoreFunction(default_database, device=torch_device)
     score.set_weight(ScoreType.fa_elec, 1.0)
     render = score.render_block_pair_scoring_module
     with torch.inference_mode():
-        scorer = render(pose.replace())
+        source = pose.clone() if inference_indices else pose.replace()
+        scorer = render(source)
         scorer(pose.coords)
+        if inference_indices:
+            source.block_type_ind.copy_(other.block_type_ind)
 
     def evaluate(module):
         coords = pose.coords.detach().requires_grad_()
