@@ -26,6 +26,9 @@ class _Store(ts.BaseEnergyTensorStore):
     def _bind_plan(self, key, plan):
         return plan
 
+    def _is_gpu_device(self):
+        return False
+
 
 def test_overlapping_prefetch():
     with _Store(2) as store:
@@ -150,15 +153,31 @@ def test_ragged_layout_cache_does_not_pin_plans():
     with _Store(1, cache_bytes=1) as store:
         a, b = Plan(1, 2, 3), Plan(2, 1)
         packed = store._pack_batch(build, [a, b])
+        assert store._pack_batch(build, [a, b]) is not packed
+        graph, shifts = packed
+        size = shifts.nbytes + sum(x.nbytes for x in graph.values())
+        store.max_cached_gpu_bytes = size
+        packed = store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == size
         assert store._pack_batch(build, [a, b]) is packed
         assert store._pack_batch(build, [b, a]) is not packed
+        assert store._pack_batch(build, [a, b]) is not packed
+
+        # A newly acquired plan takes priority over cached batch layouts.
+        store.prefetch(["aa"])
+        store.acquire_batch(["aa"])
+        assert store.stats()["cached_gpu_bytes"] == 1
+        store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == 1
+        store.max_cached_gpu_bytes = size + 1
+        store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == size + 1
         old = ref(a)
         del a
         assert old() is None
         store.clear_cache()
-        assert store._packed_batches.cache_info().currsize == 0
+        assert store.stats()["cached_gpu_bytes"] == 0
 
-    graph, shifts = packed
     np.testing.assert_array_equal(shifts[:, :, 0], [[0, 0, 0], [1, 6, 6]])
     np.testing.assert_array_equal(graph["n_rots_for_block"], [[1, 2, 3], [2, 1, 0]])
     np.testing.assert_array_equal(graph["rot_offset_for_block"], [[0, 1, 3], [6, 8, 0]])

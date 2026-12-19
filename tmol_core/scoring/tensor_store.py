@@ -578,10 +578,13 @@ class BaseEnergyTensorStoreWriter:
             return row
 
 
-def _pack_static_batch(build, device, refs):
-    # The caller owns the plans throughout the lookup. The cache must not pin them.
-    data = pack_rotamer_layouts([r()._rot_np for r in refs])
-    return build(data, device)
+def _layout_bytes(value):
+    """The graph rows and shift views cover disjoint slices of device storage."""
+    if isinstance(value, dict):
+        return sum(map(_layout_bytes, value.values()))
+    if isinstance(value, tuple):
+        return sum(map(_layout_bytes, value))
+    return 0 if isinstance(value, int) else value.nbytes
 
 
 class BaseEnergyTensorStore:
@@ -695,14 +698,32 @@ class BaseEnergyTensorStore:
             if prefetch_workers > 0
             else None
         )
-        self._packed_batches = lru_cache(
-            maxsize=256 if self.max_cached_gpu_bytes else 0
-        )(_pack_static_batch)
+        self._packed_batches = OrderedDict()
+        self._packed_bytes = 0
+
+    def _trim_batches(self):
+        # Plans take priority. Batch layouts may reuse only the space left over.
+        available = self.max_cached_gpu_bytes - self._cached_gpu_bytes
+        while self._packed_bytes > available or len(self._packed_batches) > 256:
+            size, _ = self._packed_batches.popitem(last=False)[1]
+            self._packed_bytes -= size
 
     def _pack_batch(self, build: Callable, plans: Sequence[Any]) -> Any:
         # Object addresses can be reused as plans leave the LRU. Weak keys
         # distinguish the replacement and do not retain the original plan.
-        return self._packed_batches(build, self.device, tuple(map(ref, plans)))
+        key = build, tuple(map(ref, plans))
+        with self._bind_lock:
+            if (item := self._packed_batches.get(key)) is not None:
+                self._packed_batches.move_to_end(key)
+                return item[1]
+            data = pack_rotamer_layouts([p._rot_np for p in plans])
+            packed = build(data, self.device)
+            size = _layout_bytes(packed)
+            if 0 < size <= self.max_cached_gpu_bytes - self._cached_gpu_bytes:
+                self._packed_batches[key] = size, packed
+                self._packed_bytes += size
+                self._trim_batches()
+            return packed
 
     @staticmethod
     def _resolve_score_dtype(dtype: Any) -> Any:
@@ -932,24 +953,27 @@ class BaseEnergyTensorStore:
         return deepcopy(_flat_row(self.rows[key]))
 
     def stats(self) -> dict[str, int]:
-        return {
-            "cached_entries": len(self._gpu_cache),
-            "cached_gpu_bytes": self._cached_gpu_bytes,
-            "parameter_gpu_bytes": (
-                self.parameters.nbytes if self._is_gpu_device() else 0
-            ),
-            "cache_hits": self._cache_hits,
-            "cache_misses": self._cache_misses,
-            "cache_evictions": self._cache_evictions,
-            "loads": self._loads,
-            "prefetch_batches": self._prefetch_batches,
-            "prefetch_hits": self._prefetch_hits,
-        }
+        # A binding in progress can still roll back its parameter conversions.
+        with self._bind_lock:
+            return {
+                "cached_entries": len(self._gpu_cache),
+                "cached_gpu_bytes": self._cached_gpu_bytes + self._packed_bytes,
+                "parameter_gpu_bytes": (
+                    self.parameters.nbytes if self._is_gpu_device() else 0
+                ),
+                "cache_hits": self._cache_hits,
+                "cache_misses": self._cache_misses,
+                "cache_evictions": self._cache_evictions,
+                "loads": self._loads,
+                "prefetch_batches": self._prefetch_batches,
+                "prefetch_hits": self._prefetch_hits,
+            }
 
     def clear_cache(self) -> None:
-        self._packed_batches.cache_clear()
-        self._gpu_cache.clear()
-        self._cached_gpu_bytes = 0
+        with self._bind_lock:
+            self._packed_batches.clear()
+            self._gpu_cache.clear()
+            self._packed_bytes = self._cached_gpu_bytes = 0
         self._deferred_keys = None
         with self._prefetch_lock:
             futs = [fut for _, fut in self._prefetched.values()]
@@ -1037,6 +1061,7 @@ class BaseEnergyTensorStore:
             self._cache_evictions += 1
         self._gpu_cache[key] = (ebytes, bound, self._bound_version(bound))
         self._cached_gpu_bytes += ebytes
+        self._trim_batches()
 
     def _batch_sizes(self, keys: Sequence[str]) -> dict[str, int]:
         sizes = {}
@@ -1144,7 +1169,8 @@ class BaseEnergyTensorStore:
         """Borrow cached plans for scoring without rebuilding their scorers."""
         if not (unique := self._batch_sizes(keys)):
             return {}
-        staged = {k: self._cache_lookup(k) for k in unique}
+        with self._bind_lock:
+            staged = {k: self._cache_lookup(k) for k in unique}
         missing = [k for k, bound in staged.items() if bound is None]
         self._cache_misses += len(missing)
         futures = {}

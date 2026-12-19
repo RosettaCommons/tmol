@@ -134,10 +134,10 @@ Pass byte limits when opening `EnergyTensorStore`:
 - `max_batch_bytes` limits the decoded records for distinct keys in a batch.
 - `max_parameter_bytes` covers shared tables, including conversions for the
   scoring precision and native indices.
-- `max_cached_gpu_bytes` limits the plans retained for reuse. PyTorch counts
-  the record and additional CUDA storage for the prepared scorer and OptH.
-  A larger plan still runs but leaves the cache unchanged. Set this limit
-  to zero to disable caching.
+- `max_cached_gpu_bytes` limits stored plans and layouts for batched OptH.
+  Plans take priority. PyTorch counts the record and additional CUDA storage
+  for the prepared scorer and OptH. A larger plan still runs but leaves the
+  cache unchanged. Set this limit to zero to disable caching.
 
 Leave room for input coordinates, active batches, working memory and any
 plans you keep after the store evicts them.
