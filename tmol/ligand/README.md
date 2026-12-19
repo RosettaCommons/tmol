@@ -317,12 +317,13 @@ All three input modes converge on a single typing/build/inject core.
 
 ```mermaid
 flowchart TD
-    M2["MOL2 file"] -->|authoritative MMFF94 charges:\nnames, coords, bonds, charges verbatim| CORE
-    M2 -->|non-authoritative charges:\nSMILES from bond table| SM
+    M2["MOL2 file"] -->|preserve prepared protonation and charges| REF
+    M2 -->|regenerate chemistry from bond table| SM
     CIF["CIF file"] -->|SMILES from bond table| SM
     SMI["SMILES string"] --> SM
 
-    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 charges (RDKit)"] --> CORE
+    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 or EEM charges"] --> REF
+    REF["Reference geometry: optimized conformer\nor input coordinates for MOL2 geometry=keep"] --> CORE
 
     subgraph CORE [Typing / build / inject]
         T["assign Rosetta atom types (RDKit)"] --> B["build RawResidueType"]

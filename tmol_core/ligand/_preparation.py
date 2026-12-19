@@ -413,7 +413,9 @@ def _rename_atoms_to_cif(
 
 def _validate_geometry(geometry):
     if geometry not in ("optimize", "keep"):
-        raise ValueError("MOL2 geometry must be optimize or keep")
+        raise ValueError(
+            f'MOL2 geometry must be "optimize" or "keep", got {geometry!r}'
+        )
 
 
 def prepare_single_ligand(
@@ -1010,7 +1012,7 @@ def _prepare_ligand_via_smiles(
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
-    keep_geometry: bool = False,
+    geometry: str = "optimize",
     conformer_execution=None,
 ) -> LigandPreparation:
     """Prepare one ligand through the unified CIF -> SMILES -> params path.
@@ -1029,6 +1031,7 @@ def _prepare_ligand_via_smiles(
             random, which makes the measured bonded parameters differ between
             runs of the same input.
         input_hydrogen_names: See :func:`prepare_single_ligand`.
+        geometry: Use the optimized SMILES conformer or keep the input geometry.
 
     Returns:
         The :class:`LigandPreparation`.
@@ -1065,7 +1068,8 @@ def _prepare_ligand_via_smiles(
         prep = prepare_single_ligand(
             smiles_info,
             name_source=ligand_info,
-            geometry="keep" if keep_geometry else None,
+            # The generated conformer has already been optimized.
+            geometry=None if geometry == "optimize" else geometry,
             assign_ring_chis=assign_ring_chis,
             generate_heavy_chi_samples=generate_heavy_chi_samples,
             input_hydrogen_names=input_hydrogen_names,
@@ -2648,20 +2652,27 @@ def _prepare_mol2(
     from tmol_core.ligand._detect import _nonstandard_residue_info_from_file
 
     if mode not in ("keep", "auto", "regenerate"):
-        raise ValueError("MOL2 mode must be keep, auto, or regenerate")
+        raise ValueError(
+            f'MOL2 mode must be "keep", "auto", or "regenerate", got {mode!r}'
+        )
     _validate_geometry(geometry)
     lig = _nonstandard_residue_info_from_file(mol2_path, res_name=res_name)
-    if mode == "regenerate":
-        lig = _without_oxyacid_overprotonation(lig)
     try:
-        if mode == "keep" or (mode == "auto" and not lig.protonate):
+        if mode != "regenerate" and not lig.protonate:
             return prepare_single_ligand(lig, name_source=lig, geometry=geometry)
-        # The SMILES pipeline already optimizes its generated conformer.
+        if mode == "keep":
+            raise ValueError(
+                'mode="keep" requires explicit hydrogens and authoritative partial '
+                'charges. Use mode="auto" to generate them. To retain input '
+                'coordinates, also set geometry="keep".'
+            )
+        if mode == "regenerate":
+            lig = _without_oxyacid_overprotonation(lig)
         return _prepare_ligand_via_smiles(
             lig,
             ph=ph,
             seed=seed,
-            keep_geometry=geometry == "keep",
+            geometry=geometry,
             conformer_execution=conformer_execution,
         )
     except ValueError as error:

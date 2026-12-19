@@ -256,10 +256,10 @@ def test_neutralized_mol2_protonation_workflow(
     lines = path.read_text().splitlines()
     lines[4] = "MULLIKEN_CHARGES"
     damaged.write_text("\n".join(lines) + "\n")
-    with pytest.raises(ValueError, match="authoritative partial charges"):
+    with pytest.raises(
+        ValueError, match='mode="keep".*authoritative partial charges.*mode="auto"'
+    ):
         api.ligand.prepare_ligand_from_mol2(damaged, mode="keep")
-    with pytest.raises(ValueError, match="MOL2 mode"):
-        api.ligand.prepare_ligand_from_mol2(path, mode="unknown")
     for input_path, options, charge in (
         (path, {"mode": "auto"}, 0),
         (path, {"mode": "keep"}, 0),
@@ -418,6 +418,19 @@ def test_stretched_bond_does_not_distort_reference_lengths(fixture, a, b):
     np.testing.assert_array_equal(source.atom_array.coord, initial)
 
 
+@pytest.mark.parametrize("option", ["mode", "geometry"])
+def test_invalid_mol2_options_fail_before_io(api, tmp_path, option):
+    path = tmp_path / "missing.mol2"
+    output = path.with_suffix(".tmol")
+    invalid = {option: "unknown"}
+    message = f"MOL2 {option}.*unknown"
+    with pytest.raises(ValueError, match=message):
+        api.ligand.prepare_ligand_from_mol2(path, **invalid)
+    with pytest.raises(ValueError, match=message):
+        api.ligand.write_params_from_mol2(path, output, **invalid)
+    assert not output.exists()
+
+
 def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
     path = tmp_path / "amine.mol2"
     path.write_text(
@@ -425,8 +438,6 @@ def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
         "@<TRIPOS>ATOM\n1 N 1.7 0 0 N.3 1 LIG\n2 C 0 0 0 C.3 1 LIG\n"
         "@<TRIPOS>BOND\n1 1 2 1\n"
     )
-    with pytest.raises(ValueError, match="MOL2 geometry"):
-        api.ligand.prepare_ligand_from_mol2(path, geometry="unknown")
     database, _ = api.ligand.prepare_ligand_from_mol2(
         path, res_name="LIG", geometry="keep", seed=17
     )
