@@ -372,6 +372,22 @@ def _shard_version(path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
+@contextmanager
+def _append_tables(tables, hints=None):
+    """Keep earlier records' tables if preparing or binding a new record fails."""
+    previous = len(tables)
+    try:
+        yield
+    except Exception:
+        # Both operations only append. The writer's lookup hints can now
+        # refer to discarded keys; the next export will repopulate them.
+        while len(tables) > previous:
+            tables.popitem()
+        if hints is not None:
+            hints.clear()
+        raise
+
+
 class BaseEnergyTensorStoreWriter:
     """Framework-neutral sharded writer for EnergyTensorStore archives."""
 
@@ -420,6 +436,8 @@ class BaseEnergyTensorStoreWriter:
         for d in (self.records_dir, self.rows_dir, self.param_shards_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.parameters = self._store_cls._param_cls(self.runtime_id)
+        # A failed export can roll back only this writer's own additions.
+        self._parameter_lock = threading.Lock()
         self._shard_param_path = (
             self.param_shards_dir / f"parameters-{shard_index}-of-{shard_count}.bin"
         )
@@ -545,27 +563,30 @@ class BaseEnergyTensorStoreWriter:
             if existing is not None and not overwrite:
                 verify_store_record(self.records_dir, existing, digest, check_sha=True)
                 return existing
-            plan = self._store_cls._plan_cls.from_pose(
-                pose_stack,
-                self.parameters,
-                source_heavy_to_packed,
-                scorer,
-                orientation_score,
-                optimize_hydrogens=optimize_hydrogens,
-            )
-            n_heavy = len(plan._state["leaf"]["source"])
-            meta = _user_fields(metadata or {}, n_heavy)
-            # Publish tables before the first row that needs them so a resumed
-            # writer never mistakes an incomplete plan for a usable record.
-            self._save_parameters()
             rec_path = self._file(self.records_dir, digest, ".bin")
-            rec_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_rec = rec_path.with_suffix(".bin.tmp")
-            spec = plan.save(tmp_rec)
+            params = self.parameters
+            with (
+                self._parameter_lock,
+                _append_tables(params._tables, params._last_key_by_slot),
+            ):
+                plan = self._store_cls._plan_cls.from_pose(
+                    pose_stack,
+                    params,
+                    source_heavy_to_packed,
+                    scorer,
+                    orientation_score,
+                    optimize_hydrogens=optimize_hydrogens,
+                )
+                n_heavy = len(plan._state["leaf"]["source"])
+                meta = _user_fields(metadata or {}, n_heavy)
+                rid = str(meta.get("id", key) if record_id is None else record_id)
+                spec = plan.save(tmp_rec)
+                # Publish tables before the first row that needs them.
+                self._save_parameters()
             _invalidate_seal(self.root)
             os.replace(tmp_rec, rec_path)
             spec["file"] = rec_path.name
-            rid = str(record_id) if record_id is not None else str(meta.get("id", key))
             row = {
                 **meta,
                 "key": key,
@@ -1007,11 +1028,7 @@ class BaseEnergyTensorStore:
 
     def _bind_plan(self, key: str, plan: Any) -> Any:
         row = self.rows[key]
-        # Binding only appends conversions. Keep tables used by earlier records
-        # if a new record is invalid or exceeds the shared budget.
-        derived = self.parameters._derived
-        previous = len(derived)
-        try:
+        with _append_tables(self.parameters._derived):
             bound = plan.bind(self.parameters, dtype=self.score_dtype)
             terms = plan._state["scoring"]["terms"]
             bound._score_terms = tuple(t["name"] for t in terms)
@@ -1021,10 +1038,6 @@ class BaseEnergyTensorStore:
                 raise ValueError(
                     "Shared parameters including derived tables exceed max_parameter_bytes"
                 )
-        except Exception:
-            while len(derived) > previous:
-                derived.popitem()
-            raise
         self._loads += 1
         return bound
 

@@ -262,10 +262,16 @@ def test_overlapping_writers_keep_each_others_parameters(
             )
 
 
-def test_resumed_writer_preserves_metadata(api, device, tmp_path, pose):
+def test_resumed_writer_preserves_metadata(
+    api, device, default_database, tmp_path, pose
+):
     store = api.score.EnergyTensorStore
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
     with store.writer(tmp_path) as writer:
-        original = writer.add_pose("example", pose, optimize_hydrogens=False)
+        original = writer.add_pose(
+            "example", pose, scorer=score, optimize_hydrogens=False
+        )
     store.seal(tmp_path)
     tagged = store.seal(tmp_path, manifest_extra={"revision": None})
     assert tagged["revision"] is None
@@ -276,12 +282,14 @@ def test_resumed_writer_preserves_metadata(api, device, tmp_path, pose):
     updated = store.seal(tmp_path)
     assert updated["split"] == "train" and updated["revision"] is None
 
-    # A rejected overwrite must leave both the old record and its seal usable.
+    # A rejected overwrite must not add the default scorer's tables to this shard.
     with store.writer(tmp_path) as writer:
+        before = writer.parameters.nbytes
         with pytest.raises(TypeError, match="JSON"):
             writer.add_pose(
                 "example", pose, metadata={"path": tmp_path}, overwrite=True
             )
+        assert writer.parameters.nbytes == before
         assert writer.read_row("example") == original
         with pytest.raises(TypeError, match="JSON"):
             writer.update_metadata("example", {"path": tmp_path})
