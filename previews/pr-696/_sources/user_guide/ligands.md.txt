@@ -247,9 +247,14 @@ part of the intended scoring convention.
 `LigandPreparationError` rather than silently disappearing. Pass
 `strict_ligands=False` only when dropping unprepared ligands is acceptable.
 
-If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in
-the active `CanonicalOrdering`. Usually this means the ligand was not prepared
-or was skipped under lenient preparation.
+If pose construction warns about omitted unrecognized residues or logs
+`Unrecognized 3lc <NAME> (omitted ...)`, the residue code was not in the active
+`CanonicalOrdering` and was dropped under the default `unknown_residues="drop"`
+policy. Usually this means the ligand was not prepared (`prepare_ligands=False`)
+or was skipped under lenient preparation (`strict_ligands=False`). Pass
+`prepare_ligands=True` (or supply parameters via `ligand_params_files=` /
+`param_db=`) to retain it, or pass `unknown_residues="raise"` to reject
+unrecognized residues with a `ValueError`.
 
 If a ligand appears to score as zero, make sure the score function was built
 from the ligand-extended database:
