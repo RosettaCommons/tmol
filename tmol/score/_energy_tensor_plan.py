@@ -38,7 +38,7 @@ from tmol_core.scoring.score_record import (
     native_term_classes,
     score_topology,
 )
-from tmol_core.scoring.tensor_store import (
+from tmol_core.scoring.tensor_energy import (
     BaseEnergyTensorPlan,
     BaseBoundCoordinates,
     BaseTensorModule,

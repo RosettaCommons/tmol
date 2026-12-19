@@ -6,7 +6,7 @@ import zstandard
 
 from tests.data import DATA
 from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS
-from tmol_core.scoring.tensor_store import encode_tensor_record
+from tmol_core.scoring.tensor_energy import encode_tensor_record
 from .execution import Execution, assert_fd
 from .molecules import DISULFIDE_CASES, DOMAIN_CASES, METAL_CASES
 from .pose import pdb_fragment

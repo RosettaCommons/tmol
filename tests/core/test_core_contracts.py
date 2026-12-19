@@ -424,7 +424,7 @@ def test_segment_scatter_layout():
 
 def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypatch):
     from tmol_core import data
-    from tmol_core.scoring import tensor_store
+    from tmol_core.scoring import tensor_energy
 
     # A checkout puts the tables in tmol, a wheel puts them in tmol_core.
     core = tmp_path / "tmol_core"
@@ -434,9 +434,9 @@ def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypa
     dst.parent.mkdir(parents=True)
     monkeypatch.setattr(data, "__file__", str(core / "data.py"))
     monkeypatch.setattr(
-        tensor_store, "__file__", str(core / "scoring" / "tensor_store.py")
+        tensor_energy, "__file__", str(core / "scoring" / "tensor_energy.py")
     )
-    compute = tensor_store.tensor_runtime_id.__wrapped__
+    compute = tensor_energy.tensor_runtime_id.__wrapped__
     (src / "chemical.yaml").write_text("version: 1")
     source_id = compute()
     src.rename(dst)
