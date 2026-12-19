@@ -24,6 +24,16 @@ def single_term(api, database, device, term):
     return score
 
 
+def sugar_pucker_cycle(amplitude):
+    """Sweep all ten pucker slots without sampling a tie between apexes."""
+    theta = 2 * np.pi * np.arange(5) / 5
+    phase = np.arange(1, 360, 4)
+    z = amplitude * np.cos(2 * theta + np.deg2rad(phase)[:, None])
+    xyz = np.stack(np.broadcast_arrays(np.cos(theta), np.sin(theta), z), -1)
+    # The cycle starts at C1'-exo (slot 5) and advances one slot per 36°.
+    return xyz, (5 + (phase + 18) // 36) % 10
+
+
 def pdb_pose(backend, path, *ranges):
     return pdb_pose_on_device(backend.api(), backend.device, path, *ranges)
 

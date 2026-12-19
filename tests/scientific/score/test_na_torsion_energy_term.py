@@ -11,8 +11,9 @@ from tmol_core.scoring.na_torsion_reference import (
     _wrap_degrees,
     na_torsion_scores,
     na_torsion_subterms,
+    pucker_weights,
 )
-from . import pdb_pose, single_term
+from . import pdb_pose, single_term, sugar_pucker_cycle
 
 
 @pytest.fixture
@@ -27,6 +28,22 @@ def _scorer(score, pose, per_block):
         else score.render_whole_pose_scoring_module
     )
     return render(pose).unweighted_scores
+
+
+@pytest.mark.parametrize("amplitude", [0.15, 0.35])
+@pytest.mark.parametrize("temperature", [0.05, 0.001])
+def test_pucker_slots_in_scoring_and_sampling(backend, amplitude, temperature):
+    from tmol_core.pack.na_sampling import na_sampling_pucker
+
+    xyz, expected = sugar_pucker_cycle(amplitude)
+    rings = np.arange(xyz.size // 3).reshape(-1, 5)
+    # At low temperature some rotations have numerically zero weight.
+    with np.errstate(over="raise", invalid="raise"):
+        sampled = na_sampling_pucker(xyz.reshape(-1, 3), rings, rings >= 0, temperature)
+    np.testing.assert_array_equal(sampled, expected)
+    weights = to_numpy(pucker_weights(backend.array(xyz, np.float32), temperature))
+    np.testing.assert_allclose(weights.sum(-1), 1, atol=2e-6)
+    np.testing.assert_array_equal(weights.argmax(-1), expected)
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from tests.scientific.execution import setup_torch_term
+from tests.scientific.score import sugar_pucker_cycle
 from tmol import ParameterDatabase, pose_stack_from_file
 from tmol.score import NaTorsionEnergyTerm
 
@@ -30,29 +31,15 @@ def test_pucker_slots_match_parameter_import(amplitude, torch_device):
         RING,
         _sugar_pucker,
     )
-    from tmol_core.pack.na_sampling import na_sampling_pucker
 
-    # Sweep the pseudorotation cycle, avoiding ties between adjacent apexes.
-    theta = 2 * np.pi * np.arange(5) / 5
-    phase = np.deg2rad(np.arange(1, 360, 4))[:, None]
-    z = amplitude * np.cos(2 * theta + phase)
-    xyz = np.stack(np.broadcast_arrays(np.cos(theta), np.sin(theta), z), -1)
-    expected = [_sugar_pucker(dict(zip(RING, ring))) for ring in xyz]
+    xyz, expected = sugar_pucker_cycle(amplitude)
+    imported = [_sugar_pucker(dict(zip(RING, ring))) for ring in xyz]
     assert set(expected) == set(range(10))
+    np.testing.assert_array_equal(imported, expected)
 
-    weights = pucker_weights(torch.tensor(xyz, device=torch_device), PUCKER_TEMPERATURE)
-    np.testing.assert_array_equal(weights.argmax(-1).cpu().numpy(), expected)
-    rings = np.arange(xyz.size // 3).reshape(-1, 5)
-    sampled = na_sampling_pucker(
-        xyz.reshape(-1, 3), rings, rings >= 0, PUCKER_TEMPERATURE
-    )
-    np.testing.assert_array_equal(sampled, expected)
-
-    # Narrow distributions can put numerically zero mass on some rotations.
-    cold = pucker_weights(torch.tensor(xyz, device=torch_device), 0.001)
-    with np.errstate(over="raise", invalid="raise"):
-        sampled = na_sampling_pucker(xyz.reshape(-1, 3), rings, rings >= 0, 0.001)
-    np.testing.assert_array_equal(sampled, cold.argmax(-1).cpu().numpy())
+    for temperature in (PUCKER_TEMPERATURE, 0.001):
+        weights = pucker_weights(torch.tensor(xyz, device=torch_device), temperature)
+        np.testing.assert_array_equal(weights.argmax(-1).cpu().numpy(), expected)
 
 
 def test_block_pair_higher_derivatives(dna_pdb, torch_device):
