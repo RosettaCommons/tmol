@@ -452,6 +452,22 @@ def test_jax_traced_diagnostics_reuse_bound_tables(
     assert params.nbytes == used
 
 
+def test_rejected_export_preserves_shared_parameters(api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("ASL", device=device)
+    params = api.score.ScoringTensorParameters()
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
+    prepare = api.score.EnergyTensorPlan.from_pose
+    plan = prepare(pose, params, scorer=score, optimize_hydrogens=False)
+    used = params.nbytes
+
+    # OptH can add tables before the final scorer is rejected.
+    with pytest.raises((TypeError, ValueError), match="tensor export"):
+        prepare(pose, params, scorer=object())
+    assert params.nbytes == used
+    assert plan.bind(params, device=device).n_heavy > 0
+
+
 def test_shared_parameters_exclude_pose_topology_and_mobility(api, device, pose):
     """Reusing a palette must never reuse another pose's connections or mask."""
     plan = api.score.EnergyTensorPlan.from_pose(

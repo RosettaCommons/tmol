@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections import ChainMap
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
+from copy import copy
 from functools import cache
 import hashlib
 import json
@@ -359,6 +362,23 @@ class BaseScoringTensorParameters:
     def _write(cls, target, payload):
         return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
 
+    @classmethod
+    @contextmanager
+    def _for_plan(cls, shared):
+        """Publish new tables only after the entire plan has been prepared."""
+        if shared is None:
+            yield cls()
+            return
+        # Look up prior tables without copying the archive or exposing a partial
+        # export to another plan that uses the same parameter bundle.
+        staged = copy(shared)
+        tables, hints = {}, {}
+        staged._tables = ChainMap(tables, shared._tables)
+        staged._last_key_by_slot = ChainMap(hints, shared._last_key_by_slot)
+        yield staged
+        shared._tables.update(tables)
+        shared._last_key_by_slot.update(hints)
+
     def _add(self, value, slot=None):
         if self._sealed:
             raise ValueError("A loaded parameter bundle cannot be extended")
@@ -648,7 +668,6 @@ class BaseEnergyTensorPlan(_TensorRecord):
 
         backend = backend_for_pose(pose_stack)
         device = pose_stack.coords.device
-        active = cls._param_cls() if parameters is None else parameters
         share_blocks = (
             parameters is not None
             and pose_stack.packed_block_types.chem_db
@@ -661,24 +680,25 @@ class BaseEnergyTensorPlan(_TensorRecord):
         modules = cls._module_cls
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
-        packing = None
-        if optimize_hydrogens:
-            packing = modules._prepare_packing(
-                pose_stack, orientation_score, active, share_blocks, scorer
+        with cls._param_cls._for_plan(parameters) as active:
+            packing = None
+            if optimize_hydrogens:
+                packing = modules._prepare_packing(
+                    pose_stack, orientation_score, active, share_blocks, scorer
+                )
+            scoring = modules._prepare_scorer(
+                scorer, pose_stack, active, share_block_types=share_blocks
             )
-        scoring = modules._prepare_scorer(
-            scorer, pose_stack, active, share_block_types=share_blocks
-        )
-        state = {
-            "schema": TENSOR_PLAN_SCHEMA,
-            "runtime_id": active.runtime_id,
-            "scoring": scoring,
-            "packing": packing,
-            "leaf": leaf,
-            "hydrogen": hydrogen,
-            "inline_tables": dict(active._tables) if parameters is None else None,
-        }
-        return cls(modules._host_state(state), _default_device=device)
+            state = {
+                "schema": TENSOR_PLAN_SCHEMA,
+                "runtime_id": active.runtime_id,
+                "scoring": scoring,
+                "packing": packing,
+                "leaf": leaf,
+                "hydrogen": hydrogen,
+                "inline_tables": active._tables if parameters is None else None,
+            }
+            return cls(modules._host_state(state), _default_device=device)
 
     @staticmethod
     def _verify_header(state, runtime_id):

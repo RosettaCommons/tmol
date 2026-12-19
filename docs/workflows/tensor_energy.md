@@ -38,6 +38,12 @@ To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
 
+To share tables across a few plans, create `params = ScoringTensorParameters()`
+from the same score package. Pass `parameters=params` to each `from_pose` or
+`from_file` call, then use `plan.bind(params)`. A failed preparation leaves
+the bundle available for the other plans. Save it once with `params.save("parameters.bin")`
+and pass the loaded bundle to `EnergyTensorPlan.load` along with each plan file.
+
 ## Use the stages independently
 
 For a custom loss, render only the stages you need. Both frontends accept
