@@ -553,7 +553,10 @@ or change the process default.</p>
 </pre></div>
 </div>
 <p>Setting <code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> before <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> routes top-level lookups to
-<code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code> without importing <code class="docutils literal notranslate"><span class="pre">torch</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code> without importing <code class="docutils literal notranslate"><span class="pre">torch</span></code>. Look up functions on <code class="docutils literal notranslate"><span class="pre">tmol</span></code> inside the
+scope: a name imported earlier with <code class="docutils literal notranslate"><span class="pre">from</span> <span class="pre">tmol</span> <span class="pre">import</span> <span class="pre">...</span></code> keeps its original
+binding. For submodules, use explicit imports such as <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol_jax.score</span></code>
+or use the handle returned by <code class="docutils literal notranslate"><span class="pre">tmol.get_backend(&quot;jax&quot;)</span></code>.</p>
 <p>When loading a structure, pass a JAX device or a platform name such as
 <code class="docutils literal notranslate"><span class="pre">device=&quot;cpu&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">device=&quot;gpu:0&quot;</span></code>. Indices start at zero. Omitting <code class="docutils literal notranslate"><span class="pre">device</span></code>
 respects <code class="docutils literal notranslate"><span class="pre">jax.default_device</span></code>. Packing uses the pose device by default.
