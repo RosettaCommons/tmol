@@ -694,7 +694,7 @@ def _lk_ball_args(common, params, pairs):
 class _LKBallRotamers:
     """Reuse waters across packing pages within one rendered scorer."""
 
-    ops: Any
+    ops: _ScoreKernels
     _cache = None
 
     def _discard(self, owner):

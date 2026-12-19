@@ -10,7 +10,6 @@ import torch
 from tmol.chemical import RefinedResidueType
 from tmol_core.scoring.channels import (
     MOVABLE_BLOCK_TERMS,
-    PAIR_LAYOUTS,
     TERM_CLASSES,
     ScoreTerm,
 )
@@ -86,14 +85,6 @@ def _pair_rotamer(key, shared, coords, *args, waters=None):
     return op(coords, tensors, float(reach), bool(pairs))
 
 
-class _PairScoreOps:
-    """Bind the callables once so fusion can recognize unmodified terms."""
-
-    def __init__(self, key, shared_dispatch):
-        self.pose = partial(_pair_pose, key)
-        self.rotamer = partial(_pair_rotamer, key, shared_dispatch)
-
-
 class _ScoreKernels(NamedTuple):
     """Calls that need only prepared tensors, with no live term or database."""
 
@@ -108,7 +99,7 @@ class EnergyTerm(ScoreTerm):
     _score_type = ScoreType
     _shared_rotamer_dispatch: bool = False
     _rotamer_dispatch_key: Hashable | None = None
-    _score_ops: _ExactScoreOps | _PairScoreOps | None = None
+    _score_ops: _ScoreKernels | None = None
     score_only_in_no_grad: bool = False
 
     @staticmethod
@@ -120,10 +111,19 @@ class EnergyTerm(ScoreTerm):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        if cls._term_key in PAIR_LAYOUTS:
-            cls._score_ops = _PairScoreOps(cls._term_key, cls._shared_rotamer_dispatch)
-        elif cls._native is not None:
-            cls._score_ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
+        if cls._native is None:
+            return
+        # Bind once per registration so fusion can recognize the original calls.
+        if cls._native.pair_layout:
+            cls._score_ops = _ScoreKernels(
+                partial(_pair_pose, cls._term_key),
+                partial(_pair_rotamer, cls._term_key, cls._shared_rotamer_dispatch),
+            )
+        else:
+            ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
+            cls._score_ops = _ScoreKernels(
+                ops.pose, ops.rotamer, ops.packing if ops.lockstep else None
+            )
 
     def __init__(self, **kwargs):
         pass
@@ -136,13 +136,9 @@ class EnergyTerm(ScoreTerm):
 
     @classmethod
     def _prepared_kernels(cls):
-        ops = cls._score_ops
-        if ops is None:
+        if cls._score_ops is None:
             raise NotImplementedError()
-        packing = (
-            ops.packing if isinstance(ops, _ExactScoreOps) and ops.lockstep else None
-        )
-        return _ScoreKernels(ops.pose, ops.rotamer, packing)
+        return cls._score_ops
 
     def get_packing_rotamer_score_term_function(self) -> Callable | None:
         return self._prepared_kernels().packing if self._score_ops else None
