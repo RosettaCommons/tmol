@@ -185,6 +185,17 @@ def test_masked_cuda_graph_agrees_with_eager(ubq_pdb):
     (expected_grad,) = torch.autograd.grad(expected.sum(), x)
     torch.testing.assert_close(actual_grad, expected_grad, rtol=1e-4, atol=1e-3)
 
+    # A new buffer invalidates both captures. A later explicit capture may
+    # bind the new weights and must still see in-place edits.
+    graph.weights = torch.nn.Parameter(graph.weights * 0.5, requires_grad=False)
+    with torch.no_grad():
+        torch.testing.assert_close(graph(x), expected * 0.5, rtol=1e-5, atol=1e-3)
+    torch.testing.assert_close(graph(x), expected * 0.5, rtol=1e-5, atol=1e-3)
+    graph.enable_cuda_graphs(x)
+    graph.weights.mul_(0.5)
+    (grad,) = torch.autograd.grad(graph(x).sum(), x)
+    torch.testing.assert_close(grad, expected_grad * 0.25, rtol=1e-4, atol=1e-3)
+
 
 def test_kinematic_reset_checks_declared_mask_and_frozen_coordinates(
     pose, torch_device

@@ -8,7 +8,6 @@ import os
 import sys
 import threading
 from typing import Callable, Sequence, TypeVar
-import warnings
 
 import torch
 
@@ -23,7 +22,7 @@ from tmol.score._mps_offload import (
     mps_offload_enabled,
 )
 from tmol.score._score_types import ScoreType
-from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
+from tmol.score.common._cuda_graph import capture_scoring_graphs, replay_scoring_graph
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
@@ -1031,7 +1030,7 @@ class _WholePoseValueAndGrad:
         if plan is None:
             return None
         if use_graph is None:
-            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
+            use_graph = "autograd" in self._cuda_graphs or getattr(
                 self, "_use_plan_cuda_graph", False
             )
         return plan.value_and_grad(
@@ -1130,6 +1129,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         self._native_whole_pose_plan_op = getattr(_native, "_whole_pose_plan", None)
         self._whole_pose_plan = None
         self._whole_pose_plan_checked = False
+        self._cuda_graphs = {}
         self._capture_score_terms = (
             sum(_can_capture_score_term(t) for t in self._execution_modules) >= 2
         )
@@ -1265,17 +1265,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         return self._whole_pose_plan
 
     def _score_with_cuda_graph(self, coords: torch.Tensor) -> torch.Tensor | None:
-        forward = getattr(self, "_cuda_graphed_forward", None)
-        autograd = getattr(self, "_cuda_graphed_autograd", None)
-        if (forward is None and autograd is None) or self._requires_eager_terms():
-            return None
-        if torch.is_grad_enabled() and (
-            coords.requires_grad or self.weights.requires_grad
-        ):
-            if autograd is not None and autograd.matches_trainable():
-                return autograd(coords).clone()
-            return None
-        return forward(coords) if forward is not None else None
+        return replay_scoring_graph(self._cuda_graphs, self, coords)
 
     def enable_plan_cuda_graph(self, example_coords: torch.Tensor) -> bool:
         plan = self._get_whole_pose_plan(example_coords)
@@ -1565,36 +1555,29 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
     ) -> "WholePoseScoringModule":
         if not example_coords.is_cuda:
             raise ValueError("CUDA graphs require CUDA coordinates")
-        if mode not in ("forward", "forward_backward", "both"):
-            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
         self._check_graph_capture()
-
-        if mode in ("forward", "both") and not hasattr(self, "_cuda_graphed_forward"):
+        if mode in ("forward", "both"):
             fused = self._fused_ljlk_elec_module_index is not None
             self._cuda_forward_graph_uses_fused_execution = fused
             self._cuda_forward_graph_uses_weighted_fusion = fused
-            self._force_weighted_fusion_for_cuda_graph = True
-            try:
-                self._cuda_graphed_forward = _InferenceCUDAGraph(self, example_coords)
-            finally:
-                del self._force_weighted_fusion_for_cuda_graph
-
-        if mode in ("forward_backward", "both") and not hasattr(
-            self, "_cuda_graphed_autograd"
-        ):
-            sample = example_coords.detach().clone().requires_grad_(True)
-            with (
-                torch.cuda.device(example_coords.device),
-                torch.enable_grad(),
-                warnings.catch_warnings(),
-            ):
-                warnings.filterwarnings(
-                    "ignore",
-                    message="The AccumulateGrad node's stream does not match",
-                )
-                self._cuda_graphed_autograd = CapturedScoringGraph(
-                    self._graph_capturable_module(sample), sample
-                )
+        # Forward capture retains parallel term streams. The backward graph
+        # needs a separate module that can outlive the enclosing scorer.
+        self._force_weighted_fusion_for_cuda_graph = True
+        try:
+            capture_scoring_graphs(
+                self._cuda_graphs,
+                self.weights,
+                example_coords,
+                mode,
+                forward=self,
+                autograd=(
+                    self._graph_capturable_module(example_coords)
+                    if mode != "forward"
+                    else None
+                ),
+            )
+        finally:
+            del self._force_weighted_fusion_for_cuda_graph
         return self
 
     def _check_graph_capture(self):
@@ -1704,40 +1687,6 @@ class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
         return _reduce_weighted_fused(
             score_lanes, self.weights, self._fused_weight_range
         )
-
-
-class _InferenceCUDAGraph:
-    """Forward-only graph replay with a fixed-address input buffer."""
-
-    def __init__(self, module, example_coords):
-        self._coords = example_coords.detach().clone()
-        with capture_guard(), torch.cuda.device(example_coords.device):
-            stream = torch.cuda.Stream()
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream), torch.no_grad():
-                for _ in range(3):
-                    module(self._coords)
-            torch.cuda.current_stream().wait_stream(stream)
-            self._graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph, stream=stream), torch.no_grad():
-                self._output = module(self._coords)
-
-    def __call__(self, coords: torch.Tensor) -> torch.Tensor:
-        if coords.shape != self._coords.shape:
-            raise ValueError(
-                f"CUDA graph coordinates must have shape {tuple(self._coords.shape)}; got {tuple(coords.shape)}"
-            )
-        if coords.dtype != self._coords.dtype:
-            raise TypeError(
-                f"CUDA graph coordinates must have dtype {self._coords.dtype}; got {coords.dtype}"
-            )
-        if coords.device != self._coords.device:
-            raise ValueError(
-                f"CUDA graph coordinates must be on {self._coords.device}; got {coords.device}"
-            )
-        self._coords.copy_(coords)
-        self._graph.replay()
-        return self._output
 
 
 class BlockPairScoringModule(_SharedBlockNeighbors):

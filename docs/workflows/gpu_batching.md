@@ -69,8 +69,11 @@ with torch.no_grad():
 ```
 
 Forward-only replay reuses its output buffer. Clone `scores` when it must remain
-unchanged across the next call. CUDA graphs mainly reduce launch overhead; they
-do not replace batching or improve kernels that already dominate runtime.
+unchanged across the next call. To reweight a captured scorer, update
+`graphed_scorer.weights` in place with `copy_()` under `torch.no_grad()`.
+Replacing the tensor switches scoring back to eager execution. Call
+`graphed_scorer.enable_cuda_graphs(batch.coords, mode="forward")` to capture
+again with the new weights.
 
 ## Chunk larger workloads
 

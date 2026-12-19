@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 import time
-import warnings
 
 import attrs
 import numpy
@@ -21,7 +20,11 @@ from tmol.kinematics._kinematics import (
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
-from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
+from tmol.score.common._cuda_graph import (
+    capture_guard,
+    capture_scoring_graphs,
+    replay_scoring_graph,
+)
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.kinematics.fold_forest import FoldForest
@@ -511,10 +514,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         """Capture DOF-to-score evaluation for this fixed topology."""
         if not self.masked_dofs.is_cuda:
             raise ValueError("CUDA graphs require CUDA degrees of freedom")
-        if mode not in ("forward", "forward_backward", "both"):
-            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
-        from tmol.score._score_function import _InferenceCUDAGraph
-
         graph_module = _KinematicScoringModule(
             self.kin_module,
             self.whole_pose_scoring_module._graph_capturable_module(
@@ -525,24 +524,14 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             self._dof_flat_idx,
             self._atom_idx,
         )
-        if mode in ("forward", "both") and "forward" not in self._cuda_graphs:
-            self._cuda_graphs["forward"] = _InferenceCUDAGraph(
-                graph_module, self.masked_dofs
-            )
-        if mode in ("forward_backward", "both") and "autograd" not in self._cuda_graphs:
-            sample = self.masked_dofs.detach().clone().requires_grad_(True)
-            with (
-                torch.cuda.device(sample.device),
-                torch.enable_grad(),
-                warnings.catch_warnings(),
-            ):
-                warnings.filterwarnings(
-                    "ignore",
-                    message="The AccumulateGrad node's stream does not match",
-                )
-                self._cuda_graphs["autograd"] = CapturedScoringGraph(
-                    graph_module, sample
-                )
+        capture_scoring_graphs(
+            self._cuda_graphs,
+            self.whole_pose_scoring_module.weights,
+            self.masked_dofs,
+            mode,
+            forward=graph_module,
+            autograd=graph_module,
+        )
         return self
 
     @property
@@ -607,16 +596,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         return True
 
     def forward(self) -> torch.Tensor:
-        grad = torch.is_grad_enabled()
-        graph = self._cuda_graphs.get("autograd" if grad else "forward")
-        if (
-            graph is not None
-            and not self.whole_pose_scoring_module._requires_eager_terms()
-            and (not grad or graph.matches_trainable())
-        ):
-            scores = graph(self.masked_dofs)
-            return scores.clone() if grad else scores
-        return self._kinematic_scoring(self.masked_dofs)
+        scores = replay_scoring_graph(
+            self._cuda_graphs, self.whole_pose_scoring_module, self.masked_dofs
+        )
+        return (
+            scores if scores is not None else self._kinematic_scoring(self.masked_dofs)
+        )
 
     def pose_stack_from_dofs(self) -> PoseStack:
         return attrs.evolve(self.pose_stack, coords=self.full_coords)
