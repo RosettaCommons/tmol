@@ -8,7 +8,7 @@ import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score import beta2016_score_function
 from tmol.score import ScoreFunction
@@ -285,14 +285,6 @@ def build_live_ligand_intra_data(
     )
 
 
-def _validate_ligand_coords(
-    data: LiveLigandIntraData, ligand_coords: torch.Tensor
-) -> None:
-    validate_ligand_coords(
-        ligand_coords, data.n_ligand_atoms, data.ligand_pose_stack.coords, "intra"
-    )
-
-
 def _movable_block_mask(
     data: LiveLigandIntraData, pose_stack: PoseStack
 ) -> torch.Tensor | None:
@@ -472,7 +464,7 @@ def score_ligand_intra(
 ) -> torch.Tensor:
     """Return weighted ligand-intramolecular energy for every ligand pose."""
 
-    _validate_ligand_coords(data, ligand_coords)
+    validate_ligand_coords(ligand_coords, data.n_ligand_atoms, "intra")
     if not data.score_function.all_score_types():
         # Preserve a coordinate dependency so an empty score has zero gradients.
         return ligand_coords.sum(dim=(1, 2)) * 0

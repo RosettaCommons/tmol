@@ -31,18 +31,17 @@ import attr
 import torch
 
 from tmol.score._score_types import ScoreType
+from tmol_core.scoring.channels import NATIVE_SCORES, PAIR_LAYOUTS, TERM_CHANNELS
+from tmol.score.common._scoring_module import _scoring_weights
 
 WHOLE_POSE_SCORE_TYPES = frozenset(
-    (ScoreType.fa_ljatr, ScoreType.fa_ljrep, ScoreType.fa_lk, ScoreType.fa_elec)
+    ScoreType[lane]
+    for key in PAIR_LAYOUTS
+    if NATIVE_SCORES[key].family == "atom_pair"
+    for lane in TERM_CHANNELS[key]
 )
-ROTAMER_SCORE_TYPES = WHOLE_POSE_SCORE_TYPES | frozenset(
-    (
-        ScoreType.lk_ball_iso,
-        ScoreType.lk_ball,
-        ScoreType.lk_bridge,
-        ScoreType.lk_bridge_uncpl,
-        ScoreType.hbond,
-    )
+ROTAMER_SCORE_TYPES = frozenset(
+    ScoreType[lane] for key in PAIR_LAYOUTS for lane in TERM_CHANNELS[key]
 )
 
 _MPS = torch.device("mps")
@@ -84,7 +83,7 @@ def to_mps(obj, _memo=None):
             value = getattr(obj, field.name)
             new = _MPS if field.name == "device" else to_mps(value, _memo)
             if new is not value:
-                changes[field.name] = new
+                changes[field.alias] = new
         moved = attr.evolve(obj, **changes) if changes else obj
     else:
         moved = obj
@@ -152,7 +151,7 @@ class OffloadedWholePoseScoringModule:
 
     def __init__(self, plan, weights, host_module, gpu_module, render_host_twin):
         self.plan = plan
-        self.weights = torch.nn.Parameter(weights.unsqueeze(1), requires_grad=False)
+        self.weights = _scoring_weights(weights.unsqueeze(1))
         self.host = host_module
         self.gpu = gpu_module
         self._render_host_twin = render_host_twin
@@ -161,25 +160,48 @@ class OffloadedWholePoseScoringModule:
             *(host_module.term_modules if host_module else ()),
             *gpu_module.term_modules,
         )
-        self._synced_weights_version = None
+        self._synced_weights_key = None
+
+    @property
+    def offset(self):
+        """Return the frozen energy in the full score function's weight order."""
+        gpu = getattr(self.gpu, "_term_offsets", None)
+        if gpu is None:
+            return None
+        host = self.host._term_offsets if self.host is not None else None
+        return (self.weights * self.plan.unsplit_lanes(host, gpu.cpu())).sum(dim=0)
 
     def _sync_weights(self):
-        version = self.weights._version
-        if version == self._synced_weights_version:
+        weights = self.weights
+        version = weights._version
+        cached = self._synced_weights_key
+        if cached is not None and cached[0] is weights and cached[1] == version:
             return
         with torch.no_grad():
             if self.host is not None:
-                self.host.weights.copy_(self.weights[self.plan.host_lanes])
-            self.gpu.weights.copy_(self.weights[self.plan.gpu_lanes])
+                self.host.weights.copy_(weights[self.plan.host_lanes])
+            self.gpu.weights.copy_(weights[self.plan.gpu_lanes])
             if self._host_twin is not None:
-                self._host_twin.weights.copy_(self.weights[self.plan.gpu_lanes])
-        self._synced_weights_version = version
+                self._host_twin.weights.copy_(weights[self.plan.gpu_lanes])
+        self._synced_weights_key = (weights, version)
 
     def _run(self, coords, call_gpu, call_host):
-        if coords.dtype != torch.float32:
+        if coords.dtype != torch.float32 or (
+            torch.is_grad_enabled() and self.weights.requires_grad
+        ):
             if self._host_twin is None:
                 self._host_twin = self._render_host_twin()
-                self._synced_weights_version = None
+                self._synced_weights_key = None
+            if torch.is_grad_enabled() and self.weights.requires_grad:
+                # Propagate weight gradients cleanly on host by multiplying
+                # unweighted host/twin scores with live self.weights lanes.
+                host = (
+                    self.host.unweighted_scores(coords)
+                    if self.host is not None
+                    else None
+                )
+                gpu = self._host_twin.unweighted_scores(coords)
+                return host, gpu
             self._sync_weights()
             host = call_host(self.host, coords) if self.host is not None else None
             return host, call_host(self._host_twin, coords)
@@ -190,6 +212,12 @@ class OffloadedWholePoseScoringModule:
         return host, gpu.to(coords.device)
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
+        if torch.is_grad_enabled() and self.weights.requires_grad:
+            scores = self.unweighted_scores(coords)
+            if apply_weights:
+                scores = scores * self.weights
+            return scores.sum(dim=0) if sum_terms else scores
+
         def call(module, c):
             return module(c, sum_terms=sum_terms, apply_weights=apply_weights)
 
@@ -203,6 +231,54 @@ class OffloadedWholePoseScoringModule:
             return module.unweighted_scores(c)
 
         return self.plan.unsplit_lanes(*self._run(coords, call, call))
+
+    def value_and_grad(
+        self,
+        coords: torch.Tensor,
+        *,
+        copy_grad: bool = True,
+        use_graph: bool | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        if self.weights.requires_grad:
+            return None
+        if coords.dtype != torch.float32:
+            if self._host_twin is None:
+                self._host_twin = self._render_host_twin()
+                self._synced_weights_key = None
+            self._sync_weights()
+            gpu_res = self._host_twin.value_and_grad(
+                coords, copy_grad=copy_grad, use_graph=use_graph
+            )
+            if gpu_res is None:
+                return None
+            if self.host is None:
+                return gpu_res
+            host_res = self.host.value_and_grad(
+                coords, copy_grad=False, use_graph=use_graph
+            )
+            if host_res is None:
+                return None
+            return host_res[0] + gpu_res[0], host_res[1] + gpu_res[1]
+        if self.host is not None:
+            plan = self.host._get_whole_pose_plan(coords)
+            if plan is None or plan._extra_terms:
+                return None
+        self._sync_weights()
+        with torch.enable_grad():
+            c_mps = coords.detach().to(_MPS).requires_grad_(True)
+            e_mps = self.gpu(c_mps)
+            (g_mps,) = torch.autograd.grad(e_mps.sum(), c_mps)
+        _commit_mps()
+        host_res = (
+            self.host.value_and_grad(coords, copy_grad=False, use_graph=use_graph)
+            if self.host is not None
+            else None
+        )
+        e_gpu = e_mps.detach().to(coords.device)
+        g_gpu = g_mps.detach().to(coords.device)
+        if host_res is None:
+            return e_gpu, g_gpu
+        return host_res[0] + e_gpu, host_res[1] + g_gpu
 
 
 class OffloadedRotamerScoringModule:

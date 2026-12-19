@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tmol-core"
+dynamic = ["version"]
+description = "Framework-independent chemistry and host preparation for TMol"
+readme = "README.md"
+license = "BSD-3-Clause AND Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.1",
+    # Field aliases and cached properties on slotted parameter records.
+    "attrs>=23.2",
+    "cattrs>=22",
+    "pint>=0.23",
+    "pyyaml>=6",
+    "networkx>=3",
+    "scipy>=1.11",
+    "frozendict>=2",
+    "toolz>=0.10",
+    "numba>=0.56",
+    "biotite==2.0.0",
+    "atomworks>=3.1.2",
+    "rdkit>=2024.3.5",
+]
+
+[project.urls]
+Repository = "https://github.com/RosettaCommons/tmol"
+Documentation = "https://rosettacommons.github.io/tmol/"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["tmol_core*"]
+
+[tool.setuptools.package-data]
+tmol_core = ["NOTICE", "optimization/PYTORCH_LICENSE", "default/chemical/*.yaml", "extern/pysmiles/LICENSE.md"]

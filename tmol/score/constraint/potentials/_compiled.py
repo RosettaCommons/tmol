@@ -1,14 +1,8 @@
-from tmol._load_ext import _load_ops
+import torch
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "constraint_score.cpu.cpp",
-        "constraint_score.cuda.cu",
-    ],
-    "tmol_constraint",
-)
+from tmol._load_ext import _load_bridge
 
+_load_bridge()
+_ops = torch.ops.tmol_constraint
 _get_torsion_angle = _ops.get_torsion_angle
+_expand_constraint_candidates = _ops.expand_constraint_candidates

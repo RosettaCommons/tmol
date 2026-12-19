@@ -1,19 +1,66 @@
 """Factories for constructing standard score terms."""
 
-from . import _score_term_factory  # noqa: F401
-from . import _term_creator  # noqa: F401
-from . import _backbone_torsion_creator  # noqa: F401
-from . import _cartbonded_creator  # noqa: F401
-from . import _constraint_creator  # noqa: F401
-from . import _disulfide_creator  # noqa: F401
-from . import _dunbrack_creator  # noqa: F401
-from . import _elec_creator  # noqa: F401
-from . import _genbonded_creator  # noqa: F401
-from . import _hbond_creator  # noqa: F401
-from . import _ljlk_creator  # noqa: F401
-from . import _lk_ball_creator  # noqa: F401
-from . import _metal_coordination_creator  # noqa: F401
-from . import _na_torsion_creator  # noqa: F401
-from . import _ref_creator  # noqa: F401
+import importlib
+from typing import Any, Dict
+
+import torch
+
+from tmol_core.scoring.channels import TERM_CLASSES
+from tmol.database import ParameterDatabase
+from tmol.score._score_types import ScoreType, _score_types_for_term
+
+
+class TermCreator:
+    """Base class for registering score terms with the ScoreTermFactory."""
+
+    @classmethod
+    def create_term(
+        cls, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        raise NotImplementedError()
+
+    @classmethod
+    def score_types(cls):
+        raise NotImplementedError()
+
+
+class ScoreTermFactory:
+    """Factory mapping ScoreType channels to term creators."""
+
+    creator_map: Dict = {}
+
+    @classmethod
+    def factory_register(cls, creator: "TermCreator") -> None:
+        for st in creator.score_types():
+            assert st not in cls.creator_map
+            cls.creator_map[st] = creator
+
+    @classmethod
+    def create_term_for_score_type(
+        cls,
+        score_type: ScoreType,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ) -> Any:
+        return cls.creator_map[score_type].create_term(param_db, device=device)
+
+
+class _LazyTermCreator(TermCreator):
+    def __init__(self, key: str):
+        self.key = key
+
+    def score_types(self):
+        return _score_types_for_term(self.key)
+
+    def create_term(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        term = getattr(importlib.import_module("tmol.score"), TERM_CLASSES[self.key])
+        return term(param_db, device=device)
+
+
+for _key in TERM_CLASSES:
+    ScoreTermFactory.factory_register(_LazyTermCreator(_key))
 
 __all__ = []

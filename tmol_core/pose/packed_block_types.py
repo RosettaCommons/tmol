@@ -1,0 +1,451 @@
+"""Framework-neutral packed residue-type palette backed by ``tmol_core.runtime``."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from functools import cached_property
+from typing import Any, ClassVar
+
+import attrs
+import numpy
+
+from tmol_core.chemical.packed import PackedBlockTypesData, PackedBlockTypesDeviceMixin
+from tmol_core.runtime import (
+    Array,
+    Backend,
+    Device,
+    backend_for_array,
+    backend_name_for_object,
+    get_runtime,
+    register_pytree_class,
+)
+
+MAX_N_CONN = 12
+
+
+@attrs.frozen(eq=False)
+class _ResidueContext:
+    """Keep array-valued collections and indexes comparable by identity in JAX."""
+
+    value: Any
+
+    @classmethod
+    def wrap(cls, value):
+        return value if value is None or isinstance(value, cls) else cls(value)
+
+
+class _HostArray:
+    """Non-data cached descriptor materializing a host topology array on device."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        if obj is None:
+            return self
+        val = obj._backend().from_numpy(
+            getattr(obj._ensure_host_data(), self.name), device=obj.device
+        )
+        obj.__dict__[self.name] = val
+        return val
+
+
+_ARRAY_FIELDS = (
+    "n_atoms",
+    "atom_is_real",
+    "atom_is_hydrogen",
+    "atom_downstream_of_conn",
+    "atom_paths_from_conn",
+    "n_torsions",
+    "torsion_is_real",
+    "torsion_uaids",
+    "is_torsion_mc",
+    "n_mc_torsions",
+    "mc_torsion_is_real",
+    "mc_torsions",
+    "n_sc_torsions",
+    "sc_torsion_is_real",
+    "sc_torsions",
+    "which_mcsc_torsions",
+    "n_bonds",
+    "bond_is_real",
+    "bond_indices",
+    "n_conn",
+    "conn_is_real",
+    "conn_atom",
+    "down_conn_inds",
+    "up_conn_inds",
+    "polymeric_conn_inds",
+    "default_jump_connection_atom_inds",
+)
+_META_FIELDS = (
+    "chem_db",
+    "active_block_types",
+    "max_n_atoms",
+    "max_n_torsions",
+    "max_n_bonds",
+    "max_n_conn",
+)
+
+
+@attrs.define(slots=False)
+class PackedBlockTypes(PackedBlockTypesDeviceMixin):
+    """Ordered palette of refined residue types and their device arrays."""
+
+    _default_backend: ClassVar[str | None] = None
+
+    chem_db: Any
+    _restype_context: Any = attrs.field(
+        alias="restype_set", converter=_ResidueContext.wrap, repr=False
+    )
+    active_block_types: Sequence[Any]
+    _restype_index: Any = attrs.field(
+        alias="restype_index", converter=_ResidueContext.wrap, repr=False
+    )
+    max_n_atoms: int
+    n_atoms: Array
+    atom_is_real: Array
+    atom_is_hydrogen: Array
+    atom_downstream_of_conn: Array
+    atom_paths_from_conn: Array
+    max_n_torsions: int
+    n_torsions: Array
+    torsion_is_real: Array
+    torsion_uaids: Array
+    is_torsion_mc: Array
+    n_mc_torsions: Array
+    mc_torsion_is_real: Array
+    mc_torsions: Array
+    n_sc_torsions: Array
+    sc_torsion_is_real: Array
+    sc_torsions: Array
+    which_mcsc_torsions: Array
+    max_n_bonds: int
+    n_bonds: Array
+    bond_is_real: Array
+    bond_indices: Array
+    max_n_conn: int
+    n_conn: Array
+    conn_is_real: Array
+    conn_atom: Array
+    down_conn_inds: Array
+    up_conn_inds: Array
+    polymeric_conn_inds: Array
+    default_jump_connection_atom_inds: Array
+    device: Device | None = attrs.field(default=None, kw_only=True)
+    _host_data: Any = attrs.field(
+        default=None, alias="_host_data", kw_only=True, repr=False
+    )
+
+    def __attrs_post_init__(self) -> None:
+        self.device = self._backend().same_device(
+            ("device", self.device), ("n_atoms", self.n_atoms)
+        )
+
+    def _backend(self) -> Backend:
+        return get_runtime(
+            backend_name_for_object(self.n_atoms) or self._default_backend
+        )
+
+    @classmethod
+    def _class_backend(cls, hint: Any = None) -> Backend:
+        return get_runtime(backend_name_for_object(hint) or cls._default_backend)
+
+    n_types = property(lambda self: len(self.active_block_types))
+    conn_atoms = property(lambda self: self.conn_atom)
+
+    @property
+    def restype_set(self) -> Any:
+        if self._restype_context is None:
+            from tmol_core.chemical.restypes import ResidueTypeSet
+
+            self._restype_context = _ResidueContext(
+                ResidueTypeSet.from_database(self.chem_db)
+            )
+        return self._restype_context.value
+
+    @cached_property
+    def restype_index(self) -> Any:
+        if self._restype_index is not None:
+            return self._restype_index.value
+        import pandas
+
+        return pandas.Index([rt.name for rt in self.active_block_types])
+
+    def _ensure_host_data(self) -> PackedBlockTypesData:
+        if self._host_data is None:
+            self._host_data = PackedBlockTypesData.from_restypes(
+                self.chem_db,
+                self.active_block_types,
+                min_n_conn=2 if self._backend().name == "jax" else 1,
+            )
+        return self._host_data
+
+    @property
+    def host_data(self) -> PackedBlockTypesData:
+        """Lazily materialized NumPy host geometry and connectivity tables."""
+        return self._ensure_host_data()
+
+    atom_names = cached_property(lambda self: self._ensure_host_data().atom_names)
+    atom_types = _HostArray()
+    atom_elements = _HostArray()
+    atom_is_backbone = _HostArray()
+    ideal_coords = _HostArray()
+    intrares_path_distance = _HostArray()
+
+    @property
+    def scoring_sources(self) -> tuple[Any, ...]:
+        """Stable weak-identity sources for palette-scoped scoring annotations."""
+        types = self.active_block_types
+        if not isinstance(types, tuple):
+            return tuple(types)
+        ctx = getattr(self, "_scoring_context", None)
+        if ctx is None or ctx.value is not types:
+            ctx = self._scoring_context = _ResidueContext(types)
+        return (ctx,)
+
+    _scoring_sources = scoring_sources
+
+    def to(self, device: Device) -> PackedBlockTypes:
+        """This PackedBlockTypes on ``device``, repacked if not there already."""
+        dev = self._backend().resolve_device(device)
+        if dev == self.device:
+            return self
+        return type(self).from_restype_list(
+            self.chem_db,
+            self.restype_set if self._restype_context is not None else None,
+            self.active_block_types,
+            device=dev,
+        )
+
+    @classmethod
+    def from_restype_list(
+        cls,
+        chem_db: Any,
+        restype_set: Any,
+        active_block_types: Sequence[Any],
+        *,
+        device: Device | None = None,
+    ) -> PackedBlockTypes:
+        """Pack residue-type metadata onto a concrete device."""
+        limit = MAX_N_CONN
+        overfull = [
+            f"{bt.name} ({len(bt.connections)})"
+            for bt in active_block_types
+            if len(bt.connections) > limit
+        ]
+        if overfull:
+            raise ValueError(
+                f"Residue types exceed the {limit} connections the scoring kernels hold per block: {', '.join(overfull)}"
+            )
+        if not active_block_types:
+            raise ValueError("Cannot pack an empty residue-type palette")
+        b = cls._class_backend(device)
+        dev = b.resolve_device(device)
+        is_jax = b.name == "jax"
+        active_seq = tuple(active_block_types) if is_jax else active_block_types
+        host = PackedBlockTypesData.from_restypes(
+            chem_db, active_seq, min_n_conn=2 if is_jax else 1
+        )
+        values: dict[str, Array] = {}
+        for name in _ARRAY_FIELDS:
+            arr = getattr(host, name)
+            if is_jax and name == "atom_is_hydrogen":
+                arr = numpy.asarray(arr, dtype=bool)
+            elif is_jax and name == "bond_indices":
+                arr = numpy.where(host.bond_is_real[..., None], arr, 0)
+            values[name] = b.from_numpy(arr, device=dev)
+        return cls(
+            chem_db=chem_db,
+            restype_set=restype_set,
+            active_block_types=active_seq,
+            restype_index=None,
+            max_n_atoms=host.max_n_atoms,
+            max_n_bonds=host.max_n_bonds,
+            max_n_conn=host.max_n_conn,
+            max_n_torsions=host.max_n_torsions,
+            device=dev,
+            _host_data=host,
+            **values,
+        )
+
+    @classmethod
+    def from_restypes(
+        cls, chem_db: Any, active_types: Sequence[Any], *, device: Device | None = None
+    ) -> PackedBlockTypes:
+        return cls.from_restype_list(chem_db, None, tuple(active_types), device=device)
+
+    @classmethod
+    def default(
+        cls, chem_db: Any | None = None, *, device: Device | None = None
+    ) -> PackedBlockTypes:
+        """Build a palette from the supplied chemistry or the frontend's default."""
+        from tmol_core.chemical.restypes import (
+            RefinedResidueType,
+            ResidueTypeSet,
+            cached_refined_from_raw,
+        )
+        from tmol_core.io.canonical_ordering import only_coordinates_a_metal
+
+        if chem_db is None:
+            chem_db = cls._class_backend(device).default_param_db().chemical
+        # Contexts need the full set, including metal-only types outside the
+        # default palette. Refine each residue once for both views.
+        restypes = ResidueTypeSet.from_restype_list(
+            chem_db,
+            [
+                r if isinstance(r, RefinedResidueType) else cached_refined_from_raw(r)
+                for r in chem_db.residues
+            ],
+        )
+        active = tuple(
+            r for r in restypes.residue_types if not only_coordinates_a_metal(r)
+        )
+        return cls.from_restype_list(chem_db, restypes, active, device=device)
+
+    @classmethod
+    def determine_real_atoms(
+        cls, max_n_atoms: int, n_atoms: Array, *, device: Device | None = None
+    ) -> Array:
+        b = cls._class_backend(
+            device if device is not None else getattr(n_atoms, "device", None)
+        )
+        dev = b.same_device(("device", device), ("n_atoms", n_atoms))
+        return (
+            b.arange(max_n_atoms, dtype=b.dtype("int32"), device=dev)[None, :]
+            < n_atoms[:, None]
+        )
+
+    @classmethod
+    def determine_h_atoms(
+        cls,
+        chem_db: Any,
+        max_n_atoms: int,
+        n_atoms: Array,
+        active_block_types: Sequence[Any],
+        *,
+        device: Device | None = None,
+    ) -> Array:
+        b = cls._class_backend(
+            device if device is not None else getattr(n_atoms, "device", None)
+        )
+        dev = b.same_device(("device", device), ("n_atoms", n_atoms))
+        return b.from_numpy(
+            PackedBlockTypesData.determine_h_atoms(
+                chem_db, max_n_atoms, b.to_numpy(n_atoms), active_block_types
+            ),
+            device=dev,
+            dtype=b.dtype("int32"),
+        )
+
+    @classmethod
+    def _to_device(cls, value: Any, device: Device) -> Any:
+        b = cls._class_backend(device)
+        dev = b.resolve_device(device)
+        return (
+            tuple(b.from_numpy(a, device=dev) for a in value)
+            if isinstance(value, tuple)
+            else b.from_numpy(value, device=dev)
+        )
+
+    @classmethod
+    def _to_numpy(cls, value: Any) -> numpy.ndarray:
+        return backend_for_array(value).to_numpy(value)
+
+    def inds_for_restypes(self, res_types: Sequence[Any]) -> numpy.ndarray:
+        by_name = getattr(self, "_name_to_ind", None)
+        if by_name is None:
+            by_name = self._name_to_ind = {
+                rt.name: i for i, rt in enumerate(self.active_block_types)
+            }
+        return numpy.array(
+            [by_name.get(rt.name, -1) for rt in res_types], dtype=numpy.int64
+        )
+
+    def cpu(self) -> PackedBlockTypes:
+        """Transfer palette arrays to CPU while preserving chemistry context."""
+        b = self._backend()
+        cpu_dev = b.resolve_device("cpu")
+
+        def to_cpu(v):
+            if b.is_array(v):
+                return b.to_device(v, cpu_dev)
+            return v.cpu() if hasattr(v, "cpu") else v
+
+        new_inst = attrs.evolve(
+            self,
+            device=cpu_dev,
+            **{
+                f.alias: to_cpu(getattr(self, f.name))
+                for f in attrs.fields(type(self))
+                if f.name != "device"
+            },
+        )
+        for k, v in self.__dict__.items():
+            if k not in new_inst.__dict__:
+                setattr(new_inst, k, to_cpu(v))
+        return new_inst
+
+
+register_pytree_class(
+    PackedBlockTypes,
+    lambda p: (
+        tuple(getattr(p, k) for k in _ARRAY_FIELDS),
+        (
+            type(p),
+            p._restype_context,
+            p._restype_index,
+            *(getattr(p, k) for k in _META_FIELDS),
+        ),
+    ),
+    lambda aux, leaves: aux[0](
+        restype_set=aux[1],
+        restype_index=aux[2],
+        **dict(zip(_META_FIELDS, aux[3:])),
+        **dict(zip(_ARRAY_FIELDS, leaves)),
+    ),
+)
+
+
+def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None:
+    if hasattr(pbt, "canonical_dslf_conn_ind"):
+        return
+    b = backend_for_array(pbt.n_atoms)
+    dslf = numpy.array(
+        [bt.connection_to_cidx.get("dslf", -1) for bt in pbt.active_block_types],
+        dtype=numpy.int64,
+    )
+    setattr(
+        pbt,
+        "canonical_dslf_conn_ind",
+        b.from_numpy(dslf, device=pbt.device, dtype=b.idx_dtype),
+    )
+
+
+def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> None:
+    if hasattr(pbt, "kinematic_conn"):
+        return
+    b = backend_for_array(pbt.n_atoms)
+    kc = PackedBlockTypesData.join_kinematic_connections(
+        pbt.active_block_types, pbt.max_n_conn
+    )
+    setattr(
+        pbt,
+        "kinematic_conn",
+        b.from_numpy(kc, device=pbt.device, dtype=b.dtype("bool")),
+    )
+
+
+def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> None:
+    if hasattr(pbt, "conjugation_conn"):
+        return
+    _annotate_packed_block_types_w_kinematic_conns(pbt)
+    b = backend_for_array(pbt.n_atoms)
+    from tmol_core.pack.conjugated import conjugation_connections
+
+    cc = conjugation_connections(pbt.active_block_types, b.to_numpy(pbt.kinematic_conn))
+    setattr(
+        pbt,
+        "conjugation_conn",
+        b.from_numpy(cc, device=pbt.device, dtype=b.dtype("bool")),
+    )

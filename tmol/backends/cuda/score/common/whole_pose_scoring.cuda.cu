@@ -20,7 +20,7 @@ __device__ Real rounded_sum(Real a, Real b) {
 }
 
 template <typename Real, int NScoreTypes>
-__global__ void weighted_gradient_sum(
+__global__ __launch_bounds__(256) void weighted_gradient_sum(
     Real const* derivatives,
     Real const* weights,
     Real* output,
@@ -59,7 +59,7 @@ struct ScoreGradientInputs {
   int count;
 };
 template <typename Real>
-__global__ void score_gradient_sum(
+__global__ __launch_bounds__(256) void score_gradient_sum(
     ScoreGradientInputs<Real> terms,
     Real const* weights,
     Real const* upstream,

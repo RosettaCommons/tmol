@@ -1,0 +1,540 @@
+"""Torch adapters for canonical left-justification, variants, metals, and selection."""
+
+import logging
+from typing import Optional, Tuple
+
+import attr
+import numpy
+import toolz.functoolz
+import torch
+
+from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
+from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol.pose._packed_block_types import (
+    PackedBlockTypes,
+    _annotate_packed_block_types_w_dslf_conn_inds,
+)
+from tmol_core.io.canonical_records import (  # noqa: F401
+    left_justify_canonical_form as _left_justify_canonical_form,
+)
+from tmol.types._array import NDArray
+from tmol.types._functional import _validate_args
+from tmol.types._torch import Tensor
+from tmol.utility._auto_number import AutoNumber
+from tmol_core.io import canonical as _canonical
+from tmol_core.io import canonical_selection as _sel
+from tmol_core.io import connections as _connections
+from tmol_core.io import metal_detection as _metal_common
+from tmol_core.io import missing_atoms as _missing
+from tmol_core.io.canonical import (  # noqa: F401
+    _assign_var_inds_for_bt,
+    _map_term_to_int,
+    _term_and_spcase_var_candidate_lists,
+)
+from tmol_core.io.canonical_ordering import histidine_atom_indices
+from tmol_core.io.disulfides import (  # noqa: F401
+    find_disulfide_pairs as _find_disulf_numba,
+    prepare_disulfide_search,
+    resolve_disulfides,
+)
+from tmol_core.io.methyl_branches import (  # noqa: F401
+    _DEFINITIONS,
+    _ORIENTATION_ROUNDOFF_BOUND,
+    _SOURCE_EQUIVALENT,
+    _normalized_methyl_volume,
+    annotate_methyl_source_equivalence as _annotate_methyl_source_equivalence,
+    methyl_type_tables_np,
+)
+from tmol_core.io.missing_atoms import (  # noqa: F401
+    BONDED_H_TOLERANCE as _BONDED_H_TOLERANCE,
+    LIGAND_HYDROGEN_MODES,
+    validate_ligand_hydrogens as _validate_ligand_hydrogens,
+)
+
+logger = logging.getLogger(__name__)
+
+# Special-case variant indices for HIS (0=HIS-E, 1=HIS-D, 2=HIP)
+his_taut_variant_NE2_protonated = 0
+his_taut_variant_ND1_protonated = 1
+his_taut_variant_both_ND1_and_NE2_protonated = 2
+
+
+class HisTautomerResolution(AutoNumber):
+    his_taut_missing_atoms = ()
+    his_taut_HD1 = ()
+    his_taut_HE2 = ()
+    his_taut_NH_is_ND1 = ()
+    his_taut_NN_is_ND1 = ()
+    his_taut_HD1_HE2 = ()
+    his_taut_unresolved = ()
+
+
+def __getattr__(name):
+    return getattr(_metal_common, name)
+
+
+# ---- Disulfides, cycles, histidine tautomers, protonation ----
+
+
+@_validate_args
+def _find_disulfides(
+    canonical_ordering: CanonicalOrdering,
+    res_types: Tensor[torch.int32][:, :],
+    coords: Tensor[torch.float32][:, :, :, 3],
+    disulfides: Optional[Tensor[torch.int64][:, 3]] = None,
+    find_additional_disulfides: Optional[bool] = True,
+    cutoff_dis: float = 2.5,
+):
+    cys = canonical_ordering.cys_inds
+    if not cys.cys_co_aa_inds:
+        return (
+            torch.zeros((0, 3), dtype=torch.int64, device=res_types.device),
+            torch.zeros_like(res_types),
+        )
+    plan = prepare_disulfide_search(
+        cys.cys_co_aa_inds,
+        res_types.cpu().numpy(),
+        None if disulfides is None else disulfides.cpu().numpy(),
+        find_additional_disulfides,
+        cys.sg_atoms_for_co_cys if cys.sg_atom_for_co_cys < 0 else None,
+    )
+    if not plan.search and disulfides is not None:
+        return disulfides, torch.from_numpy(plan.variants).to(device=res_types.device)
+    found, variants = resolve_disulfides(
+        plan,
+        coords.detach().cpu().numpy() if plan.search else None,
+        cys.sg_atom_for_co_cys,
+        cutoff_dis,
+    )
+    return (
+        torch.from_numpy(found).to(device=coords.device),
+        torch.from_numpy(variants).to(device=coords.device),
+    )
+
+
+def _find_cyclic_closures(
+    canonical_ordering,
+    chain_id,
+    res_types,
+    coords,
+    cyclic_bonds=None,
+    find_additional_cyclic_closures=True,
+    cutoff_dis=2.0,
+):
+    device = res_types.device
+    explicit = (
+        torch.empty((0, 3), dtype=torch.int64, device=device)
+        if cyclic_bonds is None
+        else cyclic_bonds
+    )
+    conn = canonical_ordering.polymer_conn_inds
+    if (
+        not find_additional_cyclic_closures
+        or res_types.shape[1] == 0
+        or len(conn.up_atom_for_co_restype) == 0
+    ):
+        return explicit
+    partners = torch.from_numpy(
+        _sel.canonical_cycles(
+            res_types.to(torch.int64).cpu().numpy(),
+            chain_id.cpu().numpy(),
+            conn.up_atom_for_co_restype,
+            conn.down_atom_for_co_restype,
+            coords.detach().cpu().numpy(),
+            explicit.cpu().numpy(),
+            cutoff_dis,
+        )
+    ).to(device)
+    pose, last = (partners >= 0).nonzero(as_tuple=True)
+    return torch.cat(
+        (explicit, torch.stack((pose, last, partners[pose, last]), dim=1)), dim=0
+    )
+
+
+@_validate_args
+def _resolve_his_tautomerization(
+    canonical_ordering: CanonicalOrdering,
+    res_types: Tensor[torch.int32][:, :],
+    res_type_variants: Tensor[torch.int32][:, :],
+    coords: Tensor[torch.float32][:, :, :, 3],
+    atom_is_present: Tensor[torch.bool][:, :, :],
+) -> Tuple[
+    Tensor[torch.int32][:, :],
+    Tensor[torch.int32][:, :],
+    Tensor[torch.float32][:, :, :, 3],
+    Tensor[torch.bool][:, :, :],
+]:
+    his_inds = canonical_ordering.his_inds
+    if not his_inds.his_co_aa_inds:
+        return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
+    from tmol.io.details.compiled._compiled import _resolve_his_taut
+
+    his_pose_ind, his_res_ind = torch.nonzero(
+        torch.isin(
+            res_types,
+            torch.tensor(
+                his_inds.his_co_aa_inds, dtype=res_types.dtype, device=res_types.device
+            ),
+        ),
+        as_tuple=True,
+    )
+    if his_pose_ind.shape[0] == 0:
+        return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
+    dst = torch.tile(
+        torch.arange(
+            canonical_ordering.max_n_canonical_atoms,
+            dtype=torch.int64,
+            device=res_types.device,
+        ),
+        (res_types.shape[0], res_types.shape[1], 1),
+    )
+    his_taut = _resolve_his_taut(
+        coords,
+        res_types,
+        res_type_variants,
+        his_pose_ind,
+        his_res_ind,
+        atom_is_present,
+        _his_atom_inds_tensor(his_inds, coords.device),
+        dst,
+    )
+    dst3 = dst.unsqueeze(3).expand(-1, -1, -1, 3)
+    return (
+        his_taut.to(dtype=torch.int32, device=coords.device),
+        res_type_variants,
+        torch.gather(coords, dim=2, index=dst3),
+        torch.gather(atom_is_present, dim=2, index=dst),
+    )
+
+
+@toolz.functoolz.memoize(key=lambda args, kwargs: (hash(args[0]), args[1]))
+def _his_atom_inds_tensor(his_inds: HisSpecialCaseIndices, device: torch.device):
+    return torch.tensor(
+        histidine_atom_indices(his_inds), dtype=torch.int32, device=device
+    )
+
+
+def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:
+    if not patches:
+        return pbt
+    root = getattr(pbt, "_donor_patch_root", pbt)
+    newest = getattr(root, "_donor_patch_newest", root)
+    known = {v.name for v in newest.chem_db.variants}
+    extra = tuple(p for p in patches if p.name not in known)
+    if extra:
+        chem_db = newest.chem_db.with_variants_applied(extra)
+        rts = newest.restype_set.extended(chem_db)
+        newest = PackedBlockTypes.from_restype_list(
+            chem_db, rts, rts.residue_types, device=pbt.device
+        )
+        setattr(newest, "_donor_patch_root", root)
+        setattr(root, "_donor_patch_newest", newest)
+    return newest
+
+
+def _translated(metal, offset, wide):
+    if wide:
+        source = metal.cpu() if metal.device.type == "mps" else metal
+        return (
+            source.double()
+            + torch.as_tensor(offset, dtype=torch.float64, device=source.device)
+        ).to(device=metal.device, dtype=metal.dtype)
+    return metal + metal.new_tensor(offset)
+
+
+def _place_site_virtuals(pbt, block_types64, block_coords, missing_atoms, assignments):
+    if not assignments:
+        return block_coords, missing_atoms
+    for pose, res, atom, metal, offset, wide in _metal_common.metal_virtual_placements(
+        pbt.active_block_types,
+        block_types64.cpu().numpy(),
+        missing_atoms.cpu().numpy(),
+        assignments,
+    ):
+        block_coords[pose, res, atom] = _translated(
+            block_coords[pose, res, metal], offset, wide
+        )
+        missing_atoms[pose, res, atom] = False
+    return block_coords, missing_atoms
+
+
+# ---- Methyl branch canonicalization ----
+
+
+def _methyl_type_tables(pbt):
+    if hasattr(pbt, "_methyl_type_tables"):
+        return pbt._methyl_type_tables
+    arrays = methyl_type_tables_np(pbt.active_block_types, pbt.chem_db, pbt.max_n_atoms)
+    result = tuple(torch.as_tensor(a, device=pbt.device) for a in arrays)
+    pbt._methyl_type_tables = result
+    return result
+
+
+def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=None):
+    definitions, desired, swaps = _methyl_type_tables(pbt)
+    types = block_types.clamp_min(0)
+    rows = definitions[types]
+    eligible = (block_types >= 0) & (desired[types] != 0)
+    if allowed is not None:
+        eligible = eligible & allowed
+    eligible = eligible & ~torch.gather(missing, 2, rows).any(dim=-1)
+    pi, bi = torch.nonzero(eligible, as_tuple=True)
+    if not len(pi):
+        return coords, None
+    defining = coords[pi[:, None], bi[:, None], rows[pi, bi]]
+    volume = _normalized_methyl_volume(defining.detach().to(torch.float64))
+    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
+        raise ValueError(
+            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
+        )
+    swap = volume * desired[types[pi, bi]] < 0
+    pi, bi = pi[swap], bi[swap]
+    if not len(pi):
+        return coords, None
+    permutation = (
+        torch.arange(coords.shape[2], device=coords.device)
+        .expand(coords.shape[:3])
+        .clone()
+    )
+    permutation[pi, bi] = swaps[types[pi, bi]]
+    return (
+        torch.gather(coords, 2, permutation[..., None].expand_as(coords)),
+        permutation,
+    )
+
+
+# ---- Block-type selection & canonical-atom extraction ----
+
+
+@attr.s(auto_attribs=True, frozen=True)
+class CanonicalOrderingAnnotation:
+    max_n_candidates_for_var_combo: int
+    co_equiv_class_is_polymeric: Tensor[torch.bool][:]
+    co_polymer_connection_atoms: Tensor[torch.int64][:, 2]
+    var_combo_is_real_candidate: Tensor[torch.bool][:, :, :, :]
+    var_combo_candidate_bt_index: Tensor[torch.int64][:, :, :, :]
+    bt_canonical_atom_is_absent: Tensor[torch.bool][:, :]
+    bt_non_term_patch_added_canonical_atom_is_present: Tensor[torch.bool][:, :]
+    bt_is_non_default_terminus: Tensor[torch.bool][:]
+    bt_ind_to_canonical_io_equiv_class_ind: Tensor[torch.int64][:]
+    bt_canonical_atom_ind_map: Tensor[torch.int64][:, :]
+
+
+@_validate_args
+def _annotate_packed_block_types_w_canonical_res_order(
+    canonical_ordering, pbt: PackedBlockTypes
+):
+    if getattr(pbt, "_canonical_ordering_source", None) is canonical_ordering:
+        return
+    _annotate_packed_block_types_w_conjugations(pbt)
+    host = _canonical.prepare_canonical_selection(
+        canonical_ordering, pbt.active_block_types, pbt.max_n_atoms
+    )
+    pbt._canonical_selection_host = host
+    pbt.canonical_ordering_annotation = CanonicalOrderingAnnotation(
+        **{
+            f.name: (
+                torch.as_tensor(v, device=pbt.device)
+                if isinstance(v, numpy.ndarray)
+                else v
+            )
+            for f in attr.fields(type(host))
+            for v in (getattr(host, f.name),)
+        }
+    )
+    pbt._canonical_ordering_source = canonical_ordering
+
+
+def _annotate_packed_block_types_w_conjugations(pbt: PackedBlockTypes):
+    if hasattr(pbt, "_conjugation_metadata"):
+        return
+    _annotate_packed_block_types_w_dslf_conn_inds(pbt)
+    pbt._conjugation_metadata = _canonical.prepare_conjugations(pbt.active_block_types)
+    for name, value in vars(pbt._conjugation_metadata).items():
+        setattr(pbt, name, value)
+
+
+def _apply_connection_plan(pbt, block_type_ind64, plan):
+    block_type_ind64.copy_(
+        torch.tensor(plan.block_type_rows, dtype=torch.int64, device=pbt.device)
+    )
+    for message in plan.warnings:
+        logger.warning(message)
+    return plan.connections
+
+
+@_validate_args
+def _apply_conjugated_variants(
+    canonical_ordering, pbt, block_type_ind64, covalent_bonds64
+):
+    if covalent_bonds64 is None or covalent_bonds64.shape[0] == 0:
+        return []
+    _annotate_packed_block_types_w_conjugations(pbt)
+    return _apply_connection_plan(
+        pbt,
+        block_type_ind64,
+        _connections.prepare_covalent_connections(
+            canonical_ordering,
+            pbt.active_block_types,
+            pbt._conjugation_metadata,
+            block_type_ind64.cpu().tolist(),
+            covalent_bonds64.cpu().tolist(),
+        ),
+    )
+
+
+@_validate_args
+def _assign_block_types(
+    canonical_ordering: CanonicalOrdering,
+    packed_block_types: PackedBlockTypes,
+    atom_is_present: Tensor[torch.bool][:, :, :],
+    chain_id: Tensor[torch.int32][:, :],
+    res_types: Tensor[torch.int32][:, :],
+    res_type_variants: Tensor[torch.int32][:, :],
+    found_disulfides64: Tensor[torch.int64][:, 3],
+    res_not_connected: Optional[Tensor[torch.bool][:, :, 2]] = None,
+    cyclic_closures64: Optional[Tensor[torch.int64][:, 3]] = None,
+    covalent_bonds64: Optional[Tensor[torch.int64][:, 5]] = None,
+    metal_connections: Optional[list] = None,
+) -> Tuple[
+    Tensor[torch.int64][:, :], Tensor[torch.int64][:, :, :, 2], InterBlockBondsep
+]:
+    pbt = packed_block_types
+    _annotate_packed_block_types_w_canonical_res_order(canonical_ordering, pbt)
+    _annotate_packed_block_types_w_dslf_conn_inds(pbt)
+
+    selected, connections = _sel.select_and_wire_canonical_host(
+        canonical_ordering,
+        pbt.active_block_types,
+        pbt._canonical_selection_host,
+        pbt._conjugation_metadata,
+        present=atom_is_present.cpu().numpy(),
+        chains=chain_id.cpu().numpy(),
+        types=res_types.cpu().numpy(),
+        variants=res_type_variants.cpu().numpy(),
+        disulfides=found_disulfides64.cpu().numpy(),
+        gaps=None if res_not_connected is None else res_not_connected.cpu().numpy(),
+        cycles=None if cyclic_closures64 is None else cyclic_closures64.cpu().numpy(),
+        covalent_bonds=(
+            None if covalent_bonds64 is None else covalent_bonds64.cpu().numpy()
+        ),
+        metal_rows=metal_connections,
+        max_n_conn=pbt.max_n_conn,
+        logger=logger,
+        strict_error_cls=RuntimeError,
+    )
+    block_type_ind64 = torch.from_numpy(selected.astype(numpy.int64)).to(pbt.device)
+    inter_residue_connections64 = torch.from_numpy(connections.astype(numpy.int64)).to(
+        pbt.device
+    )
+    inter_block_bondsep = InterBlockBondsep.from_pbt(pbt, selected, connections)
+    return (block_type_ind64, inter_residue_connections64, inter_block_bondsep)
+
+
+def _annotate_pbt_w_hydrogen_parents(pbt: PackedBlockTypes):
+    if hasattr(pbt, "hydrogen_parent"):
+        return
+    parent, length = _missing.prepare_hydrogen_parents(
+        pbt.active_block_types, pbt.atom_is_hydrogen.cpu().numpy(), pbt.max_n_atoms
+    )
+    pbt.hydrogen_parent = torch.tensor(parent, device=pbt.device)
+    pbt.hydrogen_parent_distance = torch.tensor(length, device=pbt.device)
+
+
+def _hydrogens_on_their_parents(pbt, block_types64, block_coords, missing_atoms):
+    from tmol.io.details.compiled._compiled import _ops
+
+    _annotate_pbt_w_hydrogen_parents(pbt)
+    inputs = [
+        block_types64,
+        block_coords,
+        missing_atoms,
+        pbt.hydrogen_parent,
+        pbt.hydrogen_parent_distance.to(block_coords.dtype),
+    ]
+    if block_coords.device.type == "mps":
+        inputs = [x.cpu() for x in inputs]
+    return _ops.hydrogen_input(inputs, _BONDED_H_TOLERANCE).to(block_coords.device)
+
+
+@_validate_args
+def _take_block_type_atoms_from_canonical(
+    packed_block_types: PackedBlockTypes,
+    block_types64: Tensor[torch.int64][:, :],
+    coords: Tensor[torch.float32][:, :, :, 3],
+    atom_is_present: Tensor[torch.bool][:, :, :],
+    atom_occupancy: Optional[NDArray[numpy.float32][:, :, :]] = None,
+    atom_b_factor: Optional[NDArray[numpy.float32][:, :, :]] = None,
+    *,
+    ligand_hydrogens: str = "names",
+):
+    pbt = packed_block_types
+    assert hasattr(pbt, "canonical_ordering_annotation")
+    can_ann = pbt.canonical_ordering_annotation
+    device = pbt.device
+    n_poses, max_n_blocks = block_types64.shape
+    real_block_types = block_types64 != -1
+    real_atoms = torch.zeros(
+        (n_poses, max_n_blocks, pbt.max_n_atoms), dtype=torch.bool, device=device
+    )
+    real_atoms[real_block_types] = pbt.atom_is_real[block_types64[real_block_types]]
+    canonical_atom_inds = torch.full(
+        (n_poses, max_n_blocks, pbt.max_n_atoms), -1, dtype=torch.int64, device=device
+    )
+    canonical_atom_inds[real_block_types] = can_ann.bt_canonical_atom_ind_map[
+        block_types64[real_block_types]
+    ]
+    nz_p, nz_b, _ = torch.nonzero(real_atoms, as_tuple=True)
+    block_coords = torch.zeros(
+        (n_poses, max_n_blocks, pbt.max_n_atoms, 3), dtype=torch.float32, device=device
+    )
+    missing_atoms = torch.zeros(
+        (n_poses, max_n_blocks, pbt.max_n_atoms), dtype=torch.bool, device=device
+    )
+    real_can_inds = canonical_atom_inds[real_atoms]
+    block_coords[real_atoms] = coords[nz_p, nz_b, real_can_inds]
+    missing_atoms[real_atoms] = torch.logical_not(
+        atom_is_present[nz_p, nz_b, real_can_inds]
+    )
+
+    _validate_ligand_hydrogens(ligand_hydrogens)
+    regenerate = torch.tensor(
+        [bool(bt.hydrogens_regenerated) for bt in pbt.active_block_types],
+        dtype=torch.bool,
+        device=device,
+    )
+    indices = block_types64.clamp_min(0)
+    rebuild = (
+        regenerate[indices].unsqueeze(-1)
+        & pbt.atom_is_hydrogen[indices].bool()
+        & real_atoms
+    )
+    if ligand_hydrogens == "input":
+        rebuild &= ~_hydrogens_on_their_parents(
+            pbt, indices, block_coords.detach(), missing_atoms
+        )
+    missing_atoms |= rebuild
+
+    canonical_atom_occupancy = canonical_atom_b_factor = None
+    if atom_occupancy is not None or atom_b_factor is not None:
+        real_n = real_atoms.cpu().numpy()
+        src = (nz_p.cpu().numpy(), nz_b.cpu().numpy(), real_can_inds.cpu().numpy())
+
+        def block_layout(values):
+            if values is None:
+                return None
+            laid = numpy.zeros(real_n.shape, dtype=numpy.float32)
+            laid[real_n] = values[src]
+            return laid
+
+        canonical_atom_occupancy = block_layout(atom_occupancy)
+        canonical_atom_b_factor = block_layout(atom_b_factor)
+
+    return (
+        block_coords,
+        missing_atoms,
+        real_atoms,
+        real_can_inds,
+        canonical_atom_occupancy,
+        canonical_atom_b_factor,
+    )

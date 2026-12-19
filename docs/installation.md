@@ -1,7 +1,10 @@
 # Installation
 
-Install TMol from PyPI in a virtual environment. Choose CPU support or a CUDA
-backend matching your PyTorch installation:
+For JAX alone or alongside PyTorch, follow the [JAX source build guide](jax.md#install).
+Both frontends use the same version of `tmol-core`.
+
+For PyTorch, choose the wheel for your device and install it in a virtual
+environment:
 
 | Use | Install |
 | --- | --- |
@@ -20,7 +23,7 @@ packages.
 ## Requirements
 
 - Python 3.12–3.14 and PyTorch 2.11 or newer.
-- AtomWorks 3.1 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.
+- AtomWorks 3.1.2 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.
 - Linux `x86_64` or `aarch64` with glibc 2.28 or newer, or Apple Silicon with
   macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
   Windows users can use Linux through WSL2.
@@ -28,8 +31,7 @@ packages.
   CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
   [driver compatibility](#cuda-driver-errors).
 
-TMol 1.0 requires Python 3.12+ for AtomWorks 3.1. TMol 0.3.0
-remains available for Python 3.11 with AtomWorks 3.0 and Biotite 1.6.
+For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.
 
 Pip selects the wheel for your Python version and platform. Wheel installation
 needs no compiler or local CUDA toolkit (`nvcc`). Add `--only-binary=:all:` to
@@ -143,11 +145,14 @@ fixtures automatically.
 
 Source builds require PyTorch 2.14+ **build headers**, a C++17 compiler, CMake,
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
-From a repository checkout, build the CPU package with:
+A direct Git URL installs only the root project and asks the package index
+for its dependencies. For unreleased changes, build the matching `tmol-core`
+wheel from the checkout and pass it to pip alongside the root project.
 
 ```bash
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e .
+python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e .
 ```
 
 Build optional GPU operators with a CUDA toolkit of the requested major and
@@ -203,12 +208,3 @@ or a recent container image. A source build against your system libraries is
 another option; follow the build instructions above. JIT development also needs
 a source checkout and build tools; setting an environment variable alone does
 not repair an installed wheel.
-
-## Known structure-input limitation
-
-With AtomWorks 3.1.0, legacy LCC nucleotide inputs using mixed phosphate atom
-names can fail coordinate completion. A changed dictionary leaving-oxygen
-designation can also affect linked LCC chemistry. These upstream fixes are
-pending; the corresponding regression is tracked as an expected failure.
-For affected structures, supply validated component parameters through
-`params_files` rather than renaming or deleting atoms to force preparation.

@@ -1,0 +1,370 @@
+"""Stable score indices and native term lane order for all frontends."""
+
+from dataclasses import dataclass
+from enum import Enum
+from importlib import import_module
+from types import MappingProxyType
+from typing import NamedTuple
+
+from tmol_core.cache import AnnotationKey, PreparationCache
+
+
+@dataclass(frozen=True, slots=True)
+class NativeScore:
+    """Shared native execution pattern and host parameter preparation."""
+
+    family: str
+    preparation: str | None = None
+    identities: int = 0
+    always_gradient: bool = False
+    movable: bool = True
+    pose_name: str | None = None
+    rotamer_name: str | None = None
+    pair_layout: str | None = None
+    # Two pre-existing layouts include block types before the connection table.
+    block_type_prefix: bool = False
+
+    def connection_inputs(self, block_types, connections):
+        return (block_types, connections) if self.block_type_prefix else (connections,)
+
+    @property
+    def lockstep(self):
+        return self.family in ("bonded", "backbone_torsion")
+
+
+class TermSpec(NamedTuple):
+    name: str
+    bodies: int
+    channels: tuple[str, ...]
+    native: NativeScore | None = None
+    public_order: tuple[int, ...] = ()
+    residue_value: str | None = None
+    options: tuple[str, ...] = ()
+    kernel: str | None = None
+    legacy_id: int | None = None
+
+    @property
+    def public_channels(self):
+        if not self.public_order:
+            return self.channels
+        return tuple(self.channels[i] for i in self.public_order)
+
+
+# Terms with the same layout share chemistry, options and neighbor selection.
+LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
+CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
+WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
+
+
+# Append terms here. Existing public indices are serialized in weight tensors.
+# Channels follow kernel order, which differs from public order for the backbone.
+_TERMS = {
+    "ljlk": TermSpec(
+        "LJLKEnergyTerm",
+        2,
+        ("fa_ljatr", "fa_ljrep", "fa_lk"),
+        LJLK_PAIR,
+        options=("soft_rep",),
+        kernel="LJLKPotential",
+        legacy_id=1,
+    ),
+    "elec": TermSpec(
+        "ElecEnergyTerm",
+        2,
+        ("fa_elec",),
+        CHARGE_PAIR,
+        kernel="ElecPotential",
+        legacy_id=0,
+    ),
+    "hbond": TermSpec(
+        "HBondEnergyTerm",
+        2,
+        ("hbond",),
+        HBOND_PAIR,
+        kernel="hbond_score",
+        legacy_id=2,
+    ),
+    "cartbonded": TermSpec(
+        "CartBondedEnergyTerm",
+        2,
+        (
+            "cart_lengths",
+            "cart_angles",
+            "cart_torsions",
+            "cart_impropers",
+            "cart_hxltorsions",
+        ),
+        NativeScore("bonded", "cartbonded.CartBondedPalette"),
+        kernel="CartBonded",
+        legacy_id=1,
+    ),
+    "constraint": TermSpec("ConstraintEnergyTerm", 1, ("constraint",)),
+    "disulfide": TermSpec(
+        "DisulfideEnergyTerm",
+        2,
+        ("disulfide",),
+        NativeScore(
+            "connection",
+            "disulfide.DisulfidePreparation",
+            identities=2,
+            always_gradient=True,
+            movable=False,
+            block_type_prefix=True,
+        ),
+        kernel="Disulfide",
+        legacy_id=4,
+    ),
+    "backbone_torsion": TermSpec(
+        "BackboneTorsionEnergyTerm",
+        2,
+        ("rama", "omega"),
+        NativeScore(
+            "backbone_torsion", rotamer_name="backbone", block_type_prefix=True
+        ),
+        public_order=(1, 0),
+        kernel="BackboneTorsion",
+        legacy_id=0,
+    ),
+    "dunbrack": TermSpec(
+        "DunbrackEnergyTerm",
+        1,
+        ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
+        NativeScore("dunbrack"),
+        kernel="Dunbrack",
+        legacy_id=3,
+    ),
+    "lk_ball": TermSpec(
+        "LKBallEnergyTerm",
+        2,
+        ("lk_ball_iso", "lk_ball", "lk_bridge", "lk_bridge_uncpl"),
+        WATER_PAIR,
+        kernel="lk_ball_score",
+    ),
+    "ref": TermSpec(
+        "RefEnergyTerm",
+        1,
+        ("ref",),
+        residue_value="ref.ReferenceEnergy",
+        options=("ref_weights",),
+    ),
+    "genbonded": TermSpec(
+        "GenBondedEnergyTerm",
+        2,
+        ("gen_torsions",),
+        NativeScore("bonded", "genbonded.GenBondedPalette"),
+        kernel="GenBonded",
+        legacy_id=2,
+    ),
+    "na_torsion": TermSpec("NaTorsionEnergyTerm", 2, ("na_torsion", "na_torsion_well")),
+    "metal": TermSpec(
+        "MetalCoordinationEnergyTerm",
+        2,
+        ("metal_coordination",),
+        NativeScore(
+            "connection",
+            "metal.MetalCoordinationPreparation",
+            identities=3,
+            pose_name="metal_coordination",
+        ),
+        kernel="MetalCoordination",
+        legacy_id=5,
+    ),
+}
+SCORE_TYPE_NAMES = tuple(
+    name for term in _TERMS.values() for name in term.public_channels
+) + ("n_score_types",)
+SCORE_OPTIONS = frozenset(name for term in _TERMS.values() for name in term.options)
+TERM_CLASSES = MappingProxyType({k: t.name for k, t in _TERMS.items()})
+TERM_N_BODIES = MappingProxyType({k: t.bodies for k, t in _TERMS.items()})
+TERM_CHANNELS = MappingProxyType({k: t.channels for k, t in _TERMS.items()})
+NATIVE_SCORES = MappingProxyType({k: t.native for k, t in _TERMS.items() if t.native})
+PAIR_LAYOUTS = MappingProxyType(
+    {k: spec.pair_layout for k, spec in NATIVE_SCORES.items() if spec.pair_layout}
+)
+RESIDUE_SCORES = tuple(k for k, term in _TERMS.items() if term.residue_value)
+for key in RESIDUE_SCORES:
+    if key in NATIVE_SCORES or TERM_N_BODIES[key] != 1 or len(TERM_CHANNELS[key]) != 1:
+        raise ValueError(f"{key} must supply one coordinate-independent residue value")
+TERM_FOR_CHANNEL = MappingProxyType(
+    {channel: key for key, names in TERM_CHANNELS.items() for channel in names}
+)
+if "n_score_types" in TERM_FOR_CHANNEL or sorted(SCORE_TYPE_NAMES[:-1]) != sorted(
+    TERM_FOR_CHANNEL
+):
+    raise ValueError("Each public score channel must have exactly one term")
+NATIVE_CHANNEL_ORDER = MappingProxyType(
+    {name: i for i, name in enumerate(TERM_FOR_CHANNEL)}
+)
+
+# Terms whose native kernels accept an explicit per-block mobility mask.
+MOVABLE_BLOCK_TERMS = frozenset(
+    key for key, spec in NATIVE_SCORES.items() if spec.movable
+)
+
+
+def term_name(key):
+    """Short name used by the rendered scorer and whole-pose plan."""
+    return TERM_CLASSES[key].removesuffix("EnergyTerm")
+
+
+class ResidueValue:
+    """One coordinate-independent scalar per block type, shared by scoring and packing."""
+
+    cache_values = True
+    _value_key = None
+
+    def setup_residue(self, database):
+        self.param_db = database
+
+    def value_source(self):
+        """Return the live owner and settings identifying this set of values."""
+        return self.param_db, ()
+
+    def _annotation_key(self, *extra):
+        """Reuse one key until the source or its mutable settings change."""
+        source, settings = self.value_source()
+        settings = (*settings, *extra)
+        key = self._value_key
+        if key is None or key.sources[0]() is not source or key.settings != settings:
+            self._value_key = AnnotationKey.from_sources(source, settings=settings)
+        return self._value_key
+
+    def block_type_value(self, block):
+        raise NotImplementedError
+
+
+def bind_score_terms(namespace, palette, residue):
+    """Expose ordinary named classes while allowing legacy annotation overrides."""
+
+    def preparation(path):
+        module, cls = path.split(".")
+        return getattr(import_module(f".{module}", __package__), cls)
+
+    for key, term in _TERMS.items():
+        name, spec = term.name, term.native
+        if name in namespace:
+            continue
+        if term.residue_value:
+            bases = (preparation(term.residue_value), residue)
+        elif spec and spec.pair_layout:
+            # Inherit the layout's chemistry and options, never its scoring target.
+            bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
+        elif spec and spec.preparation:
+            bases = (palette, preparation(spec.preparation))
+        else:
+            continue
+        namespace[name] = type(
+            name, bases, {"__module__": namespace["__name__"], "_term_key": key}
+        )
+
+
+class ScoreTerm:
+    """Common contract for a stock term. Frontends supply their ScoreType enum."""
+
+    _score_type: type[Enum]
+    _term_key: str | None = None
+    _class_name: str | None = None
+    _n_bodies: int | None = None
+    _takes_movable_blocks: bool | None = None
+    preparation_settings: tuple = ()
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls._native = NATIVE_SCORES.get(cls._term_key)
+        if cls._native:
+            cls._execution_family = cls._native.family
+        elif cls._term_key in RESIDUE_SCORES:
+            cls._execution_family = "residue"
+        else:
+            cls._execution_family = cls._term_key
+
+    def _init_preparations(self, param_db):
+        self.param_db = param_db
+        self._preparations = PreparationCache()
+
+    def _prepared(self, name, prepare, *sources, settings=()):
+        key = AnnotationKey.from_sources(
+            self.param_db, *sources, settings=self.preparation_settings + settings
+        )
+        return self._preparations.get_or_create(name, key, prepare)
+
+    @classmethod
+    def class_name(cls) -> str:
+        if cls._class_name is not None:
+            return cls._class_name
+        if cls._term_key is None:
+            raise NotImplementedError
+        return term_name(cls._term_key)
+
+    @classmethod
+    def score_types(cls) -> list[Enum]:
+        if cls._term_key is None:
+            raise NotImplementedError
+        return [cls._score_type[name] for name in TERM_CHANNELS[cls._term_key]]
+
+    def n_bodies(self) -> int:
+        if self._n_bodies is not None:
+            return self._n_bodies
+        if self._term_key is None:
+            raise NotImplementedError
+        return TERM_N_BODIES[self._term_key]
+
+    def takes_movable_blocks(self) -> bool:
+        if self._takes_movable_blocks is not None:
+            return self._takes_movable_blocks
+        return self._term_key in MOVABLE_BLOCK_TERMS
+
+    def set_options(self, options: dict) -> None:
+        """Terms with configurable parameters override this hook."""
+
+
+class PalettePreparation(ScoreTerm):
+    """Host hooks for a native score whose tables depend on residue types."""
+
+    # Optional cheap host check before allocating a palette.
+    applies = None
+    validate = None
+
+    def applies_to_pose(self, pbt, indices):
+        """Check only the current residue identities, never a design palette."""
+        if self.applies is None:
+            return True
+        from tmol_core.runtime import to_numpy
+
+        return self.applies(pbt.active_block_types, to_numpy(indices))
+
+    def setup_native(self, database):
+        pass
+
+    def prepare_native(self, pbt):
+        """Return a tuple of bonded arrays or named connection arrays in kernel order."""
+        raise NotImplementedError
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return tuple(tables.values())
+
+    def active(self, types, connections, tables):
+        return True
+
+
+# Kernel argument order for fused nonbonded scoring and packing.
+FUSED_PAIR_TERMS = ("ljlk", "elec")
+FUSED_PAIR_CHANNEL_NAMES = tuple(
+    name for key in FUSED_PAIR_TERMS for name in TERM_CHANNELS[key]
+)
+ONE_BODY_CHANNEL_NAMES = (
+    *(TERM_CHANNELS[k][0] for k in RESIDUE_SCORES),
+    "dunbrack_rot",
+    "na_torsion",
+)
+
+
+def coerce_score_type(score_type, target_enum):
+    """Accept matching ScoreType members across PyTorch and JAX frontends."""
+    if isinstance(score_type, target_enum):
+        return score_type
+    name = getattr(score_type, "name", None)
+    if isinstance(score_type, Enum) and name in target_enum.__members__:
+        return target_enum[name]
+    raise TypeError(f"score_type must be a {target_enum.__name__}")

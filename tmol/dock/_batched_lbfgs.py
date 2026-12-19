@@ -11,17 +11,12 @@ iteration is captured once as a CUDA graph and replayed.
 
 from __future__ import annotations
 
-import gc
-import threading
 from typing import Callable
 
 import torch
 
 from tmol.dock._lbfgs_compiled import lbfgs_direction, lbfgs_update
-
-# Entering a torch CUDA graph synchronizes the whole device, which is illegal while
-# another thread captures: captures (once per minimizer) are serialized.
-_CAPTURE_LOCK = threading.Lock()
+from tmol.score.common._cuda_graph import capture_guard
 
 # evaluate(x[trial, pose, dof]) -> (energy[trial, pose], gradient[trial, pose, dof])
 Evaluate = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
@@ -110,17 +105,8 @@ class BatchedLBFGS:
         )
 
     def _capture(self) -> None:
-        with _CAPTURE_LOCK:
-            # Cyclic finalizers may release old CUDA graphs/tensors, operations
-            # that are illegal while another graph is being recorded. Preserve
-            # the caller's GC setting, including when capture raises.
-            gc_enabled = gc.isenabled()
-            gc.disable()
-            try:
-                self._capture_locked()
-            finally:
-                if gc_enabled:
-                    gc.enable()
+        with capture_guard():
+            self._capture_locked()
 
     def _capture_locked(self) -> None:
         stream = torch.cuda.Stream(device=self.x.device)

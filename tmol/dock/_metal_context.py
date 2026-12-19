@@ -2,9 +2,9 @@
 
 import torch
 
-from tmol.database.chemical import _metal_table
-from tmol.io._metal_coordination import _without_metal_coordination
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.chemical import _metal_table
+from tmol.io._pose_stack_construction import _without_metal_coordination
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.gridscore.grid import compute_grid_geometry
 
 
@@ -88,8 +88,8 @@ def ligand_donor_patches(pose_stack: PoseStack, ligand_block: int, chemical_db):
     builds every reachable bound form at once, so detection never grows them
     mid-search and a captured graph stays valid.
     """
-    from tmol.io.details._metal_detection import _metal_donor_patch
-    from tmol.ligand._metal_deprotonation import (
+    from tmol.io.details._canonical_details import _metal_donor_patch
+    from tmol_core.ligand._metal_deprotonation import (
         _deprotonating_donors,
         _metal_bound_type,
     )
@@ -160,7 +160,7 @@ def ligand_metal_atom_types(block_type, chemical_db) -> tuple[str, ...]:
     Binding deprotonates some donors, which retypes them, and a grid built
     without those types cannot score the bound form.
     """
-    from tmol.ligand._metal_deprotonation import (
+    from tmol_core.ligand._metal_deprotonation import (
         _deprotonating_donors,
         _metal_bound_type,
     )

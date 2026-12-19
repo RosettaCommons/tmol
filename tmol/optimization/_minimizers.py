@@ -1,25 +1,616 @@
+"""PyTorch scoring networks and Cartesian/kinematic minimizers."""
+
 from __future__ import annotations
 
+from copy import deepcopy
 import time
-from typing import TYPE_CHECKING
+import warnings
 
+import attrs
+import numpy
 import torch
 
-from tmol.pose._pose_stack import PoseStack
-from tmol.types._torch import Tensor
-
-from tmol.kinematics._fold_forest import FoldForest
-from tmol.kinematics._move_map import MoveMap, MinimizerMap
-from tmol.score._score_function import ScoreFunction
-
+from tmol.kinematics._kinematics import (
+    BondDOFTypes,
+    JumpDOFTypes,
+    MinimizerMap,
+    MoveMap,
+    NodeType,
+    PoseStackKinematicsModule,
+)
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+from tmol_core.pose.pose_stack import PoseStack
+from tmol.score._score_function import ScoreFunction
+from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
+from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
+from tmol_core.kinematics.fold_forest import FoldForest
 
-if TYPE_CHECKING:
-    from tmol.optimization._sfxn_modules import (
-        CartesianSfxnNetwork,
-        KinForestSfxnNetwork,
+
+class _ReusableSfxnNetwork(torch.nn.Module):
+    """Shared topology-reuse predicates and weight updates for score networks."""
+
+    def _init_score_tracking(
+        self, score_function: ScoreFunction, pose_stack: PoseStack, wpsm
+    ):
+        self.whole_pose_scoring_module = wpsm
+        self._score_function = score_function
+        self._score_function_versions = (
+            score_function._terms_version,
+            score_function._options_version,
+        )
+        self.pose_stack = pose_stack
+
+        # Line searches amplify rounding in the sum of atomic forces.
+        # Configure this minimizer's plan before either CUDA graph is captured.
+        get_plan = getattr(wpsm, "_get_whole_pose_plan", None)
+        plan = get_plan(pose_stack.coords) if get_plan is not None else None
+        if plan is not None:
+            plan.precise_gradient = pose_stack.coords.dtype == torch.float32
+        return plan
+
+    def _has_compatible_topology(
+        self, score_function: ScoreFunction, pose_stack: PoseStack
+    ) -> bool:
+        return (
+            score_function is self._score_function
+            and self._score_function_versions
+            == (
+                self._score_function._terms_version,
+                self._score_function._options_version,
+            )
+            and pose_stack.packed_block_types is self.pose_stack.packed_block_types
+            and pose_stack.constraint_set is self.pose_stack.constraint_set
+            and pose_stack.coords.shape == self.pose_stack.coords.shape
+            and pose_stack.coords.dtype == self.pose_stack.coords.dtype
+            and pose_stack.inter_residue_connections
+            is self.pose_stack.inter_residue_connections
+            and pose_stack.inter_block_bondsep is self.pose_stack.inter_block_bondsep
+        )
+
+    def _has_matching_block_layout(self, pose_stack: PoseStack) -> bool:
+        return (
+            pose_stack.block_type_ind is self.pose_stack.block_type_ind
+            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
+        ) and (
+            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
+            or torch.equal(
+                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
+            )
+        )
+
+    def _copy_score_weights(self, score_function: ScoreFunction) -> None:
+        self.whole_pose_scoring_module.weights.copy_(
+            score_function.weights_tensor().unsqueeze(1)
+        )
+
+
+def _frozen_atom_indices(pose, mask):
+    if mask is None:
+        return None
+    mask = torch.as_tensor(mask, device=pose.device, dtype=torch.bool)
+    real = pose.real_atoms
+    if mask.shape == pose.block_type_ind.shape:
+        frozen = torch.zeros_like(real)
+        frozen[real] = (
+            (~mask).reshape(-1).repeat_interleave(pose.n_ats_per_block.reshape(-1))
+        )
+    else:
+        frozen = ~mask & real
+    return frozen.reshape(-1).nonzero().flatten()
+
+
+def _same_frozen_coords(indices, previous, current):
+    if indices is None or indices.numel() == 0:
+        return True
+    return torch.equal(
+        previous.reshape(-1, 3).index_select(0, indices),
+        current.reshape(-1, 3).index_select(0, indices),
     )
+
+
+class CartesianSfxnNetwork(_ReusableSfxnNetwork):
+    """Differentiable score network over selected Cartesian coordinates."""
+
+    def __init__(
+        self,
+        score_function: ScoreFunction,
+        pose_stack: PoseStack,
+        coord_mask=None,
+        cuda_graph: bool | str = False,
+    ):
+        super().__init__()
+        wpsm = score_function.render_whole_pose_scoring_module(
+            pose_stack, cuda_graph=False, movable_blocks=coord_mask
+        )
+        self._init_score_tracking(score_function, pose_stack, wpsm)
+        if cuda_graph and pose_stack.device.type == "cuda":
+            enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
+            if not (enable_plan is not None and enable_plan(pose_stack.coords)):
+                mode = cuda_graph if isinstance(cuda_graph, str) else "forward_backward"
+                wpsm.enable_cuda_graphs(pose_stack.coords, mode=mode)
+        self.full_coords = pose_stack.coords.clone().detach()
+        self._frozen_indices = _frozen_atom_indices(pose_stack, coord_mask)
+        self._uses_default_coord_mask = coord_mask is None
+        if coord_mask is None:
+            coord_mask = pose_stack.real_atoms
+        self.coord_mask = (
+            coord_mask.clone() if not self._uses_default_coord_mask else coord_mask
+        )
+        self._coord_flat_idx = (
+            self.coord_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
+        )
+        self._all_coords_movable = (
+            self._coord_flat_idx.numel() == self.coord_mask.numel()
+        )
+        self.masked_coords = torch.nn.Parameter(
+            self.full_coords.view(-1, self.full_coords.shape[-1])[self._coord_flat_idx]
+        )
+        if self._all_coords_movable:
+            self.full_coords = self.masked_coords.view_as(self.full_coords)
+        pose_for_atom = torch.div(
+            self._coord_flat_idx, self.full_coords.shape[1], rounding_mode="floor"
+        )
+        self.n_segments = pose_stack.n_poses
+        self.segment_ids = pose_for_atom.repeat_interleave(self.full_coords.shape[-1])
+
+    def _reusable_for(
+        self,
+        score_function: ScoreFunction,
+        pose_stack: PoseStack,
+        coord_mask=None,
+    ) -> bool:
+        if not self._has_compatible_topology(score_function, pose_stack):
+            return False
+        if (coord_mask is None) != self._uses_default_coord_mask:
+            return False
+        if (
+            coord_mask is not None
+            and coord_mask is not self.coord_mask
+            and not torch.equal(coord_mask, self.coord_mask)
+        ):
+            return False
+        return self._has_matching_block_layout(pose_stack)
+
+    def _reset(
+        self, score_function: ScoreFunction, pose_stack: PoseStack, coord_mask=None
+    ) -> bool:
+        if not self._reusable_for(
+            score_function, pose_stack, coord_mask
+        ) or not _same_frozen_coords(
+            self._frozen_indices, self.full_coords, pose_stack.coords
+        ):
+            return False
+        self.pose_stack = pose_stack
+        with torch.no_grad():
+            self._copy_score_weights(score_function)
+            if self._all_coords_movable:
+                self.masked_coords.copy_(pose_stack.coords.reshape(-1, 3))
+            else:
+                self.full_coords.copy_(pose_stack.coords)
+                self.masked_coords.copy_(
+                    pose_stack.coords.reshape(-1, 3)[self._coord_flat_idx]
+                )
+        self.masked_coords.grad = None
+        return True
+
+    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
+        vg_fn = getattr(self.whole_pose_scoring_module, "value_and_grad", None)
+        if vg_fn is None:
+            return None
+        with torch.no_grad():
+            if not self._all_coords_movable:
+                self.full_coords = self.full_coords.detach()
+                self.full_coords.view(-1, self.full_coords.shape[-1])[
+                    self._coord_flat_idx
+                ] = self.masked_coords.detach()
+                coords = self.full_coords
+            else:
+                coords = self.masked_coords.detach().view_as(self.full_coords)
+            res = vg_fn(coords) if copy_grad else vg_fn(coords, copy_grad=False)
+            if res is None:
+                return None
+            energy, grad = res
+            self.masked_coords.grad = (
+                grad.view_as(self.masked_coords)
+                if self._all_coords_movable
+                else grad.view(-1, grad.shape[-1])[self._coord_flat_idx]
+            )
+            return energy
+
+    def forward(self) -> torch.Tensor:
+        if not self._all_coords_movable:
+            self.full_coords = self.full_coords.detach()
+            self.full_coords.view(-1, self.full_coords.shape[-1])[
+                self._coord_flat_idx
+            ] = self.masked_coords
+        return self.whole_pose_scoring_module(self.full_coords)
+
+    def pose_stack_from_dofs(self) -> PoseStack:
+        if self._all_coords_movable:
+            full_coords = self.masked_coords.detach().view_as(self.full_coords).clone()
+            return attrs.evolve(self.pose_stack, coords=full_coords)
+        full_coords = self.full_coords.detach().clone()
+        full_coords.view(-1, full_coords.shape[-1])[
+            self._coord_flat_idx
+        ] = self.masked_coords.detach()
+        return attrs.evolve(self.pose_stack, coords=full_coords)
+
+
+def _same_fold_forest(left: FoldForest, right: FoldForest) -> bool:
+    return (
+        left.max_n_edges == right.max_n_edges
+        and numpy.array_equal(left.n_edges, right.n_edges)
+        and numpy.array_equal(left.edges, right.edges)
+    )
+
+
+def _same_move_map(left: MoveMap, right: MoveMap) -> bool:
+    for field in attrs.fields(MoveMap):
+        lv, rv = getattr(left, field.name), getattr(right, field.name)
+        if isinstance(lv, torch.Tensor):
+            if not (
+                lv.shape == rv.shape and lv.device == rv.device and torch.equal(lv, rv)
+            ):
+                return False
+        elif lv != rv:
+            return False
+    return True
+
+
+class _KinematicScoringModule(torch.nn.Module):
+    """Out-of-place DOF-to-score module suitable for eager or CUDA-graph execution."""
+
+    def __init__(
+        self,
+        kin_module: PoseStackKinematicsModule,
+        scoring_module,
+        base_dofs: torch.Tensor,
+        base_coords: torch.Tensor,
+        dof_flat_idx: torch.Tensor,
+        atom_idx: torch.Tensor,
+    ):
+        super().__init__()
+        self.kin_module = kin_module
+        self.scoring_module = scoring_module
+        self.base_dofs = base_dofs
+        self.base_coords = base_coords
+        self.dof_flat_idx = dof_flat_idx
+        self.atom_idx = atom_idx
+
+    def dofs(self, masked_dofs: torch.Tensor) -> torch.Tensor:
+        return (
+            self.base_dofs.view(-1)
+            .index_put((self.dof_flat_idx,), masked_dofs)
+            .view_as(self.base_dofs)
+        )
+
+    def coords(self, masked_dofs: torch.Tensor) -> torch.Tensor:
+        if masked_dofs.numel() == 0:
+            return torch.cat(
+                (self.base_coords.reshape(-1), masked_dofs.to(self.base_coords.dtype))
+            ).view_as(self.base_coords)
+        kin_coords = self.kin_module(self.dofs(masked_dofs))
+        flat_coords = self.base_coords.view(-1, 3).index_put(
+            (self.atom_idx,), kin_coords[1:].to(self.base_coords.dtype)
+        )
+        return flat_coords.view_as(self.base_coords)
+
+    def forward(self, masked_dofs: torch.Tensor) -> torch.Tensor:
+        return self.scoring_module(self.coords(masked_dofs))
+
+
+class KinForestSfxnNetwork(_ReusableSfxnNetwork):
+    """Differentiable score network over selected kinematic degrees of freedom."""
+
+    def __init__(
+        self,
+        pose_stack: PoseStack,
+        score_function: ScoreFunction,
+        kin_module: PoseStackKinematicsModule,
+        dof_mask: torch.Tensor | None = None,
+        fold_forest: FoldForest | None = None,
+        move_map: MoveMap | None = None,
+        kin_dtype: torch.dtype = torch.float32,
+        *,
+        movable_blocks: torch.Tensor | None = None,
+        cuda_graph: bool | str = False,
+    ):
+        super().__init__()
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("score_function", score_function),
+            ("kin_module", kin_module.kmd.forest.id.device),
+            ("dof_mask", dof_mask),
+            ("move_map", move_map),
+        )
+        torch_device = pose_stack.device
+        wpsm = score_function.render_whole_pose_scoring_module(
+            pose_stack, movable_blocks=movable_blocks
+        )
+        plan = self._init_score_tracking(score_function, pose_stack, wpsm)
+        kmd = kin_module.kmd
+        self._movable_blocks = (
+            None
+            if movable_blocks is None
+            else torch.as_tensor(movable_blocks, device=torch_device).clone()
+        )
+        self._frozen_indices = _frozen_atom_indices(pose_stack, movable_blocks)
+        self.fold_forest_copy = None if fold_forest is None else deepcopy(fold_forest)
+        self.move_map_copy = None if move_map is None else deepcopy(move_map)
+        self.kin_module = kin_module
+        self.kin_dtype = kin_dtype
+        self.orig_coords_shape = pose_stack.coords.shape
+        self.id = kmd.forest.id
+        self._atom_idx = self.id[1:].to(torch.int64)
+
+        base_coords = pose_stack.coords.clone().detach()
+        raw_dofs = self._dofs_from_coords(base_coords)
+        if dof_mask is None:
+            dof_mask = torch.zeros(
+                raw_dofs.shape, dtype=torch.bool, device=torch_device
+            )
+            dof_mask[kmd.forest.doftype == NodeType.bond, BondDOFTypes.phi_c] = True
+            dof_mask[
+                kmd.forest.doftype == NodeType.jump, : JumpDOFTypes.RBdel_gamma
+            ] = True
+        self.dof_mask = dof_mask
+        self._dof_flat_idx = (
+            self.dof_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
+        )
+        self.masked_dofs = torch.nn.Parameter(raw_dofs[self.dof_mask])
+
+        pose_for_node = torch.div(
+            self.id, pose_stack.coords.shape[1], rounding_mode="floor"
+        )
+        pose_for_dof = pose_for_node.unsqueeze(1).expand(raw_dofs.shape).reshape(-1)
+        self.n_segments = pose_stack.n_poses
+        self.segment_ids = pose_for_dof[self._dof_flat_idx].to(torch.int64)
+        assert bool((self.segment_ids >= 0).all()), "root node dofs cannot be minimized"
+
+        self._kinematic_scoring = _KinematicScoringModule(
+            kin_module, wpsm, raw_dofs, base_coords, self._dof_flat_idx, self._atom_idx
+        )
+        self._work_dofs = raw_dofs.clone()
+        self._work_coords = base_coords.clone()
+        self._work_kin_grad = torch.zeros(
+            (kmd.forest.id.shape[0], 3), dtype=kin_dtype, device=torch_device
+        )
+        self._direct_cg: (
+            tuple[
+                torch.cuda.CUDAGraph,
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
+            ]
+            | None
+        ) = None
+        self._cuda_graphs: dict[str, object] = {}
+        if cuda_graph:
+            mode = "forward_backward" if cuda_graph is True else cuda_graph
+            if not (
+                mode == "forward_backward" and self._enable_direct_plan_cuda_graph(plan)
+            ):
+                self.enable_cuda_graphs(mode)
+
+    def _dofs_from_coords(self, coords: torch.Tensor) -> torch.Tensor:
+        forest = self.kin_module.kmd.forest
+        kincoords = torch.zeros(
+            (forest.id.shape[0], 3), dtype=self.kin_dtype, device=coords.device
+        )
+        kincoords[1:] = coords.view(-1, 3)[self._atom_idx].to(self.kin_dtype)
+        return forest.inverse(kincoords)
+
+    def _direct_eval_body(
+        self, masked_dofs: torch.Tensor, *, for_graph_capture: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        vg_fn = getattr(self.whole_pose_scoring_module, "value_and_grad", None)
+        if vg_fn is None or masked_dofs.numel() == 0:
+            return None
+        from tmol.kinematics.compiled._compiled_ops import (
+            _forward_with_ht_op,
+            _kin_deriv_op,
+        )
+
+        km = self.kin_module
+        self._work_dofs.copy_(self._kinematic_scoring.base_dofs)
+        self._work_dofs.view(-1)[self._dof_flat_idx] = masked_dofs
+        kin_coords, hts = _forward_with_ht_op(
+            self._work_dofs, km.nodes_f, km.scans_f, km.gens_f, km.kinforest
+        )
+        self._work_coords.copy_(self._kinematic_scoring.base_coords)
+        self._work_coords.view(-1, 3)[self._atom_idx] = kin_coords[1:].to(
+            self._work_coords.dtype
+        )
+        res = (
+            vg_fn(self._work_coords, copy_grad=False, use_graph=False)
+            if for_graph_capture
+            else vg_fn(self._work_coords, copy_grad=False)
+        )
+        if res is None:
+            return None
+        energy, coord_grad = res
+        self._work_kin_grad.zero_()
+        self._work_kin_grad[1:] = coord_grad.view(-1, 3)[self._atom_idx].to(
+            self.kin_dtype
+        )
+        dof_grad = _kin_deriv_op(
+            self._work_kin_grad,
+            hts,
+            self._work_dofs,
+            km.nodes_b,
+            km.scans_b,
+            km.gens_b,
+            km.kinforest,
+        )
+        return energy, dof_grad.view(-1)[self._dof_flat_idx]
+
+    def _enable_direct_plan_cuda_graph(self, plan) -> bool:
+        if not self.masked_dofs.is_cuda or self.masked_dofs.numel() == 0:
+            return False
+        if plan is None or plan._extra_terms:
+            return False
+        if self._direct_cg is not None:
+            return True
+        with torch.no_grad():
+            static_in = self.masked_dofs.detach().clone()
+            captured_weights = self.whole_pose_scoring_module.weights
+            stream = torch.cuda.Stream(device=static_in.device)
+            stream.wait_stream(torch.cuda.current_stream(static_in.device))
+            with torch.cuda.stream(stream):
+                warm = self._direct_eval_body(static_in, for_graph_capture=True)
+                if warm is None:
+                    return False
+                graph = torch.cuda.CUDAGraph()
+                with capture_guard(), torch.cuda.graph(graph, stream=stream):
+                    res = self._direct_eval_body(static_in, for_graph_capture=True)
+                    assert res is not None
+                    static_e, static_g = res
+            torch.cuda.current_stream(static_in.device).wait_stream(stream)
+            self._direct_cg = (
+                graph,
+                static_in,
+                static_e,
+                static_g,
+                captured_weights,
+            )
+        return True
+
+    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
+        if self._direct_cg is not None:
+            graph, static_in, static_e, static_g, captured_weights = self._direct_cg
+            if self.whole_pose_scoring_module.weights is captured_weights:
+                with torch.no_grad():
+                    static_in.copy_(self.masked_dofs.detach())
+                    graph.replay()
+                    self.masked_dofs.grad = static_g.clone() if copy_grad else static_g
+                    return static_e.clone()
+            self._direct_cg = None
+        if self._cuda_graphs:
+            return None
+        with torch.no_grad():
+            res = self._direct_eval_body(self.masked_dofs.detach())
+            if res is None:
+                return None
+            energy, grad = res
+            self.masked_dofs.grad = grad
+            return energy
+
+    def enable_cuda_graphs(
+        self, mode: str = "forward_backward"
+    ) -> "KinForestSfxnNetwork":
+        """Capture DOF-to-score evaluation for this fixed topology."""
+        if not self.masked_dofs.is_cuda:
+            raise ValueError("CUDA graphs require CUDA degrees of freedom")
+        if mode not in ("forward", "forward_backward", "both"):
+            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
+        from tmol.score._score_function import _InferenceCUDAGraph
+
+        graph_module = _KinematicScoringModule(
+            self.kin_module,
+            self.whole_pose_scoring_module._graph_capturable_module(
+                self._kinematic_scoring.base_coords
+            ),
+            self._kinematic_scoring.base_dofs,
+            self._kinematic_scoring.base_coords,
+            self._dof_flat_idx,
+            self._atom_idx,
+        )
+        if mode in ("forward", "both") and "forward" not in self._cuda_graphs:
+            self._cuda_graphs["forward"] = _InferenceCUDAGraph(
+                graph_module, self.masked_dofs
+            )
+        if mode in ("forward_backward", "both") and "autograd" not in self._cuda_graphs:
+            sample = self.masked_dofs.detach().clone().requires_grad_(True)
+            with (
+                torch.cuda.device(sample.device),
+                torch.enable_grad(),
+                warnings.catch_warnings(),
+            ):
+                warnings.filterwarnings(
+                    "ignore",
+                    message="The AccumulateGrad node's stream does not match",
+                )
+                self._cuda_graphs["autograd"] = CapturedScoringGraph(
+                    graph_module, sample
+                )
+        return self
+
+    @property
+    def full_dofs(self) -> torch.Tensor:
+        return self._kinematic_scoring.dofs(self.masked_dofs.detach())
+
+    @property
+    def full_coords(self) -> torch.Tensor:
+        with torch.no_grad():
+            return self._kinematic_scoring.coords(self.masked_dofs)
+
+    @property
+    def flat_coords(self) -> torch.Tensor:
+        return self.full_coords.view(-1, 3)
+
+    def _reusable_for(
+        self,
+        score_function: ScoreFunction,
+        pose_stack: PoseStack,
+        fold_forest: FoldForest,
+        move_map: MoveMap,
+    ) -> bool:
+        return (
+            self._has_compatible_topology(score_function, pose_stack)
+            and self.fold_forest_copy is not None
+            and self.move_map_copy is not None
+            and _same_fold_forest(fold_forest, self.fold_forest_copy)
+            and _same_move_map(move_map, self.move_map_copy)
+            and self._has_matching_block_layout(pose_stack)
+        )
+
+    def _reset(
+        self,
+        score_function: ScoreFunction,
+        pose_stack: PoseStack,
+        fold_forest: FoldForest,
+        move_map: MoveMap,
+        *,
+        movable_blocks=None,
+    ) -> bool:
+        if (self._movable_blocks is None) != (movable_blocks is None):
+            return False
+        if self._movable_blocks is not None and not torch.equal(
+            self._movable_blocks,
+            torch.as_tensor(movable_blocks, device=pose_stack.device),
+        ):
+            return False
+        if not self._reusable_for(
+            score_function, pose_stack, fold_forest, move_map
+        ) or not _same_frozen_coords(
+            self._frozen_indices, self._kinematic_scoring.base_coords, pose_stack.coords
+        ):
+            return False
+        self.pose_stack = pose_stack
+        scoring = self._kinematic_scoring
+        with torch.no_grad():
+            self._copy_score_weights(score_function)
+            scoring.base_coords.copy_(pose_stack.coords)
+            scoring.base_dofs.copy_(self._dofs_from_coords(pose_stack.coords))
+            self.masked_dofs.copy_(scoring.base_dofs.view(-1)[self._dof_flat_idx])
+        self.masked_dofs.grad = None
+        return True
+
+    def forward(self) -> torch.Tensor:
+        if torch.is_grad_enabled():
+            graph = self._cuda_graphs.get("autograd")
+            if graph is not None:
+                return graph(self.masked_dofs).clone()
+        else:
+            graph = self._cuda_graphs.get("forward")
+            if graph is not None:
+                return graph(self.masked_dofs)
+        return self._kinematic_scoring(self.masked_dofs)
+
+    def pose_stack_from_dofs(self) -> PoseStack:
+        return attrs.evolve(self.pose_stack, coords=self.full_coords)
 
 
 def _build_kinforest_network(
@@ -32,40 +623,18 @@ def _build_kinforest_network(
     kin_dtype: torch.dtype = torch.float32,
     movable_blocks=None,
 ) -> KinForestSfxnNetwork:
-    """Build a differentiable kinematic scoring network for a pose stack.
-
-    Args:
-        pose_stack: Structures and topology to score.
-        sfxn: Score function to render against ``pose_stack``.
-        ff: Fold forest defining the kinematic tree.
-        mm: Internal-coordinate degrees of freedom allowed to move.
-        verbose: Print synchronized setup timings.
-        cuda_graph: Capture the fixed-shape CUDA DOF-to-score path; see
-            :class:`KinForestSfxnNetwork`.
-        kin_dtype: Floating-point dtype for kinematic degrees of freedom.
-        movable_blocks: Blocks the move map can move, so that pairs of frozen
-            blocks are skipped. None scores every pair.
-
-    Returns:
-        A network mapping movable kinematic degrees of freedom to pose energies.
-    """
-    from tmol.kinematics import PoseStackKinematicsModule
-    from tmol.optimization._sfxn_modules import KinForestSfxnNetwork
-
+    """Build a differentiable kinematic scoring network for a pose stack."""
     if verbose:
         _synchronize_device(pose_stack.device)
-    start_time = time.perf_counter()
-
+    t0 = time.perf_counter()
     kin_module = PoseStackKinematicsModule(pose_stack, ff)
     if verbose:
         _synchronize_device(pose_stack.device)
-    end_time1 = time.perf_counter()
-
+    t1 = time.perf_counter()
     minimizer_map = MinimizerMap(pose_stack, kin_module.kmd, mm)
     if verbose:
         _synchronize_device(pose_stack.device)
-    end_time2 = time.perf_counter()
-
+    t2 = time.perf_counter()
     kf_network = KinForestSfxnNetwork(
         pose_stack=pose_stack,
         score_function=sfxn,
@@ -79,15 +648,11 @@ def _build_kinforest_network(
     )
     if verbose:
         _synchronize_device(pose_stack.device)
-    end_time3 = time.perf_counter()
-
-    if verbose:
+        t3 = time.perf_counter()
         print(
-            f"build_kinforest_network {end_time3 - start_time: .2f}"
-            + f" s1: {end_time1 - start_time: .2f} s2: {end_time2 - end_time1: .2f}"
-            + f" s3: {end_time3 - end_time2: .2f}"
+            f"build_kinforest_network {t3 - t0: .2f}"
+            f" s1: {t1 - t0: .2f} s2: {t2 - t1: .2f} s3: {t3 - t2: .2f}"
         )
-
     return kf_network
 
 
@@ -98,37 +663,12 @@ def _run_min(
     verbose: bool = False,
     per_pose: bool = True,
 ) -> PoseStack:
-    """Run minimization on any sfxn module (Cartesian or KinForest).
-
-    The sfxn_module must be a torch.nn.Module whose forward() returns
-    per-pose energies and which provides a pose_stack_from_dofs() method
-    to extract the optimized PoseStack.
-
-    Args:
-        sfxn_module: A CartesianSfxnNetwork, KinForestSfxnNetwork, or
-            any nn.Module with a compatible interface.
-        optimizer_cls: A torch.optim.Optimizer class. Must support a
-            closure-based step() call (e.g. LBFGS_Armijo, torch LBFGS).
-            An optimizer with a truthy ``value_only_line_search`` attribute
-            is also passed a gradient-free energy closure for its line search.
-        optimizer_kwargs: Dict of keyword arguments passed to the optimizer
-            constructor.
-        verbose: Print timing information.
-        per_pose: Give each pose its own inverse-Hessian estimate and
-            convergence test, so that minimizing a stack matches minimizing
-            its poses one at a time. Ignored by optimizers that do not
-            support it.
-
-    Returns:
-        A new PoseStack with optimized coordinates.
-    """
-    if optimizer_kwargs is None:
-        optimizer_kwargs = {}
-
+    """Run minimization on a Cartesian or KinForest scoring network."""
+    optimizer_kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
     timing_device = next(sfxn_module.parameters()).device if verbose else None
     if timing_device is not None:
         _synchronize_device(timing_device)
-    start_time = time.perf_counter()
+    t0 = time.perf_counter()
 
     segment_ids = getattr(sfxn_module, "segment_ids", None)
     segmented = (
@@ -137,11 +677,28 @@ def _run_min(
         and getattr(optimizer_cls, "supports_segments", False)
     )
     if segmented:
-        optimizer_kwargs = dict(optimizer_kwargs, segment_ids=segment_ids)
+        optimizer_kwargs["segment_ids"] = segment_ids
+        n_segments = getattr(sfxn_module, "n_segments", None)
+        if n_segments is not None and getattr(
+            optimizer_cls, "supports_segment_count", False
+        ):
+            optimizer_kwargs["n_segments"] = n_segments
 
     optimizer = optimizer_cls(sfxn_module.parameters(), **optimizer_kwargs)
+    direct_vg = getattr(sfxn_module, "direct_value_and_grad", None)
+    # SegmentedLBFGSPolicy always copies flat_grad into owned prev_flat_grad
+    # before invoking closure() again, so avoiding the CUDA-graph grad clone is safe.
+    copy_grad = not isinstance(optimizer, LBFGS_Armijo)
+    used_aliased_grad = False
 
     def closure() -> torch.Tensor:
+        nonlocal used_aliased_grad
+        if direct_vg is not None:
+            E = direct_vg(copy_grad=copy_grad)
+            if E is not None:
+                used_aliased_grad = not copy_grad
+                return E if segmented else E.sum()
+        used_aliased_grad = False
         optimizer.zero_grad()
         E = sfxn_module()
         total = E.sum()
@@ -155,175 +712,37 @@ def _run_min(
 
     if timing_device is not None:
         _synchronize_device(timing_device)
-    end_time1 = time.perf_counter()
-    if getattr(optimizer, "value_only_line_search", False):
-        optimizer.step(closure, value_only_closure)
-    else:
-        optimizer.step(closure)
+    t1 = time.perf_counter()
+    try:
+        if getattr(optimizer, "value_only_line_search", False):
+            optimizer.step(closure, value_only_closure)
+        else:
+            optimizer.step(closure)
+    finally:
+        if used_aliased_grad:
+            # Detach final grads from any static CUDA-graph output buffer.
+            for param in sfxn_module.parameters():
+                if param.grad is not None:
+                    param.grad = param.grad.clone()
     if timing_device is not None:
         _synchronize_device(timing_device)
-    end_time2 = time.perf_counter()
-
+    t2 = time.perf_counter()
     new_pose_stack = sfxn_module.pose_stack_from_dofs()
     if timing_device is not None:
         _synchronize_device(timing_device)
-    end_time3 = time.perf_counter()
-
-    if verbose:
+        t3 = time.perf_counter()
         print(
-            f"run_min {end_time3 - start_time: .2f} setup: {end_time1 - start_time: .2f}"
-            + f" opt {end_time2 - end_time1: .2f} stack-ctor: {end_time3 - end_time2: .2f}"
+            f"run_min {t3 - t0: .2f} setup: {t1 - t0: .2f}"
+            f" opt {t2 - t1: .2f} stack-ctor: {t3 - t2: .2f}"
         )
-
     return new_pose_stack
-
-
-def run_kin_min(
-    pose_stack: PoseStack,
-    sfxn: ScoreFunction,
-    fold_forest: FoldForest,
-    move_map: MoveMap,
-    optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
-    optimizer_kwargs: dict[str, object] | None = None,
-    kin_dtype: torch.dtype = torch.float32,
-    *,
-    movable_blocks: torch.Tensor | None = None,
-    verbose: bool = False,
-    cuda_graph: bool = False,
-) -> PoseStack:
-    """Run minimization on a PoseStack in internal DOF space.
-
-    Builds a ``KinForestSfxnNetwork`` and delegates to :func:`_run_min`.
-
-    Args:
-        pose_stack: Structures and coordinates to minimize.
-        sfxn: Score function defining the objective.
-        fold_forest: Fold forest defining the kinematic tree.
-        move_map: Internal-coordinate degrees of freedom allowed to move.
-        optimizer_cls: Closure-based PyTorch optimizer class.
-        optimizer_kwargs: Optional optimizer constructor arguments.
-        verbose: Print synchronized setup and minimization timings.
-        cuda_graph: Capture the fixed-shape CUDA DOF-to-score forward/backward
-            path.
-        kin_dtype: Floating-point dtype for kinematic degrees of freedom.
-
-    Returns:
-        A new pose stack containing the minimized coordinates.
-
-    Raises:
-        ValueError: ``pose_stack``, ``sfxn`` and ``move_map`` are not all on one
-            device.
-    """
-    return KinematicMinimizer(
-        cuda_graph=cuda_graph, kin_dtype=kin_dtype, movable_blocks=movable_blocks
-    )(
-        pose_stack,
-        sfxn,
-        fold_forest,
-        move_map,
-        optimizer_cls=optimizer_cls,
-        optimizer_kwargs=optimizer_kwargs,
-        verbose=verbose,
-    )
-
-
-class KinematicMinimizer:
-    """Reusable Kinematic minimizer for pose stacks with stable topology.
-
-    Rendering a score function builds topology-dependent tensors and, when
-    requested, captures a CUDA graph.  Those are setup costs rather than part
-    of the numerical minimization.  This class retains that rendered network
-    across calls and resets only its coordinates when the score function,
-    topology, shape, and coordinate mask remain compatible.
-
-    Create one instance per reusable workflow.  A topology or score-function
-    change is detected automatically and safely rebuilds the network.
-
-    Args:
-        cuda_graph: Capture and replay the fixed-shape CUDA forward/backward
-            DOF-to-score path.  This has a one-time setup and memory cost and
-            requires CUDA, so it is most useful when the instance will be reused.
-        kin_dtype: Floating-point dtype for kinematic degrees of freedom.
-    """
-
-    def __init__(
-        self,
-        cuda_graph: bool | str = False,
-        kin_dtype: torch.dtype = torch.float32,
-        movable_blocks=None,
-    ):
-        self.cuda_graph = cuda_graph
-        self.kin_dtype = kin_dtype
-        self.movable_blocks = movable_blocks
-        self.network: KinForestSfxnNetwork | None = None
-        self.optimizer: LBFGS_Armijo | None = None
-        self.last_optimizer_reused = False
-        self._lbfgs_factory = _ReusableLBFGSFactory()
-
-    def release_retained_state(self) -> None:
-        """Release topology-specific scoring and optimizer state.
-
-        The returned pose from :meth:`__call__` owns its coordinates, so callers
-        may drop the rendered scorer, CUDA graph pools, gradients, and L-BFGS
-        history before entering another memory-intensive phase.
-        """
-        self.network = None
-        self.optimizer = None
-        self.last_optimizer_reused = False
-        self._lbfgs_factory.optimizer = None
-        self._lbfgs_factory.parameter = None
-        self._lbfgs_factory.options = None
-        self._lbfgs_factory.last_reused = False
-
-    def __call__(
-        self,
-        pose_stack: PoseStack,
-        sfxn: ScoreFunction,
-        fold_forest: FoldForest,
-        move_map: MoveMap,
-        optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
-        optimizer_kwargs: dict[str, object] | None = None,
-        verbose: bool = False,
-    ) -> PoseStack:
-        """Minimize one pose stack, reusing compatible rendered state."""
-        _check_same_device(
-            ("pose_stack", pose_stack),
-            ("sfxn", sfxn),
-            ("move_map", move_map),
-        )
-
-        if self.network is None or not self.network._reset(
-            sfxn, pose_stack, fold_forest, move_map, movable_blocks=self.movable_blocks
-        ):
-            self.network = _build_kinforest_network(
-                pose_stack,
-                sfxn,
-                fold_forest,
-                move_map,
-                verbose=verbose,
-                cuda_graph="forward_backward" if self.cuda_graph else False,
-                kin_dtype=self.kin_dtype,
-                movable_blocks=self.movable_blocks,
-            )
-
-        selected_optimizer = (
-            self._lbfgs_factory if optimizer_cls is LBFGS_Armijo else optimizer_cls
-        )
-        result = _run_min(
-            self.network,
-            optimizer_cls=selected_optimizer,
-            optimizer_kwargs=optimizer_kwargs,
-            verbose=verbose,
-        )
-        self.optimizer = self._lbfgs_factory.optimizer
-        self.last_optimizer_reused = self._lbfgs_factory.last_reused
-        return result
 
 
 class _ReusableLBFGSFactory:
     """Construct once, then reset LBFGS when parameters and options match."""
 
     supports_segments = True
+    supports_segment_count = True
 
     def __init__(self):
         self.optimizer: LBFGS_Armijo | None = None
@@ -335,14 +754,12 @@ class _ReusableLBFGSFactory:
     def _same_options(left: dict[str, object], right: dict[str, object]) -> bool:
         if left.keys() != right.keys():
             return False
-        for name, left_value in left.items():
-            right_value = right[name]
-            if isinstance(left_value, torch.Tensor) or isinstance(
-                right_value, torch.Tensor
-            ):
-                if left_value is not right_value:
+        for name, lv in left.items():
+            rv = right[name]
+            if isinstance(lv, torch.Tensor) or isinstance(rv, torch.Tensor):
+                if lv is not rv:
                     return False
-            elif left_value != right_value:
+            elif lv != rv:
                 return False
         return True
 
@@ -362,45 +779,24 @@ class _ReusableLBFGSFactory:
             assert self.optimizer is not None
             self.optimizer.reset()
             return self.optimizer
-
         self.optimizer = LBFGS_Armijo(parameters, **options)
         self.parameter = parameter
         self.options = dict(options)
         return self.optimizer
 
 
-class CartesianMinimizer:
-    """Reusable Cartesian minimizer for pose stacks with stable topology.
+class _ReusableMinimizer:
+    """Base for topology-reusing minimizers holding a network and L-BFGS factory."""
 
-    Rendering a score function builds topology-dependent tensors and, when
-    requested, captures a CUDA graph.  Those are setup costs rather than part
-    of the numerical minimization.  This class retains that rendered network
-    across calls and resets only its coordinates when the score function,
-    topology, shape, and coordinate mask remain compatible.
-
-    Create one instance per reusable workflow.  A topology or score-function
-    change is detected automatically and safely rebuilds the network.
-
-    Args:
-        cuda_graph: Capture and replay the fixed-shape CUDA forward/backward
-            score path.  This has a one-time setup and memory cost and requires
-            CUDA, so it is most useful when the instance will be reused.
-    """
-
-    def __init__(self, cuda_graph: bool = False):
+    def __init__(self, cuda_graph: bool | str = False):
         self.cuda_graph = cuda_graph
-        self.network: CartesianSfxnNetwork | None = None
+        self.network = None
         self.optimizer: LBFGS_Armijo | None = None
         self.last_optimizer_reused = False
         self._lbfgs_factory = _ReusableLBFGSFactory()
 
     def release_retained_state(self) -> None:
-        """Release topology-specific scoring and optimizer state.
-
-        The returned pose from :meth:`__call__` owns its coordinates, so callers
-        may drop the rendered scorer, CUDA graph pools, gradients, and L-BFGS
-        history before entering another memory-intensive phase.
-        """
+        """Release topology-specific scoring and optimizer state."""
         self.network = None
         self.optimizer = None
         self.last_optimizer_reused = False
@@ -408,6 +804,74 @@ class CartesianMinimizer:
         self._lbfgs_factory.parameter = None
         self._lbfgs_factory.options = None
         self._lbfgs_factory.last_reused = False
+
+    def _run_network(
+        self,
+        optimizer_cls: type[torch.optim.Optimizer],
+        optimizer_kwargs: dict[str, object] | None,
+        verbose: bool,
+    ) -> PoseStack:
+        selected = (
+            self._lbfgs_factory if optimizer_cls is LBFGS_Armijo else optimizer_cls
+        )
+        result = _run_min(
+            self.network,
+            optimizer_cls=selected,
+            optimizer_kwargs=optimizer_kwargs,
+            verbose=verbose,
+        )
+        self.optimizer = self._lbfgs_factory.optimizer
+        self.last_optimizer_reused = self._lbfgs_factory.last_reused
+        return result
+
+
+class KinematicMinimizer(_ReusableMinimizer):
+    """Reusable kinematic minimizer for pose stacks with stable topology."""
+
+    def __init__(
+        self,
+        cuda_graph: bool | str = False,
+        kin_dtype: torch.dtype = torch.float32,
+        movable_blocks=None,
+    ):
+        super().__init__(cuda_graph=cuda_graph)
+        self.kin_dtype = kin_dtype
+        self.movable_blocks = movable_blocks
+
+    def __call__(
+        self,
+        pose_stack: PoseStack,
+        sfxn: ScoreFunction,
+        fold_forest: FoldForest,
+        move_map: MoveMap,
+        optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
+        optimizer_kwargs: dict[str, object] | None = None,
+        verbose: bool = False,
+    ) -> PoseStack:
+        _check_same_device(
+            ("pose_stack", pose_stack), ("sfxn", sfxn), ("move_map", move_map)
+        )
+        if self.network is None or not self.network._reset(
+            sfxn, pose_stack, fold_forest, move_map, movable_blocks=self.movable_blocks
+        ):
+            self.network = _build_kinforest_network(
+                pose_stack,
+                sfxn,
+                fold_forest,
+                move_map,
+                verbose=verbose,
+                cuda_graph="forward_backward" if self.cuda_graph else False,
+                kin_dtype=self.kin_dtype,
+                movable_blocks=self.movable_blocks,
+            )
+        return self._run_network(optimizer_cls, optimizer_kwargs, verbose)
+
+
+class CartesianMinimizer(_ReusableMinimizer):
+    """Reusable Cartesian minimizer for pose stacks with stable topology."""
+
+    def __init__(self, cuda_graph: bool = False):
+        super().__init__(cuda_graph=cuda_graph)
 
     def __call__(
         self,
@@ -418,14 +882,9 @@ class CartesianMinimizer:
         optimizer_kwargs: dict[str, object] | None = None,
         verbose: bool = False,
     ) -> PoseStack:
-        """Minimize one pose stack, reusing compatible rendered state."""
         _check_same_device(
-            ("pose_stack", pose_stack),
-            ("sfxn", sfxn),
-            ("coord_mask", coord_mask),
+            ("pose_stack", pose_stack), ("sfxn", sfxn), ("coord_mask", coord_mask)
         )
-        from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
-
         if self.network is None or not self.network._reset(
             sfxn, pose_stack, coord_mask
         ):
@@ -435,18 +894,39 @@ class CartesianMinimizer:
                 coord_mask,
                 cuda_graph="forward_backward" if self.cuda_graph else False,
             )
-        selected_optimizer = (
-            self._lbfgs_factory if optimizer_cls is LBFGS_Armijo else optimizer_cls
-        )
-        result = _run_min(
-            self.network,
-            optimizer_cls=selected_optimizer,
-            optimizer_kwargs=optimizer_kwargs,
-            verbose=verbose,
-        )
-        self.optimizer = self._lbfgs_factory.optimizer
-        self.last_optimizer_reused = self._lbfgs_factory.last_reused
-        return result
+        return self._run_network(optimizer_cls, optimizer_kwargs, verbose)
+
+
+def run_kin_min(
+    pose_stack: PoseStack,
+    sfxn: ScoreFunction,
+    fold_forest: FoldForest,
+    move_map: MoveMap,
+    optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
+    optimizer_kwargs: dict[str, object] | None = None,
+    kin_dtype: torch.dtype = torch.float32,
+    *,
+    movable_blocks: torch.Tensor | None = None,
+    verbose: bool = False,
+    cuda_graph: bool | None = None,
+) -> PoseStack:
+    """Run minimization on a PoseStack in internal DOF space."""
+    use_graph = (
+        pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo
+        if cuda_graph is None
+        else cuda_graph
+    )
+    return KinematicMinimizer(
+        cuda_graph=use_graph, kin_dtype=kin_dtype, movable_blocks=movable_blocks
+    )(
+        pose_stack,
+        sfxn,
+        fold_forest,
+        move_map,
+        optimizer_cls=optimizer_cls,
+        optimizer_kwargs=optimizer_kwargs,
+        verbose=verbose,
+    )
 
 
 def run_cart_min(
@@ -457,29 +937,15 @@ def run_cart_min(
     optimizer_kwargs: dict[str, object] | None = None,
     *,
     verbose: bool = False,
-    cuda_graph: bool = False,
+    cuda_graph: bool | None = None,
 ) -> PoseStack:
-    """Run minimization on a PoseStack in Cartesian coordinate space.
-
-    Builds a ``CartesianSfxnNetwork`` and delegates to :func:`_run_min`.
-
-    Args:
-        pose_stack: Structures and coordinates to minimize.
-        sfxn: Score function defining the objective.
-        coord_mask: Movable atoms shaped ``[pose, atom]``; ``None`` moves all.
-        optimizer_cls: Closure-based PyTorch optimizer class.
-        optimizer_kwargs: Optional optimizer constructor arguments.
-        verbose: Print synchronized setup and minimization timings.
-        cuda_graph: Capture the fixed-shape CUDA scoring forward/backward path.
-
-    Returns:
-        A new pose stack containing the minimized coordinates.
-
-    Raises:
-        ValueError: ``pose_stack``, ``sfxn`` and ``coord_mask`` are not all on
-            one device.
-    """
-    return CartesianMinimizer(cuda_graph=cuda_graph)(
+    """Run minimization on a PoseStack in Cartesian coordinate space."""
+    use_graph = (
+        pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo
+        if cuda_graph is None
+        else cuda_graph
+    )
+    return CartesianMinimizer(cuda_graph=use_graph)(
         pose_stack,
         sfxn,
         coord_mask=coord_mask,

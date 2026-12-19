@@ -1,22 +1,5 @@
 #pragma once
 
-// The state an LJ/LK kernel body reads.
-//
-// These fields were previously captured implicitly by `[=]` on a device
-// lambda. A lambda closure has nowhere to live in Metal, whose kernel entry
-// points are `kernel void` functions compiled by a separate toolchain, so the
-// bodies take this struct explicitly instead and can be invoked from any
-// backend.
-//
-// Templated on the view so the field list is declared exactly once: the host
-// and CUDA builds instantiate it with TView, and a Metal translation unit --
-// which cannot include the torch tensor layer at all -- instantiates it with
-// tmol::portable::MetalView. The host binds it to TView in the dispatch header.
-//
-// OutRank parameterizes the energy tensor, which differs between the two
-// kernel families: whole-pose scoring writes [term, pose, block, block] while
-// rotamer scoring writes [term, block_pair].
-
 #include <tmol/score/ljlk/potentials/params_types.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>
@@ -28,12 +11,20 @@ namespace potentials {
 
 using tmol::portable::Vec;
 
+// TView on CPU/CUDA, MetalView in shaders. Pose outputs and upstream
+// weights use [term, pose, block, block], sparse outputs use [term, pair].
 template <
     template <typename, int> class View,
     typename Real,
     typename Int,
-    int OutRank>
+    int OutRank,
+    typename GradReal = Real>
 struct LJLKCtxT {
+  using Scalar = Real;
+  using Index = Int;
+  using GradientReal = GradReal;
+  enum { is_rotamer = OutRank == 2 };
+
   // Coordinates and the rotamer/block indexing that locates them
   View<Vec<Real, 3>, 1> rot_coords;
   View<Int, 1> rot_coord_offset;
@@ -65,7 +56,8 @@ struct LJLKCtxT {
   // Outputs
   View<Real, OutRank> output;
   View<Real, OutRank> dTdV;
-  View<Vec<Real, 3>, 2> dV_dcoords;
+  // Pair physics remains Real; bindings may widen only gradient accumulation.
+  View<Vec<GradReal, 3>, 2> dV_dcoords;
 
   // Launch-shape constants and the interaction cutoff
   int max_n_blocks = {};

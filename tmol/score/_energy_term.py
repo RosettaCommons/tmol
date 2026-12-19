@@ -1,181 +1,190 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from collections.abc import Callable, Hashable
+from dataclasses import dataclass
+from functools import cache, partial
+from typing import TYPE_CHECKING
 
 import torch
 
 from tmol.chemical import RefinedResidueType
+from tmol_core.scoring.channels import PAIR_LAYOUTS, ScoreTerm
+from tmol.score._score_types import ScoreType
+from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
-from tmol.pose._conjugated_groups import _lockstep_group_for_block
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.common._scoring_module import (
-    TermWholePoseScoringModule,
     TermBlockPairScoringModule,
     TermRotamerScoringModule,
+    TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _shared_rotamer_tensors,
 )
 
 if TYPE_CHECKING:
     from tmol.pack import RotamerSet
 
 
-class EnergyTerm:
-    """Base protocol for topology setup and rendering of one energy term.
+@cache
+def _score_bridge(name):
+    from tmol._load_ext import _load_bridge
 
-    Subclasses describe their score types and body order, cache topology-only
-    annotations through the ``setup_*`` hooks, and provide callable scoring
-    implementations for whole-pose and rotamer evaluation.
-    """
+    return getattr(_load_bridge(), name)
+
+
+@dataclass(frozen=True)
+class _ExactScoreOps:
+    """Adapt the public tensor layout to a registered native score."""
+
+    key: str
+    lockstep: bool = False
+
+    def pose(self, rot_coords, *rest):
+        # The native interface takes tensors only. Drop max_n_rots_per_pose.
+        args = [*rest[:11], *rest[12:-1]]
+        return _score_bridge("pose_" + self.key)(rot_coords, args, bool(rest[-1]))
+
+    def rotamer(self, rot_coords, *rest, topology_only=False):
+        # Rotamer tails insert lockstep_group_for_block before max_n_rots_per_pose.
+        common = 12 if self.lockstep else 11
+        args = [*rest[:common], *rest[13:-1]]
+        return _score_bridge("rotamer_" + self.key)(
+            rot_coords, args, bool(rest[-1]), bool(topology_only)
+        )
+
+    def packing(self, rot_coords, *rest):
+        yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
+
+
+def _pair_pose(key, coords, *args, split_pairs=False, waters=None, water_meta=()):
+    # The last three arguments are the reach, block-pair flag and neighbors.
+    tensors = [*args[:11], *args[12:-3], args[-1]]
+    op = _score_bridge("pose_" + key)
+    reach, pairs = float(args[-3]), bool(args[-2])
+    if waters is not None:
+        return op(coords, waters, tensors, water_meta, reach, pairs, split_pairs)
+    return op(coords, tensors, reach, pairs, split_pairs)
+
+
+def _pair_rotamer(key, shared, coords, *args, waters=None):
+    if shared:
+        tensors = _shared_rotamer_tensors(coords, args, param_end=-3)
+        reach, pairs = args[-3:-1]
+    else:
+        tensors = [*args[:12], *args[13:-2]]
+        reach, pairs = args[-2:]
+    op = _score_bridge("rotamer_" + key)
+    if waters is not None:
+        return op(coords, waters, tensors, float(reach), bool(pairs))
+    return op(coords, tensors, float(reach), bool(pairs))
+
+
+class _PairScoreOps:
+    """Bind the callables once so fusion can recognize unmodified terms."""
+
+    def __init__(self, key, shared_dispatch):
+        self.pose = partial(_pair_pose, key)
+        self.rotamer = partial(_pair_rotamer, key, shared_dispatch)
+
+
+class EnergyTerm(ScoreTerm):
+    """Base protocol for topology setup and rendering of one energy term."""
+
+    _score_type = ScoreType
+    _shared_rotamer_dispatch: bool = False
+    _rotamer_dispatch_key: Hashable | None = None
+    _score_ops: _ExactScoreOps | _PairScoreOps | None = None
+    score_only_in_no_grad: bool = False
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls._term_key in PAIR_LAYOUTS:
+            cls._score_ops = _PairScoreOps(cls._term_key, cls._shared_rotamer_dispatch)
+        elif cls._native is not None:
+            cls._score_ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
 
     def __init__(self, **kwargs):
         pass
 
-    @classmethod
-    def class_name(self):
-        raise NotImplementedError()
-
-    def score_types(self):
-        """Return the list of score types that this EnergyTerm computes
-
-        The order that the term reports score types in this function should be
-        the same order that it reports the scores themselves in the output
-        tensor"""
-        raise NotImplementedError()
-
-    def n_bodies(self):
-        """Return the number of residues that this term operates on
-
-        1, 2, or -1 to represent the whole structure
-        """
-        raise NotImplementedError()
-
     def accepts_shared_rotamer_dispatch(self) -> bool:
-        """Whether this term accepts a compatible rotamer-pair index list."""
-        return False
+        return self._shared_rotamer_dispatch
 
     def rotamer_dispatch_key(self) -> Hashable | None:
-        """Compatibility key for reusable rotamer-pair dispatch layouts."""
-        return None
+        return self._rotamer_dispatch_key
 
     def get_packing_rotamer_score_term_function(self) -> Callable | None:
-        """Return an optional bounded packing-score iterator."""
+        if isinstance(self._score_ops, _ExactScoreOps) and self._score_ops.lockstep:
+            return self._score_ops.packing
         return None
 
-    def setup_block_type(self, block_type: RefinedResidueType):
-        """Make a one-time CPU annotation on a block type.
-
-        These annotations may require slow string comparisons. Store and
-        retrieve them through :mod:`tmol.score._annotation_cache`, keyed by
-        every immutable parameter source that affects their value. Annotations
-        should use NumPy data structures and remain on the CPU.
-
-        If the annotation requires more than one array, use a Python class to
-        store those arrays.
-
-        Annotation keys use weak source identity, not content equality. Build
-        a new immutable database snapshot when parameters change. Compatibility
-        attributes published on the block type must be listed when storing so
-        a cache hit can restore them after another term overwrites them.
-        """
+    def setup_block_type(self, block_type: RefinedResidueType) -> None:
         pass
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
-        """Make a one-time device annotation of the packed block types.
-
-        Implementations generally pack the residue-type NumPy annotations into
-        tensors whose first dimension follows ``active_block_types``. Pad
-        variable residue dimensions with a sentinel such as ``-1`` and cache
-        all tensors on the packed block types' device. If setup depends on
-        instance-specific parameters, key the cached annotation by those
-        immutable source objects and the resolved device so distinct term
-        instances cannot reuse incompatible data. List every public packed
-        attribute when storing the snapshot so alternating terms restore it.
-        """
+    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         pass
 
-    def setup_poses(self, pose_stack: PoseStack):
-        """Make a one-time annotation of a PoseStack. These annotations should
-        not depend on anything about the conformation or block-type identity of
-        the PoseStack, but can depend on the chemical connectivity, the number
-        of poses in the stack, and the maximum number of atoms in the stack.
-
-        Any array data should be stored in torch tensors and live on the
-        pose_stack's device.
-        """
-        pass
-
-    def set_options(self, options: dict) -> None:
-        """Receive a dictionary of options from the ScoreFunction.
-
-        Subclasses may override this method to extract configuration values
-        that affect scoring behavior, such as boolean flags, numeric
-        parameters, or other settings. This dictionary replaces the previous
-        options; omitted keys must restore their defaults. The base
-        implementation is a no-op.
-        """
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         pass
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         raise NotImplementedError()
 
     def get_pose_score_term_function(self):
-        raise NotImplementedError()
+        if self._score_ops is None:
+            raise NotImplementedError()
+        return self._score_ops.pose
 
     def get_rotamer_score_term_function(self):
-        raise NotImplementedError()
+        if self._score_ops is None:
+            raise NotImplementedError()
+        return self._score_ops.rotamer
 
     def get_block_neighbor_cutoff(self) -> float | None:
-        """Maximum whole-pose block-neighbor reach, or ``None`` if unused."""
         return None
-
-    score_only_in_no_grad = False
 
     def get_rotamer_score_term_attributes(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
     ) -> list[object]:
-        """Return immutable parameters for a rendered rotamer scorer.
-
-        Most terms use the same topology data for pose and rotamer scoring.
-        Terms whose candidate topology can be resolved once at render time may
-        override this hook instead of repeating that work on every score call.
-        """
         return self.get_score_term_attributes(pose_stack)
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
-        """Whether this term is identically zero for this fixed pose topology."""
         return False
 
     def block_pair_score_term_is_invariant_zero_off_diagonal(
         self, pose_stack: PoseStack
     ) -> bool:
-        """Whether this term contributes only to self-block matrix entries.
-
-        One-body terms are diagonal by definition. Terms with a higher body
-        count may override this when their block-pair attribution is still
-        strictly diagonal.
-        """
         return self.n_bodies() == 1
 
-    def takes_movable_blocks(self) -> bool:
-        """Whether this term's pose-score kernel takes a movable-block mask.
-
-        The kernel argument is not optional, so a term that declares it must
-        always be given one.  An empty mask means every block scores, which is
-        what a module rendered outside a ScoreFunction wants.
-        """
-        return False
-
     def _score_term_attributes_with_movable_blocks(self, pose_stack: PoseStack):
-        """Term attributes, plus the empty movable-block mask when required."""
-        attributes = list(self.get_score_term_attributes(pose_stack))
+        attrs = list(self.get_score_term_attributes(pose_stack))
         if not self.takes_movable_blocks():
-            return attributes, None
-        slot = len(attributes)
-        attributes.append(
-            torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device)
+            return attrs, None
+        slot = len(attrs)
+        attrs.append(torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device))
+        return attrs, slot
+
+    def _render_module(
+        self, pose_stack: PoseStack, module_cls, *, include_no_grad: bool
+    ):
+        attrs, movable_slot = self._score_term_attributes_with_movable_blocks(
+            pose_stack
         )
-        return attributes, slot
+        extra = (
+            {"score_only_in_no_grad": self.score_only_in_no_grad}
+            if include_no_grad
+            else {}
+        )
+        module = module_cls(
+            self.class_name(),
+            pose_stack,
+            attrs,
+            self.get_pose_score_term_function(),
+            self.get_block_neighbor_cutoff(),
+            **extra,
+        )
+        if movable_slot is not None:
+            module._movable_blocks_slot = movable_slot
+        return module
 
     def render_whole_pose_scoring_module(
         self, pose_stack: PoseStack
@@ -187,22 +196,9 @@ class EnergyTerm:
                 pose_stack.n_poses,
                 pose_stack.device,
             )
-        f = self.get_pose_score_term_function()
-        term_attributes, movable_slot = self._score_term_attributes_with_movable_blocks(
-            pose_stack
+        return self._render_module(
+            pose_stack, TermWholePoseScoringModule, include_no_grad=True
         )
-
-        module = TermWholePoseScoringModule(
-            self.class_name(),
-            pose_stack,
-            term_attributes,
-            f,
-            self.get_block_neighbor_cutoff(),
-            score_only_in_no_grad=self.score_only_in_no_grad,
-        )
-        if movable_slot is not None:
-            module._movable_blocks_slot = movable_slot
-        return module
 
     def render_block_pair_scoring_module(
         self, pose_stack: PoseStack, *, interaction_only: bool = False
@@ -218,20 +214,9 @@ class EnergyTerm:
                 pose_stack.device,
                 pose_stack.max_n_blocks,
             )
-        f = self.get_pose_score_term_function()
-        term_attributes, movable_slot = self._score_term_attributes_with_movable_blocks(
-            pose_stack
+        return self._render_module(
+            pose_stack, TermBlockPairScoringModule, include_no_grad=False
         )
-        module = TermBlockPairScoringModule(
-            self.class_name(),
-            pose_stack,
-            term_attributes,
-            f,
-            self.get_block_neighbor_cutoff(),
-        )
-        if movable_slot is not None:
-            module._movable_blocks_slot = movable_slot
-        return module
 
     def render_rotamer_scoring_module(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
@@ -240,7 +225,6 @@ class EnergyTerm:
             f = self.get_rotamer_score_term_function()
         except NotImplementedError:
             f = self.get_score_term_function()
-
         return TermRotamerScoringModule(
             self.class_name(),
             rotamer_set,

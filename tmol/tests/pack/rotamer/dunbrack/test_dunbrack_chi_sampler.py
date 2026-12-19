@@ -1,96 +1,23 @@
-import cattr
 import numpy
 import pytest
 import torch
 
 import tmol.pack.rotamer.dunbrack._compiled  # noqa F401
-from tmol.chemical import RefinedResidueType, ResidueTypeSet
 from tmol import (
-    pose_stack_from_file,
     PackerPalette,
     PackerTask,
-    PackedBlockTypes,
     PoseStackBuilder,
 )
-from tmol.pack import SetPackerTask, create_dunbrack_sampler_from_database
+from tmol.pack import (
+    DunbrackChiSampler,
+    SetPackerTask,
+    create_dunbrack_sampler_from_database,
+)
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
-
-
-def get_compiled():
-    from tmol._load_ext import _load_module
-
-    return _load_module(
-        __name__,
-        __file__,
-        ["compiled.pybind.cpp", "test_cpu.cpp", "test_cuda.cu"],
-        "tmol.tests.pack.rotamer.dunbrack._ext",
-    )
-
-
-def _table_indices(resolver, names, torch_device):
-    """Table-set index of each named rotamer library.
-
-    Looked up rather than written down. The set grows when libraries are added
-    to it -- the mirrored ones for the D amino acids, say -- and the
-    semirotameric block moves down when it does, so a literal index silently
-    starts naming a different residue.
-    """
-    return [
-        int(i)
-        for i in resolver._indices_from_names(
-            resolver.all_table_indices,
-            numpy.array([list(names)], dtype=object),
-            torch_device,
-        )[0]
-    ]
-
-
-def test_annotate_residue_type(default_database):
-    torch_device = torch.device("cpu")
-
-    tyr_restype = cattr.structure(
-        cattr.unstructure(
-            next(res for res in default_database.chemical.residues if res.name == "TYR")
-        ),
-        RefinedResidueType,
-    )
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    sampler.annotate_residue_type(tyr_restype)
-
-    assert hasattr(tyr_restype, "dun_sampler_cache")
-
-    assert isinstance(tyr_restype.dun_sampler_cache.bbdihe_uaids, numpy.ndarray)
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids.shape == (2, 4, 3)
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 0] == -1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 1] == 0
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[0, 0, 2] == 0
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 0] == -1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 1] == 1
-    assert tyr_restype.dun_sampler_cache.bbdihe_uaids[1, 3, 2] == 0
-
-    assert isinstance(tyr_restype.dun_sampler_cache.chi_defining_atom, numpy.ndarray)
-    assert tyr_restype.dun_sampler_cache.chi_defining_atom.shape == (3,)
-    # chi_defining_atom stores the 3rd atom of each chi dihedral:
-    # chi1: N-CA-CB-CG  →  CB
-    # chi2: CA-CB-CG-CD1  →  CG
-    # chi2.5: ...-CZ-OH  →  OH
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[0]
-        == tyr_restype.atom_to_idx["CB"]
-    )
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[1]
-        == tyr_restype.atom_to_idx["CG"]
-    )
-    assert (
-        tyr_restype.dun_sampler_cache.chi_defining_atom[2]
-        == tyr_restype.atom_to_idx["OH"]
-    )
+from tests.scientific.score.dunbrack import table_indices
+from . import get_compiled
 
 
 def test_sampler_resolves_unindexed_cuda(default_database, torch_device):
@@ -113,41 +40,6 @@ def test_sampler_resolves_unindexed_cuda(default_database, torch_device):
     assert sampler.dun_param_resolver is keyword_resolver
 
 
-def test_annotate_packed_block_types(default_database, torch_device):
-    # torch_device = torch.device("cpu")
-    desired = {"ALA", "CYS", "ASP", "GLU", "PHE", "HIS", "ARG", "SER", "TYR"}
-
-    all_restypes = [
-        cattr.structure(cattr.unstructure(res), RefinedResidueType)
-        for res in default_database.chemical.residues
-        if res.name in desired
-    ]
-    restype_set = ResidueTypeSet.from_restype_list(
-        default_database.chemical, all_restypes
-    )
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    for restype in all_restypes:
-        sampler.annotate_residue_type(restype)
-
-    pbt = PackedBlockTypes.from_restype_list(
-        default_database.chemical, restype_set, all_restypes, device=torch_device
-    )
-    sampler.annotate_packed_block_types(pbt)
-
-    assert hasattr(pbt, "dun_sampler_cache")
-
-    assert isinstance(pbt.dun_sampler_cache.bbdihe_uaids, torch.Tensor)
-    assert pbt.dun_sampler_cache.bbdihe_uaids.shape == (pbt.n_types, 2, 4, 3)
-    assert pbt.dun_sampler_cache.bbdihe_uaids.device == torch_device
-
-    assert isinstance(pbt.dun_sampler_cache.chi_defining_atom, torch.Tensor)
-    assert pbt.dun_sampler_cache.chi_defining_atom.shape == (pbt.n_types, 4)
-    assert pbt.dun_sampler_cache.chi_defining_atom.device == torch_device
-
-
 def test_determine_n_possible_rots(default_database, torch_device):
     compiled = get_compiled()
     resolver = DunbrackParamResolver.from_database(
@@ -155,7 +47,7 @@ def test_determine_n_possible_rots(default_database, torch_device):
     )
     dun_params = resolver.sampling_db
 
-    lys, ser, leu, trp, cys, tyr = _table_indices(
+    lys, ser, leu, trp, cys, tyr = table_indices(
         resolver, ("LYS", "SER", "LEU", "TRP", "CYS", "TYR"), torch_device
     )
     rottable_set_for_buildable_restype = torch.tensor(
@@ -199,260 +91,101 @@ def test_fill_in_brt_for_possrots(torch_device):
     numpy.testing.assert_equal(brt_for_possrot_gold, brt_for_possrot.cpu())
 
 
+# PHE from the Dunbrack table at phi=-110 and psi=140, in probability order.
+_PHE_PROBABILITIES = numpy.array(
+    [
+        0.18027,
+        0.165068,
+        0.116819,
+        0.109428,
+        0.0965739,
+        0.0861078,
+        0.0823506,
+        0.0801794,
+        0.0376458,
+        0.0259214,
+        0.00589813,
+        0.00565283,
+        0.00435724,
+        0.00288873,
+        0.000622143,
+        9.6065e-05,
+        9.55346e-05,
+        2.59811e-05,
+    ]
+)
+
+
 def test_interpolate_probabilities_for_possible_rotamers(
     default_database, torch_device
 ):
-    # let's just test phe at a grid point
-
     compiled = get_compiled()
     resolver = DunbrackParamResolver.from_database(
         default_database.scoring.dun, torch_device
     )
-    dun_params = resolver.sampling_db
+    params = resolver.sampling_db
+    (phe,) = table_indices(resolver, ("PHE",), torch_device)
+    table = torch.tensor([[0, phe]], dtype=torch.int32, device=torch_device)
+    owners = torch.zeros(
+        len(_PHE_PROBABILITIES), dtype=torch.int32, device=torch_device
+    )
+    offsets = torch.zeros(1, dtype=torch.int32, device=torch_device)
 
-    (phe,) = _table_indices(resolver, ("PHE",), torch_device)
-    rottable_set_for_buildable_restype = torch.tensor(
-        [[0, phe]], dtype=torch.int32, device=torch_device
-    )
-    brt_for_possible_rotamer = torch.zeros(
-        (18,), dtype=torch.int32, device=torch_device
-    )
-    possible_rotamer_offset_for_brt = torch.zeros(
-        (1,), dtype=torch.int32, device=torch_device
-    )
-    backbone_dihedrals = torch.tensor(
-        numpy.pi / 180 * numpy.array([-110, 140]),
-        dtype=torch.float32,
-        device=torch_device,
-    )
-    rotamer_probability = torch.full(
-        (18,), -1.0, dtype=torch.float32, device=torch_device
-    )
-
-    compiled.interpolate_probabilities_for_possible_rotamers(
-        dun_params.rotameric_prob_tables,
-        dun_params.rotprob_table_sizes,
-        dun_params.rotprob_table_strides,
-        dun_params.rotameric_bb_start,
-        dun_params.rotameric_bb_step,
-        dun_params.rotameric_bb_periodicity,
-        dun_params.rotameric_bb_source_start,
-        dun_params.rotameric_bb_is_mirrored,
-        dun_params.n_rotamers_for_tableset_offsets,
-        dun_params.sorted_rotamer_2_rotamer,
-        rottable_set_for_buildable_restype,
-        brt_for_possible_rotamer,
-        possible_rotamer_offset_for_brt,
-        backbone_dihedrals,
-        rotamer_probability,
-    )
-
-    # PHE -110 140 0 3 1 0 0 0.18027    -66.8 93 0 0 8.4 8.1 0 0
-    # PHE -110 140 0 3 6 0 0 0.0823506  -66.8 71 0 0 8.4 6.8 0 0
-    # PHE -110 140 0 3 2 0 0 0.116819   -66.8 119.6 0 0 8.4 8.1 0 0
-    # PHE -110 140 0 2 1 0 0 0.165068    178.4 78.2 0 0 10.5 8 0 0
-    # PHE -110 140 0 3 3 0 0 0.109428    -66.8 -26.6 0 0 8.4 8.7 0 0
-    # PHE -110 140 0 2 2 0 0 0.0801794   178.4 101 0 0 10.5 6.7 0 0
-    # PHE -110 140 0 3 4 0 0 0.0965739   -66.8 2.1 0 0 8.4 8.4 0 0
-    # PHE -110 140 0 2 6 0 0 0.0376458   178.4 54.5 0 0 10.5 7 0 0
-    # PHE -110 140 0 3 5 0 0 0.0861078   -66.8 35.2 0 0 8.4 9.3 0 0
-    # PHE -110 140 0 1 1 0 0 0.0259214    62.7 90.6 0 0 8.6 7.3 0 0
-    # PHE -110 140 0 2 5 0 0 0.00589813   178.4 24.3 0 0 10.5 7.1 0 0
-    # PHE -110 140 0 2 3 0 0 0.00565283   178.4 130.3 0 0 10.5 6.8 0 0
-    # PHE -110 140 0 1 6 0 0 0.00435724   62.7 69.6 0 0 8.6 5.8 0 0
-    # PHE -110 140 0 1 2 0 0 0.00288873   62.7 111.3 0 0 8.6 5.2 0 0
-    # PHE -110 140 0 2 4 0 0 0.000622143  178.4 -10.3 0 0 10.5 9.4 0 0
-    # PHE -110 140 0 1 3 0 0 9.6065e-05   62.7 147 0 0 8.6 8.3 0 0
-    # PHE -110 140 0 1 5 0 0 9.55346e-05 62.7 37.7 0 0 8.6 7.2 0 0
-    # PHE -110 140 0 1 4 0 0 2.59811e-05 62.7 -1.2 0 0 8.6 8.8 0 0
-
-    rotprob_gold = numpy.array(
-        sorted(
-            [
-                0.18027,
-                0.0823506,
-                0.116819,
-                0.165068,
-                0.109428,
-                0.0801794,
-                0.0965739,
-                0.0376458,
-                0.0861078,
-                0.0259214,
-                0.00589813,
-                0.00565283,
-                0.00435724,
-                0.00288873,
-                0.000622143,
-                9.6065e-05,
-                9.55346e-05,
-                2.59811e-05,
-            ],
-            reverse=True,
+    def interpolate(dihedrals):
+        probabilities = torch.full_like(owners, -1.0, dtype=torch.float32)
+        compiled.interpolate_probabilities_for_possible_rotamers(
+            params.rotameric_prob_tables,
+            params.rotprob_table_sizes,
+            params.rotprob_table_strides,
+            params.rotameric_bb_start,
+            params.rotameric_bb_step,
+            params.rotameric_bb_periodicity,
+            params.rotameric_bb_source_start,
+            params.rotameric_bb_is_mirrored,
+            params.n_rotamers_for_tableset_offsets,
+            params.sorted_rotamer_2_rotamer,
+            table,
+            owners,
+            offsets,
+            dihedrals,
+            probabilities,
         )
+        return probabilities
+
+    angles = torch.tensor(
+        numpy.deg2rad([-110, 140]), dtype=torch.float32, device=torch_device
     )
     numpy.testing.assert_allclose(
-        rotprob_gold, rotamer_probability.cpu().numpy(), rtol=1e-5, atol=1e-5
+        _PHE_PROBABILITIES, interpolate(angles).cpu().numpy(), rtol=1e-5, atol=1e-5
+    )
+    # The upper endpoint must wrap to bin zero.
+    start = params.rotameric_bb_start[phe]
+    torch.testing.assert_close(
+        interpolate(start + params.rotameric_bb_periodicity[phe]), interpolate(start)
     )
 
-    # The upper endpoint is the same periodic coordinate as the table start.
-    # It must wrap to bin zero instead of indexing one beyond the table.
-    table_start = dun_params.rotameric_bb_start[phe]
-    table_period = dun_params.rotameric_bb_periodicity[phe]
-    endpoint_dihedrals = table_start + table_period
-    endpoint_probability = torch.full_like(rotamer_probability, -1.0)
-    start_probability = torch.full_like(rotamer_probability, -1.0)
-    for dihedrals, output in (
-        (endpoint_dihedrals, endpoint_probability),
-        (table_start, start_probability),
-    ):
-        compiled.interpolate_probabilities_for_possible_rotamers(
-            dun_params.rotameric_prob_tables,
-            dun_params.rotprob_table_sizes,
-            dun_params.rotprob_table_strides,
-            dun_params.rotameric_bb_start,
-            dun_params.rotameric_bb_step,
-            dun_params.rotameric_bb_periodicity,
-            dun_params.rotameric_bb_source_start,
-            dun_params.rotameric_bb_is_mirrored,
-            dun_params.n_rotamers_for_tableset_offsets,
-            dun_params.sorted_rotamer_2_rotamer,
-            rottable_set_for_buildable_restype,
-            brt_for_possible_rotamer,
-            possible_rotamer_offset_for_brt,
-            dihedrals,
-            output,
-        )
-    torch.testing.assert_close(endpoint_probability, start_probability)
 
-
-def test_determine_n_base_rotamers_to_build_1(torch_device):
-    compiled = get_compiled()
-    prob_cumsum_limit_for_buildable_restype = torch.tensor([0.95], device=torch_device)
-    n_possible_rotamers_per_brt = torch.tensor(
-        [18], dtype=torch.int32, device=torch_device
+@pytest.mark.parametrize(
+    "limits, expected",
+    [([0.95], [9]), ([0.95, 0.99], [9, 12])],
+    ids=["single", "two"],
+)
+def test_determine_n_base_rotamers_to_build(torch_device, limits, expected):
+    n = len(limits)
+    width = len(_PHE_PROBABILITIES)
+    rows = torch.arange(n, dtype=torch.int32, device=torch_device)
+    counts = torch.zeros_like(rows)
+    get_compiled().determine_n_base_rotamers_to_build(
+        torch.tensor(limits, device=torch_device),
+        torch.full_like(rows, width),
+        rows.repeat_interleave(width),
+        rows * width,
+        torch.tensor(
+            _PHE_PROBABILITIES, dtype=torch.float32, device=torch_device
+        ).repeat(n),
+        counts,
     )
-    brt_for_possrot = torch.zeros((18,), dtype=torch.int32, device=torch_device)
-    possrot_offset_for_brt = torch.zeros((1,), dtype=torch.int32, device=torch_device)
-
-    rotprob_gold = numpy.array(
-        sorted(
-            [
-                0.18027,
-                0.0823506,
-                0.116819,
-                0.165068,
-                0.109428,
-                0.0801794,
-                0.0965739,
-                0.0376458,
-                0.0861078,
-                0.0259214,
-                0.00589813,
-                0.00565283,
-                0.00435724,
-                0.00288873,
-                0.000622143,
-                9.6065e-05,
-                9.55346e-05,
-                2.59811e-05,
-            ],
-            reverse=True,
-        )
-    )
-
-    rotamer_probability = torch.tensor(
-        rotprob_gold, dtype=torch.float32, device=torch_device
-    )
-    n_rotamers_to_build_per_brt = torch.zeros(
-        (1,), dtype=torch.int32, device=torch_device
-    )
-
-    compiled.determine_n_base_rotamers_to_build(
-        prob_cumsum_limit_for_buildable_restype,
-        n_possible_rotamers_per_brt,
-        brt_for_possrot,
-        possrot_offset_for_brt,
-        rotamer_probability,
-        n_rotamers_to_build_per_brt,
-    )
-
-    assert n_rotamers_to_build_per_brt[0] == 9
-
-
-def test_determine_n_base_rotamers_to_build_2(torch_device):
-    compiled = get_compiled()
-    prob_cumsum_limit_for_buildable_restype = torch.tensor(
-        [0.95, 0.99], device=torch_device
-    )
-    n_possible_rotamers_per_brt = torch.tensor(
-        [18, 18], dtype=torch.int32, device=torch_device
-    )
-    brt_for_possrot_a = torch.zeros((18,), dtype=torch.int32, device=torch_device)
-    brt_for_possrot_b = torch.ones((18,), dtype=torch.int32, device=torch_device)
-    brt_for_possrot = torch.cat((brt_for_possrot_a, brt_for_possrot_b))
-    brt_for_possrot_bndry = torch.zeros((36,), dtype=torch.int32, device=torch_device)
-    brt_for_possrot_bndry[0] = 1
-    brt_for_possrot_bndry[18] = 1
-    possrot_offset_for_brt = torch.zeros((2,), dtype=torch.int32, device=torch_device)
-    possrot_offset_for_brt[1] = 18
-
-    rotprob_gold = numpy.array(
-        sorted(
-            [
-                0.18027,
-                0.0823506,
-                0.116819,
-                0.165068,
-                0.109428,
-                0.0801794,
-                0.0965739,
-                0.0376458,
-                0.0861078,
-                0.0259214,
-                0.00589813,
-                0.00565283,
-                0.00435724,
-                0.00288873,
-                0.000622143,
-                9.6065e-05,
-                9.55346e-05,
-                2.59811e-05,
-            ],
-            reverse=True,
-        )
-    )
-
-    rotamer_probability = torch.tensor(
-        numpy.concatenate((rotprob_gold, rotprob_gold)),
-        dtype=torch.float32,
-        device=torch_device,
-    )
-    # rotamer probability cumsum:
-    # 0 0 1 0.18027 2 0.345338 3 0.462157 4 0.571585
-    # 5 0.668159 6 0.754267 7 0.836617 8 0.916797 9 0.954443
-    # 10 0.980364 11 0.986262 12 0.991915 13 0.996272 14 0.999161
-    # 15 0.999783 16 0.999879 17 0.999975 18 0 19 0.18027
-    # 20 0.345338 21 0.462157 22 0.571585 23 0.668159 24 0.754267
-    # 25 0.836617 26 0.916797 27 0.954443 28 0.980364 29 0.986262
-    # 30 0.991915 31 0.996272 32 0.999161 33 0.999783 34 0.999879
-    # 35 0.999975
-
-    n_rotamers_to_build_per_brt = torch.zeros(
-        (2,), dtype=torch.int32, device=torch_device
-    )
-
-    compiled.determine_n_base_rotamers_to_build(
-        prob_cumsum_limit_for_buildable_restype,
-        n_possible_rotamers_per_brt,
-        brt_for_possrot,
-        possrot_offset_for_brt,
-        rotamer_probability,
-        n_rotamers_to_build_per_brt,
-    )
-
-    assert n_rotamers_to_build_per_brt[0] == 9
-    assert n_rotamers_to_build_per_brt[1] == 12
+    assert counts.tolist() == expected
 
 
 def test_count_expanded_rotamers(default_database, torch_device):
@@ -466,7 +199,7 @@ def test_count_expanded_rotamers(default_database, torch_device):
         return torch.tensor(the_list, dtype=torch.int32, device=torch_device)
 
     nchi_for_buildable_restype = _ti32([4, 2, 2, 2, 2, 3])
-    lys, ser, leu, trp, cys, tyr = _table_indices(
+    lys, ser, leu, trp, cys, tyr = table_indices(
         resolver, ("LYS", "SER", "LEU", "TRP", "CYS", "TYR"), torch_device
     )
     rottable_set_for_buildable_restype = _ti32(
@@ -570,7 +303,7 @@ def test_sample_chi_for_rotamers(default_database, torch_device):
     # The code says "you want phe with an extra chi, you got it" and
     # maybe that's becuse you're modeling a weird phe + phosphate group
     # or something.
-    (phe,) = _table_indices(resolver, ("PHE",), torch_device)
+    (phe,) = table_indices(resolver, ("PHE",), torch_device)
     rottable_set_for_buildable_restype = _ti32([[0, phe]])
     chi_expansion_for_buildable_restype = _ti32([[1, 1, 0, 0]])
     non_dunbrack_expansion_for_buildable_restype = torch.tensor(
@@ -857,7 +590,7 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
         non_dunbrack_expansion_for_bbt,
         non_dunbrack_expansion_counts_for_bbt,
         prob_cumsum_limit_for_bbt,
-        n_chi_for_bbt,
+        nchi_for_buildable_restype=n_chi_for_bbt,
     )
 
     n_rots_for_bbt = sampled_chi[0]
@@ -912,70 +645,7 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
     numpy.testing.assert_equal(rt_for_rot_gold, results[1].cpu().numpy())
 
 
-def test_chi_sampler_smoke(ubq_pdb, default_database):
-    torch_device = torch.device("cpu")
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=5,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=7,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    task.add_conformer_sampler(sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    for rt in poses.packed_block_types.active_block_types:
-        sampler.annotate_residue_type(rt)
-    sampler.annotate_packed_block_types(poses.packed_block_types)
-    sampler.sample_chi_for_poses(poses, task)
-
-
-def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_device):
-    n_poses = 10
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(poses, palette)
-    task.restrict_to_repacking()
-
-    sampler = create_dunbrack_sampler_from_database(
-        default_database, device=torch_device
-    )
-    task.add_conformer_sampler(sampler)
-    task = SetPackerTask.from_packer_task(task)
-
-    for rt in poses.packed_block_types.active_block_types:
-        sampler.annotate_residue_type(rt)
-    sampler.annotate_packed_block_types(poses.packed_block_types)
-    chi_samples = sampler.sample_chi_for_poses(poses, task)
-
-    n_rots_for_rt, rt_for_rotamer, chi_defining_atom, chi = chi_samples
-
-    assert n_rots_for_rt.shape[0] == 2100
-    n_rots = chi_defining_atom.shape[0]
-    n_rots_per_pose = n_rots // n_poses
-    assert n_rots_per_pose * n_poses == n_rots
+def test_sampler_equality_requires_a_sampler(dun_sampler):
+    assert dun_sampler == DunbrackChiSampler(dun_sampler.dun_param_resolver)
+    assert dun_sampler != None  # noqa: E711
+    assert dun_sampler != hash(dun_sampler)

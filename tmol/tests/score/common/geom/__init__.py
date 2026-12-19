@@ -1,10 +1,14 @@
-from ._geom import (  # noqa: F401
-    cos_interior_angle_V,
-    cos_interior_angle_V_dV,
-    dihedral_angle_V,
-    dihedral_angle_V_dV,
-    distance_V,
-    distance_V_dV,
-    interior_angle_V,
-    interior_angle_V_dV,
-)  # noqa: F401
+"""Precompiled geometry for Torch autograd tests."""
+
+from tests.native.geometry import vectorized_geometry
+from tmol._load_ext import _load_module
+
+geom = vectorized_geometry(
+    _load_module(
+        __name__,
+        __file__,
+        "geom.pybind.cpp",
+        "tmol.tests.score.common.geom._ext",
+    )
+)
+dihedral_angle_V = geom.dihedral_angle_V

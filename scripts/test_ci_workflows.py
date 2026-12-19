@@ -1,6 +1,10 @@
 """Keep hosted PR checks independent of maintainer-requested GPU execution."""
 
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 import yaml
 
@@ -45,3 +49,44 @@ def test_pr_wheel_checks_do_not_request_gpu_but_releases_require_it():
     assert "needs.test_gpu_runtime.result == 'success'" in (
         release["jobs"]["upload"]["if"]
     )
+
+
+def test_scientific_backend_selection(tmp_path):
+    # Collect a new test without fixtures, frameworks or native libraries.
+    suite = tmp_path / "tests/scientific"
+    suite.mkdir(parents=True)
+    for folder in (tmp_path, suite):
+        shutil.copy(ROOT / folder.relative_to(tmp_path) / "conftest.py", folder)
+    # Stage the shared fixture plugins just as the Torch-free wheel job does.
+    for module in (ROOT / "tests").glob("*.py"):
+        shutil.copy(module, suite.parent)
+    (suite / "test_new.py").write_text("def test_new(): pass\n")
+    legacy = tmp_path / "tmol/tests"
+    legacy.mkdir(parents=True)
+    (legacy / "test_old.py").write_text("def test_old(): pass\n")
+
+    def collect(*args, backends=None):
+        env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+        env.pop("TMOL_TEST_BACKENDS", None)
+        if backends is not None:
+            env["TMOL_TEST_BACKENDS"] = backends
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "--collect-only", *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    both = collect()
+    assert both.returncode == 0, both.stderr
+    assert "test_new[torch-cpu]" in both.stdout and "test_new[jax-cpu]" in both.stdout
+    jax = collect("--backend", "jax", backends="torch")
+    assert jax.returncode == 0, jax.stderr
+    assert "test_new[jax-cpu]" in jax.stdout and "test_new[jax-cuda]" in jax.stdout
+    assert "torch-" not in jax.stdout and "test_old" not in jax.stdout
+    torch = collect(backends="torch-cpu")
+    assert torch.returncode == 0, torch.stderr
+    assert "test_new[torch-cpu]" in torch.stdout and "test_old" in torch.stdout
+    assert "jax-" not in torch.stdout and "torch-cuda" not in torch.stdout
+    assert "Unknown test backend" in collect("--backend", "bad").stderr

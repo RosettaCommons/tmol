@@ -4,6 +4,10 @@ Minimize a prepared `pose_stack` with a matching score function `sfxn`.
 Cartesian minimization moves atoms; kinematic minimization changes torsions and
 rigid-body degrees of freedom. FastRelax alternates packing and minimization.
 
+On PyTorch, `run_cart_min()` and `run_kin_min()` use CUDA graphs by default
+when the pose is on CUDA and the optimizer is `LBFGS_Armijo`. Pass
+`cuda_graph=False` for eager execution. CPU minimization always runs eagerly.
+
 ## Cartesian minimization
 
 Use `run_cart_min()` to optimize coordinates directly:
@@ -124,6 +128,12 @@ torsions_only = fast_relax(
 Each minimizer checks its move map type: a `CartesianMoveMap` cannot be given
 to the kinematic minimizer, nor a `MoveMap` to the Cartesian one. Any callable
 following the `tmol.relax.RelaxMinimizer` protocol can also be passed.
+
+Both built-in minimizers accept `max_iter` and `optimizer_kwargs` for
+L-BFGS with Armijo line search. For example,
+`KinematicRelaxMinimizer(max_iter=20, optimizer_kwargs={"rtol": 0.01})`
+limits each minimization to 20 iterations. A schedule entry with
+`min_rtol` overrides `rtol` for that stage only.
 
 Default repacking uses the score function's parameter database, including
 nucleic-acid chi sampling and joint conformers for covalently attached groups.

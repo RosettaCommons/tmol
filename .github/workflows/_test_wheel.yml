@@ -59,6 +59,12 @@ jobs:
           path: base-wheel
           run-id: ${{ inputs.candidate-run-id || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-dist
+          path: core-dist
+          run-id: ${{ inputs.candidate-run-id || github.run_id }}
+          github-token: ${{ github.token }}
       - run: python -m pip install packaging
       - name: Inspect Linux native dependencies
         if: runner.os == 'Linux'
@@ -78,6 +84,7 @@ jobs:
             args+=(--base-wheel base-wheel/*.whl)
           fi
           python scripts/test_package_install.py --wheel wheels/*.whl \
+            --core-wheel core-dist/tmol_core-*.whl \
             --torch-version '${{ inputs.torch-package-version }}' \
             --torch-index '${{ inputs.torch-index-url }}' "${args[@]}"
 
@@ -87,6 +94,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/wheels:/wheels:ro" \
             -v "$PWD/base-wheel:/base-wheel:ro" \
+            -v "$PWD/core-dist:/core-dist:ro" \
             -v "$PWD/scripts/repair_cuda13_arm64_metadata.py:/repair_metadata.py:ro" \
             'quay.io/pypa/manylinux_2_28_${{ inputs.arch }}' \
             bash -euo pipefail -c '
@@ -94,6 +102,7 @@ jobs:
               /tmp/smoke/bin/pip install --upgrade pip
               /tmp/smoke/bin/pip install "torch==${{ inputs.torch-package-version }}" \
                 --index-url "${{ inputs.torch-index-url }}"
+              /tmp/smoke/bin/pip install /core-dist/tmol_core-*.whl
               if compgen -G "/base-wheel/*.whl" >/dev/null; then
                 /tmp/smoke/bin/pip install /base-wheel/*.whl
               fi

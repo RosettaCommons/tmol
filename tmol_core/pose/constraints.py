@@ -1,0 +1,544 @@
+"""Constraint atom topology and batched differentiable parameter storage."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields
+from typing import Any, ClassVar
+
+import attr
+import numpy as np
+
+from tmol_core.runtime import (
+    Array,
+    Backend,
+    Device,
+    backend_for_array,
+    backend_name_for_object,
+    get_runtime,
+    register_pytree_class,
+    to_numpy,
+)
+
+MAX_N_ATOMS = 4
+TOPOLOGY_ARRAYS = (
+    "constraint_function_inds",
+    "constraint_atoms",
+    "constraint_num_unique_blocks",
+    "constraint_unique_blocks",
+)
+ConstraintFunction = Callable[[Array, Array], Array]
+
+
+def count_unique_blocks(atom_indices):
+    """Count distinct blocks without changing physical atom order."""
+    blocks = np.sort(np.asarray(atom_indices)[:, :, 1], axis=1)
+    return np.sum(blocks[:, 1:] != blocks[:, :-1], axis=1, dtype=np.int32) + 1
+
+
+def replicate_constraint_atoms(n_poses, atoms):
+    atoms = np.asarray(atoms, dtype=np.int32)
+    result = np.tile(atoms, (n_poses, 1, 1))
+    result[:, :, 0] = np.repeat(np.arange(n_poses, dtype=np.int32), len(atoms))[:, None]
+    return result
+
+
+@dataclass(frozen=True)
+class ConstraintTopology:
+    n_poses: int
+    constraint_function_inds: np.ndarray
+    constraint_atoms: np.ndarray
+    constraint_num_unique_blocks: np.ndarray
+    constraint_unique_blocks: np.ndarray
+
+    def __post_init__(self):
+        if (
+            not isinstance(self.n_poses, (int, np.integer))
+            or not 0 <= self.n_poses <= np.iinfo(np.int32).max
+        ):
+            raise ValueError("n_poses must be a nonnegative int32 count")
+
+    @classmethod
+    def empty(cls, n_poses):
+        return cls(
+            n_poses,
+            np.zeros(0, np.int32),
+            np.zeros((0, 4, 3), np.int32),
+            np.zeros(0, np.int32),
+            np.zeros((0, 3), np.int32),
+        )
+
+    def arrays(self):
+        return {
+            f.name: getattr(self, f.name) for f in fields(self) if f.name != "n_poses"
+        }
+
+    def add(self, atom_indices, function_index, *, replace_empty=False):
+        atoms = np.asarray(atom_indices)
+        if atoms.ndim != 3 or atoms.shape[2] not in (2, 3):
+            raise ValueError("atom_indices must have shape [constraint, atom, 2 or 3]")
+        if not 0 < atoms.shape[1] <= MAX_N_ATOMS:
+            raise ValueError(
+                f"constraints must contain between 1 and {MAX_N_ATOMS} atoms"
+            )
+        if atoms.dtype not in (np.int32, np.int64):
+            raise TypeError("atom_indices must contain 32- or 64-bit integers")
+        if np.any(atoms < 0) or np.any(atoms > np.iinfo(np.int32).max):
+            raise ValueError(
+                "input pose/block/atom indices must be nonnegative int32 values"
+            )
+        if atoms.shape[2] == 3 and np.any(atoms[:, :, 0] >= self.n_poses):
+            raise ValueError("constraint pose indices must be less than n_poses")
+        atoms = atoms.astype(np.int32, copy=False)
+        repeats = 1
+        if atoms.shape[2] == 2:
+            filled = np.zeros((*atoms.shape[:2], 3), np.int32)
+            filled[:, :, 1:] = atoms
+            atoms = replicate_constraint_atoms(self.n_poses, filled)
+            repeats = self.n_poses
+        if np.any(atoms[:, :, 0] != atoms[:, :1, 0]):
+            raise ValueError(
+                "One or more constraints contains atoms from multiple poses"
+            )
+        blocks = atoms[:, :, 1]
+        changed = blocks != np.roll(blocks, 1, axis=1)
+        changed[:, 0] = False
+        second = blocks[np.arange(len(atoms)), np.argmax(changed, axis=1)]
+        unique = np.stack((atoms[:, 0, 0], blocks[:, 0], second), axis=1)
+        padded = np.full((len(atoms), MAX_N_ATOMS, 3), -1, np.int32)
+        padded[:, : atoms.shape[1]] = atoms
+        padded[:, -1] = atoms[:, -1]
+        new = ConstraintTopology(
+            self.n_poses,
+            np.full(len(atoms), function_index, np.int32),
+            padded,
+            count_unique_blocks(atoms),
+            unique,
+        )
+        if replace_empty:
+            return new, repeats
+        merged = {
+            k: np.concatenate((getattr(self, k), v)) for k, v in new.arrays().items()
+        }
+        return ConstraintTopology(self.n_poses, **merged), repeats
+
+    def split(self, index):
+        rows = np.flatnonzero(np.any(self.constraint_atoms[:, :, 0] == index, axis=1))
+        arrays = {k: v[rows].copy() for k, v in self.arrays().items()}
+        poses = arrays["constraint_atoms"][:, :, 0]
+        poses[poses != -1] = 0
+        arrays["constraint_unique_blocks"][:, 0] = 0
+        return ConstraintTopology(1, **arrays), rows
+
+    @classmethod
+    def concatenate(
+        cls,
+        topologies,
+        function_remaps,
+        *,
+        from_multiple_pose_stacks=True,
+        n_poses=None,
+        ps_offset=None,
+    ):
+        present = [t for t in topologies if t is not None]
+        if not present:
+            return None
+        if n_poses is None:
+            n_poses = (
+                sum(t.n_poses for t in present)
+                if from_multiple_pose_stacks
+                else present[0].n_poses
+            )
+        if ps_offset is None:
+            sizes = [t.n_poses if t is not None else 0 for t in topologies]
+            ps_offset = (
+                np.cumsum([0, *sizes[:-1]])
+                if from_multiple_pose_stacks
+                else np.zeros(len(topologies), np.int64)
+            )
+        parts = []
+        for t, remap, offset in zip(topologies, function_remaps, ps_offset):
+            if t is None:
+                continue
+            arrays = {k: v.copy() for k, v in t.arrays().items()}
+            arrays["constraint_function_inds"] = np.asarray(remap, dtype=np.int32)[
+                t.constraint_function_inds
+            ]
+            poses = arrays["constraint_atoms"][:, :, 0]
+            poses[poses != -1] += offset
+            arrays["constraint_unique_blocks"][:, 0] += offset
+            parts.append(arrays)
+        return cls(
+            n_poses, **{k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        )
+
+
+def merge_constraint_functions(registries):
+    """Preserve public callback equality/deduplication and source order."""
+    functions, remaps = [], []
+    for registry in registries:
+        remap = []
+        for function in registry or ():
+            if function in functions:
+                index = functions.index(function)
+            else:
+                index = len(functions)
+                functions.append(function)
+            remap.append(index)
+        remaps.append(np.asarray(remap, dtype=np.int32))
+    return tuple(functions), remaps
+
+
+def prepare_geometric_constraint_groups(
+    *,
+    n_poses: int,
+    max_n_blocks: int,
+    max_n_atoms: int,
+    block_type_ind,
+    block_coord_offset,
+    n_atoms_per_type,
+    constraint_n_poses: int,
+    constraint_atoms,
+    constraint_function_inds,
+    constraint_functions,
+    n_param_rows: int,
+    n_param_cols: int,
+):
+    """Validate geometric constraint topology and resolve flat atom indices per callback."""
+    if constraint_n_poses != n_poses:
+        raise ValueError("constraint pose count does not match the molecular batch")
+    atoms, functions = to_numpy(constraint_atoms), to_numpy(constraint_function_inds)
+    if atoms.ndim != 3 or atoms.shape[1:] != (MAX_N_ATOMS, 3):
+        raise ValueError("constraint atoms must have shape [constraint, 4, 3]")
+    if not np.issubdtype(atoms.dtype, np.integer):
+        raise TypeError("constraint atoms must contain integer indices")
+    if (
+        functions.shape != atoms.shape[:1]
+        or not np.issubdtype(functions.dtype, np.integer)
+        or np.any(functions < 0)
+        or np.any(functions >= len(constraint_functions))
+    ):
+        raise ValueError("constraint function indices do not match the registry")
+    if n_param_rows != len(atoms):
+        raise ValueError("constraint parameters must have one row per constraint")
+    actual = atoms[..., 0] >= 0
+    if not np.all(actual[:, 0]) or np.any(atoms[~actual] != -1):
+        raise ValueError("constraint atoms contain invalid padding")
+    if np.any(
+        atoms[..., 0][actual] != np.broadcast_to(atoms[:, :1, 0], actual.shape)[actual]
+    ):
+        raise ValueError("a constraint cannot contain atoms from multiple poses")
+    p, b, a = np.moveaxis(atoms, -1, 0)
+    if (
+        np.any(p[actual] >= n_poses)
+        or np.any(b[actual] < 0)
+        or np.any(b[actual] >= max_n_blocks)
+        or np.any(a[actual] < 0)
+    ):
+        raise ValueError("constraint atom index is outside the pose")
+    real_types = to_numpy(block_type_ind)[p[actual], b[actual]]
+    if np.any(real_types < 0) or np.any(
+        a[actual] >= to_numpy(n_atoms_per_type)[np.maximum(real_types, 0)]
+    ):
+        raise ValueError("constraint atom refers to molecular padding")
+    flat_atoms = np.full(atoms.shape[:2], -1, np.int32)
+    flat_atoms[actual] = (
+        p[actual] * max_n_atoms
+        + to_numpy(block_coord_offset)[p[actual], b[actual]]
+        + a[actual]
+    )
+    groups = []
+    for index, function in enumerate(constraint_functions):
+        rows = np.flatnonzero(functions == index)
+        if not rows.size:
+            continue
+        req_atoms = getattr(function, "_tmol_constraint_atoms", None)
+        if req_atoms is not None and not np.all(actual[rows, :req_atoms]):
+            raise ValueError("constraint callback is missing required atoms")
+        if n_param_cols < getattr(function, "_tmol_constraint_parameters", 0):
+            raise ValueError("constraint callback is missing required parameters")
+        groups.append((function, rows, flat_atoms[rows], p[rows, 0]))
+    return tuple(groups)
+
+
+@attr.s(frozen=True, slots=True, auto_attribs=True)
+class ConstraintSet:
+    """Immutable batched coordinate constraints and their array storage."""
+
+    MAX_N_ATOMS: ClassVar[int] = MAX_N_ATOMS
+    _default_backend: ClassVar[str | None] = None
+
+    n_poses: int
+    constraint_function_inds: Array
+    constraint_atoms: Array
+    constraint_params: Array
+    constraint_num_unique_blocks: Array
+    constraint_unique_blocks: Array
+    constraint_functions: tuple[ConstraintFunction, ...]
+    device: Device | None = attr.ib(default=None, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        dev = self._backend().same_device(
+            ("device", self.device), ("constraint_atoms", self.constraint_atoms)
+        )
+        object.__setattr__(self, "device", dev)
+
+    def _backend(self) -> Backend:
+        return get_runtime(
+            backend_name_for_object(self.constraint_atoms) or self._default_backend
+        )
+
+    @classmethod
+    def _class_backend(cls, hint: Any = None) -> Backend:
+        return get_runtime(backend_name_for_object(hint) or cls._default_backend)
+
+    @property
+    def n_constraints(self) -> int:
+        return int(self.constraint_atoms.shape[0])
+
+    def _topology(self) -> ConstraintTopology:
+        b = self._backend()
+        return ConstraintTopology(
+            self.n_poses, **{k: b.to_numpy(getattr(self, k)) for k in TOPOLOGY_ARRAYS}
+        )
+
+    @classmethod
+    def _from_topology(
+        cls,
+        topology: ConstraintTopology,
+        params: Array,
+        functions: Sequence[ConstraintFunction],
+        device: Device = None,
+    ) -> ConstraintSet:
+        b = cls._class_backend(
+            device if device is not None else getattr(params, "device", None)
+        )
+        dev = b.resolve_device(device)
+        return cls(
+            device=dev,
+            n_poses=topology.n_poses,
+            constraint_params=b.to_device(params, dev),
+            constraint_functions=tuple(functions),
+            **{
+                k: b.from_numpy(v, device=dev, dtype=b.dtype("int32"))
+                for k, v in topology.arrays().items()
+            },
+        )
+
+    @classmethod
+    def _concat_params(cls, params_list: Sequence[Array], device: Device) -> Array:
+        b = cls._class_backend(device)
+        # Empty sets have a placeholder column that must not widen real rows.
+        params_list = [p for p in params_list if p.shape[0]]
+        if not params_list:
+            return b.empty(
+                (0, 0), dtype=b.dtype("float32"), device=b.resolve_device(device)
+            )
+        width = max(p.shape[1] for p in params_list)
+        return b.concatenate(
+            [b.pad(p, ((0, 0), (0, width - p.shape[1]))) for p in params_list], axis=0
+        )
+
+    @classmethod
+    def create_empty(
+        cls, n_poses: int = 1, *, device: Device | None = None
+    ) -> ConstraintSet:
+        """Create an empty constraint set on a concrete device."""
+        b = cls._class_backend(device)
+        dev = b.resolve_device(device)
+        return cls._from_topology(
+            ConstraintTopology.empty(n_poses),
+            b.empty((0, 1), dtype=b.dtype("float32"), device=dev),
+            (),
+            dev,
+        )
+
+    @classmethod
+    def count_unique_blocks(cls, atom_indices: Any) -> Any:
+        """Count distinct consecutive blocks referenced by each constraint."""
+        b = cls._class_backend(getattr(atom_indices, "device", None))
+        return b.from_numpy(
+            count_unique_blocks(b.to_numpy(atom_indices)),
+            device=getattr(atom_indices, "device", None),
+            dtype=b.dtype("int32"),
+        )
+
+    @classmethod
+    def replicate_constraints(
+        cls, n_poses: int, c_atms: Any, c_params: Any
+    ) -> tuple[Any, Any]:
+        """Replicate pose-independent constraints and optional parameters."""
+        b = cls._class_backend(getattr(c_atms, "device", None))
+        atoms = b.from_numpy(
+            replicate_constraint_atoms(n_poses, b.to_numpy(c_atms)),
+            device=getattr(c_atms, "device", None),
+            dtype=b.dtype("int32"),
+        )
+        return atoms, (
+            None
+            if c_params is None
+            else backend_for_array(c_params).tile(c_params, (n_poses, 1))
+        )
+
+    def _prepare_add_params(
+        self, constraint_function: Any, n_rows: int, params: Any
+    ) -> Array:
+        b = self._backend()
+        if not callable(constraint_function):
+            raise TypeError("constraint function must be callable")
+        if params is None:
+            return b.empty((n_rows, 0), dtype=b.dtype("float32"), device=self.device)
+        if not b.is_array(params):
+            params = b.from_numpy(params, device=self.device)
+        if params.ndim != 2 or params.shape[0] != n_rows:
+            raise ValueError(
+                "params must have shape [constraint, parameter] with one row per constraint"
+            )
+        if not b.is_float_dtype(params):
+            raise TypeError("constraint parameters must be floating point")
+        out = b.to_device(params, self.device)
+        return b.cast(out, b.dtype("float32")) if b.name == "torch" else out
+
+    def add_constraints(
+        self,
+        constraint_function: ConstraintFunction,
+        atom_indices: Array,
+        params: Array | None = None,
+    ) -> ConstraintSet:
+        """Add constraints while preserving frontend parameter autograd."""
+        b = self._backend()
+        b.same_device(
+            ("constraint_set", self.device),
+            ("atom_indices", atom_indices if b.is_array(atom_indices) else None),
+            ("params", params if b.is_array(params) else None),
+        )
+        atoms_np = b.to_numpy(atom_indices)
+        new_params = self._prepare_add_params(
+            constraint_function, len(atoms_np), params
+        )
+        # Check before padding to four atoms and merging parameter widths.
+        if atoms_np.ndim == 3 and atoms_np.shape[1] < getattr(
+            constraint_function, "_tmol_constraint_atoms", 0
+        ):
+            raise ValueError("constraint callback is missing required atoms")
+        if new_params.shape[1] < getattr(
+            constraint_function, "_tmol_constraint_parameters", 0
+        ):
+            raise ValueError("constraint callback is missing required parameters")
+        functions, remaps = merge_constraint_functions(
+            (self.constraint_functions, (constraint_function,))
+        )
+        empty = not self.constraint_functions
+        topology, repeats = self._topology().add(
+            atoms_np, int(remaps[1][0]), replace_empty=empty
+        )
+        new_params = b.tile(new_params, (repeats, 1))
+        combined = (
+            new_params
+            if empty
+            else self._concat_params((self.constraint_params, new_params), self.device)
+        )
+        return self._from_topology(topology, combined, functions, self.device)
+
+    def add_constraints_to_all_poses(
+        self,
+        constraint_function: ConstraintFunction,
+        atom_indices: Array,
+        params: Array | None = None,
+    ) -> ConstraintSet:
+        """Replicate block/atom constraints over every pose in this batch."""
+        atoms = (
+            atom_indices if hasattr(atom_indices, "ndim") else np.asarray(atom_indices)
+        )
+        if atoms.ndim == 3 and atoms.shape[2] == 3:
+            atoms = atoms[:, :, 1:3]
+        return self.add_constraints(constraint_function, atoms, params)
+
+    def split(self, index: int) -> ConstraintSet:
+        """Split out a single pose's worth of constraints from a batch."""
+        if index < 0 or index >= self.n_poses:
+            raise IndexError("constraint pose index is out of range")
+        topology, rows = self._topology().split(index)
+        b = self._backend()
+        sel = self.constraint_params[
+            b.from_numpy(rows, device=self.device, dtype=b.idx_dtype)
+        ]
+        return self._from_topology(
+            topology,
+            b.clone(sel) if b.is_mutable else sel,
+            self.constraint_functions,
+            self.device,
+        )
+
+    @classmethod
+    def concatenate(
+        cls,
+        constraint_sets: Sequence[ConstraintSet | None],
+        n_poses: int | None = None,
+        pose_stack_offset: Array | None = None,
+        *,
+        from_multiple_pose_stacks: bool = True,
+    ) -> ConstraintSet | None:
+        """Combine constraints and callbacks, optionally shifting pose indices."""
+        present = [cs for cs in constraint_sets if cs is not None]
+        if not present:
+            return None
+        b = present[0]._backend()
+        dev = b.same_device(
+            *((f"constraint_sets[{i}]", cs.device) for i, cs in enumerate(present))
+        )
+        functions, remaps = merge_constraint_functions(
+            [None if cs is None else cs.constraint_functions for cs in constraint_sets]
+        )
+        topology = ConstraintTopology.concatenate(
+            [None if cs is None else cs._topology() for cs in constraint_sets],
+            remaps,
+            from_multiple_pose_stacks=from_multiple_pose_stacks,
+            n_poses=n_poses,
+            ps_offset=(
+                None if pose_stack_offset is None else b.to_numpy(pose_stack_offset)
+            ),
+        )
+        params = cls._concat_params(
+            [cs.constraint_params for cs in present],
+            dev,
+        )
+        return cls._from_topology(topology, params, functions, dev)
+
+    def clone(self) -> ConstraintSet:
+        """Return a copy with independent array storage."""
+        b = self._backend()
+        return attr.evolve(
+            self,
+            **{
+                k: b.clone(getattr(self, k))
+                for k in (*TOPOLOGY_ARRAYS, "constraint_params")
+            },
+        )
+
+    def to(self, device: Device) -> ConstraintSet:
+        """Return a copy whose arrays and metadata use ``device``."""
+        b = self._backend()
+        dev = b.resolve_device(device)
+        return attr.evolve(
+            self,
+            device=dev,
+            **{
+                k: b.to_device(getattr(self, k), dev)
+                for k in (*TOPOLOGY_ARRAYS, "constraint_params")
+            },
+        )
+
+
+register_pytree_class(
+    ConstraintSet,
+    lambda cs: (
+        tuple(getattr(cs, k) for k in (*TOPOLOGY_ARRAYS, "constraint_params")),
+        (type(cs), cs.n_poses, cs.constraint_functions),
+    ),
+    lambda aux, leaves: aux[0](
+        n_poses=aux[1],
+        constraint_functions=aux[2],
+        **dict(zip((*TOPOLOGY_ARRAYS, "constraint_params"), leaves)),
+    ),
+)

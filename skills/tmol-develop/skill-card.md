@@ -12,9 +12,9 @@ TMol maintainers. BSD-3-Clause; see the repository `LICENSE`.
 
 ## Requirements
 
-A TMol source checkout and its development toolchain. CUDA work additionally
-requires a compatible toolkit and GPU. Cluster submission, remote pushes, and
-merges require explicit user authority.
+A TMol source checkout, its matching `tmol-core` wheel and the development
+toolchain. CUDA work additionally requires a compatible toolkit and GPU.
+Cluster submission, remote pushes, and merges require explicit user authority.
 
 ## Risks and mitigations
 

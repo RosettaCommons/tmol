@@ -1,6 +1,27 @@
 """CUDA scoring capture with ownership that follows its pending backwards."""
 
+from contextlib import contextmanager
+import gc
+import threading
+
 import torch
+
+_CAPTURE_LOCK = threading.RLock()
+
+
+@contextmanager
+def capture_guard():
+    """Serialize CUDA capture and keep cyclic finalizers outside recording."""
+    # Entering a CUDA graph synchronizes the device. Both synchronization
+    # and destroying an older graph would invalidate another capture.
+    with _CAPTURE_LOCK:
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            yield
+        finally:
+            if enabled:
+                gc.enable()
 
 
 class _ReplayScoringGraph(torch.autograd.Function):
@@ -68,10 +89,17 @@ class CapturedScoringGraph(torch.nn.Module):
         self._graph_training_state = module.training
         self._coords = example_coords
         self._parameters_for_capture = tuple(module.parameters())
+        self._captured_param_requires_grad = tuple(
+            p.requires_grad for p in self._parameters_for_capture
+        )
         inputs = (example_coords,) + self._parameters_for_capture
         differentiable = tuple(value for value in inputs if value.requires_grad)
 
-        with torch.cuda.device(example_coords.device), torch.enable_grad():
+        with (
+            capture_guard(),
+            torch.cuda.device(example_coords.device),
+            torch.enable_grad(),
+        ):
             torch.cuda.synchronize()
             # Torch's default graph-capture stream may belong to another
             # device. Warm and capture on the same explicit device stream.
@@ -114,7 +142,28 @@ class CapturedScoringGraph(torch.nn.Module):
                 for value in inputs
             )
 
+    def matches_trainable(self) -> bool:
+        return (
+            tuple(p.requires_grad for p in self._parameters_for_capture)
+            == self._captured_param_requires_grad
+        )
+
     def forward(self, coords: torch.Tensor) -> torch.Tensor:
         if self.module.training != self._graph_training_state:
             return self.module(coords)
+        if coords.shape != self._coords.shape:
+            raise ValueError(
+                "CUDA graph coordinates must have shape "
+                f"{tuple(self._coords.shape)}; got {tuple(coords.shape)}"
+            )
+        if coords.dtype != self._coords.dtype:
+            raise TypeError(
+                "CUDA graph coordinates must have dtype "
+                f"{self._coords.dtype}; got {coords.dtype}"
+            )
+        if coords.device != self._coords.device:
+            raise ValueError(
+                "CUDA graph coordinates must be on "
+                f"{self._coords.device}; got {coords.device}"
+            )
         return _ReplayScoringGraph.apply(self, coords, *self._parameters_for_capture)

@@ -1,26 +1,51 @@
-from tmol._load_ext import _load_ops
+import torch
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "../../common/whole_pose_scoring.cuda.cu",
-        "ljlk_pose_score.cpu.cpp",
-        "ljlk_pose_score.cuda.cu",
-        "ljlk_elec_pose_score.cpu.cpp",
-        "ljlk_elec_pose_score.cuda.cu",
-        # "rotamer_pair_energy_lk.cpu.cpp",
-        # "rotamer_pair_energy_lk.cuda.cu",
-    ],
-    "tmol_ljlk",
-)
+_bridge = _load_bridge()
 
-_ljlk_pose_scores = _ops.ljlk_pose_scores
-_ljlk_elec_pose_scores = _ops.ljlk_elec_pose_scores
-_ljlk_elec_weighted_pose_scores = _ops.ljlk_elec_weighted_pose_scores
-_weighted_fused_score_sum = _ops.weighted_fused_score_sum
-_ljlk_rotamer_scores = _ops.ljlk_rotamer_scores
-_ljlk_elec_rotamer_dispatch = _ops.ljlk_elec_rotamer_dispatch
-_ljlk_elec_weighted_rotamer_scores = _ops.ljlk_elec_weighted_rotamer_scores
-_build_compact_block_neighbors = _ops.build_compact_block_neighbors
+
+def _ljlk_elec_pose_scores(rot_coords, *rest, n_valid_rots=-1):
+    if len(rest) == 28:
+        n_valid_rots = rest[27]
+        rest = rest[:27]
+    empty_w = torch.empty((0,), dtype=rot_coords.dtype, device=rot_coords.device)
+    return _bridge.ljlk_elec_pose_score(
+        rot_coords,
+        [*rest[:11], *rest[12:27]],
+        empty_w,
+        False,
+        int(n_valid_rots),
+    )
+
+
+def _ljlk_elec_weighted_pose_scores(rot_coords, *rest, n_valid_rots=-1):
+    if len(rest) == 29:
+        n_valid_rots = rest[28]
+        rest = rest[:28]
+    return _bridge.ljlk_elec_pose_score(
+        rot_coords,
+        [*rest[:11], *rest[12:27]],
+        rest[27],
+        True,
+        int(n_valid_rots),
+    )
+
+
+_weighted_fused_score_sum = _bridge.weighted_fused_score_sum
+
+
+def _ljlk_elec_weighted_rotamer_scores(rot_coords, *rest):
+    return _bridge.ljlk_elec_weighted_rotamer_scores(
+        rot_coords,
+        [*rest[:12], *rest[13:27]],
+        float(rest[27]),
+        rest[28],
+        rest[29],
+        rest[30],
+    )
+
+
+def _build_compact_block_neighbors(rot_coords, *rest):
+    return _bridge.build_compact_block_neighbors(
+        rot_coords, list(rest[:7]), float(rest[7])
+    )

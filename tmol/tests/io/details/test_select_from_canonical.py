@@ -1,18 +1,17 @@
 import numpy
 import pytest
+from tmol_core.chemical.restypes import _one2three
 import torch
 
 import cattr
 import yaml
 from attrs import evolve
-from functools import partial
 from toolz.curried import groupby
 from tmol.database.chemical import ChemicalDatabase, VariantType, _normalize_bond_tuples
 from tmol.chemical import RefinedResidueType, ResidueTypeSet
 from tmol import (
     PatchedChemicalDatabase,
     CanonicalOrdering,
-    PoseStackBuilder,
     PackedBlockTypes,
 )
 from tmol.io._canonical_ordering import (
@@ -28,86 +27,41 @@ from tmol.io.details._select_from_canonical import (
     _take_block_type_atoms_from_canonical,
     _annotate_packed_block_types_w_canonical_res_order,
     CanonicalOrderingAnnotation,
-    _assert_connections_are_well_formed,
 )
-from tmol.tests.io.details.test_left_justify_canonical_form import add_two_res_at_gap
 
 
 def not_any_nancoord(coords):
     return torch.logical_not(torch.any(torch.isnan(coords), dim=3))
 
 
-def test_assert_connections_are_well_formed_batched(torch_device):
-    block_types = torch.zeros((16, 3), dtype=torch.int64, device=torch_device)
-    connections = torch.full((16, 3, 2, 2), -1, dtype=torch.int64, device=torch_device)
-    connections[:, 0, 0] = torch.tensor([1, 1], device=torch_device)
-    connections[:, 1, 1] = torch.tensor([0, 0], device=torch_device)
-
-    _assert_connections_are_well_formed(None, block_types, connections)
-
-
-def test_assert_connections_are_well_formed_reports_malformed(torch_device):
-    block_types = torch.zeros((1, 3), dtype=torch.int64, device=torch_device)
-    connections = torch.full((1, 3, 2, 2), -1, dtype=torch.int64, device=torch_device)
-    connections[0, 0, 0] = torch.tensor([1, 1], device=torch_device)
-    connections[0, 1, 1] = torch.tensor([2, 0], device=torch_device)
-
-    with pytest.raises(RuntimeError, match=r"malformed.*\[0, 1, 1, 2, 0\]"):
-        _assert_connections_are_well_formed(None, block_types, connections)
-
-
-def test_assert_connections_are_well_formed_reports_out_of_range(torch_device):
-    block_types = torch.zeros((1, 3), dtype=torch.int64, device=torch_device)
-    connections = torch.full((1, 3, 2, 2), -1, dtype=torch.int64, device=torch_device)
-    connections[0, 0, 0] = torch.tensor([3, 0], device=torch_device)
-
-    with pytest.raises(RuntimeError, match=r"malformed.*\[0, 0, 0, 3, 0\]"):
-        _assert_connections_are_well_formed(None, block_types, connections)
-
-
-def dslf_and_his_resolved_pose_stack_from_canonical_form(
-    co, pbt, ch_id, can_rts, coords, at_is_pres, chain_labels
-):
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        _1,
-        _cyc,
-        _cov,
-        _2,
-        _res_labs,
-        _res_ins,
-        chain_labels,
-        _occ,
-        _bf,
-    ) = _left_justify_canonical_form(
-        ch_id, can_rts, coords, at_is_pres, chain_labels=chain_labels
+def _assign(co, pbt, cf, *, present=None, gaps=None):
+    if present is None:
+        present = not_any_nancoord(cf.coords)
+    chains, types, coords, present, *_ = _left_justify_canonical_form(
+        cf.chain_id, cf.res_types, cf.coords, present, chain_labels=cf.chain_labels
     )
-
-    # 2
-    found_disulfides, res_type_variants = _find_disulfides(co, can_rts, coords)
-    # 3
-    (
-        his_taut,
-        res_type_variants,
-        resolved_coords,
-        resolved_atom_is_present,
-    ) = _resolve_his_tautomerization(co, can_rts, res_type_variants, coords, at_is_pres)
-
-    return (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        chain_labels,
+    disulfides, variants = _find_disulfides(co, types, coords)
+    _, variants, _, _ = _resolve_his_tautomerization(
+        co, types, variants, coords, present
     )
+    block_types, connections, _ = _assign_block_types(
+        co, pbt, present, chains, types, variants, disulfides, gaps
+    )
+    assert block_types.device == pbt.device
+    assert connections.device == pbt.device
+    assert connections.dtype == torch.int64
+    return block_types, connections
+
+
+def _ubiquitin_indices(pbt, end=76):
+    sequence = (
+        "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+    )
+    names = [_one2three(code) for code in sequence[:end]]
+    names[0] += ":nterm"
+    names[-1] += ":cterm"
+    by_name = {bt.name: i for i, bt in enumerate(pbt.active_block_types)}
+    return numpy.array([by_name[name] for name in names], dtype=numpy.int64)
 
 
 def test_annotate_pbt_w_canonical_res_order(fresh_default_restype_set, torch_device):
@@ -144,62 +98,10 @@ def test_annotate_pbt_w_canonical_res_order_caching(
 def test_assign_block_types(torch_device, ubq_pdb):
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
-    # ubq seq
-    ubq_1lc = [
-        x
-        for x in "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
-    ]
-    ubq_df_inds = pbt.bt_mapping_w_lcaa_1lc_ind.get_indexer(ubq_1lc)
-    ubq_bt_inds = numpy.expand_dims(
-        pbt.bt_mapping_w_lcaa_1lc.iloc[ubq_df_inds]["bt_ind"].to_numpy(copy=True),
-        axis=0,
-    )
-    ubq_bt_inds[0, 0] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "MET:nterm"
-    )
-    ubq_bt_inds[0, -1] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "GLY:cterm"
-    )
-
-    assert block_types.device == torch_device
-    assert inter_residue_connections64.device == torch_device
-    assert inter_residue_connections64.dtype == torch.int64
-
-    numpy.testing.assert_equal(block_types.cpu().numpy(), ubq_bt_inds)
+    block_types, _ = _assign(co, pbt, cf)
+    numpy.testing.assert_equal(block_types.cpu().numpy(), _ubiquitin_indices(pbt)[None])
 
 
 def test_assign_block_types_w_exotic_termini_options(
@@ -274,237 +176,64 @@ def test_assign_block_types_w_exotic_termini_options(
         patched_chem_db, restype_set, restype_list, device=torch_device
     )
 
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
-
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
-    # ubq seq
-    ubq_1lc = [
-        x
-        for x in "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
-    ]
-    ubq_df_inds = pbt.bt_mapping_w_lcaa_1lc_ind.get_indexer(ubq_1lc)
-    ubq_bt_inds = numpy.expand_dims(
-        pbt.bt_mapping_w_lcaa_1lc.iloc[ubq_df_inds]["bt_ind"].to_numpy(copy=True),
-        axis=0,
-    )
-    ubq_bt_inds[0, 0] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "MET:nterm"
-    )
-    ubq_bt_inds[0, -1] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "GLY:cterm"
-    )
-
-    assert block_types.device == torch_device
-    assert inter_residue_connections64.device == torch_device
-    assert inter_residue_connections64.dtype == torch.int64
-
-    numpy.testing.assert_equal(block_types.cpu().numpy(), ubq_bt_inds)
+    block_types, _ = _assign(co, pbt, cf)
+    numpy.testing.assert_equal(block_types.cpu().numpy(), _ubiquitin_indices(pbt)[None])
 
 
 def test_assign_block_types_jagged_poses(torch_device, ubq_pdb):
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
-    # first 4 res
-    cf4 = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=4)
-    ch_id_4, can_rts_4, coords_4, ch_lab_4 = (
-        cf4.chain_id,
-        cf4.res_types,
-        cf4.coords,
-        cf4.chain_labels,
+    cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=6)
+
+    def ragged(values, fill):
+        array = values.repeat(2, *([1] * (values.ndim - 1)))
+        array[0, 4:] = fill
+        return array
+
+    labels = numpy.repeat(cf.chain_labels, 2, axis=0)
+    labels[0, 4:] = ""
+    batch = evolve(
+        cf,
+        chain_id=ragged(cf.chain_id, -1),
+        res_types=ragged(cf.res_types, -1),
+        coords=ragged(cf.coords, numpy.nan),
+        chain_labels=labels,
     )
-    at_is_pres_4 = not_any_nancoord(coords_4)
-    # first 6 res
-    cf6 = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=6)
-    ch_id_6, can_rts_6, coords_6, ch_lab_6 = (
-        cf6.chain_id,
-        cf6.res_types,
-        cf6.coords,
-        cf6.chain_labels,
-    )
-    at_is_pres_6 = not_any_nancoord(coords_6)
-
-    def ext_one(x4, x6, fill_val):
-        new_shape = (2,) + x6.shape[1:]
-        x = torch.full(new_shape, fill_val, dtype=x4.dtype, device=x4.device)
-        x[0, : x4.shape[1]] = x4
-        x[1] = x6
-        return x
-
-    def ext_one_np(x4, x6, fill_val):
-        new_shape = (2,) + x6.shape[1:]
-        x = numpy.full(new_shape, fill_val, dtype=x4.dtype)
-        x[0, : x4.shape[1]] = x4
-        x[1] = x6
-        return x
-
-    ch_id = ext_one(ch_id_4, ch_id_6, -1)
-    can_rts = ext_one(can_rts_4, can_rts_6, -1)
-    coords = ext_one(coords_4, coords_6, numpy.nan)
-    at_is_pres = ext_one(at_is_pres_4, at_is_pres_6, False)
-    ch_lab = ext_one_np(ch_lab_4, ch_lab_6, "")
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
-    # ubq seq
-    ubq_1lc = [
-        x
-        for x in "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
-    ]
-    ubq_df_inds = pbt.bt_mapping_w_lcaa_1lc_ind.get_indexer(ubq_1lc)
-    ubq_bt_inds = numpy.expand_dims(
-        pbt.bt_mapping_w_lcaa_1lc.iloc[ubq_df_inds]["bt_ind"].to_numpy(copy=True),
-        axis=0,
-    )
-
-    jagged_gold_bt_inds = numpy.full((2, 6), -1, dtype=numpy.int64)
-    jagged_gold_bt_inds[0, :4] = ubq_bt_inds[0, :4]
-    jagged_gold_bt_inds[0, 0] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "MET:nterm"
-    )
-    jagged_gold_bt_inds[0, 3] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "PHE:cterm"
-    )
-    jagged_gold_bt_inds[1, :6] = ubq_bt_inds[0, :6]
-    jagged_gold_bt_inds[1, 0] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "MET:nterm"
-    )
-    jagged_gold_bt_inds[1, 5] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "LYS:cterm"
-    )
-
-    assert block_types.device == torch_device
-    assert inter_residue_connections64.device == torch_device
-    assert inter_residue_connections64.dtype == torch.int64
-
-    numpy.testing.assert_equal(block_types.cpu().numpy(), jagged_gold_bt_inds)
+    block_types, _ = _assign(co, pbt, batch)
+    expected = numpy.full((2, 6), -1, dtype=numpy.int64)
+    expected[0, :4] = _ubiquitin_indices(pbt, 4)
+    expected[1] = _ubiquitin_indices(pbt, 6)
+    numpy.testing.assert_equal(block_types.cpu().numpy(), expected)
 
 
 def test_assign_block_types_with_gaps(ubq_pdb, torch_device):
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     # take ten residues
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=10)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
+
+    def add_gap(x, fill):
+        if isinstance(x, numpy.ndarray):
+            return numpy.insert(x, [5, 5], fill, axis=1)
+        gap = x.new_full((1, 2, *x.shape[2:]), fill)
+        return torch.cat((x[:, :5], gap, x[:, 5:]), dim=1)
+
+    cf = evolve(
+        cf,
+        chain_id=add_gap(cf.chain_id, 0),
+        res_types=add_gap(cf.res_types, -1),
+        coords=add_gap(cf.coords, float("nan")),
+        chain_labels=add_gap(cf.chain_labels, ""),
     )
-    at_is_pres = not_any_nancoord(coords)
-
-    # put two empty residues in between res 5 and 6
-    add_two_res = partial(add_two_res_at_gap, 5)
-
-    ch_id = add_two_res(ch_id, 0)
-    can_rts = add_two_res(can_rts, -1)
-    coords = add_two_res(coords, float("nan"))
-    at_is_pres = add_two_res(at_is_pres, 0)
-    ch_lab = add_two_res(ch_lab, "")
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
+    _, inter_residue_connections64 = _assign(co, pbt, cf)
     inter_res_conn_gold = numpy.full((1, 12, pbt.max_n_conn, 2), -1, dtype=numpy.int64)
-
-    def p(x, y):
-        return numpy.array([x, y], dtype=numpy.int64)
-
-    inter_res_conn_gold[0, 0, 0, :] = p(1, 0)
-    inter_res_conn_gold[0, 1, 0, :] = p(0, 0)
-    inter_res_conn_gold[0, 1, 1, :] = p(2, 0)
-    inter_res_conn_gold[0, 2, 0, :] = p(1, 1)
-    inter_res_conn_gold[0, 2, 1, :] = p(3, 0)
-    inter_res_conn_gold[0, 3, 0, :] = p(2, 1)
-    inter_res_conn_gold[0, 3, 1, :] = p(4, 0)
-    inter_res_conn_gold[0, 4, 0, :] = p(3, 1)
-    inter_res_conn_gold[0, 4, 1, :] = p(5, 0)
-    inter_res_conn_gold[0, 5, 0, :] = p(4, 1)
-    inter_res_conn_gold[0, 5, 1, :] = p(6, 0)
-    inter_res_conn_gold[0, 6, 0, :] = p(5, 1)
-    inter_res_conn_gold[0, 6, 1, :] = p(7, 0)
-    inter_res_conn_gold[0, 7, 0, :] = p(6, 1)
-    inter_res_conn_gold[0, 7, 1, :] = p(8, 0)
-    inter_res_conn_gold[0, 8, 0, :] = p(7, 1)
-    inter_res_conn_gold[0, 8, 1, :] = p(9, 0)
-    inter_res_conn_gold[0, 9, 0, :] = p(8, 1)
+    for i in range(9):
+        up = 0 if i == 0 else 1
+        inter_res_conn_gold[0, i, up] = [i + 1, 0]
+        inter_res_conn_gold[0, i + 1, 0] = [i, up]
 
     numpy.testing.assert_equal(
         inter_res_conn_gold, inter_residue_connections64.cpu().numpy()
@@ -520,7 +249,6 @@ def test_assign_block_types_with_same_chain_cterm_vrt(ubq_pdb, torch_device):
 
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     # take ten residues
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=10)
@@ -579,38 +307,7 @@ def test_assign_block_types_with_same_chain_cterm_vrt(ubq_pdb, torch_device):
         chain_labels=new_chain_labels,
     )
 
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
+    block_types, _ = _assign(co, pbt, cf)
     penultimate_res_block_type = block_types[0, -2]
     penultimate_bt = pbt.active_block_types[penultimate_res_block_type]
     assert penultimate_bt.name.partition(":")[2] == "cterm"
@@ -626,54 +323,12 @@ def test_assign_block_types_for_pert_and_antigen(
     ) = pertuzumab_and_nearby_erbb2_pdb_and_segments
 
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     cf = _canonical_form_from_pdb(co, pert_and_erbb2_lines, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
     res_not_connected = torch.tensor(res_not_connected, device=torch_device)
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
+    block_types, inter_residue_connections64 = _assign(
+        co, pbt, cf, gaps=res_not_connected
     )
-    # skip dslf and his-taut steps
-
-    # now we'll invoke assign_block_types
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co,
-        pbt,
-        at_is_pres,
-        ch_id,
-        can_rts,
-        res_type_variants,
-        found_disulfides,
-        res_not_connected,
-    )
-
-    assert block_types.device == torch_device
-    assert inter_residue_connections64.device == torch_device
-    assert inter_residue_connections64.dtype == torch.int64
-
     block_types = block_types.cpu().numpy()
     inter_residue_connections64 = inter_residue_connections64.cpu().numpy()
 
@@ -717,39 +372,11 @@ def test_assign_block_types_for_pert_and_antigen(
 def test_take_block_type_atoms_from_canonical(torch_device, ubq_pdb):
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
+    coords, can_rts = cf.coords, cf.res_types
     at_is_pres = not_any_nancoord(coords)
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    # now we'll invoke assign_block_types
-    (
-        block_types64,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
+    block_types64, _ = _assign(co, pbt, cf, present=at_is_pres)
 
     (
         block_coords,
@@ -908,37 +535,7 @@ def test_select_best_block_type_candidate_choosing_default_term(
     assert "fake_cterm" in varnames
 
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
+    block_types, _ = _assign(co, pbt, cf)
     # let's look at the block type assigned to c-term
     bt_cterm_ind = block_types[0, -1].item()
 
@@ -1015,7 +612,6 @@ def test_select_best_block_type_candidate_w_mult_opts(
     # chemistry or geometry; that's not their jobs
     patch = pser_and_mser_patches()
     co, pbt, new_pucd = co_and_pbt_from_new_variants(ducd, patch, torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     co_ser_atom_ind_map = co.restypes_atom_index_mapping["SER"]
     co_ser_HG_ind = co_ser_atom_ind_map["HG"]
@@ -1032,57 +628,15 @@ def test_select_best_block_type_candidate_w_mult_opts(
     assert "THR:mospho" in bt_names
 
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
+    coords = cf.coords
     at_is_pres = not_any_nancoord(coords)
 
     at_is_pres[0, 19, co_mser_M_ind] = True
     at_is_pres[0, 19, co_ser_HG_ind] = False
     coords[0, 19, co_mser_M_ind] = 0
 
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
-
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-    )
-
-    # ubq seq
-    ubq_1lc = [
-        x
-        for x in "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
-    ]
-    ubq_df_inds = pbt.bt_mapping_w_lcaa_1lc_ind.get_indexer(ubq_1lc)
-    ubq_bt_inds = numpy.expand_dims(
-        pbt.bt_mapping_w_lcaa_1lc.iloc[ubq_df_inds]["bt_ind"].to_numpy(copy=True),
-        axis=0,
-    )
-    ubq_bt_inds[0, 0] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "MET:nterm"
-    )
-    ubq_bt_inds[0, -1] = next(
-        i for i, bt in enumerate(pbt.active_block_types) if bt.name == "GLY:cterm"
-    )
+    block_types, _ = _assign(co, pbt, cf, present=at_is_pres)
+    ubq_bt_inds = _ubiquitin_indices(pbt)[None]
     ubq_bt_inds[0, 19] = next(
         i for i, bt in enumerate(pbt.active_block_types) if bt.name == "SER:mospho"
     )
@@ -1115,33 +669,13 @@ def test_select_best_block_type_candidate_error_impossible_combo(
     assert "THR:mospho" in bt_names
 
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
+    coords = cf.coords
     at_is_pres = not_any_nancoord(coords)
 
     at_is_pres[0, 19, co_pser_P_ind] = True
     at_is_pres[0, 19, co_mser_M_ind] = True
     coords[0, 19, co_pser_P_ind] = 0
     coords[0, 19, co_mser_M_ind] = 0
-
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
 
     bt_ind = {bt.name: i for i, bt in enumerate(pbt.active_block_types)}
     expected_err_msg = f"""failed to resolve a block type from the candidates available
@@ -1165,17 +699,9 @@ def test_select_best_block_type_candidate_error_impossible_combo(
   atom OM3 missing but present in candidate SER:mospho
 Best candidate exceeds failure threshold"""
 
-    try:
-        (
-            block_types,
-            inter_residue_connections64,
-            inter_block_bondsep64,
-        ) = _assign_block_types(
-            co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
-        )
-        assert False, "Call to assign_block_types should fail"
-    except RuntimeError as err:
-        assert str(err) == expected_err_msg
+    with pytest.raises(RuntimeError) as error:
+        _assign(co, pbt, cf, present=at_is_pres)
+    assert str(error.value) == expected_err_msg
 
 
 def test_select_best_block_type_candidate_accept_one_extraneous(torch_device, pdb_1r21):
@@ -1183,33 +709,36 @@ def test_select_best_block_type_candidate_accept_one_extraneous(torch_device, pd
     pbt = _default_packed_block_types(torch_device)
 
     cf = _canonical_form_from_pdb(co, pdb_1r21, torch_device)
-    ch_id, can_rts, coords, ch_lab = (
-        cf.chain_id,
-        cf.res_types,
-        cf.coords,
-        cf.chain_labels,
-    )
-    at_is_pres = not_any_nancoord(coords)
+    block_types, _ = _assign(co, pbt, cf)
+    assert block_types.shape == cf.res_types.shape
 
-    (
-        ch_id,
-        can_rts,
-        coords,
-        at_is_pres,
-        found_disulfides,
-        res_type_variants,
-        his_taut,
-        resolved_coords,
-        resolved_atom_is_present,
-        ch_lab,
-    ) = dslf_and_his_resolved_pose_stack_from_canonical_form(
-        co, pbt, ch_id, can_rts, coords, at_is_pres, ch_lab
-    )
 
-    (
-        block_types,
-        inter_residue_connections64,
-        inter_block_bondsep64,
-    ) = _assign_block_types(
-        co, pbt, at_is_pres, ch_id, can_rts, res_type_variants, found_disulfides
+@pytest.fixture
+def methionine_input(default_database, ubq_pdb, torch_device):
+    chemistry = default_database.chemical
+    only_met = [res for res in chemistry.residues if res.name == "MET"]
+    patched = PatchedChemicalDatabase.from_chem_db(evolve(chemistry, residues=only_met))
+    co = CanonicalOrdering.from_chemdb(patched)
+    cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=1)
+    return co, cf.res_types, cf.coords
+
+
+def test_resolve_his_taut_no_his_in_canonical_ordering(methionine_input):
+    co, types, coords = methionine_input
+    present = not_any_nancoord(coords)
+    variants = torch.zeros_like(types)
+    states, new_variants, xyz, mask = _resolve_his_tautomerization(
+        co, types, variants, coords, present
     )
+    assert new_variants is variants
+    assert xyz is coords
+    assert mask is present
+    numpy.testing.assert_equal(variants.cpu().numpy(), states.cpu().numpy())
+
+
+def test_find_disulf_w_no_cys_in_canonical_ordering(methionine_input):
+    co, types, coords = methionine_input
+    found, variants = _find_disulfides(co, types, coords)
+    assert found.shape == (0, 3)
+    assert found.dtype == torch.int64
+    torch.testing.assert_close(torch.zeros_like(types), variants)

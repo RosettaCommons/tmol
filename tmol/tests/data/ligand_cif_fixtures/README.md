@@ -5,7 +5,7 @@ array built in a test.
 
 ## CIF -> dG path
 
-Single-ligand CIFs used by `tmol/tests/ligand/test_cif_to_dg.py` to exercise
+Single-ligand CIFs used by `tests/scientific/ligand/test_cif_to_dg.py` to exercise
 the unified CIF/atom-array -> SMILES -> params -> score path.
 
 Each ligand is provided in two variants to cover both ingestion shapes:
@@ -31,7 +31,7 @@ ligand:
 
 `glycan_nag_pair.cif` is two N-acetylglucosamines a glycosidic bond apart
 (1.4 A) with no `struct_conn` block, used by
-`tmol/tests/ligand/test_ligand_pipeline.py`.
+`tests/core/ligand/test_detection.py`.
 
 A glycan is a branched entity rather than a polymer one, so the file numbers
 none of its residues along a sequence and every `label_seq_id` is `.`. What
@@ -48,5 +48,5 @@ records whose absence is the point.
 
 `hivrt_lg1.bond_table_only.cif` is TMol's former `protein_ligand_test/cif_inputs/hivrt.ligand.cif`
 (the DUD hivrt crystal ligand): `atom_site` plus `chem_comp_bond` under `LG1`, a CCD code of
-another molecule, and no `chem_comp_atom`. `tmol/tests/io/test_pdbbind_regressions.py` reads
+another molecule, and no `chem_comp_atom`. `tests/core/io/test_pdbbind_regressions.py` reads
 it with its own 45 bonds and none of CCD LG1's.

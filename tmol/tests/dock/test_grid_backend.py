@@ -14,40 +14,18 @@ from tmol.dock import ExactBackend, GASchedule, GridBackend, run_docking
 from tmol.dock.ga import LigandGeneLayout
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol.tests.dock.test_ligand_dof_roundtrip import _load_cdk2_pose_on_device
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
-    _load_cdk2_pose,
-)
 from tmol.pose._pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._movable import (
     resolve_ligand_block,
     movable_pose_stack,
 )
+from tmol.tests.ligand.complexes import (
+    find_ligand_block,
+    load_target_pose,
+)
 
 CUDA_AVAILABLE = torch.cuda.is_available()
-
-
-@pytest.fixture(scope="module")
-def cpu_grid_case():
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
-    backend = GridBackend.from_pose_stack(
-        reference, ligand_block, param_db, kin_dtype=torch.float64
-    )
-    population = repeat_pose_stack(reference, 2)
-    docking_dofs = build_ligand_docking_dofs(population, ligand_block)
-    layout = LigandGeneLayout.from_pose_stack(population, docking_dofs)
-    return SimpleNamespace(
-        reference=reference,
-        param_db=param_db,
-        ligand_block=ligand_block,
-        backend=backend,
-        population=population,
-        docking_dofs=docking_dofs,
-        layout=layout,
-    )
 
 
 @pytest.fixture(params=["full_complex", "ligand_only"])
@@ -258,8 +236,8 @@ def test_ligand_only_grid_ga_matches_full_complex_cdk2_fp32(cpu_grid_case):
     # mathematical-equivalence gate. A GA selection flip would diverge by O(0.1-1
     # A) and still fail this bound loudly.
     case = cpu_grid_case
-    reference, _ = _load_cdk2_pose_on_device(torch.device("cuda"))
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose(device=torch.device("cuda"))
+    ligand_block = find_ligand_block(reference)
     for lk_ball_grid in (True, False):
         backend = GridBackend(
             case.backend.grids,
@@ -496,8 +474,8 @@ def test_run_docking_returns_ranked_single_cdk2_output(
     if device_name == "cpu":
         reference, param_db = case.reference, case.param_db
     else:
-        reference, param_db = _load_cdk2_pose_on_device(device)
-    ligand_block = _ligand_block(reference)
+        reference, param_db = load_target_pose(device=device)
+    ligand_block = find_ligand_block(reference)
     if backend_kind == "exact":
         backend = ExactBackend(ligand_block, param_db=param_db, kin_dtype=dtype)
     else:
@@ -570,8 +548,8 @@ def test_run_docking_returns_ranked_single_cdk2_output(
 
 
 def test_ligand_is_found_by_name_block_or_atom_mask():
-    reference, _ = _load_cdk2_pose()
-    block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    block = find_ligand_block(reference)
     name3 = reference.block_type(0, block).name3
     offset = int(reference.block_coord_offset64[0, block])
     n_atoms = reference.block_type(0, block).n_atoms
@@ -592,13 +570,13 @@ def test_ligand_is_found_by_name_block_or_atom_mask():
 
 
 def test_shared_pocket_grids_match_per_ligand_grids():
-    reference, param_db = _load_cdk2_pose()
-    block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    block = find_ligand_block(reference)
     alone = GridBackend.from_pose_stack(reference, block, param_db)
     pocket = GridBackend.pocket_grids(
         reference, block, param_db, atom_types=("CH1", "OH", *alone.ligand_atom_types)
     )
-    fresh, fresh_db = _load_cdk2_pose()
+    fresh, fresh_db = load_target_pose()
     assert fresh.packed_block_types is not reference.packed_block_types
     assert not hasattr(fresh.packed_block_types, "elec_partial_charge")
     shared = GridBackend.from_pose_stack(fresh, block, fresh_db, grids=pocket)
@@ -622,7 +600,7 @@ def test_default_pocket_grid_palette_includes_metal_bound_types(
     import tmol.dock.scoring_backend as backend_module
 
     reference, param_db = cdk2_pose_and_db
-    block = _ligand_block(reference)
+    block = find_ligand_block(reference)
     ligand_types = {atom.atom_type for atom in reference.block_type(0, block).atoms}
     assert "Ont" not in ligand_types
     monkeypatch.setattr(backend_module, "ligand_metal_atom_types", lambda *_: ("Ont",))
@@ -704,8 +682,8 @@ def test_custom_weights_reach_live_intra_and_unversioned_lk_weights(tmp_path):
     from tmol.score import ScoreFunction
     from tmol.score.gridscore.grid import GridSet
 
-    pose, db = _load_cdk2_pose()
-    ligand = _ligand_block(pose)
+    pose, db = load_target_pose()
+    ligand = find_ligand_block(pose)
     backend = GridBackend.from_pose_stack(pose, ligand, db, voxel_spacing=0.6)
     zero = ScoreFunction(db, device=pose.device)
     custom = GridBackend.from_pose_stack(
@@ -735,9 +713,9 @@ def test_custom_weights_reach_live_intra_and_unversioned_lk_weights(tmp_path):
 
 
 def test_value_only_grid_score_skips_ligand_backward(monkeypatch):
-    pose, db = _load_cdk2_pose()
+    pose, db = load_target_pose()
     backend = GridBackend.from_pose_stack(
-        pose, _ligand_block(pose), db, voxel_spacing=0.6
+        pose, find_ligand_block(pose), db, voxel_spacing=0.6
     )
     scorer = backend._scorer(pose.device, pose.coords.dtype)
     x = scorer.live_ligand_intra.ligand_pose_stack.coords.repeat(2, 1, 1)
@@ -754,11 +732,11 @@ def test_value_only_grid_score_skips_ligand_backward(monkeypatch):
 
 @pytest.mark.parametrize("sidechains", [(), (7,)])
 def test_inference_first_grid_score_can_be_reused_for_gradients(sidechains):
-    pose, db = _load_cdk2_pose()
+    pose, db = load_target_pose()
     with torch.inference_mode():
         backend = GridBackend.from_pose_stack(
             pose,
-            _ligand_block(pose),
+            find_ligand_block(pose),
             db,
             flexible_residues=sidechains,
             voxel_spacing=0.6,

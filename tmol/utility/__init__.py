@@ -3,7 +3,6 @@
 from . import _args  # noqa: F401
 from . import _attr  # noqa: F401
 from . import _auto_number  # noqa: F401
-from . import _biotite_util  # noqa: F401
 from . import _categorical  # noqa: F401
 from . import _cpp_extension  # noqa: F401
 from . import _cumsum  # noqa: F401

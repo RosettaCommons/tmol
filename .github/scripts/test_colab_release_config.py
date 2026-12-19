@@ -179,7 +179,13 @@ def test_notebook_setup_exports_resolve_to_real_tmol_names():
         if name in module._SOURCES:
             package = module._SOURCES[name].replace(".", "/")
             init = (ROOT / package / "__init__.py").read_text(encoding="utf-8")
-            assert re.search(rf"\b{name}\b", init), (name, module._SOURCES[name])
+            if package == "tmol/score" and name.endswith("EnergyTerm"):
+                from tmol_core.scoring.channels import TERM_CLASSES
+
+                assert name in TERM_CLASSES.values()
+                assert "TERM_CLASSES" in init
+            else:
+                assert re.search(rf"\b{name}\b", init), (name, module._SOURCES[name])
         else:
             assert name in module._ALIASES or hasattr(module, name), name
 
