@@ -26,7 +26,15 @@ def _frame_from_coords(
     ht = _eye4()
     z = _normalize(p3 - p2)
     v21 = _normalize(p1 - p2)
-    y = _normalize(v21 - numpy.dot(z, v21) * z)
+    y = v21 - numpy.dot(z, v21) * z
+    if numpy.dot(y, y) <= numpy.finfo(y.dtype).eps:
+        # Near a straight bond the projection loses precision. At exact
+        # collinearity the plane is free, so pick the least aligned axis.
+        normal = numpy.cross(p1 - p2, p3 - p2)
+        if not normal.any():
+            normal = numpy.eye(3, dtype=z.dtype)[numpy.argmin(numpy.abs(z))]
+        y = numpy.cross(z, normal)
+    y = _normalize(y)
     x = _normalize(numpy.cross(y, z))
 
     ht[0:3, 0] = x
