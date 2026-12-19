@@ -67,6 +67,20 @@ def test_packing_chunk_size_counts_cached_allocator_memory(monkeypatch):
     assert packing_pose_chunk_size(pose_stack) == 10
 
 
+def test_rotamer_waters_follow_parameter_edits(rotamer_scorer, monkeypatch):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    rotamers, scorer = rotamer_scorer(10)
+    term = next(m for m in scorer.term_modules if m.classname == "LKBall")
+    x = rotamers.coords.detach()
+    before, _ = term(x)
+    # Keep the same coordinates and change the water distance.
+    term.term_parameters[16][0, 0].mul_(0.9)
+    after, _ = term(x)
+    fresh, _ = term(x.clone())
+    assert not torch.allclose(before, fresh)
+    torch.testing.assert_close(after, fresh)
+
+
 def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
     rotamer_scorer, torch_device
 ):
@@ -194,6 +208,17 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
 
     assert torch.equal(fused.indices(), separate.indices())
     torch.testing.assert_close(fused.values(), separate.values(), atol=2e-3, rtol=2e-5)
+
+    # A hook belongs to the original term even when fusion is available.
+    calls = []
+
+    def observe(term, args, result):
+        calls.append(term)
+
+    with torch.no_grad(), fused_group.elec_module.register_forward_hook(observe):
+        observed = scorer(rotamer_set.coords).coalesce()
+    assert calls == [fused_group.elec_module]
+    torch.testing.assert_close(observed, separate)
 
     fused_group = scorer._fused_ljlk_elec
     weight_begin = scorer._fused_ljlk_elec_weight_offset

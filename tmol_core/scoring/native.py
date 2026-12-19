@@ -42,7 +42,9 @@ def _header(terms):
         elif spec.family == "hbond":
             add("HBOND", key, kernel, op)
         else:
-            extra = (spec.pose_name or key,) if spec.family == "connection" else ()
+            extra = ()
+            if spec.family == "connection":
+                extra = (spec.pose_name or key, int(spec.block_type_prefix))
             add("EXACT", key, kernel, op, *extra)
             if spec.family in ("bonded", "connection"):
                 add(spec.family.upper(), key, kernel, op, *extra)

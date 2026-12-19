@@ -8,6 +8,7 @@ from weakref import ref
 import numpy as np
 import pytest
 
+from tmol_core.pack.tensor_opth import opth_atom_layout
 from tmol_core.scoring import tensor_store as ts
 
 
@@ -20,10 +21,13 @@ class _Store(ts.BaseEnergyTensorStore):
 
     def _load_plan_worker(self, key):
         self.loads[key] += 1
-        return SimpleNamespace(key=key, source_heavy_to_packed=None), None
+        return SimpleNamespace(source_heavy_to_packed=None, fork=lambda: key), None
 
     def _bind_plan(self, key, plan):
         return plan
+
+    def _is_gpu_device(self):
+        return False
 
 
 def test_overlapping_prefetch():
@@ -39,6 +43,20 @@ def test_overlapping_prefetch():
         assert store._prefetched_bytes == 0
 
 
+def test_eviction_during_acquisition_keeps_returned_plans_independent():
+    with _Store(2, cache_bytes=1) as store:
+        store.prefetch(["aa"])
+        borrowed = store._acquire_batch(["aa"])["aa"]
+
+        def load(key):
+            # Another reader can evict aa while this batch waits for bb.
+            store.clear_cache()
+            return store._load_plan_worker(key)[0]
+
+        store._load_sync = load
+        assert store.acquire_batch(["aa", "bb"])["aa"] is not borrowed
+
+
 @pytest.mark.parametrize("budget,cache", [(1, 0), (2, 2)])
 def test_fast_prefetch_keeps_current_batch(budget, cache):
     # Wait for the worker so the next request can race ahead of consumption.
@@ -47,7 +65,8 @@ def test_fast_prefetch_keeps_current_batch(budget, cache):
         def loader():
             yield {"ids": ["aa"]}
             store._prefetched["aa"][1].result()
-            yield {"ids": ["aa", "bb"] if cache else ["bb"]}
+            # A cache hit for aa must not put it ahead of bb in the result.
+            yield {"ids": ["bb", "aa"] if cache else ["bb"]}
 
         for batch in store.prefetch_loader(loader()):
             keys = batch["ids"]
@@ -75,13 +94,47 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
     pdb, cif = tmp_path / "a.pdb", tmp_path / "a.cif"
     pdb.touch()
     cif.touch()
-    for files in (tmp_path, [pdb, cif], {1: pdb, "1": cif}):
+    for files in (
+        tmp_path,
+        [pdb, cif],
+        {1: pdb, "1": cif},
+        {"a": pdb, ts.storage_digest("a"): cif},
+    ):
         with pytest.raises(ValueError, match="Duplicate"):
             ts.discover_structure_files(files)
     assert ts.discover_structure_files({"a": pdb, "b": cif}) == [("a", pdb), ("b", cif)]
     with pytest.raises(ValueError, match="Duplicate"):
         _Store.from_poses(tmp_path / "store", [("a", None), ("a", None)])
     assert not (tmp_path / "store").exists()
+
+
+def test_bulk_preparation_uses_structure_extensions_and_relative_keys(tmp_path):
+    subdir = tmp_path / "set.1"
+    subdir.mkdir()
+    names = ("a.ent", "b.v2.pdb.gz", "c.cif.gzip", "d.mmcif.zst", "e.bcif")
+    files = [subdir / name for name in names]
+    for path in [*files, subdir / "readme.gz", subdir / "extra.mol2"]:
+        path.touch()
+    keys = ["a", "b.v2", "c", "d", "e"]
+    assert ts.discover_structure_files(tmp_path) == [
+        (f"set.1/{key}", path) for key, path in zip(keys, files, strict=True)
+    ]
+    assert ts.discover_structure_files(files) == list(zip(keys, files, strict=True))
+    assert ts.discover_structure_files(files[1]) == [("b.v2", files[1])]
+    (subdir / "b.v2.pdb").touch()
+    with pytest.raises(ValueError, match="Duplicate"):
+        ts.discover_structure_files(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "field", ["schema", "runtime_id", "parameters", "rows", "rows_sqlite"]
+)
+def test_manifest_metadata_cannot_replace_store_fields(tmp_path, field):
+    root = tmp_path / "store"
+    for prepare in (_Store.writer, _Store.seal):
+        with pytest.raises(ValueError, match=f"manifest_extra.*{field}"):
+            prepare(root, runtime_id="test", manifest_extra={field: "custom"})
+        assert not root.exists()
 
 
 def test_sqlite_row_count_and_iteration(tmp_path):
@@ -114,15 +167,31 @@ def test_ragged_layout_cache_does_not_pin_plans():
     with _Store(1, cache_bytes=1) as store:
         a, b = Plan(1, 2, 3), Plan(2, 1)
         packed = store._pack_batch(build, [a, b])
+        assert store._pack_batch(build, [a, b]) is not packed
+        graph, shifts = packed
+        size = shifts.nbytes + sum(x.nbytes for x in graph.values())
+        store.max_cached_gpu_bytes = size
+        packed = store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == size
         assert store._pack_batch(build, [a, b]) is packed
         assert store._pack_batch(build, [b, a]) is not packed
+        assert store._pack_batch(build, [a, b]) is not packed
+
+        # A newly acquired plan takes priority over cached batch layouts.
+        store.prefetch(["aa"])
+        store.acquire_batch(["aa"])
+        assert store.stats()["cached_gpu_bytes"] == 1
+        store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == 1
+        store.max_cached_gpu_bytes = size + 1
+        store._pack_batch(build, [a, b])
+        assert store.stats()["cached_gpu_bytes"] == size + 1
         old = ref(a)
         del a
         assert old() is None
         store.clear_cache()
-        assert store._packed_batches.cache_info().currsize == 0
+        assert store.stats()["cached_gpu_bytes"] == 0
 
-    graph, shifts = packed
     np.testing.assert_array_equal(shifts[:, :, 0], [[0, 0, 0], [1, 6, 6]])
     np.testing.assert_array_equal(graph["n_rots_for_block"], [[1, 2, 3], [2, 1, 0]])
     np.testing.assert_array_equal(graph["rot_offset_for_block"], [[0, 1, 3], [6, 8, 0]])
@@ -142,10 +211,10 @@ def test_opth_selection_in_pose_order():
         "atom_in_block": [0, 0, 1, 0],
         "destination": [1, 0, 3, 2],
     }
-    base, stride, slot = ts.opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
+    base, stride, slot = opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
     np.testing.assert_array_equal(base + stride * np.array([1, 2])[slot], [3, 0, 7, 4])
     with pytest.raises(ValueError, match="layout"):
-        ts.opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
+        opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
 
 
 def test_legacy_nested_metadata_cannot_override_record():
@@ -153,3 +222,14 @@ def test_legacy_nested_metadata_cannot_override_record():
         store.rows["aa"].update(n_heavy=4, metadata={"n_heavy": 8, "tag": "abc"})
         row = store.metadata("aa")
         assert row["n_heavy"] == 4 and row["tag"] == "abc"
+
+
+def test_metadata_edits_do_not_change_cached_rows():
+    with _Store(1) as store:
+        store.rows["aa"]["tags"] = ["train"]
+        row = store.metadata("aa")
+        row["tags"].append("local")
+        row["record"]["decoded_bytes"] = 2
+        assert store.metadata("aa")["tags"] == ["train"]
+        store.prefetch(["aa"])
+        assert list(store.acquire_batch(["aa"])) == ["aa"]

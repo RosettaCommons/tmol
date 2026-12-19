@@ -1,16 +1,20 @@
 """Interface for a term's topology setup and differentiable JAX energy evaluation."""
 
+from functools import cache
+from importlib import import_module
+
 import jax
-import jax.numpy as jnp
 
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.scoring.channels import (
     ScoreTerm,
     TERM_CHANNELS,
+    TERM_CLASSES,
     TERM_FOR_CHANNEL,
     TERM_N_BODIES,
 )
 from tmol_core.scoring.plan import SPATIAL_TERMS
+from ._execution import zero_scores
 from .score_types import ScoreType
 
 
@@ -18,7 +22,12 @@ class EnergyTerm(ScoreTerm):
     """Terms return unweighted channels; ScoreFunction applies their weights."""
 
     _score_type = ScoreType
-    _is_stock = False
+
+    @staticmethod
+    @cache
+    def _registered_term_class(key):
+        module = ".constraint" if key == "constraint" else ".terms"
+        return getattr(import_module(module, __package__), TERM_CLASSES[key])
 
     @property
     def _is_spatial(self):
@@ -60,10 +69,11 @@ class EnergyTerm(ScoreTerm):
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         return {}
 
-    def __call__(self, pose_stack, term_state, coords_override=None):
+    def __call__(self, pose_stack, term_state, coords_override=None, **kwargs):
         return self.evaluate(
             term_state,
             pose_stack.coords if coords_override is None else coords_override,
+            **kwargs,
         )
 
     @classmethod
@@ -74,7 +84,6 @@ class EnergyTerm(ScoreTerm):
 class _NativeEnergyTerm(EnergyTerm):
     """Declarative native scoring term supporting optional GPU wide gradients."""
 
-    _is_stock = True
     _workspace_target = None
 
     def __init_subclass__(cls, **kwargs):
@@ -106,7 +115,7 @@ class _NativeEnergyTerm(EnergyTerm):
         channels = len(provided)
         if not params:
             shape = (coords.shape[0],) if channels == 1 else (channels, coords.shape[0])
-            values = jnp.zeros(shape, coords.dtype)
+            values = zero_scores(coords, shape)
         else:
             call_params = (
                 params if movable_blocks is None else (*params, movable_blocks)

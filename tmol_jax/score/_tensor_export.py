@@ -7,29 +7,24 @@ from typing import Any
 import jax
 import numpy as np
 
-from tmol_core.io.tensor_plan import (
-    conformer_record,
-    packing_topology,
-    pose_score_inputs,
-    rotamer_score_inputs,
-)
+from tmol_core.io.tensor_plan import conformer_record, packing_topology
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.task import SetPackerTask
-from tmol_core.scoring.channels import (
-    NATIVE_SCORES,
-    PAIR_LAYOUTS,
-    RESIDUE_SCORES,
-    TERM_CHANNELS,
-    term_name,
-)
+from tmol_core.scoring.channels import RESIDUE_SCORES, TERM_CHANNELS
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+from tmol_core.scoring.plan import (
+    archive_hbond_blocks,
+    pose_score_inputs,
+    rotamer_score_inputs,
+)
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
+from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
+    _validate_native_connections,
     na_block_parameters,
     prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
@@ -50,18 +45,18 @@ def _export_term_numpy(  # noqa: C901
     common,
     topology,
 ) -> dict[str, Any]:
-    key = getattr(term, "_term_key", None)
-    if key not in TERM_CHANNELS:
-        raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
-    cname = term_name(key)
-    native = NATIVE_SCORES.get(key)
+    if not getattr(term, "_is_stock", False):
+        raise ValueError(
+            f"Cannot export {type(term).__name__}. Use the live scorer for this term."
+        )
+    key, cname, native = term._term_key, term.class_name(), term._native
     db = term.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
     is_rot = rotamers is not None
     n_st = len(TERM_CHANNELS[key])
     bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt = topology
-    layout = PAIR_LAYOUTS.get(key)
+    layout = native.pair_layout if native else None
     if layout:
         near_blocks = _as_host_i32(pose_stack.near_blocks)
         bondsep = np.ascontiguousarray(pose_stack.bondsep, np.int8)
@@ -71,33 +66,24 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if layout in ("ljlk", "elec"):
-        # Reuse the live radial term's validated palette, including charge overrides.
-        params, cutoff, _ = term.setup_for_pose_stack(pose_stack)
-        all_lig, *tables, globals_ = jax.device_get(params[-5:])
+        _validate_native_connections(pbt)
+        tables, cutoff = term._radial_tables(pose_stack)
+        # Reuse the common connection tables in each record.
+        atoms, *tail = jax.device_get((tables[0], *tables[3:]))
+        tiles = ()
         if layout == "ljlk":
-            types, dists, type_p = tables
-            n_hvy, hvy = prepared_palette(
+            tiles = prepared_palette(
                 pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
             )
-            prefix = (n_hvy, hvy, _as_host_i32(types))
-            paths = (
-                _as_host_i32(dists),
-                _as_host_i32(all_lig),
-                np.ascontiguousarray(type_p, np.float32),
-            )
-        else:
-            charges, inter, intra = tables
-            prefix = (np.ascontiguousarray(charges, np.float32),)
-            paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
         args = (
             near_blocks,
             bondsep,
             n_atoms_bt,
-            *prefix,
+            *tiles,
+            np.ascontiguousarray(atoms),
             n_conn_bt,
             conn_atom_bt,
-            *paths,
-            np.ascontiguousarray(globals_, np.float32),
+            *map(np.ascontiguousarray, tail),
             cutoff,
         )
     elif layout == "hbond":
@@ -110,7 +96,7 @@ def _export_term_numpy(  # noqa: C901
             conns,
             near_blocks,
             bondsep,
-            *(_as_host_i32(hb[i]) for i in (*range(8, 14), *range(15, 23), 14)),
+            *map(_as_host_i32, archive_hbond_blocks(hb[8:23])),
             np.ascontiguousarray(hb[23], np.float32),
             poly,
             np.ascontiguousarray(hb[25], np.float32),
@@ -122,7 +108,7 @@ def _export_term_numpy(  # noqa: C901
         cutoff = float(lk_reach)
         args = (
             conns,
-            *(_as_host_i32(lk_params[i]) for i in (*range(6, 12), *range(13, 21), 12)),
+            *map(_as_host_i32, archive_hbond_blocks(lk_params[6:21])),
             *(np.ascontiguousarray(value, np.float32) for value in lk_params[21:25]),
             near_blocks,
             bondsep,
@@ -145,10 +131,12 @@ def _export_term_numpy(  # noqa: C901
                 return zero
         else:
             state = term.setup_for_pose_stack(pose_stack)
-        head = (bti, conns) if CONNECTION_INDEX[cname] else (conns,)
         params = state.parameters if native.lockstep else state
-        args = (*head, *map(np.ascontiguousarray, params[4:]))
-    elif cname == "Dunbrack":
+        args = (
+            *native.connection_inputs(bti, conns),
+            *map(np.ascontiguousarray, params[4:]),
+        )
+    elif native and native.family == "dunbrack":
         tables = prepare_dunbrack_parameters(db, include_sampling=False)
         blocks = prepare_dunbrack_blocks(pbt, tables)
         if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
@@ -159,7 +147,7 @@ def _export_term_numpy(  # noqa: C901
             *map(np.ascontiguousarray, tables.scoring_db.values()),
             *(_as_host_i32(v) for v in blocks.values()),
         )
-    elif cname == "NaTorsion":
+    elif key == "na_torsion":
         if rotamers is None:
             params, attrs = term.setup_for_pose_stack(pose_stack)
             if not params:
@@ -205,13 +193,9 @@ def _export_term_numpy(  # noqa: C901
     else:
         raise ValueError(f"Unsupported score term: {cname}")
 
-    n_parameters = len(args)
     if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
-    entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
-    if not is_rot:
-        entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
-    return entry
+    return record.term(cname, n_st, common, args, cutoff, n_atoms_bt)
 
 
 def _export_sfxn_numpy(
@@ -245,7 +229,7 @@ def _export_sfxn_numpy(
     )
     terms, weights = [], []
     for term in sfxn.configured_terms():
-        w = [float(sfxn.get_weight(st)) for st in term.score_types()]
+        w = [float(sfxn.get_weight(st)) for st in term.score_types_provided()]
         if any(w):
             terms.append(
                 _export_term_numpy(

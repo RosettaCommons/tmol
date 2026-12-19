@@ -11,6 +11,8 @@ from tmol_core.chemical import _metal_table
 INFERRED_POLYMER_BOND = "_tmol_inferred_polymer_bond"
 FORMAL_CHARGE_SPECIFIED = "tmol_formal_charge_specified"
 METAL_ORIGIN = "tmol_metal_origin"
+EXPLICIT_TERMINI = "tmol_explicit_termini"  # lower=1, upper=2
+PROTONATION_VARIANT = "tmol_protonation_variant"  # per atom, -1 if unset
 
 
 def template_array(structure):

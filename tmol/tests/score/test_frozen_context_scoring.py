@@ -37,6 +37,14 @@ def test_inference_weights_can_change(pose, default_database, monkeypatch, offlo
         scorer.weights.zero_()
         torch.testing.assert_close(scorer(pose.coords), torch.zeros_like(before))
         torch.testing.assert_close(sfxn.weights_tensor(), original)
+        # A tensor created here has no version counter for cache invalidation.
+        scorer.weights = original.reshape_as(scorer.weights) * 0.5
+        torch.testing.assert_close(scorer(pose.coords), before * 0.5)
+        scorer.weights.zero_()
+        torch.testing.assert_close(scorer(pose.coords), torch.zeros_like(before))
+    coords = pose.coords.detach().requires_grad_()
+    (grad,) = torch.autograd.grad(scorer(coords, sum_terms=False).sum(), coords)
+    torch.testing.assert_close(grad, torch.zeros_like(coords))
 
     # Shared setup from the inference call must remain usable by autograd.
     twin = sfxn.render_whole_pose_scoring_module(pose)
@@ -106,6 +114,27 @@ def test_graph_module_restores_frozen_energy(pose, torch_device, monkeypatch):
             rtol=1e-5,
             atol=1e-3,
         )
+    weights = masked.weights.requires_grad_()
+    captured = masked._graph_capturable_module(pose.coords)
+    (grad,) = torch.autograd.grad(captured(pose.coords).sum(), weights)
+    torch.testing.assert_close(grad, masked.unweighted_scores(pose.coords))
+
+
+def test_replacing_weights_updates_the_movable_and_frozen_scores(
+    pose, torch_device, default_database
+):
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
+    scorer = sfxn.render_whole_pose_scoring_module(
+        pose, movable_blocks=block_mask(pose, [5])
+    )
+    lanes = scorer.unweighted_scores(pose.coords)
+    scorer.weights = torch.nn.Parameter(0.5 * scorer.weights)
+    energy = scorer(pose.coords)
+    (grad,) = torch.autograd.grad(energy.sum(), scorer.weights)
+    torch.testing.assert_close(
+        energy, (lanes * scorer.weights).sum(0), atol=1e-3, rtol=1e-5
+    )
+    torch.testing.assert_close(grad, lanes.sum(1, keepdim=True), atol=1e-3, rtol=1e-5)
 
 
 def test_frozen_scores_restore_term_lanes_after_reweighting(
@@ -116,8 +145,9 @@ def test_frozen_scores_restore_term_lanes_after_reweighting(
     full = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
     with torch.no_grad():
-        # The two rendered modules can share the source weight storage.
+        original = masked.weights[0].clone()
         full.weights[0].fill_(0.37)
+        torch.testing.assert_close(masked.weights[0], original)
         masked.weights[0].fill_(0.37)
         for sum_terms in (True, False):
             for apply_weights in (True, False):
@@ -170,6 +200,17 @@ def test_masked_cuda_graph_agrees_with_eager(ubq_pdb):
     (actual_grad,) = torch.autograd.grad(actual.sum(), x)
     (expected_grad,) = torch.autograd.grad(expected.sum(), x)
     torch.testing.assert_close(actual_grad, expected_grad, rtol=1e-4, atol=1e-3)
+
+    # A new buffer invalidates both captures. A later explicit capture may
+    # bind the new weights and must still see in-place edits.
+    graph.weights = torch.nn.Parameter(graph.weights * 0.5, requires_grad=False)
+    with torch.no_grad():
+        torch.testing.assert_close(graph(x), expected * 0.5, rtol=1e-5, atol=1e-3)
+    torch.testing.assert_close(graph(x), expected * 0.5, rtol=1e-5, atol=1e-3)
+    graph.enable_cuda_graphs(x)
+    graph.weights.mul_(0.5)
+    (grad,) = torch.autograd.grad(graph(x).sum(), x)
+    torch.testing.assert_close(grad, expected_grad * 0.25, rtol=1e-4, atol=1e-3)
 
 
 def test_kinematic_reset_checks_declared_mask_and_frozen_coordinates(

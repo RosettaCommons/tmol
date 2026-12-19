@@ -282,5 +282,11 @@ class PreparationCache:
         self._entries[name] = (key, value)
         return value
 
+    def copy(self):
+        """Share prepared values while keeping future updates and evictions local."""
+        other = type(self)(self._max_entries)
+        other._entries = self._entries.copy()
+        return other
+
     def clear(self):
         self._entries.clear()

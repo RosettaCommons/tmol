@@ -28,7 +28,9 @@ def validate_candidate_run(run, artifacts, jobs, *, tag, sha, expected_names):
             "Candidate run must be the completed publish workflow for this tag"
         )
     candidates = [
-        a for a in artifacts if a["name"] == "sdist" or a["name"].startswith("wheel-")
+        a
+        for a in artifacts
+        if a["name"] in {"sdist", "core-dist"} or a["name"].startswith("wheel-")
     ]
     if (
         len(candidates) != len(expected_names)
@@ -108,6 +110,7 @@ def main():
     if manual:
         for path in (
             "pyproject.toml",
+            "packages/core/pyproject.toml",
             "packages/cu12/pyproject.toml",
             "packages/cu13/pyproject.toml",
             "scripts/release_matrix.py",
@@ -127,7 +130,7 @@ def main():
         expected_names = {
             f"wheel-cp{row['python-tag']}-{row['local-tag']}-{row['arch']}"
             for row in linux_wheel_rows() + macos_wheel_rows()
-        } | {"sdist"}
+        } | {"sdist", "core-dist"}
         validate_candidate_run(
             run, artifacts, jobs, tag=tag, sha=sha, expected_names=expected_names
         )

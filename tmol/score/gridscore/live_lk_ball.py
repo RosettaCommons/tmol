@@ -11,7 +11,7 @@ from tmol_core.scoring.lk_ball import LK_BALL_TYPE_FIELDS, lk_ball_type_columns
 
 from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
-from tmol_core.io.tensor_plan import pose_score_inputs
+from tmol_core.scoring.plan import pose_score_inputs
 from tmol.score._standard_terms import (
     LKBallEnergyTerm,
     _water_torsions,

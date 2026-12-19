@@ -482,15 +482,16 @@ def test_an_unlinked_cap_is_not_routed_to_the_polymer_path(default_database) -> 
         assert not _routes_to_polymer_path(lig), lig.res_name
 
 
-def test_a_linked_fragment_is_not_mistaken_for_a_cap() -> None:
+def test_a_linked_fragment_is_not_mistaken_for_a_cap(default_database) -> None:
     """Cap profiles match their whole atom set, not a subset of it."""
     from tmol_core.ligand._polymer_profile import _profile_for_atom_array
 
     residue = first_residue(ncaa_structure("phosphopeptide_5ema"), "SEP")
     # SEP carries both of NME's atoms, and more besides
     assert {"N", "C"} <= set(residue.atom_name)
-    assert _profile_for_atom_array(residue) is _alpha()
+    chemdb = default_database.chemical
+    assert _profile_for_atom_array(residue, chemdb=chemdb) is _alpha_profile(chemdb)
 
     # a two-atom fragment whose atoms are not the cap's is not claimed either
     fragment = residue[np.isin(residue.atom_name, ["N", "CA"])]
-    assert _profile_for_atom_array(fragment) is None
+    assert _profile_for_atom_array(fragment, chemdb=chemdb) is None

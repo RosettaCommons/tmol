@@ -69,7 +69,9 @@ def test_only_an_unmodified_alpha_backbone_matches_the_alpha_profile(
     cannot separate a beta amino acid, or an aromatic hydrazide, from alanine.
     """
     expected_alpha = BACKBONE_CLASSES[code][1]
-    matched = _profile_for_atom_array(internal_residue(code), connection_atoms(code))
+    matched = _profile_for_atom_array(
+        internal_residue(code), connection_atoms(code), default_database.chemical
+    )
     alpha = _alpha_profile(default_database.chemical)
     assert (matched is alpha) == expected_alpha
 
@@ -168,9 +170,9 @@ def test_a_backbone_named_otherwise_is_still_recognized(default_database) -> Non
     """The backbone is found by its bonds, so its names need not be canonical."""
     residue = _alpha_residue_spelled({"CA": "CX"})
     assert "CA" not in set(residue.atom_name)
-    assert _profile_for_atom_array(residue, _ALPHA_CONNECTIONS) is _alpha_profile(
-        default_database.chemical
-    )
+    chemdb = default_database.chemical
+    matched = _profile_for_atom_array(residue, _ALPHA_CONNECTIONS, chemdb)
+    assert matched is _alpha_profile(chemdb)
 
 
 @pytest.mark.parametrize(
@@ -790,7 +792,9 @@ def test_a_terminus_that_cannot_be_built_falls_back_to_the_residue(
 
     prep = _prepare("MLE")
     residue = internal_residue("MLE")
-    profile = _profile_for_atom_array(residue, connection_atoms("MLE"))
+    profile = _profile_for_atom_array(
+        residue, connection_atoms("MLE"), default_database.chemical
+    )
 
     generated = _terminus_patches(
         default_database.chemical,

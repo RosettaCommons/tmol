@@ -108,9 +108,5 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             self._packed_atom_type_key,
             (vals["atom_types"], vals["n_heavy_atoms"], vals["heavy_atom_inds"]),
             fields=tuple(vals),
-            bindings=tuple(
-                (bt, f)
-                for bt in pbt.active_block_types
-                for f in ("atom_types", "heavy_atom_inds")
-            ),
+            block_fields=("atom_types", "heavy_atom_inds"),
         )

@@ -6,9 +6,9 @@ import biotite.structure as struc
 import numpy as np
 from atomworks.constants import METAL_ELEMENTS
 
+from tmol_core.io.atom_array import EXPLICIT_TERMINI
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
-EXPLICIT_TERMINI = "tmol_explicit_termini"  # lower=1, upper=2
 _TERMINAL_CHEMISTRY = WeakIdentityLRU()
 _CONNECTION_HYDROGEN_CAPACITIES = WeakIdentityLRU()
 _NONCOVALENT_NEIGHBORS = {*METAL_ELEMENTS, "H", "D"}

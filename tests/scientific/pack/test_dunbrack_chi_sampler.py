@@ -73,7 +73,7 @@ def test_annotate_packed_block_types(sampler, api, default_database, device, bac
         chemical, restype_set, types, device=device
     )
     cache = sampler.annotate_packed_block_types(pbt)
-    assert sampler.annotate_packed_block_types(pbt) is cache
+    assert sampler.annotate_packed_block_types(packed_block_types=pbt) is cache
     assert cache.bbdihe_uaids.shape == (pbt.n_types, 2, 4, 3)
     assert cache.chi_defining_atom.shape == (pbt.n_types, 4)
     for field in (cache.bbdihe_uaids, cache.chi_defining_atom):

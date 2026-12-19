@@ -9,6 +9,13 @@ import numpy as np
 from tmol_jax._compilation import is_tracing, jit_without_autotuning, with_cuda_graph
 
 
+def zero_scores(like, shape):
+    """Keep inactive scores on the input device, even under jit and grad."""
+    # A constant zeros_like can leave no input for JAX to infer the device
+    # from. An empty sum preserves placement without reading any values.
+    return jnp.broadcast_to(like[:0].sum(), shape)
+
+
 class RenderedScore:
     def __init__(self, executor, arrays, shape, *, cuda_graph=None):
         self.executor, self.arrays, self.shape, self._cuda_graph = (

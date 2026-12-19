@@ -1,5 +1,6 @@
 """Torch-specific integration with native packing, autograd and legacy tables."""
 
+import gc
 import weakref
 from unittest.mock import patch
 
@@ -8,6 +9,9 @@ import torch
 
 from tests.data import DATA
 from tests.scientific.pose import pdb_fragment
+from tests.scientific.score import repack_rotamers
+from tests.scientific.score.elec import isolated_charge_database
+from tests.scientific.score.masks import block_mask
 import tmol
 from tmol.io.details._missing_atoms import (
     _build_missing_leaf_atoms,
@@ -18,6 +22,7 @@ from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
 from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
 from tmol_core.runtime import backend_for_pose
+from tmol.tests import requires_cuda
 from tmol.tests.ligand.complexes import load_target_pose
 
 
@@ -34,6 +39,14 @@ def _check_grad(actual, expected, x):
         rtol=1e-5,
         atol=1e-8,
     )
+
+
+def test_empty_parameter_table_loads_on_explicit_device(tmp_path):
+    path = tmp_path / "empty.bin"
+    ScoringTensorParameters().save(path)
+    with torch.device("meta"):
+        loaded = ScoringTensorParameters.load(path, device="cpu")
+    assert loaded.device == torch.device("cpu") and loaded.nbytes == 0
 
 
 @pytest.mark.parametrize("fixture", ["ubq_pdb", "rna_pdb"])
@@ -54,7 +67,8 @@ def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
     params.save(tables)
     with pytest.raises(ValueError, match="runtime"):
         EnergyTensorPlan.load(path, ScoringTensorParameters("different"))
-    loaded = ScoringTensorParameters.load(tables, "custom", device=torch_device)
+    with torch.inference_mode():
+        loaded = ScoringTensorParameters.load(tables, "custom", device=torch_device)
     bound = EnergyTensorPlan.load(path, loaded)
     h = bound.heavy_coords(pose)
     with pytest.raises(ValueError, match="layout|shape"):
@@ -91,14 +105,41 @@ def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
         )
 
 
+def test_coordinate_modules_survive_inference_mode(tmp_path, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    reference = EnergyTensorPlan.from_pose(pose).bind()
+    x = reference.heavy_coords(pose).detach().requires_grad_()
+    with torch.inference_mode():
+        leaf = tmol.score.render_leaf_atom_module(pose)
+        opth = tmol.score.render_opt_h_module(pose.clone())
+        opth.save(tmp_path / "opth.bin")
+        restored = tmol.score.TensorModule.load(
+            tmp_path / "opth.bin", device=torch_device
+        )
+        plan = EnergyTensorPlan.from_pose(pose)
+        plan.save(tmp_path / "plan.bin")
+        loaded = EnergyTensorPlan.load(tmp_path / "plan.bin", device=torch_device)
+        bound = plan.to(torch_device).bind()
+        torch.testing.assert_close(opth(leaf(x)), restored(leaf(x)))
+        torch.testing.assert_close(loaded(x), bound(x))
+
+    for module in (opth, restored):
+        expected = reference.optimize_hydrogens(reference.complete(x))
+        _check_grad(module(leaf(x)), expected, x)
+    _check_grad(bound(x), reference(x), x)
+    _check_grad(loaded(x), reference(x), x)
+
+
 def test_inference_then_training(tmp_path, torch_device, monkeypatch):
     source = DATA / "pdb/bysize_015_res_1lu6.pdb"
-    root = EnergyTensorStore.from_files(
-        tmp_path / "store", {"a": source}, device=torch_device
-    )
     EnergyTensorPlan.from_file(source, device=torch_device).save(tmp_path / "one.bin")
     direct = EnergyTensorPlan.load(tmp_path / "one.bin", device=torch_device)
-    with EnergyTensorStore(root, device=torch_device, max_cached_gpu_bytes=0) as store:
+    with torch.inference_mode():
+        root = EnergyTensorStore.from_files(
+            tmp_path / "store", {"a": source}, device=torch_device
+        )
+        store = EnergyTensorStore(root, device=torch_device, max_cached_gpu_bytes=0)
+    with store:
         with torch.inference_mode():
             bound = store["a"]
         h = bound.heavy_coords(pdb_fragment(tmol, source, torch_device))
@@ -123,6 +164,59 @@ def test_inference_then_training(tmp_path, torch_device, monkeypatch):
             torch.autograd.grad(losses, (x, y)), tuple(expected), rtol=0, atol=0
         )
         torch.testing.assert_close(bound(h), direct(h))
+
+
+def test_bound_plan_prepares_weights_even_with_hooks(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    record = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    calls = []
+    with torch.nn.modules.module.register_module_forward_hook(
+        lambda module, args, result: calls.append(module)
+    ):
+        bound = record.bind()
+        plan = bound.scorer._whole_pose_plan
+        # A temporary hook must not defer these allocations past cache admission.
+        packed = plan._pw_cache[3]
+        heavy = bound.heavy_coords(pose)
+        expected = bound(heavy)
+        assert all(term in calls for term in bound.scorer.term_modules)
+
+    torch.testing.assert_close(bound(heavy), expected)
+    assert plan._pw_cache[3] is packed
+
+
+def test_fork_reuses_term_setup_with_independent_execution(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    original = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False).bind()
+    h = original.heavy_coords(pose).requires_grad_()
+    expected = original(h)
+    with torch.inference_mode():
+        local = original.fork()
+    assert local.scorer._execution_modules is original.scorer._execution_modules
+    assert local.scorer._cuda_graphs is not original.scorer._cuda_graphs
+    if (plan := original.scorer._whole_pose_plan) is not None:
+        other = local.scorer._whole_pose_plan
+        assert other is not plan and other._tail_f64 is plan._tail_f64
+        assert other._vg_graphs is not plan._vg_graphs and other._pw_cache is None
+    local.scorer.weights.mul_(2)
+    _check_grad(local(h), 2 * expected, h)
+    torch.testing.assert_close(original(h), expected)
+
+
+def test_bound_score_differentiates_coordinates_and_weights(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    bound = EnergyTensorPlan.from_pose(pose).bind(dtype=torch.float32)
+    h = bound.heavy_coords(pose).detach().requires_grad_()
+    weights = bound.scorer.weights.requires_grad_()
+
+    full = bound.optimize_hydrogens(bound.complete(h), seed=19)
+    expected = bound.scorer(full)
+    actual = bound(h, seed=19)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), (h, weights)),
+        torch.autograd.grad(expected.sum(), (h, weights)),
+    )
 
 
 def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
@@ -167,6 +261,93 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         _export_scorer(live, tuple(x.shape), params)
 
 
+def test_cpu_export_owns_term_tables(tmp_path):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device="cpu")
+    score = tmol.ScoreFunction(tmol.ParameterDatabase.get_default(), device="cpu")
+    score.set_weight(tmol.ScoreType.ref, 1.0)
+    live = score.render_whole_pose_scoring_module(pose)
+    expected = live(pose.coords).clone()
+    portable = tmol.score.render_scoring_module(pose, live)
+    plan = EnergyTensorPlan.from_pose(pose, scorer=live, optimize_hydrogens=False)
+    before = plan.save(tmp_path / "plan.bin")
+
+    # Neither the source module nor the pose should alias the exported tables.
+    live.term_modules[0].term_parameters[1].add_(9)
+    pose.block_coord_offset.zero_()
+    pose.inter_residue_connections.fill_(-1)
+    pose.block_type_ind.zero_()
+    assert plan.save(tmp_path / "plan.bin") == before
+    torch.testing.assert_close(portable(pose.coords), expected)
+    bound = plan.bind(dtype=torch.float32)
+    torch.testing.assert_close(bound.scorer(pose.coords), expected)
+
+
+def test_rendered_scorer_preserves_opth_database(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 18)
+    db = isolated_charge_database(default_database, 0.5)
+    score = tmol.ScoreFunction(db, device=torch_device)
+    score.set_weight(tmol.ScoreType.ref, 1)
+    live = score.render_whole_pose_scoring_module(pose, _allow_mps_offload=False)
+
+    def orient(scorer):
+        plan = EnergyTensorPlan.from_pose(pose, scorer=scorer)
+        return plan.bind(dtype=torch.float32).optimize_hydrogens(pose.coords, seed=0)
+
+    # Even though the final score uses only ref, OptH needs the custom charges.
+    torch.testing.assert_close(orient(live), orient(score), rtol=0, atol=0)
+    del score, db
+    gc.collect()
+    with pytest.raises(ValueError, match="orientation_score"):
+        EnergyTensorPlan.from_pose(pose, scorer=live)
+    EnergyTensorPlan.from_pose(pose, scorer=live, orientation_score=_orientation(pose))
+
+
+def test_export_checks_rendered_pose_topology(torch_device):
+    a, b = (
+        tmol.extended_pose_stack_from_sequences(seq, device=torch_device)
+        for seq in ("LAA", "IAA")
+    )
+    assert a.coords.shape == b.coords.shape
+    score = tmol.ScoreFunction(
+        tmol.ParameterDatabase.get_default(), device=torch_device
+    )
+    score.set_weight(tmol.ScoreType.ref, 1.0)
+    scorer = score.render_whole_pose_scoring_module(a)
+    # Cloning the layout and moving the atoms are both safe.
+    moved = a.clone()
+    moved.coords += 0.1
+    portable = tmol.score.render_scoring_module(moved, scorer)
+    torch.testing.assert_close(portable(moved.coords), scorer(a.coords))
+
+    with pytest.raises(ValueError, match="topology"):
+        tmol.score.render_scoring_module(b, scorer)
+    with pytest.raises(ValueError, match="topology"):
+        EnergyTensorPlan.from_pose(b, scorer=scorer, optimize_hydrogens=False)
+
+    # The rendered reference energies are stale even if the indices are shared.
+    a.block_type_ind.copy_(b.block_type_ind)
+    with pytest.raises(ValueError, match="topology"):
+        tmol.score.render_scoring_module(a, scorer)
+
+
+@pytest.mark.parametrize("include_frozen", [False, True])
+def test_export_rejects_masked_scorer(ubq_pdb, torch_device, include_frozen):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    sfxn = tmol.beta2016_score_function(device=torch_device)
+    scorer = sfxn.render_whole_pose_scoring_module(
+        pose,
+        movable_blocks=block_mask(pose, [3, 4]),
+        include_frozen_energy=include_frozen,
+        _allow_mps_offload=False,
+    )
+    with pytest.raises(ValueError, match="movable_blocks"):
+        tmol.score.render_scoring_module(pose, scorer)
+    with pytest.raises(ValueError, match="movable_blocks"):
+        EnergyTensorPlan.from_pose(pose, scorer=scorer, optimize_hydrogens=False)
+
+
 def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"), 18)
     path = tmp_path / "cpu.bin"
@@ -190,22 +371,131 @@ def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     _check_grad(bound.scorer(live), score(live), live)
 
 
-def test_opth_water_cache_lifetime(torch_device):
+def test_bound_dunbrack_shares_fused_indices(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    score = tmol.ScoreFunction(default_database, device=torch_device)
+    score.set_weight(tmol.ScoreType.dunbrack_rot, 1.0)
+    params = ScoringTensorParameters()
+    plan = EnergyTensorPlan.from_pose(
+        pose, params, scorer=score, optimize_hydrogens=False
+    )
+    params = params.to(torch_device)
+    original = params.nbytes
+    with torch.inference_mode():
+        a = plan.bind(params, dtype=torch.float32).scorer
+    b = plan.bind(params, dtype=torch.float32).scorer
+    # Size and stride tables remain int64 for standalone scoring.
+    direct = [
+        t
+        for t in a.term_modules[0].term_parameters
+        if isinstance(t, torch.Tensor) and t.dtype == torch.int64
+    ]
+    assert direct and params.nbytes == original + sum(t.nbytes // 2 for t in direct)
+    for scorer in (a, b):
+        tail = scorer._whole_pose_plan._tail_f32
+        for table in params._derived.values():
+            assert table.dtype == torch.int32 and any(table.is_set_to(t) for t in tail)
+    coords = pose.coords.detach().requires_grad_()
+    _check_grad(a(coords), b(coords, sum_terms=False).sum(dim=0), coords)
+
+
+def test_fused_indices_reject_overflow_before_caching():
+    params = ScoringTensorParameters()
+    key = params._add(torch.tensor([2**31], dtype=torch.int64))
+    with pytest.raises(OverflowError, match="int32"):
+        params._resolve(key, torch.int32)
+    assert not params._derived
+
+
+def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    pose, rots = repack_rotamers(tmol, pose, default_database)
+    score = tmol.ScoreFunction(default_database, device=torch_device)
+    score.set_weight(tmol.ScoreType.cart_lengths, 1.0)
+    score.set_weight(tmol.ScoreType.gen_torsions, 0.75)
+    live = score.render_rotamer_scoring_module(pose, rots)
+    params = ScoringTensorParameters()
+    state = _export_scorer(live, tuple(rots.coords.shape), params)
+    # An empty group table also denotes independent sampling.
+    for term in state["terms"]:
+        _, key = term["common"][11]
+        state["tensors"][key] = torch.empty((0, 0), dtype=torch.int32, device="cpu")
+    with torch.inference_mode():
+        bound, _, owned = _bind_scorer(state, params.to(torch_device), torch.float32)
+
+    x = rots.coords.detach().double().requires_grad_()
+    indices = []
+    for fixed, fresh in zip(bound.term_modules, live.term_modules, strict=True):
+        actual, pairs = fixed(x)
+        expected, reference = fresh(x)
+        torch.testing.assert_close(pairs, reference)
+        _check_grad(actual, expected, x)
+        indices.append(pairs)
+    assert indices[0].is_set_to(indices[1])
+    # Charge the two dispatch tables once across both terms.
+    dispatch = bound.term_modules[0]._static_tail_f32[-3:-1]
+    cost = bound.weights.nbytes + sum(t.nbytes for t in dispatch)
+    assert owned == (cost if torch_device.type == "cuda" else 0)
+
+
+def test_lk_ball_direct_calls_match_rendered_tables(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 6)
+    pose, rots = repack_rotamers(tmol, pose, default_database)
+    term = tmol.score.LKBallEnergyTerm(default_database, device=torch_device)
+    pbt = pose.packed_block_types
+    lk = term.setup_packed_block_types(pbt)
+    term.setup_poses(pose)
+    # Before portable scoring the last three term arguments were objects.
+    tables = (pose, pbt.hbpbt_params, lk)
+    whole = term.render_whole_pose_scoring_module(pose)
+    sparse = term.render_rotamer_scoring_module(pose, rots)
+    coords = pose.coords.double().requires_grad_()
+    direct, _ = term.pose_score_lk_ball(
+        coords.flatten(0, 1),
+        *whole.common_parameters,
+        *tables,
+        False,
+        whole._empty_block_neighbors,
+    )
+    _check_grad(direct, whole(coords), coords)
+    coords = rots.coords.double().requires_grad_()
+    tail = sparse._static_tail_for_coords(coords)
+    for params in (tables, tail[len(sparse.common_parameters) : -1]):
+        expected, indices = sparse(coords)
+        direct, pairs = term.rotamer_score_lk_ball(
+            coords, *sparse.common_parameters, *params, True, indices
+        )
+        torch.testing.assert_close(pairs, indices)
+        _check_grad(direct, expected, coords)
+
+
+def test_opth_water_cache_lifetime(torch_device, monkeypatch):
     pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch_device)
     packed = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)._opth
     term = next(t for t in packed.scorer.term_modules if t.classname == "LKBall")
+    generate = tmol.score.LKBallEnergyTerm._generate_waters
+    waters = []
+
+    def observe(args):
+        result = generate(args)
+        waters.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(
+        tmol.score.LKBallEnergyTerm, "_generate_waters", staticmethod(observe)
+    )
     with torch.no_grad():
         coords = packed.conformers.build(pose.coords)
         term(coords)
-        waters = weakref.ref(term.term_score_poses._cache[2])
         term(coords)
-        assert waters() is term.term_score_poses._cache[2]
+        assert len(waters) == 1 and waters[0]() is not None
         coords.add_(0.01)
         term(coords)
-        assert waters() is None
-        waters = weakref.ref(term.term_score_poses._cache[2])
+        assert len(waters) == 2 and waters[0]() is None and waters[1]() is not None
         del coords
-        assert waters() is None
+        assert waters[1]() is None
 
 
 def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
@@ -228,6 +518,56 @@ def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatc
     plan = EnergyTensorPlan.from_pose(pose)
     assert plan._state["packing"] is not None
     assert plan.bind().source_heavy_to_packed.device.type == "cpu"
+
+
+@requires_cuda
+def test_cuda_cache_budget_includes_prepared_opth_indices(ubq_pdb, tmp_path):
+    pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"))
+    root = EnergyTensorStore.from_poses(tmp_path, {"a": pose})
+    with EnergyTensorStore(root, device="cuda", dtype=torch.float32) as store:
+        bound = store["a"]
+        record = bound.source_heavy_to_packed.untyped_storage().nbytes()
+        opth = bound._opth
+        indices = (
+            opth._layout,
+            *opth._ig,
+            opth.conformers._conformer_ids,
+            opth.conformers._original_ids,
+        )
+        cost = bound._owned_gpu_bytes()
+        assert cost >= record + sum(t.nbytes for t in indices)
+        assert store.stats()["cached_gpu_bytes"] == cost
+        # A plan can be scored even if it is too large to retain.
+        store.clear_cache()
+        store.max_cached_gpu_bytes = cost - 1
+        assert store["a"].n_heavy == bound.n_heavy
+        assert store.stats()["cached_entries"] == 0
+        store.max_cached_gpu_bytes = cost
+        assert store["a"].n_heavy == bound.n_heavy
+        assert store.stats()["cached_gpu_bytes"] == cost
+
+
+@requires_cuda
+def test_cuda_prefetched_record_tracks_consumer_stream(tmp_path, monkeypatch):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device="cpu")
+    root = EnergyTensorStore.from_poses(tmp_path, {"a": pose}, optimize_hydrogens=False)
+    consumer = torch.cuda.Stream()
+    recorded = set()
+    record = torch.Tensor.record_stream
+
+    def observe(tensor, stream):
+        recorded.add((tensor.untyped_storage().data_ptr(), stream))
+        return record(tensor, stream)
+
+    with (
+        torch.cuda.stream(consumer),
+        EnergyTensorStore(root, device="cuda", max_cached_gpu_bytes=0) as store,
+    ):
+        monkeypatch.setattr(torch.Tensor, "record_stream", observe)
+        store.prefetch(["a"])
+        bound = store["a"]
+        storage = bound.source_heavy_to_packed.untyped_storage()
+        assert (storage.data_ptr(), consumer) in recorded
 
 
 def test_batch_stream_ownership():

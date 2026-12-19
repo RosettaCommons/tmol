@@ -189,25 +189,15 @@ def merge_constraint_functions(registries):
     return tuple(functions), remaps
 
 
-def prepare_geometric_constraint_groups(
-    *,
-    n_poses: int,
-    max_n_blocks: int,
-    max_n_atoms: int,
-    block_type_ind,
-    block_coord_offset,
-    n_atoms_per_type,
-    constraint_n_poses: int,
-    constraint_atoms,
-    constraint_function_inds,
-    constraint_functions,
-    n_param_rows: int,
-    n_param_cols: int,
-):
-    """Validate geometric constraint topology and resolve flat atom indices per callback."""
-    if constraint_n_poses != n_poses:
+def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
+    """Validate topology and group callbacks without reordering the atom table."""
+    n_poses, max_n_atoms = pose.coords.shape[:2]
+    if constraints.n_poses != n_poses:
         raise ValueError("constraint pose count does not match the molecular batch")
-    atoms, functions = to_numpy(constraint_atoms), to_numpy(constraint_function_inds)
+    atoms = to_numpy(constraints.constraint_atoms)
+    functions = to_numpy(constraints.constraint_function_inds)
+    registry = constraints.constraint_functions
+    params = constraints.constraint_params
     if atoms.ndim != 3 or atoms.shape[1:] != (MAX_N_ATOMS, 3):
         raise ValueError("constraint atoms must have shape [constraint, 4, 3]")
     if not np.issubdtype(atoms.dtype, np.integer):
@@ -216,11 +206,13 @@ def prepare_geometric_constraint_groups(
         functions.shape != atoms.shape[:1]
         or not np.issubdtype(functions.dtype, np.integer)
         or np.any(functions < 0)
-        or np.any(functions >= len(constraint_functions))
+        or np.any(functions >= len(registry))
     ):
         raise ValueError("constraint function indices do not match the registry")
-    if n_param_rows != len(atoms):
+    if params.ndim != 2 or params.shape[0] != len(atoms):
         raise ValueError("constraint parameters must have one row per constraint")
+    if not backend_for_array(params).is_float_dtype(params):
+        raise TypeError("constraint parameters must be floating point")
     actual = atoms[..., 0] >= 0
     if not np.all(actual[:, 0]) or np.any(atoms[~actual] != -1):
         raise ValueError("constraint atoms contain invalid padding")
@@ -232,33 +224,50 @@ def prepare_geometric_constraint_groups(
     if (
         np.any(p[actual] >= n_poses)
         or np.any(b[actual] < 0)
-        or np.any(b[actual] >= max_n_blocks)
+        or np.any(b[actual] >= pose.max_n_blocks)
         or np.any(a[actual] < 0)
     ):
         raise ValueError("constraint atom index is outside the pose")
-    real_types = to_numpy(block_type_ind)[p[actual], b[actual]]
-    if np.any(real_types < 0) or np.any(
-        a[actual] >= to_numpy(n_atoms_per_type)[np.maximum(real_types, 0)]
-    ):
+    pose_types = to_numpy(pose.block_type_ind)
+    real_types = pose_types[p[actual], b[actual]]
+    n_atoms_per_type = to_numpy(pose.packed_block_types.n_atoms)
+    if np.any(real_types < 0) or np.any(a[actual] >= n_atoms_per_type[real_types]):
         raise ValueError("constraint atom refers to molecular padding")
+    if rotamers is not None and len(atoms):
+        from tmol_core.pack.pose_imposition import validate_constraint_identities
+
+        if np.any(to_numpy(constraints.constraint_num_unique_blocks) > 2):
+            raise NotImplementedError(
+                "sparse constraints spanning more than two blocks are not supported"
+            )
+        validate_constraint_identities(
+            atoms,
+            pose_types,
+            to_numpy(rotamers.block_type_ind_for_rot),
+            pose.packed_block_types.active_block_types,
+            rotamer_ranges=(
+                to_numpy(rotamers.rot_offset_for_block),
+                to_numpy(rotamers.n_rots_for_block),
+            ),
+        )
     flat_atoms = np.full(atoms.shape[:2], -1, np.int32)
     flat_atoms[actual] = (
         p[actual] * max_n_atoms
-        + to_numpy(block_coord_offset)[p[actual], b[actual]]
+        + to_numpy(pose.block_coord_offset)[p[actual], b[actual]]
         + a[actual]
     )
     groups = []
-    for index, function in enumerate(constraint_functions):
+    for index, function in enumerate(registry):
         rows = np.flatnonzero(functions == index)
         if not rows.size:
             continue
         req_atoms = getattr(function, "_tmol_constraint_atoms", None)
         if req_atoms is not None and not np.all(actual[rows, :req_atoms]):
             raise ValueError("constraint callback is missing required atoms")
-        if n_param_cols < getattr(function, "_tmol_constraint_parameters", 0):
+        if params.shape[1] < getattr(function, "_tmol_constraint_parameters", 0):
             raise ValueError("constraint callback is missing required parameters")
-        groups.append((function, rows, flat_atoms[rows], p[rows, 0]))
-    return tuple(groups)
+        groups.append((function, rows))
+    return tuple(groups), flat_atoms, p[:, 0]
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
@@ -355,7 +364,7 @@ class ConstraintSet:
 
     @classmethod
     def count_unique_blocks(cls, atom_indices: Any) -> Any:
-        """Count distinct consecutive blocks referenced by each constraint."""
+        """Count distinct blocks, including when atoms from one block are interleaved."""
         b = cls._class_backend(getattr(atom_indices, "device", None))
         return b.from_numpy(
             count_unique_blocks(b.to_numpy(atom_indices)),

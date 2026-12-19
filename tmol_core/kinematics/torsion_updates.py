@@ -1,9 +1,21 @@
-"""Named torsion ownership and target validation shared by coordinate executors."""
+"""Named torsion ownership and updates shared by the coordinate backends."""
+
+from collections.abc import Iterable
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from tmol_core.chemical.atom_resolution import resolve_atom_id
 from tmol_core.kinematics import NodeType
+from tmol_core.kinematics.fold_forest import FoldForest
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.pose.query import (
+    _IndexSelection,
+    _measure_torsions,
+    _torsion_requests,
+    residue_label,
+)
+from tmol_core.runtime import backend_for_pose, to_numpy
 
 
 def controlling_node(
@@ -55,9 +67,7 @@ def require_bonded_node(node, node_types, request):
 
 
 def torsion_targets(requests, values, degrees=True):
-    """Broadcast a scalar target, retaining mature units and length validation."""
-    from tmol_core.runtime import to_numpy
-
+    """Broadcast a scalar target and convert the requested angles to radians."""
     targets = np.atleast_1d(to_numpy(values, dtype=np.float64))
     if len(targets) == 1 and len(requests) > 1:
         targets = np.repeat(targets, len(requests))
@@ -79,35 +89,36 @@ def torsion_deltas(requests, targets, current):
     return targets - current
 
 
-def collect_torsion_labels(
-    pose_stack, pose, resolve_node, doftype, requests_fn, label_fn
-):
+def collect_torsion_labels(pose_stack, pose, resolve_node, doftype):
     """Collect residue labels and bonded kinforest nodes for one pose."""
     labels, nodes = [], []
-    for _, block, torsion, name in requests_fn(pose_stack, pose, None, None):
+    for _, block, torsion, name in _torsion_requests(pose_stack, pose, None, None):
         node = resolve_node(pose, block, torsion)
         if is_bonded_node(node, doftype):
-            labels.append(f"{label_fn(pose_stack, pose, block)} {name}")
+            labels.append(f"{residue_label(pose_stack, pose, block)} {name}")
             nodes.append(node)
     return labels, nodes
 
 
-def set_named_torsions_common(
-    pose_stack,
-    poses,
-    blocks,
-    names,
-    values,
-    degrees,
-    fold_forest,
+def set_named_torsions(
+    pose_stack: PoseStack,
+    poses: _IndexSelection,
+    blocks: _IndexSelection,
+    names: str | Iterable[str] | None,
+    values: ArrayLike,
+    fold_forest: FoldForest | None = None,
     *,
-    requests_fn,
-    measure_fn,
-    apply_fn,
-):
-    """Shared named-torsion target resolution and delta application."""
-    requests = requests_fn(pose_stack, poses, blocks, names)
+    degrees: bool = True,
+) -> PoseStack:
+    """Return a new pose stack with the requested torsions set.
+
+    The fold forest determines which side of each bond moves. Supply angles
+    in degrees by default, or pass ``degrees=False`` for radians.
+    """
+    requests = _torsion_requests(pose_stack, poses, blocks, names)
     targets = torsion_targets(requests, values, degrees)
-    current = measure_fn(pose_stack, requests, degrees=False)
+    current = _measure_torsions(pose_stack, requests, degrees=False)
     deltas = torsion_deltas(requests, targets, current)
-    return apply_fn(pose_stack, requests, deltas, fold_forest=fold_forest)
+    return backend_for_pose(pose_stack).apply_torsion_deltas(
+        pose_stack, requests, deltas, fold_forest=fold_forest
+    )

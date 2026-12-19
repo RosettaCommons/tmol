@@ -1,17 +1,17 @@
-"""Framework-neutral binary tensor-plan codec, OptH batching, and store index."""
+"""Sharded datasets, sealed indexes, caching and prefetch for tensor energy plans."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext
-from functools import cache, lru_cache
+from contextlib import closing, contextmanager
+from copy import deepcopy
+from functools import lru_cache
 import fcntl
 import hashlib
 from itertools import islice
 import json
-import math
 import os
 from pathlib import Path
 import sqlite3
@@ -22,1078 +22,16 @@ from weakref import ref
 import numpy as np
 import zstandard
 
-from tmol_core.pack.annealing import (
-    DEFAULT_ANNEAL_TRAJECTORIES,
-    validate_anneal_trajectories,
-)
-from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
-from tmol_core.pack.streaming import interaction_graph_chunk_size
-from tmol_core.runtime import Array, Device, DType
-from tmol_core.scoring.channels import (
-    NATIVE_SCORES,
-    PAIR_LAYOUTS,
-    RESIDUE_SCORES,
-    TERM_CLASSES,
-    term_name,
-)
-from tmol_core.scoring.na_torsion_params import (
-    NA_NATIVE_PARAMETER_FIELDS,
-    NA_SCALAR_ATTRIBUTE_FIELDS,
-)
+from tmol_core.pack.tensor_opth import pack_rotamer_layouts
+from tmol_core.runtime import Array, Device
+from tmol_core.scoring.tensor_energy import tensor_runtime_id
 
 if TYPE_CHECKING:
     from tmol_core.io.methyl_branches import MethylBranch
     from tmol_core.pose.pose_stack import PoseStack
 
-TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
-TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
-TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v1"
 TENSOR_STORE_SCHEMA = "tmol.energy_tensor_store.v2"
 DEFAULT_SQLITE_THRESHOLD = 4096
-ALIGNMENT = 64
-HEADER_LIMIT = 16 * 2**20
-_TABLE_CHUNK = 256 * 1024
-STRUCTURE_SUFFIXES = frozenset({".pdb", ".cif", ".mmcif", ".bcif"})
-NP_DTYPES: dict[str, np.dtype[Any]] = {
-    "bool": np.dtype(np.bool_),
-    "uint8": np.dtype(np.uint8),
-    "int8": np.dtype(np.int8),
-    "int16": np.dtype(np.int16),
-    "int32": np.dtype(np.int32),
-    "int64": np.dtype(np.int64),
-    "float16": np.dtype(np.float16),
-    "float32": np.dtype(np.float32),
-    "float64": np.dtype(np.float64),
-}
-_DTYPE_TO_NAME = {dt: name for name, dt in NP_DTYPES.items()}
-
-
-def aligned_offset(size: int) -> int:
-    return (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
-
-
-def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
-    """Normalize once for both the content key and the on-disk payload."""
-    c = np.ascontiguousarray(arr)
-    if c.dtype.byteorder not in ("=", "<", "|"):
-        c = c.astype(c.dtype.newbyteorder("<"), copy=False)
-    kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))
-    if kind is None:
-        raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
-    h = hashlib.sha256(f"torch.{kind}:{c.shape}:".encode())
-    if c.nbytes:
-        h.update(memoryview(c).cast("B"))
-    return c, kind, h.hexdigest()
-
-
-def array_sha256_key(arr: np.ndarray) -> str:
-    return _record_array(arr)[2]
-
-
-def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
-    """Compare exact bytes, including NaN payloads and signed zeros."""
-    if a.dtype != b.dtype or a.shape != b.shape:
-        return False
-    # Bound the comparison buffer for multi-megabyte rotamer tables.
-    left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
-    chunk = _TABLE_CHUNK
-    return all(
-        np.array_equal(left[i : i + chunk], right[i : i + chunk])
-        for i in range(0, left.size, chunk)
-    )
-
-
-@cache
-def tensor_runtime_id() -> str:
-    """Backend-independent SHA-256 of shared chemistry, scoring, and database tables."""
-    from importlib.util import find_spec
-
-    from tmol_core.data import chemical_directory
-
-    core_root = Path(__file__).resolve().parents[1]
-    repo_root = core_root.parent
-    h = hashlib.sha256(b"tmol.tensor-runtime.shared.v2\0")
-    for sub in ("chemical", "scoring", "pack", "database"):
-        folder = core_root / sub
-        if folder.is_dir():
-            for p in sorted(folder.rglob("*.py")):
-                if p.name != "tensor_store.py":
-                    rel = p.relative_to(core_root).as_posix().encode()
-                    h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    for io_name in (
-        "missing_atoms.py",
-        "methyl_branches.py",
-        "metal_geometry.py",
-        "context.py",
-    ):
-        p = core_root / "io" / io_name
-        if p.is_file():
-            rel = p.relative_to(core_root).as_posix().encode()
-            h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    # The wheel ships these tables under tmol_core/default/chemical.
-    # Hash the same logical paths when running directly from a checkout.
-    for p in sorted(chemical_directory().glob("*.yaml")):
-        rel = f"default/chemical/{p.name}".encode()
-        h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    db_candidates = [
-        repo_root / "tmol" / "database" / "default",
-        repo_root / "tmol_jax" / "database" / "default",
-    ]
-    for pkg_name in ("tmol", "tmol_jax"):
-        spec = find_spec(pkg_name)
-        if spec is not None and spec.origin is not None:
-            db_candidates.append(
-                Path(spec.origin).resolve().parent / "database" / "default"
-            )
-    for db_candidate in db_candidates:
-        if (db_candidate / "scoring" / "cartbonded.yaml").is_file():
-            for p in sorted(x for x in db_candidate.rglob("*.yaml") if x.is_file()):
-                rel_p = p.relative_to(db_candidate)
-                if rel_p.parts[0] != "chemical" and p.name not in (
-                    "rama.yaml",
-                    "omega_bbdep.yaml",
-                ):
-                    h.update(
-                        b"db/" + rel_p.as_posix().encode() + b"\0" + p.read_bytes()
-                    )
-            break
-    return h.hexdigest()
-
-
-def encode_tensor_record(
-    state: Any,
-    *,
-    to_numpy: Callable[[Any], np.ndarray | None] | None = None,
-) -> bytes:
-    indices: dict[str, int] = {}
-    index = []
-    payload = []
-    size = 0
-
-    def encode(val: Any) -> Any:
-        nonlocal size
-        arr = val if isinstance(val, np.ndarray) else None
-        if arr is None and to_numpy is not None:
-            arr = to_numpy(val)
-        if arr is not None:
-            data, kind, key = _record_array(arr)
-            if key not in indices:
-                indices[key] = len(index)
-                index.append((size, data.shape, kind))
-                padded = aligned_offset(data.nbytes)
-                payload.extend((data, bytes(padded - data.nbytes)))
-                size += padded
-            return {"tensor": indices[key]}
-        if type(val) is dict and all(type(k) is str for k in val):
-            return {"dict": {k: encode(v) for k, v in val.items()}}
-        if type(val) in (tuple, list):
-            return {type(val).__name__: [encode(v) for v in val]}
-        if isinstance(val, np.generic):
-            val = val.item()
-        if type(val) in (str, int, float, bool, type(None)):
-            return val
-        raise ValueError(f"Unsupported tensor record value: {type(val).__name__}")
-
-    tree = encode(state)
-    hdr = json.dumps([tree, index], separators=(",", ":"), allow_nan=False).encode()
-    if len(hdr) > HEADER_LIMIT:
-        raise ValueError("Tensor record header exceeds its byte budget")
-    # Join contiguous array buffers directly into the final immutable record.
-    prefix = len(hdr).to_bytes(8, "little")
-    padding = bytes(aligned_offset(8 + len(hdr)) - 8 - len(hdr))
-    return b"".join((prefix, hdr, padding, *payload))
-
-
-def decode_tree(tree: Any, tensors: Sequence[Any]) -> Any:
-    if type(tree) is not dict:
-        if type(tree) not in (str, int, float, bool, type(None)):
-            raise ValueError("Invalid tensor record value")
-        return tree
-    if len(tree) == 1:
-        tag, val = next(iter(tree.items()))
-        if tag == "tensor" and type(val) is int and 0 <= val < len(tensors):
-            return tensors[val]
-        if tag == "dict" and type(val) is dict:
-            return {k: decode_tree(v, tensors) for k, v in val.items()}
-        if tag in ("tuple", "list") and type(val) is list:
-            items = [decode_tree(v, tensors) for v in val]
-            return tuple(items) if tag == "tuple" else items
-    raise ValueError("Invalid tensor record tag")
-
-
-def write_tensor_record(
-    path: Path,
-    state: Any,
-    *,
-    to_numpy: Callable[[Any], np.ndarray | None] | None = None,
-) -> dict[str, Any]:
-    raw = encode_tensor_record(state, to_numpy=to_numpy)
-    comp = zstandard.ZstdCompressor(level=1).compress(raw)
-    path.write_bytes(comp)
-    return {
-        "file": path.name,
-        "bytes": len(comp),
-        "decoded_bytes": len(raw),
-        "sha256": hashlib.sha256(comp).hexdigest(),
-    }
-
-
-def decompress_record_bytes(
-    path: Path, *, spec: dict[str, Any] | None = None, max_bytes: int = 256 * 2**20
-) -> bytes:
-    if spec is not None:
-        req = {"file", "bytes", "decoded_bytes", "sha256"}
-        if (
-            type(spec) is not dict
-            or set(spec) != req
-            or type(spec["file"]) is not str
-            or Path(spec["file"]).name != spec["file"]
-            or type(spec["sha256"]) is not str
-            or type(spec["bytes"]) is not int
-            or type(spec["decoded_bytes"]) is not int
-        ):
-            raise ValueError("Invalid tensor record specification")
-        sb, sd = spec["bytes"], spec["decoded_bytes"]
-        resolved = (path / spec["file"]).resolve()
-        if resolved.parent != path.resolve():
-            raise ValueError("Tensor record path leaves its archive")
-        if not (8 <= sd <= max_bytes and 0 < sb <= max_bytes):
-            raise ValueError("Tensor record exceeds its byte budget")
-        with resolved.open("rb") as fh:
-            comp = fh.read(sb + 1)
-        if len(comp) != sb or hashlib.sha256(comp).hexdigest() != spec["sha256"]:
-            raise ValueError("Tensor record checksum differs")
-        want: int | None = sd
-    else:
-        if not path.is_file():
-            raise FileNotFoundError(path)
-        if not 0 < path.stat().st_size <= max_bytes:
-            raise ValueError("Tensor record exceeds its byte budget")
-        comp, want = path.read_bytes(), None
-    try:
-        frame = zstandard.get_frame_parameters(comp)
-        exp = frame.content_size if want is None else want
-        if (
-            not 8 <= exp <= max_bytes
-            or frame.content_size != exp
-            or frame.window_size > max_bytes
-        ):
-            raise ValueError("Tensor record decoded size or window differs")
-        data = zstandard.ZstdDecompressor().decompress(
-            comp, max_output_size=exp, allow_extra_data=False
-        )
-    except zstandard.ZstdError as error:
-        raise ValueError("Invalid compressed tensor record") from error
-    if len(data) != exp:
-        raise ValueError("Truncated tensor record")
-    return data
-
-
-def parse_record_header(
-    data: bytes, *, allowed_dtypes: Mapping[str, Any] | None = None
-) -> tuple[Any, list[tuple[int, int, str, list[int]]], int]:
-    dtypes = NP_DTYPES if allowed_dtypes is None else allowed_dtypes
-    hlen = int.from_bytes(data[:8], "little")
-    start = aligned_offset(hlen + 8)
-    if hlen > HEADER_LIMIT or start > len(data):
-        raise ValueError("Invalid tensor record header size")
-
-    def bad_const(value):
-        raise ValueError(value)
-
-    try:
-        header = json.loads(data[8 : 8 + hlen], parse_constant=bad_const)
-    except ValueError as error:
-        raise ValueError("Invalid tensor record header") from error
-    if type(header) is not list or len(header) != 2 or type(header[1]) is not list:
-        raise ValueError("Invalid tensor record index")
-    tree, index = header
-    width, off_acc = len(data) - start, 0
-    checked: list[tuple[int, int, str, list[int]]] = []
-    for item in index:
-        ok = (
-            type(item) is list
-            and len(item) == 3
-            and type(item[0]) is int
-            and item[0] == off_acc
-            and type(item[2]) is str
-            and item[2] in dtypes
-            and type(item[1]) is list
-            and len(item[1]) <= 64
-            and all(type(d) is int and 0 <= d < 2**63 for d in item[1])
-        )
-        if not ok:
-            raise ValueError("Invalid tensor record layout")
-        off, shape, kind = item
-        sz = math.prod(shape) * dtypes[kind].itemsize
-        if off + sz > width or math.prod(max(d, 1) for d in shape) >= 2**63:
-            raise ValueError("Tensor extends beyond its record")
-        checked.append((off, sz, kind, shape))
-        off_acc += aligned_offset(sz)
-    if off_acc != width:
-        raise ValueError("Tensor record has trailing or missing bytes")
-    decode_tree(tree, [None] * len(checked))
-    return tree, checked, start
-
-
-def read_record_numpy(
-    path: Path,
-    *,
-    spec: dict[str, Any] | None = None,
-    max_bytes: int = 256 * 2**20,
-) -> tuple[Any, int]:
-    data = decompress_record_bytes(path, spec=spec, max_bytes=max_bytes)
-    tree, checked, start = parse_record_header(data)
-    views = [
-        np.frombuffer(
-            data, dtype=NP_DTYPES[kind], count=math.prod(sh), offset=start + off
-        ).reshape(sh)
-        for off, _sz, kind, sh in checked
-    ]
-    return decode_tree(tree, views), len(data) - start
-
-
-def is_zstd_tensor_record(path: Path) -> bool:
-    if not path.is_file():
-        return False
-    with path.open("rb") as fh:
-        magic = fh.read(4)
-    return magic == b"\x28\xb5\x2f\xfd"
-
-
-# Pose and rotamer records have the same layout: presence flag, seven
-# resolved topology arrays, native parameter tables, then scalar attributes.
-NA_PARAMETER_SLOTS = range(8, 8 + len(NA_NATIVE_PARAMETER_FIELDS))
-_NA_ARGUMENT_COUNT = NA_PARAMETER_SLOTS.stop + len(NA_SCALAR_ATTRIBUTE_FIELDS)
-
-
-def _check_na_arguments(count):
-    if count != _NA_ARGUMENT_COUNT:
-        raise ValueError(
-            "Incompatible NaTorsion tensor layout. Rebuild the tensor store."
-        )
-
-
-# Radial pairs store bond separation instead of connections. Two layouts
-# have an extra block type table before the connections.
-CONNECTION_INDEX = {
-    term_name(key): int(key in ("backbone_torsion", "disulfide"))
-    for key, spec in NATIVE_SCORES.items()
-    if spec.family != "atom_pair"
-}
-PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
-RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
-
-_SHARED_SPECS = {
-    **{
-        term_name(key): ((), slice(CONNECTION_INDEX[term_name(key)] + 1, None))
-        for key, spec in NATIVE_SCORES.items()
-        if spec.family in ("bonded", "connection")
-    },
-    "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
-    "Dunbrack": (tuple(range(2, 20)), (1, slice(20, None))),
-    "Elec": ((9,), range(2, 9)),
-    "HBond": ((18, 19, 20), tuple(range(3, 18))),
-    "LJLK": ((10, 11), range(2, 10)),
-    "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
-    "NaTorsion": (NA_PARAMETER_SLOTS, ()),
-    **{name: ((), (2,)) for name in RESIDUE_NAMES},
-}
-
-
-def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozenset[int]:
-    """Indices into the on-disk argument list, shared by both exporters."""
-    if name == "NaTorsion":
-        _check_na_arguments(count)
-    # New terms are local unless a family or a term declares reusable tables.
-    if name in PAIR_LAYOUT:
-        name = term_name(PAIR_LAYOUT[name])
-    global_args, block_args = _SHARED_SPECS.get(name, ((), ()))
-    indices = set(global_args)
-    if share_blocks:
-        for item in (block_args,) if isinstance(block_args, slice) else block_args:
-            if isinstance(item, slice):
-                indices.update(range(*item.indices(count)))
-            else:
-                indices.add(item)
-    return frozenset(indices)
-
-
-def native_term_classes(module):
-    """Resolve archived term names against the selected backend's native registry."""
-    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in NATIVE_SCORES}
-
-
-def score_topology(terms, decode):
-    """Find the shared connection and neighbor tables in either backend's record."""
-    args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
-    conn = next((args[k][i] for k, i in CONNECTION_INDEX.items() if k in args), None)
-    sep = None
-    for name, layout in PAIR_LAYOUT.items():
-        if name in args:
-            i = {"lk_ball": 20, "hbond": 1}.get(layout, 0)
-            sep = args[name][i : i + 2]
-            break
-    if conn is not None:
-        return decode(conn).shape[2], conn, sep
-    return (decode(sep[1]).shape[3] if sep else 0), None, sep
-
-
-class ScoreRecord:
-    """Encode a scorer using one table of local tensors and shared parameter keys."""
-
-    def __init__(self, parameters, *, rotamers, share_blocks):
-        self.parameters = parameters
-        self.rotamers = rotamers
-        self.share_blocks = share_blocks
-        self.local = {}
-        self._local_refs = {}
-
-    @staticmethod
-    def validate(state, parameters, *, rotamers):
-        if (
-            state.get("schema") != TENSOR_SCORE_SCHEMA
-            or state.get("runtime_id") != parameters.runtime_id
-            or state.get("kind") != "plan"
-            or state.get("rotamers") is not rotamers
-        ):
-            raise ValueError("Incompatible tensor scoring schema or runtime")
-        for term in state["terms"]:
-            if term["name"] == "NaTorsion" and not term["zero"]:
-                _check_na_arguments(len(term["arguments"]))
-
-    def encode(self, value, shared=False, *, slot=None):
-        if type(value) in (int, float, bool, type(None)):
-            return ("scalar", value)
-        if shared:
-            return ("shared", self.parameters._add(value, slot))
-        # Multiple terms use the very same topology tensors. Keep each source
-        # alive until export finishes so its id cannot be reused.
-        if (cached := self._local_refs.get(id(value))) is not None:
-            return cached[1]
-        key = str(len(self.local))
-        self.local[key] = self.parameters._local(value)
-        ref = ("local", key)
-        self._local_refs[id(value)] = (value, ref)
-        return ref
-
-    def term(self, name, channels, common, args, cutoff, *, n_parameters=None):
-        count = len(args) if n_parameters is None else n_parameters
-        shared = shared_score_arguments(name, count, self.share_blocks)
-        return {
-            "name": name,
-            "zero": False,
-            "n_score_types": channels,
-            "common": tuple(self.encode(p) for p in common),
-            "arguments": tuple(
-                self.encode(p, i in shared, slot=(name, i)) for i, p in enumerate(args)
-            ),
-            "cutoff": cutoff,
-        }
-
-    def finish(self, shape, terms, weights):
-        return {
-            "schema": TENSOR_SCORE_SCHEMA,
-            "kind": "plan",
-            "rotamers": self.rotamers,
-            "runtime_id": self.parameters.runtime_id,
-            "coordinate_shape": tuple(shape),
-            "terms": terms,
-            "weights": self.encode(weights, True),
-            "tensors": self.local,
-        }
-
-
-class BaseScoringTensorParameters:
-    """One versioned parameter table shared by every plan in an archive."""
-
-    def __init__(self, runtime_id: str | None = None) -> None:
-        self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        if not self.runtime_id:
-            raise ValueError("An explicit qualified runtime identity is required")
-        self.device = self._resolve_device("cpu")
-        self._tables = {}
-        self._derived = {}
-        self._last_key_by_slot = {}
-        self._sealed = False
-
-    def to(self, device: Device) -> Self:
-        """Move the parameter bundle and its already prepared device tables."""
-        target = self._resolve_device(device)
-        res = type(self)(self.runtime_id)
-        res.device, res._sealed = target, self._sealed
-        res._tables = {k: self._table(t, target) for k, t in self._tables.items()}
-        res._derived = {k: self._move(t, target) for k, t in self._derived.items()}
-        return res
-
-    @classmethod
-    def _write(cls, target, payload):
-        return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
-
-    def _add(self, value, slot=None):
-        if self._sealed:
-            raise ValueError("A loaded parameter bundle cannot be extended")
-        arr = self._to_numpy(value)
-        if arr is None:
-            raise ValueError("Unsupported shared scoring tensor")
-        # Treat the previous table for this term and argument as a hint only.
-        # A new pose can use different chemistry or an in-place parameter edit.
-        large = slot is not None and arr.nbytes >= _TABLE_CHUNK
-        if large and (key := self._last_key_by_slot.get(slot)) is not None:
-            if _same_table(arr, self._to_numpy(self._tables[key])):
-                return key
-        key = array_sha256_key(arr)
-        if key not in self._tables:
-            self._tables[key] = self._table(arr.copy(), self.device)
-        if large:
-            self._last_key_by_slot[slot] = key
-        return key
-
-    def save(self, path: str | Path) -> dict[str, Any] | None:
-        """Write shared tables once for plans prepared with this object."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return self._write(
-            target,
-            {
-                "schema": TENSOR_SCORE_SCHEMA,
-                "kind": "parameters",
-                "runtime_id": self.runtime_id,
-                "tables": self._tables,
-            },
-        )
-
-    @classmethod
-    def _from_tables(cls, rid, tables, device, *, verify_keys=True):
-        res = cls(rid)
-        res.device = cls._resolve_device(device)
-        for key, raw in tables.items():
-            if verify_keys:
-                array = cls._to_numpy(raw)
-                if array is None or array_sha256_key(array) != key:
-                    raise ValueError("Corrupt shared scoring tensor")
-            res._tables[key] = cls._table(raw, res.device)
-        res._sealed = True
-        return res
-
-    @classmethod
-    def load(
-        cls,
-        path: str | Path,
-        runtime_id: str | None = None,
-        *,
-        max_bytes: int = 512 * 2**20,
-        device: Device = None,
-        _verify_keys: bool = True,
-    ) -> Self:
-        """Load the shared parameter table for plans with the same runtime ID."""
-        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        target = cls._resolve_device(device)
-        st = cls._read(Path(path), max_bytes)
-        if (
-            type(st) is not dict
-            or st.get("schema") != TENSOR_SCORE_SCHEMA
-            or st.get("runtime_id") != rid
-            or st.get("kind") != "parameters"
-            or type(st.get("tables")) is not dict
-        ):
-            raise ValueError("Tensor scoring schema, runtime or artifact kind differs")
-        return cls._from_tables(rid, st["tables"], target, verify_keys=_verify_keys)
-
-
-class _TensorRecord:
-    @staticmethod
-    def _host_state(state):
-        return state
-
-    def save(self, path: str | Path) -> dict[str, Any]:
-        """Write the binary record and return its size and checksum metadata."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return write_tensor_record(
-            target, self._state, to_numpy=self._param_cls._to_numpy
-        )
-
-
-class BaseTensorModule(_TensorRecord):
-    """A portable, callable stage of a fixed-topology energy calculation."""
-
-    @classmethod
-    def _prepare_packing(
-        cls, pose, orientation_score, parameters, share_blocks, scorer=None
-    ):
-        from tmol_core.runtime import backend_for_pose
-
-        if orientation_score is None:
-            backend = backend_for_pose(pose)
-            db = getattr(scorer, "param_db", None)
-            orientation_score = backend.opth_score_function(
-                db if db is not None else backend.default_param_db(),
-                device=pose.coords.device,
-            )
-        return cls._export_opth(
-            pose, orientation_score, parameters, share_block_types=share_blocks
-        )
-
-    @classmethod
-    def render_leaf_atom_module(
-        cls, pose_stack: PoseStack, source_heavy_to_packed: Array | None = None
-    ) -> Self:
-        """Build full float32 coordinates from one pose's heavy atoms in source order."""
-        leaf, _ = cls._prepare_leaf(pose_stack, source_heavy_to_packed)
-        return cls._render(pose_stack, "leaf", cls._param_cls(), leaf=leaf)
-
-    @classmethod
-    def render_opt_h_module(
-        cls,
-        pose_stack: PoseStack,
-        orientation_score: Any = None,
-        *,
-        flip_NHQ: bool = False,
-    ) -> Self:
-        """Orient hydrogens in complete float32 coordinates, preserving heavy atoms."""
-        if flip_NHQ:
-            raise ValueError("Fixed-topology OptH requires flip_NHQ=False")
-        parameters = cls._param_cls()
-        leaf, hydrogen = cls._prepare_leaf(pose_stack, None)
-        packing = cls._prepare_packing(pose_stack, orientation_score, parameters, False)
-        return cls._render(
-            pose_stack,
-            "opth",
-            parameters,
-            leaf=leaf,
-            hydrogen=hydrogen,
-            packing=packing,
-        )
-
-    @classmethod
-    def render_scoring_module(cls, pose_stack: PoseStack, scorer: Any) -> Self:
-        """Render a portable whole-pose scorer for complete float32 coordinates."""
-        parameters = cls._param_cls()
-        scoring = cls._prepare_scorer(scorer, pose_stack, parameters)
-        return cls._render(pose_stack, "scoring", parameters, scoring=scoring)
-
-    @classmethod
-    def _render(cls, pose, kind, parameters, **state):
-        state.update(
-            schema=TENSOR_MODULE_SCHEMA,
-            kind=kind,
-            runtime_id=parameters.runtime_id,
-            tables=parameters._tables,
-        )
-        return cls(cls._host_state(state), device=pose.coords.device)
-
-    def __init__(self, state, *, device):
-        self._state = state
-        parameters = self._param_cls._from_tables(
-            state["runtime_id"], state["tables"], device
-        )
-        self.device = parameters.device
-        kind = state["kind"]
-        if kind == "scoring":
-            self._call, shape, _ = self._bind_scorer(state["scoring"], parameters)
-            self._score_shape = tuple(shape)
-        else:
-            coords = self._coordinates_cls(state, parameters)
-            if kind == "leaf":
-                self.source_heavy_to_packed = coords.source_heavy_to_packed
-                self._call = coords.complete
-            else:
-                self._call = coords.optimize_hydrogens
-
-    def __call__(self, coords: Array, **kwargs: Any) -> Array:
-        """Evaluate this stage with new coordinates."""
-        if self._state["kind"] == "scoring" and (
-            coords.shape != self._score_shape
-            or coords.dtype != self._coordinates_cls._float_dtypes[0]
-            or (
-                not isinstance(coords, self._coordinates_cls._tracers)
-                and coords.device != self.device
-            )
-        ):
-            raise ValueError(
-                "Scoring requires the prepared float32 coordinate layout and device"
-            )
-        return self._call(coords, **kwargs)
-
-    def to(self, device: Device) -> Self:
-        """Return this module bound to the requested device."""
-        return type(self)(self._state, device=device)
-
-    @classmethod
-    def load(
-        cls, path: str | Path, *, device: Device = None, max_bytes: int = 256 * 2**20
-    ) -> Self:
-        """Restore one module on either backend."""
-        if not is_zstd_tensor_record(Path(path)):
-            raise ValueError("Expected a binary tensor module")
-        state = cls._param_cls._read(Path(path), max_bytes)
-        if (
-            type(state) is not dict
-            or state.get("schema") != TENSOR_MODULE_SCHEMA
-            or state.get("runtime_id") != tensor_runtime_id()
-            or state.get("kind") not in ("leaf", "opth", "scoring")
-        ):
-            raise ValueError("Tensor module schema or runtime differs")
-        return cls(state, device=device)
-
-
-class BaseEnergyTensorPlan(_TensorRecord):
-    """Shared single-plan persistence and binding of inline or external tables."""
-
-    def __init__(
-        self,
-        state: dict[str, Any],
-        *,
-        _decoded_bytes: int | None = None,
-        _default_device: Device = None,
-    ) -> None:
-        self._state = state
-        self._decoded_bytes = _decoded_bytes
-        self._default_device = _default_device
-
-    @classmethod
-    def _pose_from_file(cls, path, device):
-        from tmol_core.io.structure_io import pose_stack_from_file
-
-        target = cls._param_cls._resolve_device(device)
-        return pose_stack_from_file(path, optimize_hydrogens=False, device=target)
-
-    @classmethod
-    def from_file(
-        cls,
-        path: str | Path,
-        parameters: BaseScoringTensorParameters | None = None,
-        source_heavy_to_packed: Array | None = None,
-        scorer: Any = None,
-        orientation_score: Any = None,
-        *,
-        optimize_hydrogens: bool = True,
-        device: Device = None,
-    ) -> Self:
-        """Prepare one PDB, CIF or BCIF file with the options of ``from_pose``."""
-        return cls.from_pose(
-            cls._pose_from_file(path, device),
-            parameters,
-            source_heavy_to_packed,
-            scorer,
-            orientation_score,
-            optimize_hydrogens=optimize_hydrogens,
-        )
-
-    @classmethod
-    def from_pose(
-        cls,
-        pose_stack: PoseStack,
-        parameters: BaseScoringTensorParameters | None = None,
-        source_heavy_to_packed: Array | None = None,
-        scorer: Any = None,
-        orientation_score: Any = None,
-        *,
-        optimize_hydrogens: bool = True,
-    ) -> Self:
-        """Prepare one unpadded pose for repeated scoring with new coordinates.
-
-        By default, use beta2016 and all physical heavy atoms in packed order.
-        Pass a configured ``ScoreFunction`` as ``scorer`` for the final energy
-        or as ``orientation_score`` for OptH. Both default to the same parameter database.
-        To set the input order, pass integer indices ``source_heavy_to_packed``
-        of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
-        """
-        from tmol_core.runtime import backend_for_pose
-
-        backend = backend_for_pose(pose_stack)
-        device = pose_stack.coords.device
-        active = cls._param_cls() if parameters is None else parameters
-        share_blocks = (
-            parameters is not None
-            and pose_stack.packed_block_types.chem_db
-            is backend.default_param_db().chemical
-        )
-        if scorer is None:
-            scorer = backend.beta2016_score_function(
-                param_db=getattr(orientation_score, "param_db", None), device=device
-            )
-        modules = cls._module_cls
-        leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
-        packing = None
-        if optimize_hydrogens:
-            packing = modules._prepare_packing(
-                pose_stack, orientation_score, active, share_blocks, scorer
-            )
-        scoring = modules._prepare_scorer(
-            scorer, pose_stack, active, share_block_types=share_blocks
-        )
-        state = {
-            "schema": TENSOR_PLAN_SCHEMA,
-            "runtime_id": active.runtime_id,
-            "scoring": scoring,
-            "packing": packing,
-            "leaf": leaf,
-            "hydrogen": hydrogen,
-            "inline_tables": dict(active._tables) if parameters is None else None,
-        }
-        return cls(modules._host_state(state), _default_device=device)
-
-    @staticmethod
-    def _verify_header(state, runtime_id):
-        expected = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        if (
-            type(state) is not dict
-            or state.get("schema") != TENSOR_PLAN_SCHEMA
-            or state.get("runtime_id") != expected
-        ):
-            raise ValueError("Energy tensor schema or runtime differs")
-
-    @classmethod
-    def load(
-        cls,
-        path: str | Path,
-        parameters: BaseScoringTensorParameters | None = None,
-        *,
-        max_bytes: int = 256 * 2**20,
-        dtype: DType = None,
-        device: Device = None,
-    ) -> BaseBoundCoordinates:
-        """Read and bind a saved plan, returning a callable scorer.
-
-        Supply the matching parameter table if it was stored separately.
-        """
-        target = (
-            parameters.device
-            if parameters is not None and device is None
-            else cls._param_cls._resolve_device(device)
-        )
-        rid = parameters.runtime_id if parameters is not None else tensor_runtime_id()
-        plan = cls._load_plan(path, None, rid, max_bytes=max_bytes, device=target)
-        return plan.bind(parameters, dtype=dtype, device=target)
-
-    def _bind(self, bound_cls, parameters, dtype, gpu_bytes):
-        scorer, shape, local_bytes = self._module_cls._bind_scorer(
-            self._state["scoring"], parameters, dtype
-        )
-        if gpu_bytes is not None:
-            gpu_bytes += local_bytes
-        bound = bound_cls(self._state, parameters, gpu_bytes)
-        if bound.coordinate_shape != tuple(shape):
-            raise ValueError("Scorer and leaf layouts differ")
-        bound.scorer = scorer
-        bound._score_dtype = dtype
-        return bound
-
-    def _parameters(self, parameters, device):
-        if parameters is None:
-            if (inline := self._state.get("inline_tables")) is None:
-                raise ValueError("Plan requires shared ScoringTensorParameters")
-            target = self._default_device if device is None else device
-            parameters = self._param_cls._from_tables(
-                self._state["runtime_id"], inline, target
-            )
-        elif device is not None:
-            target = self._param_cls._resolve_device(device)
-            if parameters.device != target:
-                parameters = parameters.to(target)
-        self._verify_header(self._state, parameters.runtime_id)
-        return parameters
-
-
-class BaseBoundCoordinates:
-    """Fixed topology shared by standalone coordinate modules and energy plans."""
-
-    _methyl = None
-
-    def __init__(self, state, parameters, gpu_bytes=None):
-        self._leaf = self._bind_leaf(state["leaf"], parameters.device)
-        self.source_heavy_to_packed = self._leaf.source
-        self.coordinate_shape = (*self._leaf.leaf_args[1].shape, 3)
-        packing = state.get("packing")
-        opth = self._bind_opth(packing, parameters) if packing is not None else None
-        self._opth = opth
-        self._hydrogen_mask = None
-        # A CPU binding has no device allocation, even for the hydrogen mask.
-        self._gpu_bytes = gpu_bytes or 0
-        if opth is not None and opth._has_molten_blocks:
-            self._hydrogen_mask = self._make_hydrogen_mask(state["hydrogen"])
-            if gpu_bytes is not None:
-                self._gpu_bytes += (
-                    self._hydrogen_mask.nbytes + opth._owned_static_gpu_bytes
-                )
-
-    def _owned_gpu_bytes(self) -> int:
-        return self._gpu_bytes
-
-    def _apply_opth(self, coords, seed, pullbacks=None):
-        if self._hydrogen_mask is None:
-            return coords
-        selected = self._opth(coords, seed=seed)
-        return self._rebuild_selected(coords, selected, pullbacks)
-
-    def _check_opth_layout(self, coords):
-        if isinstance(coords, self._tracers):
-            raise ValueError("OptH coordinates differ from the prepared layout")
-        validate_opth_coords(
-            coords,
-            self.coordinate_shape,
-            self.source_heavy_to_packed.device,
-            self._float_dtypes[0],
-        )
-
-    @property
-    def n_heavy(self) -> int:
-        """Number of input atoms, excluding padding."""
-        return self.source_heavy_to_packed.shape[0]
-
-    def heavy_coords(self, pose_stack: PoseStack | Array) -> Array:
-        """Return float32 or float64 coordinates [n_heavy, 3] in source order.
-
-        Pass a matching pose or the heavy coordinates in angstroms on the bound device.
-        """
-        from tmol_core.pose.pose_stack import PoseStack
-
-        is_pose = isinstance(pose_stack, PoseStack)
-        h = pose_stack.coords if is_pose else pose_stack
-        if (
-            not isinstance(h, self._tracers)
-            and h.device != self.source_heavy_to_packed.device
-        ):
-            raise ValueError("Coordinates and energy plan must share a device")
-        if is_pose:
-            if h.shape != self.coordinate_shape:
-                raise ValueError("PoseStack layout differs from the prepared plan")
-            h = h[0, self.source_heavy_to_packed]
-        elif h.ndim == 3 and h.shape[0] == 1:
-            h = h[0]
-        if h.shape != (self.n_heavy, 3) or h.dtype not in self._float_dtypes:
-            raise ValueError(
-                "heavy_coords must be float32 or float64 with shape [n_heavy, 3]"
-            )
-        return h
-
-    _tracers = ()
-
-
-def validate_opth_coords(coords, shape, device, dtype):
-    if tuple(coords.shape) != shape or coords.dtype != dtype or coords.device != device:
-        raise ValueError(
-            "Tensor OptH requires its prepared float32 coordinate layout and device"
-        )
-
-
-def opth_atom_layout(rot, coord_offsets, topology):
-    """Resolve the atom source for choice k as base + k * stride in pose order.
-
-    OptH changes torsions only. Each rotamer of a block has the same atom
-    layout, so no block selection or atom scatter is needed during scoring.
-    """
-    counts = rot["n_rots_for_block"]
-    blocks = np.asarray(topology["block_for_atom"])
-    dest = np.asarray(topology["destination"])
-    atoms = np.asarray(topology["atom_in_block"])
-    if len(counts) != 1 or not np.array_equal(np.sort(dest), np.arange(len(dest))):
-        raise ValueError("Tensor OptH requires one unpadded pose")
-    counts = counts[0]
-    widths = np.bincount(blocks, minlength=len(counts))
-    offsets = np.asarray(coord_offsets, dtype=np.int64)
-    starts = rot["rot_offset_for_block"][0]
-    if (
-        len(widths) != len(counts)
-        or np.any((widths > 0) & (counts < 1))
-        or counts.sum() != len(offsets)
-        or not np.array_equal(starts, counts.cumsum() - counts)
-    ):
-        raise ValueError("Invalid OptH block offsets or counts")
-    sizes = np.repeat(widths, counts)
-    if (
-        not np.array_equal(offsets, sizes.cumsum() - sizes)
-        or np.any((atoms < 0) | (atoms >= widths[blocks]))
-        or sizes.sum() > np.iinfo(np.int32).max
-    ):
-        raise ValueError("OptH rotamer coordinates differ from the block layout")
-    movable = counts > 1
-    # Fixed blocks use a valid slot but have zero stride.
-    layout = np.empty((3, len(dest)), np.int32)
-    layout[:, dest] = (
-        offsets[starts[blocks]] + atoms,
-        (widths * movable)[blocks],
-        np.maximum(movable.cumsum() - 1, 0)[blocks],
-    )
-    return layout
-
-
-class BaseTensorOptH:
-    """Static topology and annealing order shared by the two native adapters."""
-
-    _stream = staticmethod(nullcontext)
-    _layout_fields = _ROTAMER_LAYOUT_FIELDS
-
-    def _prepare_topology(self, rot, topology, platform):
-        self.chunk_size = interaction_graph_chunk_size(platform)
-        self._rot_np = {k: np.asarray(rot[k]) for k in self._layout_fields}
-        self._has_molten_blocks = bool((self._rot_np["n_rots_for_block"] > 1).any())
-        if self._has_molten_blocks:
-            self._layout = opth_atom_layout(
-                self._rot_np, rot["coord_offset_for_rot"], topology
-            )
-            self._ig = self._ig_tensors(self._rot_np, self.device)
-
-    def _entries(self, coords):
-        rot = self.conformers.build(coords)
-        return rot, *self.scorer.forward_sparse_entries(rot)
-
-    def __call__(
-        self, coords, *, seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-    ):
-        if not self._has_molten_blocks:
-            return coords
-        trajectories = validate_anneal_trajectories(n_anneal_trajectories)
-        rot, indices, values = self._entries(coords)
-        top = self._anneal(self._ig, indices, values, (seed,), trajectories)
-        return self._gather_chosen(rot, top[0])
-
-    @classmethod
-    def _batch_static(cls, data, device):
-        rot, shifts = data
-        return cls._ig_tensors(rot, device), cls._put_shifts(shifts, device)
-
-    def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
-        ig, shifts = pack_batch(self._batch_static, active)
-        shifted = [ii + shifts[m] if m else ii for m, ii in enumerate(indices)]
-        return self._anneal(
-            ig,
-            self._cat(shifted, axis=1),
-            self._cat(values),
-            seeds,
-            DEFAULT_ANNEAL_TRAJECTORIES,
-        )
-
-
-def run_batch_opth(bounds, coords, seeds, pack_batch, *, streams=None, pullbacks=None):
-    """Anneal movable poses together on CUDA and keep each pose's seed and frame."""
-    indices = [i for i, b in enumerate(bounds) if b._hydrogen_mask is not None]
-    if not indices:
-        return
-    active = [bounds[i]._opth for i in indices]
-    streams = [streams[i] for i in indices] if streams else [None] * len(indices)
-    first = active[0]
-    batch = len(active) > 1 and first.plat == "cuda"
-    if batch:
-        entries = []
-        for i, opth, stream in zip(indices, active, streams, strict=True):
-            with first._stream(stream):
-                entries.append(opth._entries(coords[i]))
-        rotamers, rows, values = zip(*entries, strict=True)
-        assignment = first._anneal_batch(
-            active, rows, values, [seeds[i] for i in indices], pack_batch, streams
-        )
-        del entries, rows, values
-    for m, i in enumerate(indices):
-        steps = None if pullbacks is None else pullbacks[i]
-        with first._stream(streams[m]):
-            if batch:
-                chosen = active[m]._gather_chosen(rotamers[m], assignment[m])
-                coords[i] = bounds[i]._rebuild_selected(coords[i], chosen, steps)
-            else:
-                coords[i] = bounds[i]._apply_opth(coords[i], seeds[i], steps)
 
 
 def sha256_file(path: Path) -> str:
@@ -1161,6 +99,8 @@ def verify_store_record(
 def discover_structure_files(
     files: Mapping[str, str | Path] | Sequence[str | Path] | str | Path,
 ) -> list[tuple[str, Path]]:
+    from tmol_core.io.structure_io import _format_from_extension, _uncompressed_path
+
     if isinstance(files, Mapping):
         items = [(str(k), Path(v)) for k, v in files.items()]
     elif isinstance(files, (str, Path)):
@@ -1169,15 +109,18 @@ def discover_structure_files(
             found = sorted(
                 p
                 for p in base.rglob("*")
-                if p.is_file() and p.suffix.lower() in STRUCTURE_SUFFIXES
+                if p.is_file() and _format_from_extension(p) in ("pdb", "cif")
             )
-            items = [(p.relative_to(base).with_suffix("").as_posix(), p) for p in found]
+            items = [
+                (_uncompressed_path(p).relative_to(base).with_suffix("").as_posix(), p)
+                for p in found
+            ]
         elif base.is_file():
-            items = [(base.stem, base)]
+            items = [(_uncompressed_path(base).stem, base)]
         else:
             raise FileNotFoundError(base)
     elif isinstance(files, Sequence):
-        items = [(p.stem, p) for p in map(Path, files)]
+        items = [(_uncompressed_path(p).stem, p) for p in map(Path, files)]
     else:
         raise TypeError(
             "files must be a directory path, sequence of paths, or {key: path} mapping"
@@ -1191,11 +134,12 @@ def discover_structure_files(
 def _check_structure_keys(items):
     seen = set()
     for key, _ in items:
-        if not key or key in seen:
+        digest = storage_digest(key)
+        if not key or digest in seen:
             raise ValueError(
-                f"Duplicate or empty structure key {key!r}. Pass a mapping with unique keys."
+                f"Duplicate or empty storage key for {key!r}. Pass a mapping with unique keys."
             )
-        seen.add(key)
+        seen.add(digest)
 
 
 class SqliteRowMap(Mapping[str, dict[str, Any]]):
@@ -1282,7 +226,7 @@ def reusable_sealed_manifest(
     if (
         ex.get("schema") != TENSOR_STORE_SCHEMA
         or ex.get("runtime_id") != rid
-        or any(ex.get(k) != v for k, v in extra.items())
+        or any(k not in ex or ex[k] != v for k, v in extra.items())
         or ps.get("nbytes") != nbytes
         or pfile not in ("parameters.bin", "parameters.pt")
         or (root / pfile).resolve().parent != root
@@ -1373,30 +317,14 @@ def extract_loader_keys(
     return tuple(str(x) for x in seq)
 
 
-def pack_rotamer_layouts(rows):
-    """Stack singleton layouts, translating local offsets to batch offsets."""
-    counts = np.concatenate([row["n_rots_for_pose"] for row in rows]).astype(np.int64)
-    offsets = counts.cumsum() - counts
-    width = max(row["n_rots_for_block"].shape[1] for row in rows)
-    per_block = np.zeros((len(rows), width), np.int64)
-    starts = np.zeros_like(per_block)
-    for i, row in enumerate(rows):
-        n = row["n_rots_for_block"].shape[1]
-        per_block[i, :n] = row["n_rots_for_block"][0]
-        starts[i, :n] = row["rot_offset_for_block"][0] + offsets[i]
-    poses = np.arange(len(rows))
-    rot = {
-        "n_rots_for_pose": counts,
-        "rot_offset_for_pose": offsets,
-        "n_rots_for_block": per_block,
-        "rot_offset_for_block": starts,
-        "pose_for_rot": np.repeat(poses, counts),
-        "block_ind_for_rot": np.concatenate(
-            [r["block_ind_for_rot"] for r in rows]
-        ).astype(np.int32),
-    }
-    shifts = np.stack([poses, offsets, offsets], axis=1).astype(np.int32)[..., None]
-    return rot, shifts
+def _json_fields(fields):
+    # Validate before invalidating a seal or replacing a binary record. Compare
+    # metadata on resume in the same representation that readers will see.
+    if not fields:
+        return {}
+    if not all(isinstance(key, str) for key in fields):
+        raise TypeError("JSON metadata keys must be strings")
+    return json.loads(json.dumps(fields, sort_keys=True, allow_nan=False))
 
 
 def _user_fields(metadata, n_heavy):
@@ -1404,7 +332,31 @@ def _user_fields(metadata, n_heavy):
         "n_heavy", n_heavy
     ) != n_heavy:
         raise ValueError("Metadata cannot replace tensor record fields")
-    return {k: v for k, v in metadata.items() if k != "n_heavy"}
+    return _json_fields({k: v for k, v in metadata.items() if k != "n_heavy"})
+
+
+_MANIFEST_FIELDS = {"schema", "runtime_id", "parameters", "rows", "rows_sqlite"}
+
+
+def _manifest_fields(metadata):
+    fields = dict(metadata or {})
+    if conflicts := _MANIFEST_FIELDS.intersection(fields):
+        raise ValueError(f"Reserved fields in manifest_extra: {sorted(conflicts)}")
+    return _json_fields(fields)
+
+
+def _workspace_fields(root, runtime_id):
+    """Keep fields added by writers and overrides from the last seal."""
+    fields = {}
+    for path in (root / "workspace.json", root / "manifest.json"):
+        if path.is_file():
+            saved = json.loads(path.read_text())
+            if saved.get("runtime_id") != runtime_id:
+                raise ValueError(
+                    "EnergyTensorStore workspace runtime_id differs from current runtime"
+                )
+            fields.update((k, v) for k, v in saved.items() if k not in _MANIFEST_FIELDS)
+    return fields
 
 
 def _flat_row(row):
@@ -1413,6 +365,27 @@ def _flat_row(row):
     fields = dict(row)
     nested = fields.pop("metadata", None)
     return {**nested, **fields} if isinstance(nested, Mapping) else fields
+
+
+def _shard_version(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@contextmanager
+def _append_tables(tables, hints=None):
+    """Keep earlier records' tables if preparing or binding a new record fails."""
+    previous = len(tables)
+    try:
+        yield
+    except Exception:
+        # Both operations only append. The writer's lookup hints can now
+        # refer to discarded keys; the next export will repopulate them.
+        while len(tables) > previous:
+            tables.popitem()
+        if hints is not None:
+            hints.clear()
+        raise
 
 
 class BaseEnergyTensorStoreWriter:
@@ -1435,52 +408,69 @@ class BaseEnergyTensorStoreWriter:
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if not self.runtime_id:
             raise ValueError("runtime_id must be non-empty")
+        extra = _manifest_fields(manifest_extra)
         self.records_dir = self.root / "records"
         self.rows_dir = self.root / "rows"
         self.locks_dir = self.root / "locks"
         self.param_shards_dir = self.root / "parameter_shards"
-        ws_path, mf_path = self.root / "workspace.json", self.root / "manifest.json"
-        meta_src = mf_path if mf_path.is_file() else ws_path
-        if meta_src.is_file():
-            ex = json.loads(meta_src.read_text())
-            bad = manifest_extra and any(
-                k in ex and ex[k] != v for k, v in manifest_extra.items()
-            )
-            if ex.get("runtime_id") != self.runtime_id or bad:
-                raise ValueError(
-                    "EnergyTensorStore workspace metadata differs from current runtime"
+        # Shards may open concurrently. Serialize just the workspace update.
+        with lock_key(self.locks_dir, "workspace"):
+            saved = _workspace_fields(self.root, self.runtime_id)
+            for key, value in extra.items():
+                if key in saved and saved[key] != value:
+                    raise ValueError(f"Conflicting manifest_extra value for {key!r}")
+            ws_path = self.root / "workspace.json"
+            added = extra.keys() - saved.keys()
+            if added:
+                _invalidate_seal(self.root)
+            if added or not ws_path.is_file():
+                atomic_json(
+                    ws_path,
+                    {
+                        "schema": TENSOR_STORE_SCHEMA,
+                        "runtime_id": self.runtime_id,
+                        **saved,
+                        **extra,
+                    },
                 )
-        for d in (
-            self.records_dir,
-            self.rows_dir,
-            self.locks_dir,
-            self.param_shards_dir,
-        ):
+        for d in (self.records_dir, self.rows_dir, self.param_shards_dir):
             d.mkdir(parents=True, exist_ok=True)
-        if not ws_path.is_file():
-            atomic_json(
-                ws_path,
-                {
-                    "schema": TENSOR_STORE_SCHEMA,
-                    "runtime_id": self.runtime_id,
-                    **dict(manifest_extra or {}),
-                },
-            )
         self.parameters = self._store_cls._param_cls(self.runtime_id)
+        # A failed export can roll back only this writer's own additions.
+        self._parameter_lock = threading.Lock()
         self._shard_param_path = (
             self.param_shards_dir / f"parameters-{shard_index}-of-{shard_count}.bin"
         )
+        self._saved_version = None
         self._saved_table_count = -1
         for suffix in self._store_cls._parameter_suffixes:
             path = self._shard_param_path.with_suffix(suffix)
             if path.is_file():
-                loaded = self._store_cls._param_cls.load(
-                    path, self.runtime_id, device="cpu"
-                )
-                self.parameters._tables.update(loaded._tables)
+                self._saved_version = _shard_version(path)
+                self._merge_tables(path)
                 if path == self._shard_param_path:
-                    self._saved_table_count = len(loaded._tables)
+                    self._saved_table_count = len(self.parameters._tables)
                 break
+
+    def _merge_tables(self, path):
+        loaded = self._store_cls._param_cls.load(path, self.runtime_id, device="cpu")
+        self.parameters._tables.update(loaded._tables)
+
+    def _save_parameters(self):
+        if len(self.parameters._tables) == self._saved_table_count:
+            return
+        path = self._shard_param_path
+        # Record locks protect distinct keys independently. If two writers use
+        # one shard, merge any tables published since this writer last read it.
+        with lock_key(self.locks_dir, path.stem):
+            if path.is_file() and _shard_version(path) != self._saved_version:
+                self._merge_tables(path)
+            tmp = path.with_suffix(".bin.tmp")
+            self.parameters.save(tmp)
+            _invalidate_seal(self.root)
+            os.replace(tmp, path)
+            self._saved_version = _shard_version(path)
+            self._saved_table_count = len(self.parameters._tables)
 
     def __enter__(self) -> Self:
         return self
@@ -1494,21 +484,32 @@ class BaseEnergyTensorStoreWriter:
     def _file(self, base: Path, digest: str, suffix: str) -> Path:
         return sharded_file(base, digest, f"{digest}{suffix}")
 
+    def _lookup(self, key, digest, *, adding=False):
+        path = self._file(self.rows_dir, digest, ".json")
+        if not path.is_file():
+            return None
+        row = json.loads(path.read_text())
+        # A caller-supplied digest can name the same file as a different key.
+        if row.get("key", key) != key:
+            if adding:
+                raise ValueError(
+                    f"Key digest collision for {key!r} with {row['key']!r}"
+                )
+            return None
+        if not self._file(self.records_dir, digest, ".bin").is_file():
+            return None
+        return _flat_row(row)
+
     def has(self, key: str) -> bool:
-        d = storage_digest(key)
-        return (
-            self._file(self.rows_dir, d, ".json").is_file()
-            and self._file(self.records_dir, d, ".bin").is_file()
-        )
+        return self._lookup(key, storage_digest(key)) is not None
 
     def read_row(self, key: str, *, verify_sha256: bool = True) -> dict[str, Any]:
         d = storage_digest(key)
-        rf = self._file(self.rows_dir, d, ".json")
-        if not rf.is_file() or not self._file(self.records_dir, d, ".bin").is_file():
+        row = self._lookup(key, d)
+        if row is None:
             raise FileNotFoundError(f"Prepared tensor record missing for {key!r}")
-        row = json.loads(rf.read_text())
         verify_store_record(self.records_dir, row, d, check_sha=bool(verify_sha256))
-        return _flat_row(row)
+        return row
 
     def update_metadata(self, key: str, updates: Mapping[str, Any]) -> dict[str, Any]:
         d = storage_digest(key)
@@ -1557,38 +558,35 @@ class BaseEnergyTensorStoreWriter:
         if not isinstance(key, str) or not key:
             raise ValueError("Expected a non-empty string key")
         digest = storage_digest(key)
-        rec_path = self.records_dir / digest[:2] / f"{digest}.bin"
         with lock_key(self.locks_dir, digest):
-            if not overwrite and self.has(key):
-                existing = self.read_row(key, verify_sha256=True)
-                if existing.get("key", key) != key:
-                    raise ValueError(f"Key digest collision for {key!r}")
+            existing = self._lookup(key, digest, adding=True)
+            if existing is not None and not overwrite:
+                verify_store_record(self.records_dir, existing, digest, check_sha=True)
                 return existing
-            plan = self._store_cls._plan_cls.from_pose(
-                pose_stack,
-                self.parameters,
-                source_heavy_to_packed,
-                scorer,
-                orientation_score,
-                optimize_hydrogens=optimize_hydrogens,
-            )
-            n_heavy = len(plan._state["leaf"]["source"])
-            meta = _user_fields(metadata or {}, n_heavy)
-            # Publish tables before the first row that needs them so a resumed
-            # writer never mistakes an incomplete plan for a usable record.
-            if len(self.parameters._tables) != self._saved_table_count:
-                tmp = self._shard_param_path.with_suffix(".bin.tmp")
-                self.parameters.save(tmp)
-                _invalidate_seal(self.root)
-                os.replace(tmp, self._shard_param_path)
-                self._saved_table_count = len(self.parameters._tables)
-            rec_path.parent.mkdir(parents=True, exist_ok=True)
+            rec_path = self._file(self.records_dir, digest, ".bin")
             tmp_rec = rec_path.with_suffix(".bin.tmp")
-            spec = plan.save(tmp_rec)
+            params = self.parameters
+            with (
+                self._parameter_lock,
+                _append_tables(params._tables, params._last_key_by_slot),
+            ):
+                plan = self._store_cls._plan_cls.from_pose(
+                    pose_stack,
+                    params,
+                    source_heavy_to_packed,
+                    scorer,
+                    orientation_score,
+                    optimize_hydrogens=optimize_hydrogens,
+                )
+                n_heavy = len(plan._state["leaf"]["source"])
+                meta = _user_fields(metadata or {}, n_heavy)
+                rid = str(meta.get("id", key) if record_id is None else record_id)
+                spec = plan.save(tmp_rec)
+                # Publish tables before the first row that needs them.
+                self._save_parameters()
             _invalidate_seal(self.root)
             os.replace(tmp_rec, rec_path)
             spec["file"] = rec_path.name
-            rid = str(record_id) if record_id is not None else str(meta.get("id", key))
             row = {
                 **meta,
                 "key": key,
@@ -1601,10 +599,13 @@ class BaseEnergyTensorStoreWriter:
             return row
 
 
-def _pack_static_batch(build, device, refs):
-    # The caller owns the plans throughout the lookup. The cache must not pin them.
-    data = pack_rotamer_layouts([r()._rot_np for r in refs])
-    return build(data, device)
+def _layout_bytes(value):
+    """The graph rows and shift views cover disjoint slices of device storage."""
+    if isinstance(value, dict):
+        return sum(map(_layout_bytes, value.values()))
+    if isinstance(value, tuple):
+        return sum(map(_layout_bytes, value))
+    return 0 if isinstance(value, int) else value.nbytes
 
 
 class BaseEnergyTensorStore:
@@ -1708,6 +709,7 @@ class BaseEnergyTensorStore:
         self._cache_hits = self._cache_misses = self._cache_evictions = 0
         self._prefetch_batches = self._prefetch_hits = 0
         self._prefetch_lock = threading.Lock()
+        self._bind_lock = threading.Lock()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
         self._deferred_keys: tuple[str, ...] | None = None
         self._executor = (
@@ -1717,14 +719,32 @@ class BaseEnergyTensorStore:
             if prefetch_workers > 0
             else None
         )
-        self._packed_batches = lru_cache(
-            maxsize=256 if self.max_cached_gpu_bytes else 0
-        )(_pack_static_batch)
+        self._packed_batches = OrderedDict()
+        self._packed_bytes = 0
+
+    def _trim_batches(self):
+        # Plans take priority. Batch layouts may reuse only the space left over.
+        available = self.max_cached_gpu_bytes - self._cached_gpu_bytes
+        while self._packed_bytes > available or len(self._packed_batches) > 256:
+            size, _ = self._packed_batches.popitem(last=False)[1]
+            self._packed_bytes -= size
 
     def _pack_batch(self, build: Callable, plans: Sequence[Any]) -> Any:
         # Object addresses can be reused as plans leave the LRU. Weak keys
         # distinguish the replacement and do not retain the original plan.
-        return self._packed_batches(build, self.device, tuple(map(ref, plans)))
+        key = build, tuple(map(ref, plans))
+        with self._bind_lock:
+            if (item := self._packed_batches.get(key)) is not None:
+                self._packed_batches.move_to_end(key)
+                return item[1]
+            data = pack_rotamer_layouts([p._rot_np for p in plans])
+            packed = build(data, self.device)
+            size = _layout_bytes(packed)
+            if 0 < size <= self.max_cached_gpu_bytes - self._cached_gpu_bytes:
+                self._packed_batches[key] = size, packed
+                self._packed_bytes += size
+                self._trim_batches()
+            return packed
 
     @staticmethod
     def _resolve_score_dtype(dtype: Any) -> Any:
@@ -1819,19 +839,8 @@ class BaseEnergyTensorStore:
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        ws_meta = (
-            json.loads(wf.read_text())
-            if (wf := sroot / "workspace.json").is_file()
-            else {}
-        )
-        if "runtime_id" in ws_meta and ws_meta["runtime_id"] != rid:
-            raise ValueError(
-                "EnergyTensorStore workspace runtime_id differs from current runtime"
-            )
-        extra = {
-            **{k: v for k, v in ws_meta.items() if k not in {"schema", "runtime_id"}},
-            **dict(manifest_extra or {}),
-        }
+        extra = _workspace_fields(sroot, rid)
+        extra.update(_manifest_fields(manifest_extra))
         merged = cls._merge_parameter_shards(sroot, rid)
         reused = reusable_sealed_manifest(
             sroot, rid, merged.nbytes, sqlite_threshold, extra
@@ -1961,27 +970,31 @@ class BaseEnergyTensorStore:
             cls.seal(writer.root, runtime_id=runtime_id)
 
     def metadata(self, key: str) -> dict[str, Any]:
-        return _flat_row(self.rows[key])
+        """Return a copy, including nested fields and the record descriptor."""
+        return deepcopy(_flat_row(self.rows[key]))
 
     def stats(self) -> dict[str, int]:
-        return {
-            "cached_entries": len(self._gpu_cache),
-            "cached_gpu_bytes": self._cached_gpu_bytes,
-            "parameter_gpu_bytes": (
-                self.parameters.nbytes if self._is_gpu_device() else 0
-            ),
-            "cache_hits": self._cache_hits,
-            "cache_misses": self._cache_misses,
-            "cache_evictions": self._cache_evictions,
-            "loads": self._loads,
-            "prefetch_batches": self._prefetch_batches,
-            "prefetch_hits": self._prefetch_hits,
-        }
+        # A binding in progress can still roll back its parameter conversions.
+        with self._bind_lock:
+            return {
+                "cached_entries": len(self._gpu_cache),
+                "cached_gpu_bytes": self._cached_gpu_bytes + self._packed_bytes,
+                "parameter_gpu_bytes": (
+                    self.parameters.nbytes if self._is_gpu_device() else 0
+                ),
+                "cache_hits": self._cache_hits,
+                "cache_misses": self._cache_misses,
+                "cache_evictions": self._cache_evictions,
+                "loads": self._loads,
+                "prefetch_batches": self._prefetch_batches,
+                "prefetch_hits": self._prefetch_hits,
+            }
 
     def clear_cache(self) -> None:
-        self._packed_batches.cache_clear()
-        self._gpu_cache.clear()
-        self._cached_gpu_bytes = 0
+        with self._bind_lock:
+            self._packed_batches.clear()
+            self._gpu_cache.clear()
+            self._packed_bytes = self._cached_gpu_bytes = 0
         self._deferred_keys = None
         with self._prefetch_lock:
             futs = [fut for _, fut in self._prefetched.values()]
@@ -2015,13 +1028,16 @@ class BaseEnergyTensorStore:
 
     def _bind_plan(self, key: str, plan: Any) -> Any:
         row = self.rows[key]
-        bound = plan.bind(self.parameters, dtype=self.score_dtype)
-        if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
-            raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
-        if self.parameters.nbytes > self.max_parameter_bytes:
-            raise ValueError(
-                "Shared parameters including float64 tables exceed max_parameter_bytes"
-            )
+        with _append_tables(self.parameters._derived):
+            bound = plan.bind(self.parameters, dtype=self.score_dtype)
+            terms = plan._state["scoring"]["terms"]
+            bound._score_terms = tuple(t["name"] for t in terms)
+            if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
+                raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
+            if self.parameters.nbytes > self.max_parameter_bytes:
+                raise ValueError(
+                    "Shared parameters including derived tables exceed max_parameter_bytes"
+                )
         self._loads += 1
         return bound
 
@@ -2058,6 +1074,7 @@ class BaseEnergyTensorStore:
             self._cache_evictions += 1
         self._gpu_cache[key] = (ebytes, bound, self._bound_version(bound))
         self._cached_gpu_bytes += ebytes
+        self._trim_batches()
 
     def _batch_sizes(self, keys: Sequence[str]) -> dict[str, int]:
         sizes = {}
@@ -2161,9 +1178,13 @@ class BaseEnergyTensorStore:
         self._deferred_keys = None
         yield current
 
-    def _acquire_missing_plans(self, unique: Collection[str]) -> dict[str, Any]:
-        staged = {k: b for k in unique if (b := self._cache_lookup(k)) is not None}
-        missing = [k for k in unique if k not in staged]
+    def _acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
+        """Borrow cached plans for scoring without rebuilding their scorers."""
+        if not (unique := self._batch_sizes(keys)):
+            return {}
+        with self._bind_lock:
+            staged = {k: self._cache_lookup(k) for k in unique}
+        missing = [k for k, bound in staged.items() if bound is None]
         self._cache_misses += len(missing)
         futures = {}
         if missing:
@@ -2184,8 +1205,10 @@ class BaseEnergyTensorStore:
                     self._wait_worker_event(ev)
             else:
                 plan = self._load_sync(k)
-            staged[k] = bound = self._bind_plan(k, plan)
-            self._cache_insert(k, bound, unique)
+            # Decode in parallel, but let only one reader change shared tables.
+            with self._bind_lock:
+                staged[k] = bound = self._bind_plan(k, plan)
+                self._cache_insert(k, bound, unique)
         # Submit lookahead after admission so overlapping keys hit the cache.
         if (deferred := self._deferred_keys) is not None:
             self._deferred_keys = None
@@ -2193,14 +1216,15 @@ class BaseEnergyTensorStore:
         return staged
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
+        """Return one plan per distinct key in order, isolating editable weights."""
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
-        sizes = self._batch_sizes(keys)
-        return self._acquire_missing_plans(sizes) if sizes else {}
+        # Another reader may still be using a plan even after eviction.
+        return {key: plan.fork() for key, plan in self._acquire_batch(keys).items()}
 
     def __getitem__(self, key: str) -> Any:
-        staged = self.acquire_batch((str(key),))[str(key)]
-        return staged.fork() if self.max_cached_gpu_bytes > 0 else staged
+        key = str(key)
+        return self.acquire_batch((key,))[key]
 
     def score(
         self,
@@ -2212,7 +1236,8 @@ class BaseEnergyTensorStore:
         apply_weights: bool = True,
     ) -> Array:
         """Score one key using its heavy coordinates or a matching pose."""
-        return self.acquire_batch((str(key),))[str(key)].score(
+        key = str(key)
+        return self._acquire_batch((key,))[key].score(
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )
 
@@ -2274,7 +1299,8 @@ class BaseEnergyTensorStore:
 
         Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns [batch]
-        or [batch, n_score_types] when sum_terms=False. JAX uses eager execution.
+        or [batch, n_score_types] when sum_terms=False. Per-term diagnostics
+        require matching score channels across keys. JAX uses eager execution.
         """
         if isinstance(keys, str):
             raise TypeError(
@@ -2298,8 +1324,15 @@ class BaseEnergyTensorStore:
             seeds = [int(s) for s in seed]
         else:
             seeds = [int(seed)] * len(key_list)
-        staged = self.acquire_batch(key_list)
+        staged = self._acquire_batch(key_list)
         bounds = [staged[k] for k in key_list]
+        if not sum_terms and any(
+            b._score_terms != bounds[0]._score_terms for b in staged.values()
+        ):
+            raise ValueError(
+                "sum_terms=False requires matching score channels across keys. "
+                "Use store.score(key, coords, sum_terms=False) for separate reports."
+            )
         heavies = [
             b.heavy_coords(c[: b.n_heavy] if is_padded_array else c)
             for b, c in zip(bounds, heavy_coords, strict=True)

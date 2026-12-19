@@ -670,7 +670,7 @@ TMOL_JAX_ENERGY(
 TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 #undef TMOL_JAX_BONDED
 
-#define TMOL_JAX_CONNECTION(name, type, id, pose)                      \
+#define TMOL_JAX_CONNECTION(name, type, id, pose, prefix)              \
   TMOL_JAX_KERNEL(tmol_##pose, ConnectionKernel<tmol::kernels::type>); \
   TMOL_JAX_SIMPLE_STAGE(                                               \
       tmol_##name##_rotamer_topology,                                  \

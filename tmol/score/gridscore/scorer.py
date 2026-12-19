@@ -618,7 +618,7 @@ class GridScorer:
             unweighted = module(
                 packed.contiguous(), sum_terms=False, apply_weights=False
             )
-        weights = _intra_pair_weights(data, packed.device, packed.dtype)
+        weights = _intra_pair_weights(data, packed)
         return (weights[:, None, None, None] * unweighted).sum(dim=0)
 
     def _live_terms(self, coords: torch.Tensor, need_gradient=True) -> list:
