@@ -1206,11 +1206,8 @@ class BaseEnergyTensorStore:
         """Return one plan per distinct key in order, isolating editable weights."""
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
-        plans = self._acquire_batch(keys)
-        for key in plans:
-            if key in self._gpu_cache:
-                plans[key] = plans[key].fork()
-        return plans
+        # Another reader may still be using a plan even after eviction.
+        return {key: plan.fork() for key, plan in self._acquire_batch(keys).items()}
 
     def __getitem__(self, key: str) -> Any:
         key = str(key)

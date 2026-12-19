@@ -43,6 +43,20 @@ def test_overlapping_prefetch():
         assert store._prefetched_bytes == 0
 
 
+def test_eviction_during_acquisition_keeps_returned_plans_independent():
+    with _Store(2, cache_bytes=1) as store:
+        store.prefetch(["aa"])
+        borrowed = store._acquire_batch(["aa"])["aa"]
+
+        def load(key):
+            # Another reader can evict aa while this batch waits for bb.
+            store.clear_cache()
+            return store._load_plan_worker(key)[0]
+
+        store._load_sync = load
+        assert store.acquire_batch(["aa", "bb"])["aa"] is not borrowed
+
+
 @pytest.mark.parametrize("budget,cache", [(1, 0), (2, 2)])
 def test_fast_prefetch_keeps_current_batch(budget, cache):
     # Wait for the worker so the next request can race ahead of consumption.
