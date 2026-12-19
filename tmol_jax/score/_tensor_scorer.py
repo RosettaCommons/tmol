@@ -10,7 +10,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
-from tmol_core.io.tensor_plan import RotamerScoreInputs
 from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
@@ -22,6 +21,8 @@ from tmol_core.scoring.plan import (
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
+    RADIAL_TABLES,
+    RotamerScoreInputs,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
     hbond_payload,
@@ -72,6 +73,7 @@ from tmol_jax.score.terms import (
     NonbondedState,
     NaTorsionTermState,
     pose_block_neighbors,
+    radial_payload,
 )
 
 if TYPE_CHECKING:
@@ -165,24 +167,11 @@ class _RefDecoder:
             },
         )
 
-    def nonbonded(self, p, *, elec):
-        if elec:
-            return (
-                *self.many(p, (2, 4, 5, 8), "i32"),
-                self(p[3], self.fmode),
-                *self.many(p, (6, 7), "i32"),
-                self(p[9], self.fmode),
-            )
-        return (
-            *self.many(p, (2, 6, 7, 9, 5, 8), "i32"),
-            *self.many(p, (10, 11), self.fmode),
-        )
+    def radial(self, ref):
+        return self(ref, self.fmode if self.raw(ref).dtype.kind == "f" else "i32")
 
     def fused_pair(self, lj, el):
-        return tuple(
-            self(ref, self.fmode if self.raw(ref).dtype.kind == "f" else "i32")
-            for ref in ljlk_elec_payload(lj, el)
-        )
+        return tuple(map(self.radial, ljlk_elec_payload(lj, el)))
 
     def index(self, ref):
         return self(ref, "i32")
@@ -244,7 +233,8 @@ class _RefDecoder:
             *self.many(common, indices, "i32"),
             self(p[0], "i32"),
             self(p[1]),
-            *self.nonbonded(p, elec=layout == "elec"),
+            self.index(p[2]),
+            *map(self.radial, radial_payload(layout, p[RADIAL_TABLES])),
         )
 
 

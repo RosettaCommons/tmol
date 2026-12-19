@@ -326,22 +326,31 @@ def test_lk_ball_direct_calls_match_rendered_tables(
         _check_grad(direct, expected, coords)
 
 
-def test_opth_water_cache_lifetime(torch_device):
+def test_opth_water_cache_lifetime(torch_device, monkeypatch):
     pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch_device)
     packed = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)._opth
     term = next(t for t in packed.scorer.term_modules if t.classname == "LKBall")
+    generate = tmol.score.LKBallEnergyTerm._generate_waters
+    waters = []
+
+    def observe(args):
+        result = generate(args)
+        waters.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(
+        tmol.score.LKBallEnergyTerm, "_generate_waters", staticmethod(observe)
+    )
     with torch.no_grad():
         coords = packed.conformers.build(pose.coords)
         term(coords)
-        waters = weakref.ref(term.term_score_poses._cache[2])
         term(coords)
-        assert waters() is term.term_score_poses._cache[2]
+        assert len(waters) == 1 and waters[0]() is not None
         coords.add_(0.01)
         term(coords)
-        assert waters() is None
-        waters = weakref.ref(term.term_score_poses._cache[2])
+        assert len(waters) == 2 and waters[0]() is None and waters[1]() is not None
         del coords
-        assert waters() is None
+        assert waters[1]() is None
 
 
 def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):

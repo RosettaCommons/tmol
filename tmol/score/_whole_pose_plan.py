@@ -91,6 +91,7 @@ class _WholePosePlanFunction(torch.autograd.Function):
             [c, plan_w, *tensors], term_mask, flags, shared_reach, needs_grad, precise
         )
         if needs_grad:
+            # Check in-place edits to the original view, even when c is a copy.
             ctx.save_for_backward(coords, outs[1])
         return outs[0]
 

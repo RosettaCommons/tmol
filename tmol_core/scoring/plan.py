@@ -1,4 +1,4 @@
-"""Shared bitmasks, ABI layout, and canonical weight slots for WholePosePlan."""
+"""Common scoring arguments, native plan layout and weight order."""
 
 from dataclasses import dataclass
 from operator import attrgetter
@@ -62,9 +62,95 @@ def rotamer_indices(view):
     return (*rotamer_head(view), view.block_ind_for_rot, view.pose_for_rot)
 
 
+def pose_score_inputs(pose):
+    """Whole-pose arguments shared by every term, in native order."""
+    return (
+        pose.rot_coord_offset,
+        pose.pose_ind_for_atom,
+        pose.first_rot_for_block,
+        pose.block_type_ind,
+        pose.block_ind_for_rot,
+        pose.pose_ind_for_rot,
+        pose.block_type_ind_for_rot,
+        pose.n_rots_for_pose,
+        pose.rot_offset_for_pose,
+        pose.n_rots_for_block,
+        pose.rot_offset_for_block,
+        pose.max_n_rots_per_pose,
+    )
+
+
+def rotamer_score_indices(rotamers):
+    offsets, *indices = rotamer_indices(rotamers)
+    return (
+        offsets,
+        rotamers.pose_ind_for_atom,
+        *indices,
+        rotamers.block_type_ind_for_rot,
+    )
+
+
+class RotamerScoreInputs(NamedTuple):
+    """RotamerSet fields in native argument order."""
+
+    coord_offset_for_rot: Any
+    pose_ind_for_atom: Any
+    first_rot_for_block: Any
+    first_rot_block_type: Any
+    block_ind_for_rot: Any
+    pose_for_rot: Any
+    block_type_ind_for_rot: Any
+    n_rots_for_pose: Any
+    rot_offset_for_pose: Any
+    n_rots_for_block: Any
+    rot_offset_for_block: Any
+    group_for_block: Any
+    max_n_rots_per_pose: int
+
+
+def rotamer_score_inputs(rot, groups):
+    """Each block starts at its global rotamer offset."""
+    return RotamerScoreInputs(
+        *rotamer_score_indices(rot),
+        rot.n_rots_for_pose,
+        rot.rot_offset_for_pose,
+        rot.n_rots_for_block,
+        rot.rot_offset_for_block,
+        groups,
+        rot.max_n_rots_per_pose,
+    )
+
+
+# Each radial term ends with seven palette tables and a scalar cutoff. The
+# topology prefix includes heavy-atom tiles only for LJ/LK.
+RADIAL_TABLES = slice(-8, -1)
+
+
+def ljlk_tables(pbt, atom_types, paths, ligand_typed, params):
+    """Palette order shared by Torch, JAX and portable radial scores."""
+    return atom_types, pbt.n_conn, pbt.conn_atom, paths, ligand_typed, params
+
+
+def elec_tables(pbt, elec):
+    return (
+        elec.charges,
+        pbt.n_conn,
+        pbt.conn_atom,
+        elec.inter,
+        elec.intra,
+        elec.all_ligand_typed,
+    )
+
+
+def fused_radial_tables(lj, elec):
+    """Both palettes include a final global row and share connection tables."""
+    charges, _, _, inter, intra, _, globals_ = elec
+    return (*lj, charges, inter, intra, globals_)
+
+
 def ljlk_elec_payload(lj, elec):
-    """Fused pair parameters for live and archived pose and rotamer scores."""
-    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
+    """Drop the common topology, LJ/LK tiles and trailing neighbor cutoff."""
+    return fused_radial_tables(lj[RADIAL_TABLES], elec[RADIAL_TABLES])
 
 
 def archive_hbond_blocks(tables):
@@ -79,12 +165,15 @@ def _native_hbond_blocks(tables):
     return (*bonds, is_hydrogen, *tiles)
 
 
+HBOND_POLY_TABLE = 19
+
+
 def hbond_payload(p, *, index, real, polynomial):
     """HBond tables in native order. Polynomial coefficients retain float64."""
     return (
         *map(index, _native_hbond_blocks(p[3:18])),
         real(p[18]),
-        polynomial(p[19]),
+        polynomial(p[HBOND_POLY_TABLE]),
         real(p[20]),
         index(p[22]),
     )

@@ -4,8 +4,8 @@ from typing import NamedTuple
 import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
-from tmol_core.io.tensor_plan import pose_score_inputs, rotamer_score_inputs
 from tmol_core.pack.streaming import block_pair_count, packing_windows
+from tmol_core.scoring.plan import pose_score_inputs, rotamer_score_inputs
 
 
 def _reusable_setup(fn):
@@ -19,12 +19,6 @@ def _reusable_setup(fn):
             return fn(*args, **kwargs)
 
     return setup
-
-
-@_reusable_setup
-def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
-    """Own a versioned copy so in-place updates cannot change sibling scorers."""
-    return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
 
 
 class _PoseInputs(NamedTuple):
@@ -149,9 +143,14 @@ class TermScoringModule(torch.nn.Module):
     ):
         super().__init__()
         self.classname = classname
-        # Gradient settings on a rendered term must stay local to that scorer.
+        # Give fixed tables local gradient settings. Keep an existing autograd
+        # edge when a caller supplies a trainable tensor.
         self.term_parameters = [
-            torch.nn.Parameter(t, requires_grad=False) if type(t) is torch.Tensor else t
+            (
+                torch.nn.Parameter(t, requires_grad=False)
+                if type(t) is torch.Tensor and not t.requires_grad
+                else t
+            )
             for t in term_parameters
         ]
         self.term_score_poses = term_score_poses

@@ -8,6 +8,7 @@ from tmol import (
     ScoreFunction,
     ScoreType,
     beta2016_score_function,
+    extended_pose_stack_from_sequences,
     FoldForest,
     MoveMap,
 )
@@ -95,6 +96,48 @@ def test_cart_network_reset_reuses_topology_and_updates_weights(
     # force the caller to build a fresh network.
     sfxn.set_weight(ScoreType.fa_ljatr, 0.0)
     assert not network._reset(sfxn, updated_pose)
+
+
+@pytest.mark.parametrize("kinematic", [False, True])
+def test_reset_checks_the_original_layout(default_database, torch_device, kinematic):
+    pose, other = (
+        extended_pose_stack_from_sequences(seq, device=torch_device)
+        for seq in ("LAA", "IAA")
+    )
+    assert pose.coords.shape == other.coords.shape
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.cart_lengths, 1)
+    args = ()
+    if kinematic:
+        args = FoldForest.reasonable_fold_forest(pose), MoveMap.from_pose_stack(pose)
+        network = _build_kinforest_network(pose, score, *args)
+    else:
+        network = CartesianSfxnNetwork(score, pose)
+
+    original = pose.block_type_ind
+    pose.block_type_ind = other.block_type_ind.clone()
+    assert not network._reset(score, pose, *args)
+
+    # Packing can return equivalent indices in new storage. The renderer
+    # still reads the original storage, even after a successful reset.
+    pose.block_type_ind = original.clone()
+    assert network._reset(score, pose, *args)
+    original.copy_(other.block_type_ind)
+    assert not network._reset(score, pose, *args)
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_reset_checks_rendered_distances(default_database, torch_device, dense):
+    pose = extended_pose_stack_from_sequences("LSV", device=torch_device)
+    if dense:
+        pose.inter_block_bondsep = pose.inter_block_bondsep.to_dense()
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.fa_elec, 1)
+    network = CartesianSfxnNetwork(score, pose)
+    assert network._reset(score, pose)
+    # The kernel reads compact distances even when the pose holds a dense table.
+    pose.bondsep.fill_(6)
+    assert not network._reset(score, pose)
 
 
 def _kin_network_inputs(ubq_pdb, default_database, torch_device):
@@ -192,6 +235,13 @@ def test_kin_network_cuda_graph_matches_eager(ubq_pdb, default_database, torch_d
     weights = graphed.whole_pose_scoring_module.weights.requires_grad_()
     (grad,) = torch.autograd.grad(graphed().sum(), weights)
     expected = eager.whole_pose_scoring_module.unweighted_scores(eager.full_coords)
+    torch.testing.assert_close(grad, expected, rtol=1e-5, atol=1e-3)
+
+    replacement = torch.nn.Parameter(weights * 0.5)
+    graphed.whole_pose_scoring_module.weights = replacement
+    with torch.no_grad():
+        torch.testing.assert_close(graphed(), 0.5 * eager(), rtol=1e-5, atol=1e-3)
+    (grad,) = torch.autograd.grad(graphed().sum(), replacement)
     torch.testing.assert_close(grad, expected, rtol=1e-5, atol=1e-3)
 
 

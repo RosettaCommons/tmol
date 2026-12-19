@@ -28,7 +28,6 @@ from tmol.score.common._scoring_module import (
 )
 from tmol.utility import resolve_device
 from tmol_core.scoring.score_record import (
-    MOVABLE_NAMES,
     ScoreRecord,
     score_term_class,
     score_topology,
@@ -179,20 +178,14 @@ def _export_one_term(term, record):
     expected_cls = TermRotamerScoringModule if rotamers else TermWholePoseScoringModule
     if type(term) is not expected_cls:
         raise ValueError(f"Unsupported scoring module: {type(term).__name__}")
-    kernel = (
-        cls.get_rotamer_score_term_function()
-        if rotamers
-        else cls.get_pose_score_term_function()
-    )
+    kernels = cls._prepared_kernels()
+    kernel = kernels.rotamer if rotamers else kernels.pose
     if (
         type(term.term_score_poses) is not type(kernel)
         or term.term_score_poses != kernel
     ):
         raise ValueError(f"Unsupported score kernel: {name}")
-    if (
-        rotamers
-        and term.packing_score_iterator != cls.get_packing_rotamer_score_term_function()
-    ):
+    if rotamers and term.packing_score_iterator != kernels.packing:
         raise ValueError("Unsupported packing iterator")
     return record.term(
         name,
@@ -254,36 +247,16 @@ def _bind_one_term(
     if len(common) != (13 if rotamers else 12):
         raise ValueError("Incompatible common scoring layout")
     args = tuple(decode(p, True) for p in term["arguments"])
-    if rotamers:
-        mod = TermRotamerScoringModule(
-            name,
-            _RotamerInputs(common),
-            args,
-            cls.get_rotamer_score_term_function(),
-            None,
-            term["cutoff"],
-            cls._shared_rotamer_dispatch,
-            cls._rotamer_dispatch_key,
-            cls.get_packing_rotamer_score_term_function(),
-        )
-    else:
-        if common[3].shape[0] != cshape[0]:
-            raise ValueError("Incompatible common scoring layout")
-        # WholePoseScoringModule handles torch.no_grad() at call time.
-        mod = TermWholePoseScoringModule(
-            name,
-            _PoseInputs(common, decode(term["n_atoms"]), *topology),
-            args,
-            cls.get_pose_score_term_function(),
-            term["cutoff"],
-        )
-        if name in MOVABLE_NAMES:
-            mod._movable_blocks_slot = len(args) - 1
-        if dtype == torch.float64:
-            mod._static_tail_for_coords(
-                torch.empty(0, dtype=torch.float64, device=device)
-            )
-    mod.n_score_types = term["n_score_types"]
+    if not rotamers and common[3].shape[0] != cshape[0]:
+        raise ValueError("Incompatible common scoring layout")
+    inputs = (
+        _RotamerInputs(common)
+        if rotamers
+        else _PoseInputs(common, decode(term["n_atoms"]), *topology)
+    )
+    mod = cls._bind_prepared(inputs, args, term["cutoff"])
+    if not rotamers and dtype == torch.float64:
+        mod._static_tail_for_coords(torch.empty(0, dtype=torch.float64, device=device))
     return mod
 
 

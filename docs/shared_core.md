@@ -90,7 +90,7 @@ The layout selects the existing chemistry, parameter tables, neighbor search
 and C++ namespace. Use `CHARGE_PAIR` for partial charges and electrostatic
 bond paths, with the potential in `tmol/score/elec/potentials/elec.hh`.
 
-Set `channels` to the number of outputs. Implement
+List one name in `channels` for each output, in kernel order. Implement
 `evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
 with the layout's atom parameters. Return an `AtomPairResult` with
 energies and, when requested, derivatives with respect to distance in

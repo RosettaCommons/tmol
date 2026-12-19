@@ -26,6 +26,12 @@ score = scorer(pose_stack.coords)
 Reuse the scorer while coordinates change. Render a new one after changing
 block types, connectivity, atom offsets or batch layout. Scorers accept
 dense or sparse bond distances and copy NumPy topology arrays at render time.
+Set score options and edit parameters before rendering. Rendering again
+applies the new settings while existing scorers keep their original pair
+parameters. Each scorer has its own weights. To change them in place, use
+`scorer.weights.copy_(new_weights)` under `torch.no_grad()`. Assigning a
+tensor created in `torch.inference_mode()` copies it so the scorer can
+track further edits and compute coordinate gradients.
 
 If you plan to differentiate later, create the pose outside
 `torch.inference_mode()`. You can render and evaluate the scorer under
@@ -36,6 +42,13 @@ coords = pose_stack.coords.detach().clone().requires_grad_(True)
 score = scorer(coords).sum()
 score.backward()
 ```
+
+For gradients with respect to the rendered weights, call
+`scorer.weights.requires_grad_(True)` before scoring. On Apple silicon,
+TMol uses the original CPU scorer for these gradients, for float64 input
+and for differentiable rotamer scoring. If you attach a hook or edit a
+parameter on a Metal term, those CPU calls raise an error. Set
+`TMOL_MPS_OFFLOAD=0` before rendering to use the same CPU term throughout.
 
 ## CPU batch throughput
 

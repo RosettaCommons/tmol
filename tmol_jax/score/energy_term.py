@@ -4,7 +4,6 @@ from functools import cache
 from importlib import import_module
 
 import jax
-import jax.numpy as jnp
 
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.scoring.channels import (
@@ -15,6 +14,7 @@ from tmol_core.scoring.channels import (
     TERM_N_BODIES,
 )
 from tmol_core.scoring.plan import SPATIAL_TERMS
+from ._execution import zero_scores
 from .score_types import ScoreType
 
 
@@ -115,7 +115,7 @@ class _NativeEnergyTerm(EnergyTerm):
         channels = len(provided)
         if not params:
             shape = (coords.shape[0],) if channels == 1 else (channels, coords.shape[0])
-            values = jnp.zeros(shape, coords.dtype)
+            values = zero_scores(coords, shape)
         else:
             call_params = (
                 params if movable_blocks is None else (*params, movable_blocks)

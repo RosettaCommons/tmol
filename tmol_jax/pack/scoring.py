@@ -36,7 +36,7 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
+from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
@@ -198,13 +198,6 @@ def _evaluate(
 
 
 def coordinate_vjp(coords, parameters, evaluate):
-    parameters = tuple(
-        jax.lax.stop_gradient(
-            p.astype(coords.dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p
-        )
-        for p in parameters
-    )
-
     @jax.custom_vjp
     def value(x, *args):
         return evaluate(x, args)
@@ -216,7 +209,7 @@ def coordinate_vjp(coords, parameters, evaluate):
             *(None for _ in res[1]),
         ),
     )
-    return value(coords, *parameters)
+    return value(coords, *fixed_params(parameters, coords.dtype))
 
 
 _GRADIENT_SCRATCH = frozenset(
@@ -843,10 +836,17 @@ def _weighted_entries(x, entries, candidates, diag_cache):
         else:
             all_values[index] = entry.combine(vals, all_values[index])
     if not all_values:
-        return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
+        return _empty_entries(x)
     if len(all_values) == 1:
         return all_values[0], all_indices[0]
     return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
+
+
+def _empty_entries(coords, channels=None):
+    """Use empty input slices so JAX retains the device when there are no pairs."""
+    empty = coords[:0]
+    shape = (0,) if channels is None else (len(channels), 0)
+    return empty.reshape(shape), empty.T.astype(jnp.int32)
 
 
 class RotamerScorer:
@@ -1233,11 +1233,8 @@ def _compiled_rotamer_execution(
                 all_values[slot] = (
                     all_values[slot].at[lanes].set(values, unique_indices=True)
                 )
-        if not all_values:
-            return (
-                jnp.zeros((0,) if sum_terms else (len(channels), 0), x.dtype),
-                jnp.zeros((3, 0), jnp.int32),
-            )
+        if not any(v.shape[-1] for v in all_values):
+            return _empty_entries(x, None if sum_terms else channels)
         return jnp.concatenate(all_values, axis=-1), jnp.concatenate(
             all_indices, axis=1
         )

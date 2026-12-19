@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 import time
-import warnings
 
 import attrs
 import numpy
@@ -19,12 +18,17 @@ from tmol.kinematics._kinematics import (
     PoseStackKinematicsModule,
 )
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol_core.pose.pose_stack import PoseStack
-from tmol.score._score_function import ScoreFunction
-from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
+from tmol.score._score_function import ScoreFunction, _RenderedTopology
+from tmol.score.common._cuda_graph import (
+    capture_guard,
+    capture_scoring_graphs,
+    replay_scoring_graph,
+)
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.kinematics.fold_forest import FoldForest
+from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.pose.pose_stack import PoseStack
 
 
 class _ReusableSfxnNetwork(torch.nn.Module):
@@ -40,6 +44,24 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             score_function._options_version,
         )
         self.pose_stack = pose_stack
+        # A reset may replace the pose, but the scorer still reads the tensors
+        # from this render. Packing can replace the two block arrays by equal copies.
+        self._constraints = pose_stack.constraint_set
+        self._connections = pose_stack.inter_residue_connections
+        self._bondsep = pose_stack.inter_block_bondsep
+        self._coord_dtype = pose_stack.coords.dtype
+        distances = ()
+        if isinstance(self._bondsep, InterBlockBondsep):
+            distances = ("near_blocks", "bondsep")
+        elif self._bondsep is not None:
+            distances = ("inter_block_bondsep",)
+            # Pair terms also hold the compact tables derived from dense input.
+            if any(
+                getattr(t, "block_neighbor_cutoff", None) is not None
+                for t in wpsm.term_modules
+            ):
+                distances += ("near_blocks", "bondsep")
+        self._layout = _RenderedTopology(pose_stack, distances=distances)
 
         # Line searches amplify rounding in the sum of atomic forces.
         # Configure this minimizer's plan before either CUDA graph is captured.
@@ -59,24 +81,11 @@ class _ReusableSfxnNetwork(torch.nn.Module):
                 self._score_function._terms_version,
                 self._score_function._options_version,
             )
-            and pose_stack.packed_block_types is self.pose_stack.packed_block_types
-            and pose_stack.constraint_set is self.pose_stack.constraint_set
-            and pose_stack.coords.shape == self.pose_stack.coords.shape
-            and pose_stack.coords.dtype == self.pose_stack.coords.dtype
-            and pose_stack.inter_residue_connections
-            is self.pose_stack.inter_residue_connections
-            and pose_stack.inter_block_bondsep is self.pose_stack.inter_block_bondsep
-        )
-
-    def _has_matching_block_layout(self, pose_stack: PoseStack) -> bool:
-        return (
-            pose_stack.block_type_ind is self.pose_stack.block_type_ind
-            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
-        ) and (
-            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-            or torch.equal(
-                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
-            )
+            and pose_stack.constraint_set is self._constraints
+            and pose_stack.coords.dtype == self._coord_dtype
+            and pose_stack.inter_residue_connections is self._connections
+            and pose_stack.inter_block_bondsep is self._bondsep
+            and self._layout.matches(pose_stack)
         )
 
     def _copy_score_weights(self, score_function: ScoreFunction) -> None:
@@ -120,6 +129,12 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         cuda_graph: bool | str = False,
     ):
         super().__init__()
+        # Scoring also accepts block masks, but the optimizer indexes atoms.
+        if coord_mask is not None and coord_mask.shape != pose_stack.coords.shape[:2]:
+            raise ValueError(
+                f"coord_mask must select atoms with shape {tuple(pose_stack.coords.shape[:2])}, "
+                f"got {tuple(coord_mask.shape)}"
+            )
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, cuda_graph=False, movable_blocks=coord_mask
         )
@@ -168,13 +183,11 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
             return False
         if (coord_mask is None) != self._uses_default_coord_mask:
             return False
-        if (
-            coord_mask is not None
-            and coord_mask is not self.coord_mask
-            and not torch.equal(coord_mask, self.coord_mask)
-        ):
-            return False
-        return self._has_matching_block_layout(pose_stack)
+        return (
+            coord_mask is None
+            or coord_mask is self.coord_mask
+            or torch.equal(coord_mask, self.coord_mask)
+        )
 
     def _reset(
         self, score_function: ScoreFunction, pose_stack: PoseStack, coord_mask=None
@@ -511,10 +524,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         """Capture DOF-to-score evaluation for this fixed topology."""
         if not self.masked_dofs.is_cuda:
             raise ValueError("CUDA graphs require CUDA degrees of freedom")
-        if mode not in ("forward", "forward_backward", "both"):
-            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
-        from tmol.score._score_function import _InferenceCUDAGraph
-
         graph_module = _KinematicScoringModule(
             self.kin_module,
             self.whole_pose_scoring_module._graph_capturable_module(
@@ -525,24 +534,14 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             self._dof_flat_idx,
             self._atom_idx,
         )
-        if mode in ("forward", "both") and "forward" not in self._cuda_graphs:
-            self._cuda_graphs["forward"] = _InferenceCUDAGraph(
-                graph_module, self.masked_dofs
-            )
-        if mode in ("forward_backward", "both") and "autograd" not in self._cuda_graphs:
-            sample = self.masked_dofs.detach().clone().requires_grad_(True)
-            with (
-                torch.cuda.device(sample.device),
-                torch.enable_grad(),
-                warnings.catch_warnings(),
-            ):
-                warnings.filterwarnings(
-                    "ignore",
-                    message="The AccumulateGrad node's stream does not match",
-                )
-                self._cuda_graphs["autograd"] = CapturedScoringGraph(
-                    graph_module, sample
-                )
+        capture_scoring_graphs(
+            self._cuda_graphs,
+            self.whole_pose_scoring_module.weights,
+            self.masked_dofs,
+            mode,
+            forward=graph_module,
+            autograd=graph_module,
+        )
         return self
 
     @property
@@ -571,7 +570,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             and self.move_map_copy is not None
             and _same_fold_forest(fold_forest, self.fold_forest_copy)
             and _same_move_map(move_map, self.move_map_copy)
-            and self._has_matching_block_layout(pose_stack)
         )
 
     def _reset(
@@ -607,16 +605,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         return True
 
     def forward(self) -> torch.Tensor:
-        grad = torch.is_grad_enabled()
-        graph = self._cuda_graphs.get("autograd" if grad else "forward")
-        if (
-            graph is not None
-            and not self.whole_pose_scoring_module._requires_eager_terms()
-            and (not grad or graph.matches_trainable())
-        ):
-            scores = graph(self.masked_dofs)
-            return scores.clone() if grad else scores
-        return self._kinematic_scoring(self.masked_dofs)
+        scores = replay_scoring_graph(
+            self._cuda_graphs, self.whole_pose_scoring_module, self.masked_dofs
+        )
+        return (
+            scores if scores is not None else self._kinematic_scoring(self.masked_dofs)
+        )
 
     def pose_stack_from_dofs(self) -> PoseStack:
         return attrs.evolve(self.pose_stack, coords=self.full_coords)
@@ -948,7 +942,11 @@ def run_cart_min(
     verbose: bool = False,
     cuda_graph: bool | None = None,
 ) -> PoseStack:
-    """Run minimization on a PoseStack in Cartesian coordinate space."""
+    """Minimize Cartesian coordinates, optionally moving only selected atoms.
+
+    Set ``coord_mask`` to a boolean array shaped ``[pose, atom]`` on the
+    pose's device. Each true entry allows all three coordinates to move.
+    """
     use_graph = (
         pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo
         if cuda_graph is None

@@ -34,7 +34,7 @@ from tmol_core.scoring.score_function import (
     normalized_movable_blocks,
 )
 from tmol_jax._compilation import jit_without_autotuning
-from ._execution import WholePoseScorer, render_execution
+from ._execution import WholePoseScorer, render_execution, zero_scores
 from .energy_term import EnergyTerm
 from .score_types import ScoreType
 
@@ -119,12 +119,8 @@ def _evaluate_whole_pose(coords, prepared, sum_terms, apply_weights, plan):
             energies.update(evaluate(state, coords, **extra))
     selected = tuple(st for st in channels if st not in combined)
     if not selected:
-        result = sum(
-            weighted_terms,
-            jnp.zeros(
-                (coords.shape[0],) if sum_terms else (0, coords.shape[0]), coords.dtype
-            ),
-        )
+        shape = (coords.shape[0],) if sum_terms else (0, coords.shape[0])
+        result = sum(weighted_terms) if weighted_terms else zero_scores(coords, shape)
     else:
         values = jnp.stack([energies[st] for st in selected])
         if apply_weights:

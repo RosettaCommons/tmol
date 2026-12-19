@@ -7,24 +7,24 @@ from typing import Any
 import jax
 import numpy as np
 
-from tmol_core.io.tensor_plan import (
-    conformer_record,
-    packing_topology,
-    pose_score_inputs,
-    rotamer_score_inputs,
-)
+from tmol_core.io.tensor_plan import conformer_record, packing_topology
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.scoring.channels import RESIDUE_SCORES, TERM_CHANNELS
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
-from tmol_core.scoring.plan import archive_hbond_blocks
+from tmol_core.scoring.plan import (
+    archive_hbond_blocks,
+    pose_score_inputs,
+    rotamer_score_inputs,
+)
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
+    _validate_native_connections,
     na_block_parameters,
     prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
@@ -66,33 +66,24 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if layout in ("ljlk", "elec"):
-        # Reuse the live radial term's validated palette, including charge overrides.
-        params, cutoff, _ = term.setup_for_pose_stack(pose_stack)
-        all_lig, *tables, globals_ = jax.device_get(params[-5:])
+        _validate_native_connections(pbt)
+        tables, cutoff = term._radial_tables(pose_stack)
+        # Reuse the common connection tables in each record.
+        atoms, *tail = jax.device_get((tables[0], *tables[3:]))
+        tiles = ()
         if layout == "ljlk":
-            types, dists, type_p = tables
-            n_hvy, hvy = prepared_palette(
+            tiles = prepared_palette(
                 pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
             )
-            prefix = (n_hvy, hvy, _as_host_i32(types))
-            paths = (
-                _as_host_i32(dists),
-                _as_host_i32(all_lig),
-                np.ascontiguousarray(type_p, np.float32),
-            )
-        else:
-            charges, inter, intra = tables
-            prefix = (np.ascontiguousarray(charges, np.float32),)
-            paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
         args = (
             near_blocks,
             bondsep,
             n_atoms_bt,
-            *prefix,
+            *tiles,
+            np.ascontiguousarray(atoms),
             n_conn_bt,
             conn_atom_bt,
-            *paths,
-            np.ascontiguousarray(globals_, np.float32),
+            *map(np.ascontiguousarray, tail),
             cutoff,
         )
     elif layout == "hbond":
