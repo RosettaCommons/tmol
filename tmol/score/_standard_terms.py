@@ -738,7 +738,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
     @classmethod
     def get_pose_score_term_function(cls) -> Callable:
-        return cls.pose_score_lk_ball
+        return cls._score_lk_ball_pose
 
     @classmethod
     def get_rotamer_score_term_function(cls) -> Callable:
@@ -829,8 +829,23 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def _generate_waters(args):
         return _score_bridge("water_gen")(args[0], args[1:])
 
+    def _direct_lk_ball_args(self, args):
+        """Flatten the original pose and annotation arguments for direct calls."""
+        if not isinstance(args[-5], PoseStack):
+            return args
+        params = self._lk_ball_parameters(*args[-5:-2])
+        if args[0].dtype == torch.float64:
+            _convert_float64(params)
+        return (*args[:-5], *params, *args[-2:])
+
+    def pose_score_lk_ball(self, *args):
+        return self._score_lk_ball_pose(*self._direct_lk_ball_args(args))
+
+    def rotamer_score_lk_ball(self, *args):
+        return self.get_rotamer_score_term_function()(*self._direct_lk_ball_args(args))
+
     @classmethod
-    def pose_score_lk_ball(cls, *args):
+    def _score_lk_ball_pose(cls, *args):
         common, params, (pairs, neighbors) = args[:13], args[13:-2], args[-2:]
         groups = params[29]
         if groups is False:
@@ -854,6 +869,10 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         if hb is None or lk is None:
             lk = self.setup_packed_block_types(pbt)
             hb = pbt.hbpbt_params
+        return self._lk_ball_parameters(pose_stack, hb, lk)
+
+    def _lk_ball_parameters(self, pose_stack, hb, lk):
+        pbt = pose_stack.packed_block_types
         sep = pose_stack.inter_block_bondsep
         return [
             *self._water_parameters(pose_stack, hb),

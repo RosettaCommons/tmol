@@ -8,6 +8,7 @@ import torch
 
 from tests.data import DATA
 from tests.scientific.pose import pdb_fragment
+from tests.scientific.score import repack_rotamers
 from tests.scientific.score.masks import block_mask
 import tmol
 from tmol.io.details._missing_atoms import (
@@ -205,6 +206,39 @@ def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     ).render_whole_pose_scoring_module(target)
     live = expected.coords.detach().double().requires_grad_()
     _check_grad(bound.scorer(live), score(live), live)
+
+
+def test_lk_ball_direct_calls_match_rendered_tables(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 6)
+    pose, rots = repack_rotamers(tmol, pose, default_database)
+    term = tmol.score.LKBallEnergyTerm(default_database, device=torch_device)
+    pbt = pose.packed_block_types
+    lk = term.setup_packed_block_types(pbt)
+    term.setup_poses(pose)
+    # Before portable scoring the last three term arguments were objects.
+    tables = (pose, pbt.hbpbt_params, lk)
+    whole = term.render_whole_pose_scoring_module(pose)
+    sparse = term.render_rotamer_scoring_module(pose, rots)
+    coords = pose.coords.double().requires_grad_()
+    direct, _ = term.pose_score_lk_ball(
+        coords.flatten(0, 1),
+        *whole.common_parameters,
+        *tables,
+        False,
+        whole._empty_block_neighbors,
+    )
+    _check_grad(direct, whole(coords), coords)
+    coords = rots.coords.double().requires_grad_()
+    tail = sparse._static_tail_for_coords(coords)
+    for params in (tables, tail[len(sparse.common_parameters) : -1]):
+        expected, indices = sparse(coords)
+        direct, pairs = term.rotamer_score_lk_ball(
+            coords, *sparse.common_parameters, *params, True, indices
+        )
+        torch.testing.assert_close(pairs, indices)
+        _check_grad(direct, expected, coords)
 
 
 def test_opth_water_cache_lifetime(torch_device):
