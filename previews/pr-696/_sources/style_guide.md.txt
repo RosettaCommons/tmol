@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 1
+Version: 2
 
 See [native kernels and backend architecture](#native-kernels-and-backend-architecture)
 for C++, CUDA, Metal and adapter changes.
@@ -210,6 +210,9 @@ option (API005). Everything after it is keyword-only, in the same order.
   primary input of `inject_params_file(param_db, path)`.
 - An index into a configuration object follows that object: `score_type`
   follows `score_function`.
+- The `unknown_residues` policy follows the environment that defines which
+  residues are known. Keep it keyword-only so positional `context`, `param_db`
+  and `canonical_ordering` arguments retain their existing positions.
 - Tensor options follow PyTorch's order
   (`torch.zeros(*size, dtype=None, device=None, requires_grad=False)`).
   Methods named `to` are exempt and follow `torch.Tensor.to(device, dtype)`.
