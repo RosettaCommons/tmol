@@ -126,6 +126,27 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
                 dataset(keys, xs.at[1, 0].set(np.nan))
 
 
+def test_batch_diagnostics_require_matching_channels(
+    backend, api, device, tmp_path, default_database, pose
+):
+    store = api.score.EnergyTensorStore
+    with store.writer(tmp_path) as writer:
+        for key in ("ref", "fa_elec", "fa_lk"):
+            score = api.ScoreFunction(default_database, device=device)
+            score.set_weight(api.ScoreType[key], 1.0)
+            writer.add_pose(key, pose, scorer=score, optimize_hydrogens=False)
+    store.seal(tmp_path)
+    with store(tmp_path, device=device) as dataset:
+        h = dataset["ref"].heavy_coords(pose)
+        # Ref and Elec each occupy one column, but the column means different things.
+        for key in ("fa_elec", "fa_lk"):
+            keys = ["ref", key]
+            expected = [backend.numpy(dataset.score(k, h)).item() for k in keys]
+            np.testing.assert_allclose(backend.numpy(dataset(keys, [h, h])), expected)
+            with pytest.raises(ValueError, match="score channels"):
+                dataset(keys, [h, h], sum_terms=False)
+
+
 def test_leaf_source_order_accepts_integer_indices(api, backend, pose):
     render = api.score.render_leaf_atom_module
     builder = render(pose)

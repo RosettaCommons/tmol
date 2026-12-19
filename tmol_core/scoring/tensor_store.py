@@ -981,6 +981,8 @@ class BaseEnergyTensorStore:
     def _bind_plan(self, key: str, plan: Any) -> Any:
         row = self.rows[key]
         bound = plan.bind(self.parameters, dtype=self.score_dtype)
+        # Registered terms determine the order and width of diagnostic columns.
+        bound._score_terms = tuple(t["name"] for t in plan._state["scoring"]["terms"])
         if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
             raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
         if self.parameters.nbytes > self.max_parameter_bytes:
@@ -1239,7 +1241,8 @@ class BaseEnergyTensorStore:
 
         Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns [batch]
-        or [batch, n_score_types] when sum_terms=False. JAX uses eager execution.
+        or [batch, n_score_types] when sum_terms=False. Per-term diagnostics
+        require matching score channels across keys. JAX uses eager execution.
         """
         if isinstance(keys, str):
             raise TypeError(
@@ -1265,6 +1268,13 @@ class BaseEnergyTensorStore:
             seeds = [int(seed)] * len(key_list)
         staged = self.acquire_batch(key_list)
         bounds = [staged[k] for k in key_list]
+        if not sum_terms and any(
+            b._score_terms != bounds[0]._score_terms for b in staged.values()
+        ):
+            raise ValueError(
+                "sum_terms=False requires matching score channels across keys. "
+                "Use store.score(key, coords, sum_terms=False) for separate reports."
+            )
         heavies = [
             b.heavy_coords(c[: b.n_heavy] if is_padded_array else c)
             for b, c in zip(bounds, heavy_coords, strict=True)

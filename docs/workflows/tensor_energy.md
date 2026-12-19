@@ -105,7 +105,10 @@ with EnergyTensorStore(root, device=device) as store:
   `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
   `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
 - Keys, samples, per-pose seeds and energies follow batch order. A single seed
-  applies to every sample. Use `sum_terms=False` for per-term diagnostics only.
+  applies to every sample.
+- Use `sum_terms=False` for per-term diagnostics. All keys must have the same
+  score channels in the same order. Weights can differ. For different channels,
+  request totals or call `store.score(key, coords, sum_terms=False)` per key.
 - Total-score gradients include how hydrogens move with their heavy atoms.
   OptH chooses an orientation once per evaluation. Both backends hold that
   choice fixed while differentiating the hydrogen positions. The energy can
