@@ -304,6 +304,15 @@ class _BoundWholePoseScorer(WholePoseScoringModule):
         return super().__call__(coords, sum_terms, apply_weights)
 
 
+def _gpu_storage_bytes(tensors, *, borrowed=()):
+    """Count distinct allocations in a group of tensors on one device."""
+    if not tensors or not tensors[0].is_cuda:
+        return 0
+    owned = {t.untyped_storage() for t in tensors}
+    owned.difference_update(t.untyped_storage() for t in borrowed)
+    return sum(storage.nbytes() for storage in owned)
+
+
 @_reusable_setup
 def _bind_scorer(
     st: dict[str, Any], parameters: ScoringTensorParameters, dtype: torch.dtype
@@ -315,6 +324,10 @@ def _bind_scorer(
     device = parameters.device
     local = {k: t.to(device) for k, t in st["tensors"].items()}
     local_f64: dict[str, torch.Tensor] = {}
+    # The record and parameter bundle have separate budgets. Only the tables
+    # this scorer uses matter, even in a store with many different palettes.
+    borrowed = list(local.values())
+    derived = []
 
     def decode(val: tuple[str, Any], target=torch.float32) -> torch.Tensor | _Scalar:
         kind, item = val
@@ -325,7 +338,9 @@ def _bind_scorer(
                 return local_f64[item]
             return local[item]
         if kind == "shared":
-            return parameters._resolve(item, target)
+            table = parameters._resolve(item, target)
+            borrowed.append(table)
+            return table
         if kind == "scalar" and type(item) in (int, float, bool, type(None)):
             return item
         raise ValueError("Invalid scoring tensor reference")
@@ -340,6 +355,7 @@ def _bind_scorer(
         if conns is None and sep:
             shape = (*decode(sep[0]).shape[:2], ports, 2)
             conns = torch.full(shape, -1, dtype=torch.int32, device=device)
+            derived.append(conns)
         topology = conns, InterBlockBondsep(*map(decode, sep)) if sep else None
     mods = [
         _bind_one_term(
@@ -361,14 +377,24 @@ def _bind_scorer(
     ):
         raise ValueError("Incompatible scoring weights")
     if rotamers:
-        return RotamerScoringModule(w, mods), cshape, 0
-    wsm = _BoundWholePoseScorer(w, mods, cshape, dtype)
-    probe = torch.empty((int(cshape[0]), int(cshape[1]), 3), dtype=dtype, device=device)
-    plan = wsm._get_whole_pose_plan(probe)
-    if plan is not None and dtype == torch.float64:
-        plan._tensors_for_dtype(torch.float64)
-    f64_b = sum(t.nbytes for t in local_f64.values()) if device.type == "cuda" else 0
-    return wsm, cshape, f64_b
+        scorer = RotamerScoringModule(w, mods)
+        for dispatch in topology.values():
+            derived.extend(dispatch)
+    else:
+        scorer = _BoundWholePoseScorer(w, mods, cshape, dtype)
+        # Plan selection only checks the rank, dtype and device.
+        probe = torch.empty((0, 0, 3), dtype=dtype, device=device)
+        plan = scorer._get_whole_pose_plan(probe)
+        if plan is not None:
+            if dtype == torch.float64:
+                plan._tensors_for_dtype(dtype)
+            derived.extend(plan._static_tensors())
+    derived.append(scorer.weights)
+    derived.extend(local_f64.values())
+    for mod in mods:
+        if isinstance(mod, ZeroTermPoseScoringModule):
+            derived.extend(mod.buffers())
+    return scorer, cshape, _gpu_storage_bytes(derived, borrowed=borrowed)
 
 
 def _resolve_torch_score_dtype(dtype: torch.dtype | None) -> torch.dtype:
@@ -472,10 +498,10 @@ class TensorModule(BaseTensorModule):
 
     @staticmethod
     def _bind_scorer(state, parameters, dtype=torch.float32):
-        scorer, shape, f64_bytes = _bind_scorer(state, parameters, dtype)
+        scorer, shape, local_bytes = _bind_scorer(state, parameters, dtype)
         if not isinstance(scorer, WholePoseScoringModule):
             raise ValueError("Whole-pose tensor scorer expected")
-        return scorer, shape, f64_bytes
+        return scorer, shape, local_bytes
 
 
 render_leaf_atom_module = TensorModule.render_leaf_atom_module

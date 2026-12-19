@@ -378,7 +378,7 @@ def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device
         _, key = term["common"][11]
         state["tensors"][key] = torch.empty((0, 0), dtype=torch.int32, device="cpu")
     with torch.inference_mode():
-        bound, _, _ = _bind_scorer(state, params.to(torch_device), torch.float32)
+        bound, _, owned = _bind_scorer(state, params.to(torch_device), torch.float32)
 
     x = rots.coords.detach().double().requires_grad_()
     indices = []
@@ -389,6 +389,10 @@ def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device
         _check_grad(actual, expected, x)
         indices.append(pairs)
     assert indices[0].is_set_to(indices[1])
+    # Charge the two dispatch tables once across both terms.
+    dispatch = bound.term_modules[0]._static_tail_f32[-3:-1]
+    cost = bound.weights.nbytes + sum(t.nbytes for t in dispatch)
+    assert owned == (cost if torch_device.type == "cuda" else 0)
 
 
 def test_lk_ball_direct_calls_match_rendered_tables(
@@ -471,6 +475,33 @@ def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatc
     plan = EnergyTensorPlan.from_pose(pose)
     assert plan._state["packing"] is not None
     assert plan.bind().source_heavy_to_packed.device.type == "cpu"
+
+
+@requires_cuda
+def test_cuda_cache_budget_includes_prepared_opth_indices(ubq_pdb, tmp_path):
+    pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"))
+    root = EnergyTensorStore.from_poses(tmp_path, {"a": pose})
+    with EnergyTensorStore(root, device="cuda", dtype=torch.float32) as store:
+        bound = store["a"]
+        record = bound.source_heavy_to_packed.untyped_storage().nbytes()
+        opth = bound._opth
+        indices = (
+            opth._layout,
+            *opth._ig,
+            opth.conformers._conformer_ids,
+            opth.conformers._original_ids,
+        )
+        cost = bound._owned_gpu_bytes()
+        assert cost >= record + sum(t.nbytes for t in indices)
+        assert store.stats()["cached_gpu_bytes"] == cost
+        # A plan can be scored even if it is too large to retain.
+        store.clear_cache()
+        store.max_cached_gpu_bytes = cost - 1
+        assert store["a"].n_heavy == bound.n_heavy
+        assert store.stats()["cached_entries"] == 0
+        store.max_cached_gpu_bytes = cost
+        assert store["a"].n_heavy == bound.n_heavy
+        assert store.stats()["cached_gpu_bytes"] == cost
 
 
 @requires_cuda

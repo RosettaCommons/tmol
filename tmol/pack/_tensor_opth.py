@@ -21,6 +21,7 @@ from tmol.score._energy_tensor_plan import (
     ScoringTensorParameters,
     _bind_scorer,
     _export_scorer,
+    _gpu_storage_bytes,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
 from tmol_core.pack.tensor_opth import BaseTensorOptH
@@ -189,7 +190,7 @@ class _BoundTensorOptH(BaseTensorOptH):
         if self._has_molten_blocks:
             self._layout = torch.as_tensor(self._layout, device=device)
             self.conformers = _OptHConformerPlan(state["conformers"], device)
-            self.scorer, _, _ = _bind_scorer(
+            self.scorer, _, self._scorer_bytes = _bind_scorer(
                 state["scoring"], parameters, torch.float32
             )
             if not isinstance(self.scorer, RotamerScoringModule):
@@ -197,9 +198,14 @@ class _BoundTensorOptH(BaseTensorOptH):
 
     @property
     def _owned_static_gpu_bytes(self) -> int:
-        if self.device.type != "cuda" or not self._has_molten_blocks:
+        if not self._has_molten_blocks:
             return 0
-        return self._layout.nbytes + sum(t.nbytes for t in self._ig)
+        conf = self.conformers
+        tensors = [self._layout, *self._ig, conf._original_ids, conf._conformer_ids]
+        if conf._correction is not None:
+            chi, layout = conf._correction
+            tensors.extend((chi, *layout))
+        return self._scorer_bytes + _gpu_storage_bytes(tensors)
 
     def _gather_chosen(
         self, rotamer_coords: torch.Tensor, top_assignment: torch.Tensor

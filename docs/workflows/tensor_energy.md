@@ -123,9 +123,24 @@ with EnergyTensorStore(root, device=device) as store:
   choice fixed while differentiating the hydrogen positions. The energy can
   change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
-  Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
+  Group structures of similar size and check `store.stats()` when tuning memory use.
 - To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
   Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
+
+### Set memory limits
+
+Pass byte limits when opening `EnergyTensorStore`:
+
+- `max_batch_bytes` limits the decoded records for distinct keys in a batch.
+- `max_parameter_bytes` covers shared tables, including conversions for the
+  scoring precision and native indices.
+- `max_cached_gpu_bytes` limits the plans retained for reuse. PyTorch counts
+  the record and additional CUDA storage for the prepared scorer and OptH.
+  A larger plan still runs but leaves the cache unchanged. Set this limit
+  to zero to disable caching.
+
+Leave room for input coordinates, active batches, working memory and any
+plans you keep after the store evicts them.
 
 ## Prepare a dataset
 

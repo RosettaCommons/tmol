@@ -152,6 +152,15 @@ class WholePosePlan:
         plan._reset_caches()
         return plan
 
+    def _static_tensors(self):
+        """Tensors retained by the plan before its first score."""
+        yield self._slot_src
+        yield self._slot_mask
+        yield from self._head_f32
+        yield from self._tail_f32
+        yield from self._head_f64 or ()
+        yield from self._tail_f64 or ()
+
     def _validate_inputs(self, coords, weights, frozen_offset) -> None:
         for label, t in (
             ("coordinates", coords),
