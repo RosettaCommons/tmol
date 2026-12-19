@@ -209,9 +209,7 @@ class TermWholePoseScoringModule(TermPoseScoringModule):
         )
         self._inter_residue_connections = pose_stack.inter_residue_connections
         self._inter_block_bondsep = (
-            pose_stack.inter_block_bondsep
-            if block_neighbor_cutoff is not None
-            else None
+            pose_stack._ensure_bondsep() if block_neighbor_cutoff is not None else None
         )
         self.score_only_in_no_grad = score_only_in_no_grad
 

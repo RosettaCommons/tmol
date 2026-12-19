@@ -586,6 +586,12 @@ class ScoreFunction(ScoreTermLifecycle):
             modules.append(m)
         return modules
 
+    def _prepare_pose(self, pose_stack):
+        # Share one snapshot of mutable host indices across all rendered terms.
+        pose_stack = pose_stack._snapshot_host_topology()
+        self.pre_work_initialization(pose_stack)
+        return pose_stack
+
     def render_whole_pose_scoring_module(
         self,
         pose_stack: PoseStack,
@@ -595,7 +601,7 @@ class ScoreFunction(ScoreTermLifecycle):
         include_frozen_energy: bool = True,
     ) -> "WholePoseScoringModule":
         """Render a callable that repeatedly scores one fixed pose topology."""
-        self.pre_work_initialization(pose_stack)
+        pose_stack = self._prepare_pose(pose_stack)
         plan = (
             None
             if cuda_graph
@@ -658,7 +664,7 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         interaction_only: bool = False,
     ) -> "BlockPairScoringModule":
-        self.pre_work_initialization(pose_stack)
+        pose_stack = self._prepare_pose(pose_stack)
         term_modules = self._render_terms(
             self.all_terms(),
             lambda t: t.render_block_pair_scoring_module(
@@ -699,7 +705,7 @@ class ScoreFunction(ScoreTermLifecycle):
         pose_stack: PoseStack,
         rotamer_set: "RotamerSet",  # noqa: F821
     ) -> "RotamerScoringModule":
-        self.pre_work_initialization(pose_stack)
+        pose_stack = self._prepare_pose(pose_stack)
         plan = self._mps_offload_plan(
             pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
         )

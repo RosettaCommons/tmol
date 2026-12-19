@@ -283,9 +283,10 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
         global_params = torch.stack(
             ljlk_global_columns(self.global_params, self.soft_repulsive), dim=1
         )
+        sep = pose_stack._ensure_bondsep()
         return [
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             pbt.n_atoms,
             ann[0],
             ann[1],
@@ -458,9 +459,10 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         pbt = pose_stack.packed_block_types
         key = _elec_key(self._packed_annotation_key, pbt.active_block_types)
         p = _scoring_annotation(self, pbt, "_elec_annotation", key)
+        sep = pose_stack._ensure_bondsep()
         return [
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             pbt.n_atoms,
             p.charges,
             pbt.n_conn,
@@ -573,11 +575,12 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
                 derived_atom_inds = base_indices
                 derived_coords = common_args[0].new_empty((0, 3, 3))
         pbt = pose_stack.packed_block_types
+        sep = pose_stack._ensure_bondsep()
         return (
             *common_args,
             pose_stack.inter_residue_connections,
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             *native_bond_inputs(pbt),
             pbt.bond_separation,
             *_hbond_tiles(hb),
@@ -792,11 +795,12 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
     def _score_base_args(self, common_args, pose_stack, lk, block_pair):
         pbt = pose_stack.packed_block_types
+        sep = pose_stack._ensure_bondsep()
         args = [
             *common_args,
             pose_stack.inter_residue_connections,
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             pbt.n_atoms,
             pbt.n_conn,
             pbt.conn_atom,
