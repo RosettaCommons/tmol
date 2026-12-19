@@ -23,7 +23,8 @@ from tmol.score._energy_tensor_plan import (
     _export_scorer,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
-from tmol_core.pack.tensor_opth import BaseTensorOptH, validate_opth_coords
+from tmol_core.pack.tensor_opth import BaseTensorOptH
+from tmol_core.scoring.tensor_energy import validate_pose_coords
 
 _RNG_TLS = threading.local()
 
@@ -90,7 +91,7 @@ class _OptHConformerPlan:
     def build(self, coords: torch.Tensor) -> torch.Tensor:
         from tmol.kinematics.compiled._compiled_ops import _forward_only_op
 
-        validate_opth_coords(
+        validate_pose_coords(
             coords, self.coordinate_shape, self.dof_source.device, torch.float32
         )
         flat = coords.reshape(-1, 3)

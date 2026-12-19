@@ -13,7 +13,6 @@ from typing import Any, Self, TYPE_CHECKING
 import numpy as np
 import zstandard
 
-from tmol_core.pack.tensor_opth import validate_opth_coords
 from tmol_core.runtime import Array, Device, DType
 from tmol_core.scoring.score_record import TENSOR_SCORE_SCHEMA
 
@@ -444,6 +443,19 @@ class _TensorRecord:
         )
 
 
+def validate_pose_coords(coords, shape, device, dtype, *, tracers=()):
+    """Check the full-pose inputs to a bound scoring or OptH kernel."""
+    if (
+        coords.shape != shape
+        or coords.dtype != dtype
+        or (not isinstance(coords, tracers) and coords.device != device)
+    ):
+        raise ValueError(
+            f"Expected full-pose coordinate layout {tuple(shape)} "
+            f"with dtype {dtype} on {device}"
+        )
+
+
 class BaseTensorModule(_TensorRecord):
     """A portable, callable stage of a fixed-topology energy calculation."""
 
@@ -520,8 +532,7 @@ class BaseTensorModule(_TensorRecord):
         self.device = parameters.device
         kind = state["kind"]
         if kind == "scoring":
-            self._call, shape, _ = self._bind_scorer(state["scoring"], parameters)
-            self._score_shape = tuple(shape)
+            self._call, _, _ = self._bind_scorer(state["scoring"], parameters)
         else:
             coords = self._coordinates_cls(state, parameters)
             if kind == "leaf":
@@ -532,17 +543,6 @@ class BaseTensorModule(_TensorRecord):
 
     def __call__(self, coords: Array, **kwargs: Any) -> Array:
         """Evaluate this stage with new coordinates."""
-        if self._state["kind"] == "scoring" and (
-            coords.shape != self._score_shape
-            or coords.dtype != self._coordinates_cls._float_dtypes[0]
-            or (
-                not isinstance(coords, self._coordinates_cls._tracers)
-                and coords.device != self.device
-            )
-        ):
-            raise ValueError(
-                "Scoring requires the prepared float32 coordinate layout and device"
-            )
         return self._call(coords, **kwargs)
 
     def to(self, device: Device) -> Self:
@@ -760,7 +760,7 @@ class BaseBoundCoordinates:
     def _check_opth_layout(self, coords):
         if isinstance(coords, self._tracers):
             raise ValueError("OptH coordinates differ from the prepared layout")
-        validate_opth_coords(
+        validate_pose_coords(
             coords,
             self.coordinate_shape,
             self.source_heavy_to_packed.device,

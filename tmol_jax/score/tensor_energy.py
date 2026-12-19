@@ -11,11 +11,7 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import flat_chi_correction
-from tmol_core.pack.tensor_opth import (
-    BaseTensorOptH,
-    run_batch_opth,
-    validate_opth_coords,
-)
+from tmol_core.pack.tensor_opth import BaseTensorOptH, run_batch_opth
 from tmol_core.scoring.tensor_leaf import (
     compute_free_ion_displacements_numpy,
     hydrogen_positions,
@@ -29,6 +25,7 @@ from tmol_core.scoring.tensor_energy import (
     BaseScoringTensorParameters,
     is_zstd_tensor_record,
     read_record_numpy,
+    validate_pose_coords,
 )
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 from tmol_jax._dlpack import (
@@ -323,7 +320,7 @@ class _JaxOptHConformerPlan:
         )
 
     def build(self, coords: jax.Array) -> jax.Array:
-        validate_opth_coords(coords, self.coordinate_shape, self.device, jnp.float32)
+        validate_pose_coords(coords, self.coordinate_shape, self.device, jnp.float32)
         flat = coords.reshape(-1, 3)
         orig_dofs = _eager_inverse(flat, self._orig_ids, self._inv_indices)
         dofs = dlpack_gather_rows(orig_dofs, self.dof_source, leading_zero=True)

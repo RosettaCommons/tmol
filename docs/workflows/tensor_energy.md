@@ -78,11 +78,18 @@ For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.
 Plans preserve the score function's weight precision on disk. Bind with
 `dtype=torch.float64` or `dtype=jnp.float64` to score in double precision.
-Enable JAX x64 first. The store can anneal several poses together on CUDA.
+Enable JAX x64 first. PyTorch defaults to float64. JAX defaults to float64
+when x64 is enabled and float32 otherwise. After `bound = plan.bind(...)`:
+
+- `bound(heavy)` accepts float32 or float64 heavy-atom coordinates and handles
+  reconstruction, optional OptH and conversion to the scoring precision.
+- `bound.scorer(full)` scores a complete pose directly. Use the shape of
+  `pose.coords` and the dtype and device you selected when binding.
 
 ## Score a batch
 
-Prepare the store once offline. Here two coordinate samples share one plan.
+Prepare the store once offline. The store can anneal several poses together
+on CUDA. Here two coordinate samples share one plan.
 
 ```python
 root = EnergyTensorStore.from_poses("store", {"example": pose})

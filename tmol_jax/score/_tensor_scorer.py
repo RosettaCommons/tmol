@@ -37,6 +37,7 @@ from tmol_core.scoring.score_record import (
     score_term_classes,
     score_topology,
 )
+from tmol_core.scoring.tensor_energy import validate_pose_coords
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import encode_i64
 from tmol_jax.pack.scoring import (
@@ -647,6 +648,13 @@ class _JaxWholePoseScorer:
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
+        validate_pose_coords(
+            coords,
+            self.coordinate_shape,
+            self.device,
+            self.weights.dtype,
+            tracers=jax.core.Tracer,
+        )
         if isinstance(coords, jax.core.Tracer):
             return self._total_traced(
                 coords, sum_terms=sum_terms, apply_weights=apply_weights

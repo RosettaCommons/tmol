@@ -12,13 +12,6 @@ from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 
 
-def validate_opth_coords(coords, shape, device, dtype):
-    if tuple(coords.shape) != shape or coords.dtype != dtype or coords.device != device:
-        raise ValueError(
-            "Tensor OptH requires its prepared float32 coordinate layout and device"
-        )
-
-
 def opth_atom_layout(rot, coord_offsets, topology):
     """Resolve the atom source for choice k as base + k * stride in pose order.
 

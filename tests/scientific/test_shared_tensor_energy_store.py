@@ -397,6 +397,13 @@ def test_reference_only_plan_has_zero_gradient(backend, api, device, default_dat
     expected = backend.numpy(scorer(pose.coords))
     np.testing.assert_allclose(energy, expected, rtol=1.3e-6, atol=1e-5, strict=True)
     assert np.count_nonzero(grad) == 0
+    # Even coordinate-independent terms must check the full-pose layout.
+    with pytest.raises(ValueError, match="layout"):
+        bound.scorer(bound.heavy_coords(pose))
+    with backend.double_precision():
+        precise = plan.bind(dtype=backend.xp.float64, device=device).fork()
+        with pytest.raises(ValueError, match="float64"):
+            precise.scorer(pose.coords)
 
 
 @pytest.mark.jax_only

@@ -43,6 +43,7 @@ from tmol_core.scoring.tensor_energy import (
     is_zstd_tensor_record,
     parse_record_header,
     NP_DTYPES,
+    validate_pose_coords,
 )
 
 _Scalar = int | float | bool | None
@@ -289,6 +290,21 @@ def _bind_one_term(
     return mod
 
 
+class _BoundWholePoseScorer(WholePoseScoringModule):
+    """The bound tables are specific to one coordinate layout and precision."""
+
+    def __init__(self, weights, terms, shape, dtype):
+        super().__init__(weights, terms)
+        self.coordinate_shape = shape
+        self._score_dtype = dtype
+
+    def __call__(self, coords, sum_terms=True, apply_weights=True):
+        validate_pose_coords(
+            coords, self.coordinate_shape, self.weights.device, self._score_dtype
+        )
+        return super().__call__(coords, sum_terms, apply_weights)
+
+
 def _bind_scorer(
     st: dict[str, Any], parameters: ScoringTensorParameters, dtype: torch.dtype
 ) -> tuple[WholePoseScoringModule | RotamerScoringModule, tuple[int, ...], int]:
@@ -351,7 +367,7 @@ def _bind_scorer(
         raise ValueError("Incompatible scoring weights")
     if rotamers:
         return RotamerScoringModule(w, mods), cshape, 0
-    wsm = WholePoseScoringModule(w, mods)
+    wsm = _BoundWholePoseScorer(w, mods, cshape, dtype)
     probe = torch.empty((int(cshape[0]), int(cshape[1]), 3), dtype=dtype, device=device)
     plan = wsm._get_whole_pose_plan(probe)
     if plan is not None and dtype == torch.float64:
@@ -573,8 +589,11 @@ class BoundEnergyTensors(_BoundCoordinates):
 
     def fork(self) -> BoundEnergyTensors:
         res = copy.copy(self)
-        res.scorer = WholePoseScoringModule(
-            self.scorer.weights.flatten(), self.scorer.term_modules
+        res.scorer = _BoundWholePoseScorer(
+            self.scorer.weights.flatten(),
+            self.scorer.term_modules,
+            self.coordinate_shape,
+            self._score_dtype,
         )
         return res
 
