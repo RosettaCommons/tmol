@@ -77,6 +77,29 @@ Supplied coordinates remain unchanged. This reconstructs the selected chemical
 type; it does not add hydrogens to a different graph or infer protonation.
 An unanchored component remains unresolved and normal missing-atom checks apply.
 
+### Unrecognized residues
+
+Across both PyTorch and JAX public structure readers (`pose_stack_from_file()`,
+`pose_stack_from_atom_array()`, `io.canonical_form_from_biotite()`, and the JAX
+PDB/Biotite canonical helpers), water (`HOH`, `WAT`, `DOD`) is omitted silently
+and any other residue code absent from the active `CanonicalOrdering` is
+governed by `unknown_residues`:
+
+- `unknown_residues="drop"` (default): omit unrecognized residues, emit a
+  `UserWarning` listing every omitted residue code and location
+  (`<name> (<chain>:<res_id><ins_code>)`), and log `Unrecognized 3lc <NAME>
+  (omitted ...)`. Raise `ValueError` if no supported residues remain or if
+  dropping a residue would break a declared covalent bond to a retained residue.
+- `unknown_residues="raise"`: raise `ValueError` naming every unrecognized
+  residue and location instead of omitting them.
+
+To retain ligands or noncanonical residues, pass `prepare_ligands=True` or
+supply their parameters via `ligand_params_files=`, `param_db=`, `context=`, or
+an extended `canonical_ordering=`. Callers that previously relied on silent
+filtering can keep the default (`unknown_residues="drop"`), inspect the warning
+or log to see which residues were omitted, or migrate to
+`unknown_residues="raise"` (or `prepare_ligands=True`) for strict validation.
+
 ### Explicit polymer gaps
 
 Pass `res_not_connected` to `pose_stack_from_file` or

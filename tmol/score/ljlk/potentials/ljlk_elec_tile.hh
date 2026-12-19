@@ -72,7 +72,7 @@ template <
     typename LJPaths,
     typename ElecPaths>
 TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
-    TMOL_THREAD LJLKElecSingleResData<Real, AtomType> const& res,
+    TMOL_THREAD LJLKElecSingleResData<Real, AtomType>& res,
     TMOL_SHARED_PTR(int const) conn_ats,
     int start,
     int count,
@@ -82,6 +82,28 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
     LJPaths lj_paths,
     ElecPaths elec_paths,
     common::WorkgroupLane<D> lane = {}) {
+#if !TMOL_PORTABLE_METAL
+  if constexpr (D == tmol::Device::CPU) {
+    // CPU has no workgroup-shared memory to stage into; coordinates, atom
+    // types and partial charges are already contiguous per residue/block type.
+    res.coords = reinterpret_cast<Real*>(&coords[res.rot_coord_offset + start]);
+    res.atom_types = const_cast<AtomType*>(&types[res.block_type][start]);
+    res.charges = const_cast<Real*>(&charges[res.block_type][start]);
+    if (res.n_conn > 0) {
+      for (int i = 0; i < count; ++i) {
+        int const atom = start + i;
+        for (int j = 0; j < res.n_conn; ++j) {
+          int const connection = conn_ats[j];
+          res.ljlk_path_dist[j * TILE + i] =
+              lj_paths[res.block_type][connection][atom];
+          res.elec_path_dist[j * TILE + i] =
+              elec_paths[res.block_type][connection][atom];
+        }
+      }
+    }
+    return;
+  }
+#endif
   Dispatch<D>::template copy_contiguous_data<nt, 3>(
       res.coords,
       reinterpret_cast<TMOL_DEVICE_PTR(Real)>(

@@ -92,24 +92,23 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
   data.w_lk = ctx.score_weights[2];
   data.w_elec = ctx.score_weights[3];
 
-  auto load_tile =
-      [&](int,
-          int start,
-          int count,
-          TMOL_THREAD LJLKElecSingleResData<Real, short> const& res,
-          TMOL_SHARED_PTR(int const) conn_ats) {
-        load_ljlk_elec_tile<DeviceDispatch, D, nt, TILE>(
-            res,
-            conn_ats,
-            start,
-            count,
-            ctx.rot_coords,
-            ctx.block_type_atom_types,
-            ctx.block_type_partial_charge,
-            ctx.block_type_ljlk_path_distance,
-            ctx.block_type_elec_inter_repr_path_distance,
-            lane);
-      };
+  auto load_tile = [&](int,
+                       int start,
+                       int count,
+                       TMOL_THREAD LJLKElecSingleResData<Real, short>& res,
+                       TMOL_SHARED_PTR(int const) conn_ats) {
+    load_ljlk_elec_tile<DeviceDispatch, D, nt, TILE>(
+        res,
+        conn_ats,
+        start,
+        count,
+        ctx.rot_coords,
+        ctx.block_type_atom_types,
+        ctx.block_type_partial_charge,
+        ctx.block_type_ljlk_path_distance,
+        ctx.block_type_elec_inter_repr_path_distance,
+        lane);
+  };
 
   // Sum the weighted energy of one tile pair into the running total.
   auto eval_tile_pair =

@@ -500,45 +500,59 @@ void accumulate_build_ig_entries(
       graph.nb_ch_off.view,
       graph.adjacency.view,
       int(ret.max_molten_blocks)};
-  LAUNCH_BOX_128;
-  KernelOps<D>::template forall<launch_t>(
-      mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
-        int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-            r2 = sparse_inds[2][idx];
-        int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
-        bool kb1 = keep_blk[p][b1] != 0, kb2 = keep_blk[p][b2] != 0;
-        AccReal val = AccReal(sparse_e[idx]);
-        if (!kb1 && !kb2) {
-          if (r1 == fixed[p][b1] && r2 == fixed[p][b2])
-            score::common::accumulate<D, AccReal>::add(bg[p], val);
-          return;
+  auto accum_entry = [=] TMOL_DEVICE_FUNC(int idx) {
+    int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+        r2 = sparse_inds[2][idx];
+    int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
+    bool kb1 = keep_blk[p][b1] != 0, kb2 = keep_blk[p][b2] != 0;
+    AccReal val = AccReal(sparse_e[idx]);
+    if (!kb1 && !kb2) {
+      if (r1 == fixed[p][b1] && r2 == fixed[p][b2])
+        score::common::accumulate<D, AccReal>::add(bg[p], val);
+      return;
+    }
+    if (kb1 && !kb2) {
+      if (keep_rot[r1] && r2 == fixed[p][b2])
+        score::common::accumulate<D, AccReal>::add(e1b[o2n[r1]], val);
+      return;
+    }
+    if (!kb1 && kb2) {
+      if (keep_rot[r2] && r1 == fixed[p][b1])
+        score::common::accumulate<D, AccReal>::add(e1b[o2n[r2]], val);
+      return;
+    }
+    if (!keep_rot[r1] || !keep_rot[r2]) return;
+    int br1 = int(o2n[r1]), br2 = int(o2n[r2]);
+    if (b1 == b2) {
+      score::common::accumulate<D, AccReal>::add(e1b[br1], val);
+      return;
+    }
+    int const mb1 = int(block[br1]), mb2 = int(block[br2]);
+    auto const a = pack::compiled::ig_chunk(
+        br1 - int(offsets[p][mb1]), int(counts[p][mb1]), chunk_size);
+    auto const b = pack::compiled::ig_chunk(
+        br2 - int(offsets[p][mb2]), int(counts[p][mb2]), chunk_size);
+    int64_t const ij = ch_off[edges.chunk_start(p, mb1, mb2) + a.pair(b)];
+    int64_t const ji = ch_off[edges.chunk_start(p, mb2, mb1) + b.pair(a)];
+    score::common::accumulate<D, AccReal>::add(e2b[ij + a.entry(b)], val);
+    score::common::accumulate<D, AccReal>::add(e2b[ji + b.entry(a)], val);
+  };
+  if constexpr (D == Device::CPU) {
+    int const n_poses = int(counts.size(0));
+    if (n_poses >= 2 && n_entries >= 4096) {
+      // Disjoint poses own disjoint bg, e1b, and e2b slices; scanning in entry
+      // order per pose preserves exact serial floating-point accumulation.
+      KernelOps<D>::foreach_pose_range(n_poses, [&](int p_begin, int p_end) {
+        for (int idx = 0; idx < n_entries; ++idx) {
+          int const p = sparse_inds[0][idx];
+          if (p >= p_begin && p < p_end) accum_entry(idx);
         }
-        if (kb1 && !kb2) {
-          if (keep_rot[r1] && r2 == fixed[p][b2])
-            score::common::accumulate<D, AccReal>::add(e1b[o2n[r1]], val);
-          return;
-        }
-        if (!kb1 && kb2) {
-          if (keep_rot[r2] && r1 == fixed[p][b1])
-            score::common::accumulate<D, AccReal>::add(e1b[o2n[r2]], val);
-          return;
-        }
-        if (!keep_rot[r1] || !keep_rot[r2]) return;
-        int br1 = int(o2n[r1]), br2 = int(o2n[r2]);
-        if (b1 == b2) {
-          score::common::accumulate<D, AccReal>::add(e1b[br1], val);
-          return;
-        }
-        int const mb1 = int(block[br1]), mb2 = int(block[br2]);
-        auto const a = pack::compiled::ig_chunk(
-            br1 - int(offsets[p][mb1]), int(counts[p][mb1]), chunk_size);
-        auto const b = pack::compiled::ig_chunk(
-            br2 - int(offsets[p][mb2]), int(counts[p][mb2]), chunk_size);
-        int64_t const ij = ch_off[edges.chunk_start(p, mb1, mb2) + a.pair(b)];
-        int64_t const ji = ch_off[edges.chunk_start(p, mb2, mb1) + b.pair(a)];
-        score::common::accumulate<D, AccReal>::add(e2b[ij + a.entry(b)], val);
-        score::common::accumulate<D, AccReal>::add(e2b[ji + b.entry(a)], val);
       });
+      return;
+    }
+  }
+  LAUNCH_BOX_128;
+  KernelOps<D>::template forall<launch_t>(mgr, n_entries, accum_entry);
 }
 
 template <

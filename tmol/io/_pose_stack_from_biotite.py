@@ -648,6 +648,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     ligand_hydrogens: str = "names",
     ligand_seed: int | None = None,
     packer_seed: int | None = None,
+    unknown_residues: str = "drop",
     context: PoseBuildContext | None = None,
     param_db: ParameterDatabase | None = None,
     *,
@@ -700,6 +701,7 @@ def pose_stack_from_atom_array(  # noqa: C901
         canonical_ordering=context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
         atom37_coords=atom37_coords,
+        unknown_residues=unknown_residues,
         _cut_covalent_partners=context.cut_covalent_partners,
         _chemical_database=(
             context.parameter_database.chemical if atom37_coords is not None else None
@@ -996,6 +998,7 @@ def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
+    unknown_residues: str = "drop",
     canonical_ordering: CanonicalOrdering | None = None,
     *,
     device: torch.device | None = None,
@@ -1017,6 +1020,7 @@ def canonical_form_from_biotite(
         cut_partners=_cut_covalent_partners,
         atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
         chemical_database=_chemical_database,
+        unknown_residues=unknown_residues,
     )
     coordinates = None
     if atom37_coords is not None:

@@ -194,8 +194,12 @@ void backbone_rotamer_score_native(
     if (a.index != b.index) direction(b, a);
   };
   LAUNCH_BOX_32;
-  DeviceDispatch<Dev>::template forall<launch_t>(
-      mgr, dispatch_indices.size(1), score);
+  if (!Backward && output_block_pair_energies && !accumulate_derivs)
+    DeviceDispatch<Dev>::template forall_independent<launch_t>(
+        mgr, dispatch_indices.size(1), score);
+  else
+    DeviceDispatch<Dev>::template forall<launch_t>(
+        mgr, dispatch_indices.size(1), score);
 }
 
 }  // namespace tmol::score::backbone_torsion::potentials
