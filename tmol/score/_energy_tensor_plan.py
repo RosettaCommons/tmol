@@ -439,6 +439,13 @@ class TensorModule(BaseTensorModule):
             scorer = scorer.render_whole_pose_scoring_module(
                 pose, _allow_mps_offload=False
             )
+        elif type(scorer) is WholePoseScoringModule and scorer.movable_blocks is None:
+            layout = getattr(scorer, "_rendered_topology", None)
+            if layout is None or not layout.matches(pose):
+                raise ValueError(
+                    "Scorer topology does not match the pose. Pass a ScoreFunction "
+                    "or render a new scorer for this pose."
+                )
         return _export_scorer(
             scorer,
             tuple(pose.coords.shape),

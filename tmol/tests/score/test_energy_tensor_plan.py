@@ -202,6 +202,34 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         _export_scorer(live, tuple(x.shape), params)
 
 
+def test_export_checks_rendered_pose_topology(torch_device):
+    a, b = (
+        tmol.extended_pose_stack_from_sequences(seq, device=torch_device)
+        for seq in ("LAA", "IAA")
+    )
+    assert a.coords.shape == b.coords.shape
+    score = tmol.ScoreFunction(
+        tmol.ParameterDatabase.get_default(), device=torch_device
+    )
+    score.set_weight(tmol.ScoreType.ref, 1.0)
+    scorer = score.render_whole_pose_scoring_module(a)
+    # Cloning the layout and moving the atoms are both safe.
+    moved = a.clone()
+    moved.coords += 0.1
+    portable = tmol.score.render_scoring_module(moved, scorer)
+    torch.testing.assert_close(portable(moved.coords), scorer(a.coords))
+
+    with pytest.raises(ValueError, match="topology"):
+        tmol.score.render_scoring_module(b, scorer)
+    with pytest.raises(ValueError, match="topology"):
+        EnergyTensorPlan.from_pose(b, scorer=scorer, optimize_hydrogens=False)
+
+    # The rendered reference energies are stale even if the indices are shared.
+    a.block_type_ind.copy_(b.block_type_ind)
+    with pytest.raises(ValueError, match="topology"):
+        tmol.score.render_scoring_module(a, scorer)
+
+
 @pytest.mark.parametrize("include_frozen", [False, True])
 def test_export_rejects_masked_scorer(ubq_pdb, torch_device, include_frozen):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)

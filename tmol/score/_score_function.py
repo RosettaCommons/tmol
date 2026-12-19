@@ -9,6 +9,7 @@ import sys
 import threading
 from typing import Callable, Sequence, TypeVar
 import warnings
+import weakref
 
 import torch
 
@@ -511,6 +512,39 @@ def _reusable_setup(fn):
     return setup
 
 
+class _RenderedTopology:
+    """Keep the layout needed to validate export without retaining coordinates."""
+
+    @_reusable_setup
+    def __init__(self, pose, *, spatial):
+        self.palette = weakref.ref(pose.packed_block_types)
+        self.shape = pose.coords.shape
+        fields = ("block_type_ind", "block_coord_offset", "inter_residue_connections")
+        if spatial:
+            fields += ("near_blocks", "bondsep")
+        self.indices = {}
+        for name in fields:
+            index = getattr(pose, name)
+            # Inference tensors have no mutation counter.
+            if index.is_inference():
+                index = index.clone()
+            self.indices[name] = index, index._version
+
+    def matches(self, pose):
+        if (
+            self.palette() is not pose.packed_block_types
+            or self.shape != pose.coords.shape
+        ):
+            return False
+        for name, (old, version) in self.indices.items():
+            if old._version != version:
+                return False
+            new = getattr(pose, name)
+            if old is not new and not torch.equal(old, new):
+                return False
+        return True
+
+
 class ScoreFunction(ScoreTermLifecycle):
     """Weighted collection of energy terms rendered for a pose topology."""
 
@@ -646,6 +680,10 @@ class ScoreFunction(ScoreTermLifecycle):
         scoring_module = _whole_pose_module(
             self.weights_tensor(), term_modules, pose_stack, mask, include_frozen_energy
         )
+        if mask is None and pose_stack.device.type in ("cpu", "cuda"):
+            scoring_module._rendered_topology = _RenderedTopology(
+                pose_stack, spatial=bool(scoring_module._shared_neighbor_term_indices)
+            )
         if cuda_graph:
             scoring_module.enable_cuda_graphs(
                 pose_stack.coords, mode="both" if cuda_graph is True else cuda_graph
