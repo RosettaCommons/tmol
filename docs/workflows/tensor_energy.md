@@ -122,9 +122,12 @@ recursively, including `.ent`, `.mmcif`, `.bcif` and files compressed with gzip
 or Zstandard. Keys omit the format and compression suffixes:
 `structures/set.1/sample.v2.pdb.gz` becomes `set.1/sample.v2`.
 Pass a mapping of unique keys to paths if names collide.
-For incremental preparation use `EnergyTensorStore.writer`. For parallel preparation
-pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
-Call `EnergyTensorStore.seal("store")` after all writers finish.
+For incremental preparation, open one `EnergyTensorStore.writer` per worker.
+Writers sharing a shard merge their parameter tables when they save. To
+avoid waiting for other workers to write the same file, assign each worker
+a separate `shard_index` with a common `shard_count`. For `from_files` and
+`from_poses`, also pass `seal=False` and give every worker the same ordered
+inputs. Call `EnergyTensorStore.seal("store")` once after all writers finish.
 
 Pass JSON-compatible `metadata` to `writer.add_pose` or `writer.add_file` for
 one record, or `manifest_extra` to `writer` for the whole dataset. Resumed

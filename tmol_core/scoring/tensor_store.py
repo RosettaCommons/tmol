@@ -366,6 +366,11 @@ def _flat_row(row):
     return {**nested, **fields} if isinstance(nested, Mapping) else fields
 
 
+def _shard_version(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
 class BaseEnergyTensorStoreWriter:
     """Framework-neutral sharded writer for EnergyTensorStore archives."""
 
@@ -417,17 +422,36 @@ class BaseEnergyTensorStoreWriter:
         self._shard_param_path = (
             self.param_shards_dir / f"parameters-{shard_index}-of-{shard_count}.bin"
         )
+        self._saved_version = None
         self._saved_table_count = -1
         for suffix in self._store_cls._parameter_suffixes:
             path = self._shard_param_path.with_suffix(suffix)
             if path.is_file():
-                loaded = self._store_cls._param_cls.load(
-                    path, self.runtime_id, device="cpu"
-                )
-                self.parameters._tables.update(loaded._tables)
+                self._saved_version = _shard_version(path)
+                self._merge_tables(path)
                 if path == self._shard_param_path:
-                    self._saved_table_count = len(loaded._tables)
+                    self._saved_table_count = len(self.parameters._tables)
                 break
+
+    def _merge_tables(self, path):
+        loaded = self._store_cls._param_cls.load(path, self.runtime_id, device="cpu")
+        self.parameters._tables.update(loaded._tables)
+
+    def _save_parameters(self):
+        if len(self.parameters._tables) == self._saved_table_count:
+            return
+        path = self._shard_param_path
+        # Record locks protect distinct keys independently. If two writers use
+        # one shard, merge any tables published since this writer last read it.
+        with lock_key(self.locks_dir, path.stem):
+            if path.is_file() and _shard_version(path) != self._saved_version:
+                self._merge_tables(path)
+            tmp = path.with_suffix(".bin.tmp")
+            self.parameters.save(tmp)
+            _invalidate_seal(self.root)
+            os.replace(tmp, path)
+            self._saved_version = _shard_version(path)
+            self._saved_table_count = len(self.parameters._tables)
 
     def __enter__(self) -> Self:
         return self
@@ -532,12 +556,7 @@ class BaseEnergyTensorStoreWriter:
             meta = _user_fields(metadata or {}, n_heavy)
             # Publish tables before the first row that needs them so a resumed
             # writer never mistakes an incomplete plan for a usable record.
-            if len(self.parameters._tables) != self._saved_table_count:
-                tmp = self._shard_param_path.with_suffix(".bin.tmp")
-                self.parameters.save(tmp)
-                _invalidate_seal(self.root)
-                os.replace(tmp, self._shard_param_path)
-                self._saved_table_count = len(self.parameters._tables)
+            self._save_parameters()
             rec_path = self._file(self.records_dir, digest, ".bin")
             rec_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_rec = rec_path.with_suffix(".bin.tmp")

@@ -167,6 +167,28 @@ def test_writer_distinguishes_a_key_from_its_storage_name(api, tmp_path, pose):
         assert writer.read_row("example") == original
 
 
+def test_overlapping_writers_keep_each_others_parameters(
+    backend, api, device, default_database, tmp_path, pose
+):
+    store = api.score.EnergyTensorStore
+    score = api.ScoreFunction(default_database, device=device)
+    expected = {}
+    with store.writer(tmp_path) as first, store.writer(tmp_path) as second:
+        # Both handles start with an empty shard. Alternate new weight tables.
+        for i, writer in enumerate((first, second, first), 1):
+            score.set_weight(api.ScoreType.ref, float(i))
+            writer.add_pose(str(i), pose, scorer=score, optimize_hydrogens=False)
+            live = score.render_whole_pose_scoring_module(pose)
+            expected[str(i)] = backend.numpy(live(pose.coords))
+    store.seal(tmp_path)
+    with store(tmp_path, device=device) as dataset:
+        for key, value in expected.items():
+            bound = dataset[key]
+            np.testing.assert_allclose(
+                backend.numpy(bound(bound.heavy_coords(pose))), value, rtol=2e-6
+            )
+
+
 def test_resumed_writer_preserves_metadata(api, device, tmp_path, pose):
     store = api.score.EnergyTensorStore
     with store.writer(tmp_path) as writer:
