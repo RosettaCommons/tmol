@@ -4,6 +4,10 @@ Minimize a prepared `pose_stack` with a matching score function `sfxn`.
 Cartesian minimization moves atoms; kinematic minimization changes torsions and
 rigid-body degrees of freedom. FastRelax alternates packing and minimization.
 
+On PyTorch, `run_cart_min()` and `run_kin_min()` use CUDA graphs by default
+when the pose is on CUDA and the optimizer is `LBFGS_Armijo`. Pass
+`cuda_graph=False` for eager execution. CPU minimization always runs eagerly.
+
 ## Cartesian minimization
 
 Use `run_cart_min()` to optimize coordinates directly:

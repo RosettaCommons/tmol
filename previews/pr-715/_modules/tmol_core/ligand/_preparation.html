@@ -898,7 +898,9 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_validate_geometry</span><span class="p">(</span><span class="n">geometry</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">geometry</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"optimize"</span><span class="p">,</span> <span class="s2">"keep"</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"MOL2 geometry must be optimize or keep"</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s1">'MOL2 geometry must be "optimize" or "keep", got </span><span class="si">{</span><span class="n">geometry</span><span class="si">!r}</span><span class="s1">'</span>
+        <span class="p">)</span>
 
 
 <div class="viewcode-block" id="prepare_single_ligand">
@@ -1498,7 +1500,7 @@
     <span class="n">assign_ring_chis</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">generate_heavy_chi_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">input_hydrogen_names</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-    <span class="n">keep_geometry</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">geometry</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"optimize"</span><span class="p">,</span>
     <span class="n">conformer_execution</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparation</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Prepare one ligand through the unified CIF -&gt; SMILES -&gt; params path.</span>
@@ -1517,6 +1519,7 @@
 <span class="sd">            random, which makes the measured bonded parameters differ between</span>
 <span class="sd">            runs of the same input.</span>
 <span class="sd">        input_hydrogen_names: See :func:`prepare_single_ligand`.</span>
+<span class="sd">        geometry: Use the optimized SMILES conformer or keep the input geometry.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">        The :class:`LigandPreparation`.</span>
@@ -1553,7 +1556,8 @@
         <span class="n">prep</span> <span class="o">=</span> <span class="n">prepare_single_ligand</span><span class="p">(</span>
             <span class="n">smiles_info</span><span class="p">,</span>
             <span class="n">name_source</span><span class="o">=</span><span class="n">ligand_info</span><span class="p">,</span>
-            <span class="n">geometry</span><span class="o">=</span><span class="s2">"keep"</span> <span class="k">if</span> <span class="n">keep_geometry</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="c1"># The generated conformer has already been optimized.</span>
+            <span class="n">geometry</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">geometry</span> <span class="o">==</span> <span class="s2">"optimize"</span> <span class="k">else</span> <span class="n">geometry</span><span class="p">,</span>
             <span class="n">assign_ring_chis</span><span class="o">=</span><span class="n">assign_ring_chis</span><span class="p">,</span>
             <span class="n">generate_heavy_chi_samples</span><span class="o">=</span><span class="n">generate_heavy_chi_samples</span><span class="p">,</span>
             <span class="n">input_hydrogen_names</span><span class="o">=</span><span class="n">input_hydrogen_names</span><span class="p">,</span>
@@ -3145,20 +3149,27 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._detect</span><span class="w"> </span><span class="kn">import</span> <span class="n">_nonstandard_residue_info_from_file</span>
 
     <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"keep"</span><span class="p">,</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"regenerate"</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"MOL2 mode must be keep, auto, or regenerate"</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s1">'MOL2 mode must be "keep", "auto", or "regenerate", got </span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s1">'</span>
+        <span class="p">)</span>
     <span class="n">_validate_geometry</span><span class="p">(</span><span class="n">geometry</span><span class="p">)</span>
     <span class="n">lig</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_file</span><span class="p">(</span><span class="n">mol2_path</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"regenerate"</span><span class="p">:</span>
-        <span class="n">lig</span> <span class="o">=</span> <span class="n">_without_oxyacid_overprotonation</span><span class="p">(</span><span class="n">lig</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"keep"</span> <span class="ow">or</span> <span class="p">(</span><span class="n">mode</span> <span class="o">==</span> <span class="s2">"auto"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">lig</span><span class="o">.</span><span class="n">protonate</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="o">!=</span> <span class="s2">"regenerate"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">lig</span><span class="o">.</span><span class="n">protonate</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">prepare_single_ligand</span><span class="p">(</span><span class="n">lig</span><span class="p">,</span> <span class="n">name_source</span><span class="o">=</span><span class="n">lig</span><span class="p">,</span> <span class="n">geometry</span><span class="o">=</span><span class="n">geometry</span><span class="p">)</span>
-        <span class="c1"># The SMILES pipeline already optimizes its generated conformer.</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"keep"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s1">'mode="keep" requires explicit hydrogens and authoritative partial '</span>
+                <span class="s1">'charges. Use mode="auto" to generate them. To retain input '</span>
+                <span class="s1">'coordinates, also set geometry="keep".'</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"regenerate"</span><span class="p">:</span>
+            <span class="n">lig</span> <span class="o">=</span> <span class="n">_without_oxyacid_overprotonation</span><span class="p">(</span><span class="n">lig</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_prepare_ligand_via_smiles</span><span class="p">(</span>
             <span class="n">lig</span><span class="p">,</span>
             <span class="n">ph</span><span class="o">=</span><span class="n">ph</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
-            <span class="n">keep_geometry</span><span class="o">=</span><span class="n">geometry</span> <span class="o">==</span> <span class="s2">"keep"</span><span class="p">,</span>
+            <span class="n">geometry</span><span class="o">=</span><span class="n">geometry</span><span class="p">,</span>
             <span class="n">conformer_execution</span><span class="o">=</span><span class="n">conformer_execution</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>

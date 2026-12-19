@@ -508,7 +508,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 1</p>
+<p>Version: 2</p>
 <p>See <a class="reference internal" href="#native-kernels-and-backend-architecture"><span class="std std-ref">native kernels and backend architecture</span></a>
 for C++, CUDA, Metal and adapter changes.</p>
 <p>The code rules apply to all project-owned Python code and notebook cells,
@@ -759,6 +759,9 @@ option (API005). Everything after it is keyword-only, in the same order.</p>
 primary input of <code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>.</p></li>
 <li><p>An index into a configuration object follows that object: <code class="docutils literal notranslate"><span class="pre">score_type</span></code>
 follows <code class="docutils literal notranslate"><span class="pre">score_function</span></code>.</p></li>
+<li><p>The <code class="docutils literal notranslate"><span class="pre">unknown_residues</span></code> policy follows the environment that defines which
+residues are known. Keep it keyword-only so positional <code class="docutils literal notranslate"><span class="pre">context</span></code>, <code class="docutils literal notranslate"><span class="pre">param_db</span></code>
+and <code class="docutils literal notranslate"><span class="pre">canonical_ordering</span></code> arguments retain their existing positions.</p></li>
 <li><p>Tensor options follow PyTorch’s order
 (<code class="docutils literal notranslate"><span class="pre">torch.zeros(*size,</span> <span class="pre">dtype=None,</span> <span class="pre">device=None,</span> <span class="pre">requires_grad=False)</span></code>).
 Methods named <code class="docutils literal notranslate"><span class="pre">to</span></code> are exempt and follow <code class="docutils literal notranslate"><span class="pre">torch.Tensor.to(device,</span> <span class="pre">dtype)</span></code>.

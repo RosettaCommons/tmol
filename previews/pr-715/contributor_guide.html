@@ -508,13 +508,11 @@
 <p>Set up an editable installation using <a class="reference internal" href="user_guide/development.html"><span class="doc">Development</span></a>.</p>
 <section id="documentation">
 <h2>Documentation<a class="headerlink" href="#documentation" title="Link to this heading">#</a></h2>
-<p>Sphinx builds the Markdown/RST guides and the notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code>.
-Execute the notebooks before building HTML:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--index-url<span class="w"> </span>https://download.pytorch.org/whl/cpu<span class="w"> </span><span class="s2">"torch&gt;=2.14"</span>
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"scikit-build-core&gt;=0.10"</span><span class="w"> </span><span class="s2">"pybind11&gt;=2.12"</span><span class="w"> </span>ninja<span class="w"> </span>packaging<span class="w"> </span><span class="s2">"cmake&gt;=3.24,&lt;4"</span>
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[docs]"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-Ccmake.define.TMOL_ENABLE_CUDA<span class="o">=</span>OFF
-python<span class="w"> </span>.github/scripts/smoke_tutorial_notebooks.py<span class="w"> </span>--write
+<p>For documentation, use <code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">&quot;.[dev,docs]&quot;</span></code> in the
+<a class="reference internal" href="user_guide/development.html#local-setup"><span class="std std-ref">local setup</span></a> command that installs
+the matching core wheel. Execute the notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code> before
+building the HTML:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>.github/scripts/smoke_tutorial_notebooks.py<span class="w"> </span>--write
 make<span class="w"> </span>-C<span class="w"> </span>docs<span class="w"> </span>html
 </pre></div>
 </div>
