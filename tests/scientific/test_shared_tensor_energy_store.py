@@ -386,6 +386,33 @@ def test_composed_coordinate_gradients(backend, api, device, pose):
         api.score.render_opt_h_module(pose, flip_NHQ=True)
 
 
+@pytest.mark.jax_only
+def test_jax_traced_diagnostics_reuse_bound_tables(
+    backend, api, device, default_database, pose
+):
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.fa_elec, 0.7)
+    score.set_weight(api.ScoreType.lk_ball, 0.4)
+    params = api.score.ScoringTensorParameters()
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, parameters=params, scorer=score, optimize_hydrogens=False
+    )
+    params = params.to(device)
+    bound = plan.bind(params, dtype=pose.coords.dtype)
+    used = params.nbytes
+
+    def channels(coords):
+        return bound.scorer(coords, sum_terms=False)
+
+    # Tracing first must leave the bound scorer usable with eager coordinates.
+    traced = backend.module.jit(channels)(pose.coords)
+    np.testing.assert_allclose(channels(pose.coords), traced, rtol=2e-5, atol=2e-5)
+    np.testing.assert_allclose(
+        bound.scorer(pose.coords), traced.sum(axis=0), rtol=2e-5, atol=2e-5
+    )
+    assert params.nbytes == used
+
+
 def test_shared_parameters_exclude_pose_topology_and_mobility(api, device, pose):
     """Reusing a palette must never reuse another pose's connections or mask."""
     plan = api.score.EnergyTensorPlan.from_pose(

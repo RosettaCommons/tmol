@@ -62,6 +62,7 @@ from tmol_jax.pack.scoring import (
     sparse_dunbrack_scores,
     sparse_na_torsion_scores,
 )
+from tmol_jax.score._execution import zero_scores
 from tmol_jax.score._native import (
     PreciseTermState,
     register,
@@ -125,14 +126,17 @@ class _RefDecoder:
         tables, _ = self._tables(kind)
         return tables[item]
 
-    def __call__(self, ref: tuple[str, Any], mode: str = "raw") -> Any:
+    def __call__(self, ref: tuple[str, Any], mode: str = "raw", *, flat=False) -> Any:
         kind, item = ref
         if kind == "scalar":
             return item
         tables, cache = self._tables(kind)
-        key = (mode, item)
+        key = (f"flat_{mode}" if flat and tables[item].ndim != 1 else mode, item)
         if key not in cache:
             array = _convert_mode(tables[item], mode)
+            if flat:
+                # Reshape on the host to avoid a JAX compilation per input shape.
+                array = array.reshape(-1)
             cache[key] = jax.device_put(np.asarray(array, order="C"), self.device)
         return cache[key]
 
@@ -185,10 +189,7 @@ class _RefDecoder:
         )
 
     def flat_float(self, ref):
-        # Reshape on the host to avoid a JAX compilation per input shape.
-        return jax.device_put(
-            _convert_mode(self.raw(ref), self.fmode).reshape(-1), self.device
-        )
+        return self(ref, self.fmode, flat=True)
 
     def lk_ball(self, p, *, fused=False):
         return lk_ball_payload(
@@ -205,9 +206,11 @@ class _RefDecoder:
         spec = score_term_class(EnergyTerm, name)._native
         if not self.rotamers and spec.movable:
             p = p[:-1]
-        # The fused header already contains the connections.
-        start = int(spec.block_type_prefix) + int(fused)
-        return tuple(self(ref, self.fmode) for ref in p[start:])
+        # Both paths use the same int32 connections. The fused header already
+        # contains them, while standalone kernels take them as their first table.
+        conn = int(spec.block_type_prefix)
+        tables = tuple(map(self.real, p[conn + 1 :]))
+        return tables if fused else (self.index(p[conn]), *tables)
 
     def pair(self, layout, common, p):
         """Decode one pair term for either a pose or a rotamer set."""
@@ -369,19 +372,14 @@ class _JaxRotamerScorer:
         return indices, values
 
 
-def _eval_single_pose_term_jax(  # noqa: C901
-    term: dict[str, Any],
-    coords: jax.Array,
-    dec: _RefDecoder,
-    *,
-    is_gpu: bool,
-    shared_nb: jax.Array | None = None,
-) -> list[jax.Array]:
+def _bind_pose_term(term, dec):
+    """Prepare standalone channels before a JAX transform can trace any tables."""
     cname = term["name"]
     if term["zero"] or (cname == "NaTorsion" and not dec.raw(term["arguments"][0])):
-        z = jnp.zeros((coords.shape[0],), coords.dtype, device=dec.device)
-        return [z] * term_channel_count(term)
+        width = term_channel_count(term)
+        return lambda x, _: (zero_scores(x, x.shape[:1]),) * width
     cp, p = term["common"], term["arguments"]
+    is_gpu = dec.device.platform == "gpu"
     cls = score_term_class(EnergyTerm, cname)
     if cls._native is not None:
         register(cls._target)
@@ -394,19 +392,31 @@ def _eval_single_pose_term_jax(  # noqa: C901
             state = NonbondedState(
                 params, float(term["cutoff"]), is_gpu and layout != "elec"
             )
-        return list(cls.evaluate(state, coords, neighbors=shared_nb).values())
+        return lambda x, nb: cls.evaluate(state, x, neighbors=nb).values()
     if cls._native is not None:
         state = (*dec.many(cp, (0, 2, 3), "i32"), *dec.native(cname, p))
         if cls._native.family != "connection":
             state = PreciseTermState(state, is_gpu)
-        return list(cls.evaluate(state, coords).values())
-    if cname == "NaTorsion":
+    elif cname == "NaTorsion":
         register("tmol_na_torsion")
-        na_s = dec.na_torsion(p)
-        return list(cls.evaluate(na_s, coords).values())
-    if cname in RESIDUE_NAMES:
-        return [dec.flat_float(p[1])]
-    raise ValueError(f"Unsupported whole-pose term {cname}")
+        state = dec.na_torsion(p)
+    elif cname in RESIDUE_NAMES:
+        state = dec.flat_float(p[1])
+    else:
+        raise ValueError(f"Unsupported whole-pose term {cname}")
+    return lambda x, _: cls.evaluate(state, x).values()
+
+
+def _bind_pose_neighbors(terms, dec):
+    spatial = [t for t in terms if not t["zero"] and t.get("cutoff") is not None]
+    if not spatial:
+        return None
+    anchor = spatial[0]
+    topology = (
+        *dec.many(anchor["common"], (0, 4, 5, 3), "i32"),
+        dec.index(anchor["n_atoms"]),
+    )
+    return topology, max(float(t["cutoff"]) for t in spatial)
 
 
 def _build_jax_plan_operands(
@@ -472,19 +482,20 @@ class _JaxWholePoseScorer:
         score_dtype: jnp.dtype,
     ) -> None:
         self.device = dev = parameters.device
-        self.is_gpu = dev.platform == "gpu"
         fmode = "f64" if score_dtype == jnp.dtype(jnp.float64) else "f32"
-        self._dec = dec = _RefDecoder(st, parameters, rotamers=False, fmode=fmode)
+        dec = _RefDecoder(st, parameters, rotamers=False, fmode=fmode)
         self.coordinate_shape = tuple(int(d) for d in st["coordinate_shape"])
 
         w_np = dec.weights
         self._weights = jax.device_put(w_np.astype(score_dtype), dev)
-        self._raw_terms = list(st["terms"])
-
-        by_key, self._extra_specs = split_plan_terms(
-            (t["name"], None if t["zero"] else t, term_channel_count(t))
-            for t in self._raw_terms
+        terms = st["terms"]
+        self._terms = tuple(_bind_pose_term(t, dec) for t in terms)
+        self._neighbors = _bind_pose_neighbors(terms, dec)
+        slots, self._extra_specs = split_plan_terms(
+            (t["name"], None if t["zero"] else i, term_channel_count(t))
+            for i, t in enumerate(terms)
         )
+        by_key = {key: (terms[i], row) for key, (i, row) in slots.items()}
         term_mask, shared_reach, count = compute_plan_mask_and_reach(
             by_key, lambda key: by_key[key][0]["cutoff"]
         )
@@ -504,56 +515,34 @@ class _JaxWholePoseScorer:
                 shared_reach,
                 precise=False,
             )
+        self._local_gpu_bytes = (
+            sum(a.nbytes for a in dec.local_arrays.values())
+            if dev.platform == "gpu"
+            else 0
+        )
 
     @property
     def weights(self) -> jax.Array:
         """Fixed export weights, also used to build the fused plan's weight rows."""
         return self._weights
 
-    @property
-    def _local_gpu_bytes(self) -> int:
-        return (
-            sum(int(a.nbytes) for a in self._dec.local_arrays.values())
-            if self.is_gpu
-            else 0
-        )
-
     def _eval_extra(self, coords: jax.Array) -> jax.Array:
         tot = jnp.zeros((coords.shape[0],), coords.dtype, device=self.device)
-        for term, r0, r1 in self._extra_specs:
+        for i, r0, r1 in self._extra_specs:
             tw = self.weights[r0:r1]
-            vals = _eval_single_pose_term_jax(
-                term, coords, self._dec, is_gpu=self.is_gpu
-            )
-            for idx, v_c in enumerate(vals):
+            for idx, v_c in enumerate(self._terms[i](coords, None)):
                 tot = tot + v_c * tw[idx]
         return tot
 
     def _evaluate_channels_jax(
         self, coords: jax.Array, *, apply_weights: bool
     ) -> jax.Array:
-        spatial = [
-            t
-            for t in self._raw_terms
-            if not t.get("zero") and t.get("cutoff") is not None
-        ]
-        shared_nb: jax.Array | None = None
-        if spatial:
-            anc = spatial[0]
-            nb_topo = (
-                *self._dec.many(anc["common"], (0, 4, 5, 3), "i32"),
-                self._dec(anc["n_atoms"], "i32"),
-            )
-            shared_nb = pose_block_neighbors(
-                coords, nb_topo, max(float(t["cutoff"]) for t in spatial)
-            )
-        rows = []
-        for term in self._raw_terms:
-            rows.extend(
-                _eval_single_pose_term_jax(
-                    term, coords, self._dec, is_gpu=self.is_gpu, shared_nb=shared_nb
-                )
-            )
+        shared_nb = (
+            pose_block_neighbors(coords, *self._neighbors)
+            if self._neighbors is not None
+            else None
+        )
+        rows = [row for evaluate in self._terms for row in evaluate(coords, shared_nb)]
         if not rows:
             return jnp.zeros((0, coords.shape[0]), coords.dtype, device=self.device)
         channels = jnp.stack(rows)
