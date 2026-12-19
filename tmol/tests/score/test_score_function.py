@@ -35,6 +35,64 @@ def _separate_unweighted_scores(scorer, coords):
     return torch.cat([term(coords) for term in scorer.term_modules], dim=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_direct_hbond_and_lk_ball_calls_match_rendered_terms(
+    ubq_pdb, default_database, torch_device, dtype
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.hbond, 1)
+    score.set_weight(ScoreType.lk_ball, 1)
+    score.pre_work_initialization(pose)
+    pbt = pose.packed_block_types
+    coords = pose.coords.to(dtype)
+    for term in score.all_terms():
+        module = term.render_whole_pose_scoring_module(pose)
+        common = (coords.reshape(-1, 3), *module.common_parameters)
+        args = (pose, pbt.hbpbt_params)
+        call = term.get_pose_score_term_function()
+        if term.class_name() == "LKBall":
+            args = (*args, pbt.lk_ball_params)
+        expected = module(coords)
+        for attrs in (args, term.get_score_term_attributes(pose)):
+            scores, _ = call(*common, *attrs, False, module._empty_block_neighbors)
+            torch.testing.assert_close(scores, expected)
+
+
+def test_custom_hbond_pose_call_is_preserved(ubq_pdb, default_database, torch_device):
+    from tmol.score import HBondEnergyTerm
+
+    class Shifted(HBondEnergyTerm):
+        def pose_score_hbond(self, *args):
+            scores, grad = super().pose_score_hbond(*args)
+            return scores + 7, grad
+
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    original = HBondEnergyTerm(default_database, device=torch_device)
+    shifted = Shifted(default_database, device=torch_device)
+    for term in (original, shifted):
+        term.setup_packed_block_types(pose.packed_block_types)
+        term.setup_poses(pose)
+    expected = original.render_whole_pose_scoring_module(pose)(pose.coords)
+    actual = shifted.render_whole_pose_scoring_module(pose)(pose.coords)
+    torch.testing.assert_close(actual, expected + 7)
+
+
+def test_rendered_pair_tables_are_independent(ubq_pdb, default_database, torch_device):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    score = ScoreFunction(default_database, device=torch_device)
+    for channel in (ScoreType.fa_elec, ScoreType.hbond, ScoreType.lk_ball):
+        score.set_weight(channel, 1)
+    score.pre_work_initialization(pose)
+    for term in score.all_terms():
+        a = term.render_whole_pose_scoring_module(pose)
+        b = term.render_whole_pose_scoring_module(pose)
+        for x, y in zip(a.term_parameters, b.term_parameters, strict=True):
+            if isinstance(x, torch.Tensor) and x.is_floating_point():
+                torch.testing.assert_close(x, y, equal_nan=True)
+                assert not x.is_set_to(y)
+
+
 def test_shared_block_neighbors_preserve_scores_and_gradients(ubq_pdb, torch_device):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device)
     sfxn = beta2016_score_function(device=torch_device)
@@ -234,14 +292,84 @@ def test_shared_block_neighbors_follow_active_terms(
     )
 
 
+def test_fused_pair_respects_hooks_added_after_rendering(
+    ubq_pdb, default_database, torch_device, monkeypatch
+):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    sfxn = ScoreFunction(default_database, device=torch_device)
+    sfxn.set_weight(ScoreType.fa_ljatr, 0.5)
+    sfxn.set_weight(ScoreType.fa_elec, 0.75)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.detach().requires_grad_()
+    before = scorer(coords)
+
+    def shift(module, inputs, output):
+        return output + 7 + inputs[0][:, 0, 0]
+
+    for term, weight in zip(scorer.term_modules, (0.5, 0.75), strict=True):
+        with term.register_forward_hook(shift):
+            with pytest.raises(ValueError, match="hooks"):
+                scorer._graph_capturable_module(coords)
+            expected = before + weight * (7 + coords[:, 0, 0])
+            actual = scorer(coords)
+            lanes = scorer(coords, sum_terms=False)
+            torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+            torch.testing.assert_close(lanes.sum(0), expected, atol=2e-5, rtol=2e-5)
+            (grad,) = torch.autograd.grad(
+                (actual - expected).sum(), coords, retain_graph=True
+            )
+            torch.testing.assert_close(grad, torch.zeros_like(grad), atol=3e-5, rtol=0)
+    torch.testing.assert_close(scorer(coords), before)
+
+
+def test_custom_kernel_keeps_its_gradient_and_stays_on_host(
+    ubq_pdb, default_database, torch_device, monkeypatch
+):
+    from tmol.score import ElecEnergyTerm
+    from tmol.score._mps_offload import OffloadPlan, WHOLE_POSE_SCORE_TYPES
+
+    class Custom(ElecEnergyTerm):
+        def get_pose_score_term_function(self):
+            native = super().get_pose_score_term_function()
+
+            def shifted(coords, *args):
+                energy, deriv = native(coords, *args)
+                return energy + 7 + coords[0, 0], deriv
+
+            return shifted
+
+    class CustomScore(ScoreFunction):
+        def _create_term_for_score_type(self, st):
+            if st == ScoreType.fa_elec:
+                return Custom(self.param_db, device=self.device)
+            return super()._create_term_for_score_type(st)
+
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    coords = pose.coords.double().requires_grad_()
+    original = ScoreFunction(default_database, device=torch_device)
+    custom = CustomScore(default_database, device=torch_device)
+    for score in (original, custom):
+        score.set_weight(ScoreType.fa_ljatr, 0.5)
+        score.set_weight(ScoreType.fa_elec, 0.75)
+    plan = OffloadPlan.for_terms(custom.all_terms(), WHOLE_POSE_SCORE_TYPES)
+    assert plan.host_indices == (1,)
+    expected = original.render_whole_pose_scoring_module(pose)(coords)
+    expected = expected + 0.75 * (7 + coords[:, 0, 0])
+    actual = custom.render_whole_pose_scoring_module(pose)(coords)
+    torch.testing.assert_close(actual, expected)
+    (diff,) = torch.autograd.grad((actual - expected).sum(), coords)
+    torch.testing.assert_close(diff, torch.zeros_like(diff))
+
+
 def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
     ubq_pdb, torch_device
 ):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
 
-    # This test edits the rendered weight buffer, which shares storage with
-    # its score function. Keep those edits out of the memoized beta2016 object.
-    fused = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(pose)
+    sfxn = beta2016_score_function(device=torch_device)
+    fused = sfxn.render_whole_pose_scoring_module(pose)
 
     assert [term.classname for term in fused.term_modules][:2] == ["LJLK", "Elec"]
     assert fused._execution_modules[0].classname == "LJLK+Elec"
@@ -282,6 +410,9 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
     assert fused.weights.grad is not None
     assert torch.isfinite(fused.weights.grad).all()
     assert torch.count_nonzero(fused.weights.grad[:4]) != 0
+    captured = fused._graph_capturable_module(pose.coords)
+    (grad,) = torch.autograd.grad(captured(pose.coords).sum(), fused.weights)
+    torch.testing.assert_close(grad, fused.weights.grad, atol=2e-5, rtol=2e-5)
 
 
 def test_cpu_fused_shard_planner_preserves_fallbacks(
@@ -528,6 +659,52 @@ def test_large_cpu_spatial_neighbor_build_is_deterministic(
     legacy_scores = _separate_unweighted_scores(scorer, pose.coords)
     compact_scores = scorer.unweighted_scores(pose.coords)
     torch.testing.assert_close(compact_scores, legacy_scores, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("inference_indices", [False, True])
+def test_block_pair_gradients_after_inference_setup(
+    default_database, torch_device, inference_indices
+):
+    pose = tmol.extended_pose_stack_from_sequences("LSVA", device=torch_device)
+    other = tmol.extended_pose_stack_from_sequences("ISVA", device=torch_device)
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.fa_elec, 1.0)
+    render = score.render_block_pair_scoring_module
+    with torch.inference_mode():
+        source = pose.clone() if inference_indices else pose.replace()
+        scorer = render(source)
+        scorer(pose.coords)
+        if inference_indices:
+            source.block_type_ind.copy_(other.block_type_ind)
+
+    def evaluate(module):
+        coords = pose.coords.detach().requires_grad_()
+        values = module(coords)
+        return values, torch.autograd.grad(values.sum(), coords)[0]
+
+    torch.testing.assert_close(evaluate(scorer), evaluate(render(pose)))
+
+
+@pytest.mark.parametrize("evaluate", [torch.no_grad, torch.inference_mode])
+def test_weight_updates_after_inference(default_database, torch_device, evaluate):
+    with evaluate():
+        score = ScoreFunction(default_database, device=torch_device)
+        score.set_weight(ScoreType.fa_ljatr, 1.0)
+        score.weights_tensor()
+
+    weight = torch.tensor(2.0, device=torch_device, requires_grad=True)
+    score.set_weight(ScoreType.fa_ljrep, weight)
+    with evaluate():
+        assert not score.weights_tensor().requires_grad
+    for _ in range(2):
+        weights = score.weights_tensor()
+        assert weights.tolist() == [1.0, 2.0, 0.0]
+        (grad,) = torch.autograd.grad(weights.sum(), weight)
+        assert grad.item() == 1.0
+
+    score.set_weight(ScoreType.fa_ljrep, 3.0)
+    assert not score.weights_tensor().requires_grad
+    assert score.weights_tensor().tolist() == [1.0, 3.0, 0.0]
 
 
 def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
@@ -826,6 +1003,42 @@ def test_cpu_whole_pose_preserves_trainable_term_gradients(monkeypatch):
         torch.testing.assert_close(term.scale.grad, coords.detach().square().sum())
 
 
+def test_trainable_reference_after_double_precision_inference(monkeypatch):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
+    pose = tmol.extended_pose_stack_from_sequences("LSVA", device="cpu")
+    sfxn = beta2016_score_function(device=pose.device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.double().requires_grad_()
+    with torch.inference_mode():
+        initial = scorer(coords)
+
+    ref = next(t for t in scorer.term_modules if t.classname == "Ref")
+    parameter = ref.term_parameters[1].requires_grad_()
+    (grad,) = torch.autograd.grad(scorer(coords).sum(), parameter)
+    torch.testing.assert_close(grad, torch.ones_like(parameter))
+    with torch.no_grad():
+        parameter.add_(2)
+        torch.testing.assert_close(scorer(coords), initial + 2)
+    parameter.requires_grad_(False)
+    torch.testing.assert_close(scorer(coords), initial + 2)
+
+
+def test_native_plan_detects_edits_to_strided_coords(monkeypatch, default_database):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    pose = tmol.extended_pose_stack_from_sequences("LSVA", device="cpu")
+    score = ScoreFunction(default_database, device=pose.device)
+    score.set_weight(ScoreType.hbond, 1)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    x = pose.coords.transpose(1, 2).contiguous().transpose(1, 2).requires_grad_()
+    assert not x.is_contiguous()
+    total = scorer(x).sum()
+    with torch.no_grad():
+        x.add_(1)
+    with pytest.raises(RuntimeError, match="modified by an inplace"):
+        total.backward()
+
+
 @pytest.mark.parametrize(
     "end,mode",
     [(10, "full"), (76, "full"), (76, "frozen"), (76, "bonded")],
@@ -928,6 +1141,30 @@ def test_cpu_parallel_whole_pose_supports_second_coordinate_derivatives(
 
     torch.testing.assert_close(gradient, 20 * coords.detach())
     torch.testing.assert_close(second_derivative, torch.full_like(coords, 20))
+
+
+def test_rotamer_scores_call_hooked_terms():
+    class Term(torch.nn.Module):
+        n_poses = n_rots = n_score_types = 1
+        packing_score_iterator = None
+
+        def forward(self, coords):
+            return coords.view(1, 1), torch.zeros((3, 1), dtype=torch.int32)
+
+    term = Term()
+    scorer = RotamerScoringModule(torch.tensor([1.0, 2.0]), [Term(), term])
+    coords = torch.tensor([3.0], requires_grad=True)
+    with term.register_forward_hook(lambda m, args, out: (2 * out[0], out[1])):
+        score = scorer(coords).to_dense().sum()
+        assert score.item() == 15
+        assert torch.autograd.grad(score, coords)[0].item() == 5
+        with torch.no_grad():
+            assert scorer.forward_sparse_entries(coords)[1].sum() == 15
+            pages = scorer._iter_weighted_sparse_entries(
+                coords, retain_shared_dispatch=False
+            )
+            assert sum(v.sum() for _, _, v in pages) == 15
+    assert scorer(coords).to_dense().sum() == 9
 
 
 def test_rotamer_scorer_combines_identical_sparse_layouts(
@@ -1412,6 +1649,21 @@ def test_large_cuda_compact_scores_match_block_pair_reference(
     graph_grad = torch.autograd.grad(graph_score, graph_coords)[0]
     torch.testing.assert_close(graph_score, whole_score, rtol=1e-5, atol=1e-2)
     torch.testing.assert_close(graph_grad, whole_grad, rtol=2e-3, atol=2e-3)
+
+
+def test_block_pair_reduction_includes_hooked_zero_terms():
+    class Term(torch.nn.Module):
+        def forward(self, coords):
+            return coords.view(1, 1, 1, 1)
+
+    coords = torch.tensor([3.0], requires_grad=True)
+    zero = ZeroTermPoseScoringModule("zero", 1, 1, coords.device, 1)
+    scorer = BlockPairScoringModule(torch.tensor([1.0, 2.0]), [Term(), zero])
+    with zero.register_forward_hook(lambda m, args, out: out + 2 * args[0]):
+        score = scorer(coords)
+        torch.testing.assert_close(score, scorer(coords, sum_terms=False).sum(0))
+        assert score.item() == 15
+        assert torch.autograd.grad(score.sum(), coords)[0].item() == 5
 
 
 def test_block_pair_scoring_supports_only_invariant_zero_terms(torch_device):

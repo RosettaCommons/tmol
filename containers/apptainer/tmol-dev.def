@@ -48,9 +48,10 @@ IncludeCmd: yes
     # Install uv for fast dependency resolution
     pip install uv
 
-    # Compile dependency list from pyproject.toml (with all extras)
+    # Build the core and CUDA operators from the mounted checkout.
     mv /opt/tmol_pyproject.toml /opt/pyproject.toml
-    uv pip compile /opt/pyproject.toml --output-file /opt/tmol_requirements.txt --all-extras
+    echo tmol-core | uv pip compile /opt/pyproject.toml --extra dev --extra docs \
+        --excludes - --output-file /opt/tmol_requirements.txt
     rm /opt/pyproject.toml
 
     # Filter out packages already provided by the NGC base image to avoid conflicts
@@ -85,4 +86,5 @@ IncludeCmd: yes
 
 %help
     tmol development container with dependencies only.
-    Bind-mount your tmol checkout to /tmol_host and run: pip install -e .
+    Bind-mount the checkout at /tmol_host and follow "Local setup" in
+    docs/user_guide/development.md from that directory.

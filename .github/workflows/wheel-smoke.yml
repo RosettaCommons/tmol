@@ -79,7 +79,7 @@ jobs:
 
   test:
     name: "${{ matrix.label }} / Torch ${{ matrix.torch-package-version }}"
-    needs: [matrix, build, build-macos]
+    needs: [matrix, build, build-macos, test-sdist]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.test) }}
@@ -95,7 +95,7 @@ jobs:
       portability: ${{ matrix.portability }}
 
   test-default-pypi:
-    needs: build
+    needs: [build, test-sdist]
     uses: ./.github/workflows/_test_wheel.yml
     with:
       runs-on: ubuntu-22.04
@@ -109,5 +109,5 @@ jobs:
   test-gpu:
     # GPU execution is opt-in; ordinary PR wheel checks stay on hosted runners.
     if: github.event_name == 'workflow_dispatch'
-    needs: build
+    needs: [build, test-sdist]
     uses: ./.github/workflows/_test_gpu_wheel.yml

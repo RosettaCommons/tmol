@@ -214,7 +214,9 @@ class ScoreTermLifecycle:
         self._term_membership_changed()
 
     def retrieve_term_for_score_type(self, score_type: Any) -> None:
-        term = self._create_term_for_score_type(score_type)
+        self._add_term(score_type, self._create_term_for_score_type(score_type))
+
+    def _add_term(self, score_type, term):
         channels = self._term_score_types(term)
         assert score_type in channels
         _index_term(self._by_channel, term, channels)

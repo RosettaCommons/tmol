@@ -12,6 +12,7 @@
 #include <tmol/kernels/pack_kin_io_opt.hh>
 #include <tmol/kernels/plan_nonbonded.hh>
 #include <tmol/kernels/registry.hh>
+#include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/kernels/score_bonded.hh>
 #include <tmol/kernels/score_nonbonded.hh>
 #include <tmol/kernels/tensor_ref.hh>

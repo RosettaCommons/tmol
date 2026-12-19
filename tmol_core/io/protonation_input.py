@@ -25,12 +25,13 @@ from tmol_core.chemical import (
     _l_base_name,
     _special_case_variant_index,
 )
-from tmol_core.io.atom_array import FORMAL_CHARGE_SPECIFIED as _FORMAL_CHARGE_SPECIFIED
-from tmol_core.io.input_termini import EXPLICIT_TERMINI
+from tmol_core.io.atom_array import (
+    EXPLICIT_TERMINI,
+    FORMAL_CHARGE_SPECIFIED as _FORMAL_CHARGE_SPECIFIED,
+    PROTONATION_VARIANT,
+)
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
-# per atom, the res_type_variant its residue's protonation state selects; -1 for none
-PROTONATION_VARIANT = "tmol_protonation_variant"
 _HYDROGEN = ("H", "D")
 _WATER = ("HOH", "DOD", "WAT")
 _CARRIES_HYDROGEN = ("C", "N", "O", "S", "P", "B", "SE")

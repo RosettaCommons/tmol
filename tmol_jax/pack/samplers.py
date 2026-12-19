@@ -17,7 +17,10 @@ from tmol_core.kinematics.scan_ordering import (
     repeat_local_kinforest,
     repeat_local_scan_plan,
 )
-from tmol_core.pack.chi import DEFAULT_CHI_SAMPLE_LIMIT
+from tmol_core.pack.chi import (
+    DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
+    DEFAULT_CHI_SAMPLE_LIMIT,
+)
 from tmol_core.pack.conjugated import (
     group_torsion_nodes,
     register_conjugated_group_sampler,
@@ -198,11 +201,11 @@ class DunbrackChiSampler(ChiSampler):
     def _annotation_key(self):
         return self.metadata, self.expanded_limit, self.limit
 
-    def annotate_packed_block_types(self, pbt):
-        types = pbt.active_block_types
+    def annotate_packed_block_types(self, packed_block_types):
+        types = packed_block_types.active_block_types
         key = AnnotationKey.from_sources(
             self.metadata,
-            pbt.chem_db,
+            packed_block_types.chem_db,
             *types,
             settings=(self.expanded_limit, self.limit),
         )
@@ -274,9 +277,6 @@ class DunbrackChiSampler(ChiSampler):
 class NaChiRotamerSampler(NaChiSamplerBase):
     """Sample DNA/RNA glycosidic and proton chi with the scoring distributions."""
 
-    chi_sample_expanded_limit: int = attr.ib(
-        default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True
-    )
     _parameter_database: object = attr.ib(
         default=None, init=False, repr=False, eq=False
     )
@@ -299,7 +299,7 @@ class NaChiRotamerSampler(NaChiSamplerBase):
         *,
         chi_sample_level=0,
         sample_syn=True,
-        expanded_limit=DEFAULT_CHI_SAMPLE_LIMIT,
+        expanded_limit=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
         limit=DEFAULT_CHI_SAMPLE_LIMIT,
     ):
         sampler = cls(

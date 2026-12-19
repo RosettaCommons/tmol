@@ -549,10 +549,19 @@ class PreparedAtom37PoseBuilder:
 def prepare_atom37_pose_builder(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     context: PoseBuildContext,
+    *,
+    unknown_residues: str = "drop",
 ) -> PreparedAtom37PoseBuilder:
-    """Prepare a callable for repeatedly binding Atom37 coordinates to topology."""
+    """Prepare a callable for repeatedly binding Atom37 coordinates to topology.
+
+    Residue identities and connectivity are resolved once, before binding any
+    coordinates. Pass ``unknown_residues="raise"`` to reject residues absent
+    from the context instead of warning and dropping them.
+    """
     device = context.packed_block_types.device
-    topology = _prepare_atom37_biotite_topology(biotite_structure, context)
+    topology = _prepare_atom37_biotite_topology(
+        biotite_structure, context, unknown_residues=unknown_residues
+    )
     canonical_template = _canonical_form_from_host_plan(topology.plan, device)
     token_id, slot, mapped_res, mapped_at = topology.routing
     ambiguous_his = _has_ambiguous_his_template(
@@ -648,10 +657,10 @@ def pose_stack_from_atom_array(  # noqa: C901
     ligand_hydrogens: str = "names",
     ligand_seed: int | None = None,
     packer_seed: int | None = None,
-    unknown_residues: str = "drop",
     context: PoseBuildContext | None = None,
     param_db: ParameterDatabase | None = None,
     *,
+    unknown_residues: str = "drop",
     optimize_hydrogens: bool = True,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
@@ -662,7 +671,12 @@ def pose_stack_from_atom_array(  # noqa: C901
     device: torch.device | str | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a PoseStack from a Biotite AtomArray or AtomArrayStack."""
+    """Build a PoseStack from a Biotite AtomArray or AtomArrayStack.
+
+    Residues missing from the active ordering are omitted with a warning.
+    Pass ``unknown_residues="raise"`` to reject them, or ``prepare_ligands=True``
+    to prepare ligand parameters before checking the ordering.
+    """
     device = _check_same_device(
         ("device", device),
         ("context", None if context is None else context.packed_block_types.device),
@@ -998,15 +1012,19 @@ def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
-    unknown_residues: str = "drop",
     canonical_ordering: CanonicalOrdering | None = None,
     *,
+    unknown_residues: str = "drop",
     device: torch.device | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
     _chemical_database: Any | None = None,
 ) -> CanonicalForm:
-    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm."""
+    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
+
+    Pass ``unknown_residues="raise"`` to reject residues absent from
+    ``canonical_ordering`` instead of warning and dropping them.
+    """
     device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
     if canonical_ordering is None:
         canonical_ordering = _canonical_ordering_for_biotite()

@@ -246,7 +246,7 @@ class PackerTask:
         orig_block_type = (
             be.clone(be.detach(pose_stack.block_type_ind64))
             if be.name == "torch"
-            else pose_stack.block_type_ind
+            else self.pose_stack.block_type_ind
         )
         self.per_block_orig_block_type = orig_block_type
         self.is_real_block = orig_block_type >= 0
@@ -289,25 +289,22 @@ class PackerTask:
         self, block_mask: Array, *, name: str = "block_mask"
     ) -> Array:
         be = self._backend
-        if be.is_array(block_mask):
+        on_device = be.is_array(block_mask)
+        if on_device:
             be.same_device(("task", self.device), (name, block_mask))
-            if be.name == "jax":
-                if (
-                    block_mask.shape != self.is_real_block.shape
-                    or not be.is_bool_dtype(block_mask)
-                ):
-                    raise ValueError(
-                        "block mask must be boolean with the pose/block shape"
-                    )
-            else:
-                assert block_mask.shape == self.is_real_block.shape
+            is_bool = be.is_bool_dtype(block_mask)
+        else:
+            block_mask = _runtime_to_numpy(block_mask)
+            is_bool = block_mask.dtype == np.bool_
+        shape = tuple(self.is_real_block.shape)
+        if block_mask.shape != shape or not is_bool:
+            raise ValueError(f"{name} must be boolean with shape {shape}")
+        if on_device:
             return block_mask
-        arr = _runtime_to_numpy(block_mask)
-        if arr.shape != self.is_real_block.shape or arr.dtype != np.bool_:
-            raise ValueError("block mask must be boolean with the pose/block shape")
-        return be.from_numpy(arr, device=self.device, dtype=be.dtype("bool"))
+        return be.from_numpy(block_mask, device=self.device, dtype=be.dtype("bool"))
 
     def _bind_pose(self, pose_stack: PoseStack) -> None:
+        pose_stack = pose_stack._snapshot_host_topology()
         self.pose_stack = pose_stack
         self._coordinate_shape = pose_stack.coords.shape
         self._topology = (
@@ -397,9 +394,9 @@ class PackerTask:
                 )
         self.per_block_is_block_type_allowed = allowed
 
-    def disable_packing_by_block_mask(self, block_mask: Array) -> None:
+    def disable_packing_by_block_mask(self, block_type_mask: Array) -> None:
         """Disable packing at selected pose/block entries."""
-        mask = self._validate_block_mask(block_mask, name="block_type_mask")
+        mask = self._validate_block_mask(block_type_mask, name="block_type_mask")
         self.per_block_is_block_type_allowed = (
             self.per_block_is_block_type_allowed & ~mask[..., None]
         )
@@ -419,11 +416,11 @@ class PackerTask:
         )
 
     def add_conformer_sampler_by_block_mask(
-        self, sampler: Any, block_mask: Array
+        self, sampler: Any, block_type_mask: Array
     ) -> None:
         """Enable this sampler in the mask, extending any existing selection."""
         be = self._backend
-        mask = self._validate_block_mask(block_mask)
+        mask = self._validate_block_mask(block_type_mask, name="block_type_mask")
         index = self.conformer_sampler_index.get(id(sampler))
         if index is None:
             self.conformer_sampler_index[id(sampler)] = len(self.conformer_samplers)

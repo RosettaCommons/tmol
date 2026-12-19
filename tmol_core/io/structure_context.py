@@ -28,33 +28,31 @@ UNKNOWN_RESIDUE_POLICIES = ("drop", "raise")
 _SOLVENT_RESIDUE_NAMES = frozenset({"HOH", "WAT", "DOD"})
 
 
-def _validate_unknown_residues_policy(unknown_residues: str) -> str:
+def _supported_residues(template, co, starts, unknown_residues):
+    """Return one mask per topology and report omitted residues once per input."""
     if unknown_residues not in UNKNOWN_RESIDUE_POLICIES:
         raise ValueError(
             f"unknown_residues must be one of {UNKNOWN_RESIDUE_POLICIES}, "
             f"got {unknown_residues!r}"
         )
-    return unknown_residues
 
-
-def _format_unknown_residues(unknown_by_name: dict[str, list[str]]) -> str:
-    return ", ".join(
+    supported = numpy.zeros(len(starts), dtype=bool)
+    unknown_by_name: dict[str, list[str]] = {}
+    for i, start in enumerate(starts):
+        name = template.res_name[start]
+        if name in _SOLVENT_RESIDUE_NAMES:
+            continue
+        if co.restype_index(name) >= 0:
+            supported[i] = True
+            continue
+        insertion = template.ins_code[start].strip()
+        label = f"{template.chain_id[start]}:{template.res_id[start]}{insertion}"
+        unknown_by_name.setdefault(name, []).append(label)
+    if not unknown_by_name:
+        return supported
+    summary = ", ".join(
         f"{name} ({', '.join(labels)})" for name, labels in unknown_by_name.items()
     )
-
-
-def handle_unknown_residues(
-    unknown_by_name: dict[str, list[str]],
-    unknown_residues: str = "drop",
-    *,
-    warn: bool = True,
-    stacklevel: int = 3,
-) -> None:
-    """Apply the shared unknown-residue policy (``"drop"`` or ``"raise"``)."""
-    _validate_unknown_residues_policy(unknown_residues)
-    if not unknown_by_name:
-        return
-    summary = _format_unknown_residues(unknown_by_name)
     if unknown_residues == "raise":
         raise ValueError(
             "Unrecognized residues not in CanonicalOrdering: "
@@ -62,8 +60,6 @@ def handle_unknown_residues(
             "(ligand_params_files/param_db/canonical_ordering), or pass "
             "unknown_residues='drop' to omit them."
         )
-    if not warn:
-        return
     for name, labels in unknown_by_name.items():
         logger.warning("Unrecognized 3lc %s (omitted %s)", name, ", ".join(labels))
     warnings.warn(
@@ -71,12 +67,14 @@ def handle_unknown_residues(
         f"{summary}. Pass prepare_ligands=True, supply residue parameters, or pass "
         "unknown_residues='raise' to reject unrecognized residues.",
         UserWarning,
-        stacklevel=stacklevel,
+        stacklevel=4,
     )
-
-
-def _get_all_residue_positions(array):
-    return biotite.structure.get_all_residue_positions(array)
+    if not supported.any():
+        raise ValueError(
+            "No supported residues remain after omitting unrecognized residues: "
+            f"{summary}."
+        )
+    return supported
 
 
 def _without_metal_coordination_bonds(structure):
@@ -352,14 +350,6 @@ def _without_chelated_metals(registry, components, elements):
     return out
 
 
-def _res_names_for_structure(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-):
-    if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-        return biotite_structure[0].res_name
-    return biotite_structure.res_name
-
-
 def _validate_filtered_covalent_partners(
     array, co, atom_res, valid_res, res_names, cut_partners=frozenset()
 ):
@@ -372,8 +362,8 @@ def _validate_filtered_covalent_partners(
         return
     # A residue whose covalent bond ligand preparation already cut, because the
     # caller passed strict_ligands=False, is a partner it was told to drop.
-    removed = (
-        ~valid_res & (res_names != "HOH") & ~numpy.isin(res_names, list(cut_partners))
+    removed = ~valid_res & ~numpy.isin(
+        res_names, list(_SOLVENT_RESIDUE_NAMES.union(cut_partners))
     )
     if not numpy.any(removed):
         return
@@ -450,33 +440,11 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
     cut_partners: frozenset[str] = frozenset(),
     unknown_residues: str = "drop",
 ):
-    _validate_unknown_residues_policy(unknown_residues)
     template = _template_array(biotite_structure)
-    res_names = _res_names_for_structure(biotite_structure)
-    biotite_residue_starts = biotite.structure.get_residue_starts(biotite_structure)
-    biotite_residues = res_names[biotite_residue_starts]
-    to_remove = set(_SOLVENT_RESIDUE_NAMES)
-    known_residue_names = set(co.restype_io_equiv_classes)
-    unknown_by_name: dict[str, list[str]] = {}
-    ins_codes = (
-        template.ins_code
-        if "ins_code" in template.get_annotation_categories()
-        else None
+    biotite_residue_starts = biotite.structure.get_residue_starts(template)
+    valid_res = _supported_residues(
+        template, co, biotite_residue_starts, unknown_residues
     )
-    for start, i_3lc in zip(biotite_residue_starts, biotite_residues):
-        name = str(i_3lc)
-        if name in _SOLVENT_RESIDUE_NAMES:
-            continue
-        if name not in known_residue_names:
-            to_remove.add(name)
-            ins = "" if ins_codes is None else str(ins_codes[start]).strip()
-            label = f"{template.chain_id[start]}:{int(template.res_id[start])}{ins}"
-            unknown_by_name.setdefault(name, []).append(label)
-    handle_unknown_residues(unknown_by_name, unknown_residues, stacklevel=4)
-
-    valid_res = numpy.array([name not in to_remove for name in res_names], dtype=bool)[
-        biotite_residue_starts
-    ]
 
     # Filter residues missing mainchain atoms required for rotamer building.
     # Only atoms present in every variant count as required, so an atom a terminus
@@ -526,19 +494,13 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
             "A PoseStack needs resolved backbones; rebuild them first or pass "
             "complete coordinates."
         )
-    if unknown_by_name and not valid_res.any():
-        raise ValueError(
-            "No supported residues remain after omitting unrecognized residues: "
-            f"{_format_unknown_residues(unknown_by_name)}."
-        )
-
-    atom_res = _get_all_residue_positions(biotite_structure)
+    atom_res = biotite.structure.get_all_residue_positions(template)
     _validate_filtered_covalent_partners(
-        _template_array(biotite_structure),
+        template,
         co,
         atom_res,
         valid_res,
-        biotite_residues,
+        template.res_name[biotite_residue_starts],
         cut_partners,
     )
     valid_atoms = valid_res[atom_res]
@@ -553,12 +515,7 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
         upper[-1] = True
     not_connected = numpy.invert(numpy.column_stack((lower, upper)))
 
-    if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-        biotite_structure = biotite_structure[:, valid_atoms]
-    else:
-        biotite_structure = biotite_structure[valid_atoms]
-
-    return biotite_structure, not_connected
+    return biotite_structure[..., valid_atoms], not_connected
 
 
 def _extract_residue_metadata(

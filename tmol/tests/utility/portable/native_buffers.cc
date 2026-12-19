@@ -2,6 +2,7 @@
 #include <tmol/kernels/dlpack.hh>
 #include <tmol/kernels/host_parallel.hh>
 #include <tmol/kernels/registry.hh>
+#include <tmol/score/common/load_balance.hh>
 #include <atomic>
 #include <limits>
 #include <stdexcept>
@@ -64,6 +65,20 @@ int main() {
   check(pose_neighbor_capacity(INT32_MAX - 1, 1) == INT32_MAX);
   expect_error<std::overflow_error>(
       [] { pose_neighbor_capacity(INT32_MAX, 1); });
+
+  using tmol::score::common::checked_load_balance_extent;
+  check(checked_load_balance_extent(INT32_MAX - 1, 1) == INT32_MAX);
+  expect_error<std::overflow_error>(
+      [] { checked_load_balance_extent(INT32_MAX - 1, 2); });
+  expect_error<std::invalid_argument>(
+      [] { checked_load_balance_extent(1, 0); });
+  for (int spacing : {896, 1408}) {
+    int const end = INT32_MAX / spacing * spacing;
+    check(checked_load_balance_extent(end - 1, 1, spacing) == end);
+    expect_error<std::overflow_error>(
+        [&] { checked_load_balance_extent(end, 1, spacing); });
+    check(checked_load_balance_extent(0, INT32_MAX, spacing) == INT32_MAX);
+  }
 
   constexpr size_t max = std::numeric_limits<size_t>::max();
   expect_error<std::overflow_error>([&] { padded.take<double>(max); });

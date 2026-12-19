@@ -124,9 +124,12 @@ def test_backend_registry_and_caches(monkeypatch):
     assert cache.get_or_create("a", k1s, lambda: next(it)) == 1
     assert cache.get_or_create("a", k1d, lambda: next(it)) == 2
     assert cache.get_or_create("b", k2, lambda: next(it)) == 3
+    copied = cache.copy()
     assert cache.get_or_create("c", k2, lambda: next(it)) == 4
     assert "a" not in cache._entries
     cache.clear()
+    assert copied.get_or_create("a", k1d, lambda: next(it)) == 2
+    assert copied.get_or_create("b", k2, lambda: next(it)) == 3
     with pytest.raises(TypeError):
         PreparationCache(max_entries=True)
     with pytest.raises(ValueError):
@@ -181,9 +184,15 @@ def test_chemical_and_scoring_host_contracts(chemistry):
         bts, max_at, scoring["genbonded"].rosetta_typed
     )
     assert paths.shape == (len(bts), max_at, max_at) and generic.shape == (len(bts),)
-    assert cartbonded.CartBondedPreparation(
+    cart = cartbonded.CartBondedPreparation(
         scoring["cartbonded"], scoring["genbonded"].rosetta_typed
-    ).prepare_packed(bts).atom_unique_ids.shape[0] == len(bts)
+    )
+    assert cart.prepare_packed(bts).atom_unique_ids.shape[0] == len(bts)
+    # Independent store writers must enumerate improper centers in atom order.
+    terminal = restypes.refined_from_raw(raw["ALA:cterm:nterm"])
+    impropers = cart.find_subgraphs(terminal.bond_indices, terminal)[-1]
+    centers = [center for _, _, center, _ in impropers]
+    assert len(set(centers)) > 1 and centers == sorted(centers)
     gen = genbonded.GenBondedPreparation(chemistry, scoring["genbonded"])
     assert (
         len(gen.prepare_packed(bts, [gen.prepare_block(b) for b in bts])) >= 7
@@ -200,6 +209,26 @@ def test_chemical_and_scoring_host_contracts(chemistry):
     assert "metal_coordination_conn_metal" in metal.MetalCoordinationPreparation(
         scoring["metal_coordination"]
     ).prepare_packed(bts, chemistry.atom_types, max_n_conn=max_c)
+
+
+def test_plan_rows_include_inactive_and_standalone_terms():
+    from tmol_core.scoring.plan import split_plan_terms
+
+    terms = [
+        ("Dunbrack", None, 3),
+        ("Elec", "charge", 1),
+        ("HBond", "first", 1),
+        ("HBond", "second", 1),
+        (None, "custom", 2),
+    ]
+    native, extra = split_plan_terms(terms)
+    assert native == {"hbond": ("first", 4)}
+    assert extra == [("second", 5, 6), ("custom", 6, 8), ("charge", 3, 4)]
+    native, extra = split_plan_terms([*terms, ("LJLK", "pair", 3)])
+    assert native["elec"] == ("charge", 3)
+    assert native["ljlk"] == ("pair", 8)
+    assert extra == [("second", 5, 6), ("custom", 6, 8)]
+    assert split_plan_terms([("LJLK", "custom", 1)]) == ({}, [("custom", 0, 1)])
 
 
 def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, ordering):
@@ -415,7 +444,7 @@ def test_segment_scatter_layout():
 
 def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypatch):
     from tmol_core import data
-    from tmol_core.scoring import tensor_store
+    from tmol_core.scoring import tensor_energy
 
     # A checkout puts the tables in tmol, a wheel puts them in tmol_core.
     core = tmp_path / "tmol_core"
@@ -425,15 +454,23 @@ def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypa
     dst.parent.mkdir(parents=True)
     monkeypatch.setattr(data, "__file__", str(core / "data.py"))
     monkeypatch.setattr(
-        tensor_store, "__file__", str(core / "scoring" / "tensor_store.py")
+        tensor_energy, "__file__", str(core / "scoring" / "tensor_energy.py")
     )
-    compute = tensor_store.tensor_runtime_id.__wrapped__
+    compute = tensor_energy.tensor_runtime_id.__wrapped__
     (src / "chemical.yaml").write_text("version: 1")
     source_id = compute()
     src.rename(dst)
     assert compute() == source_id
     (dst / "chemical.yaml").write_text("version: 2")
     assert compute() != source_id
+
+    # Pose and rotamer argument order also determines how replay reads a record.
+    (core / "io").mkdir()
+    layout = core / "io" / "tensor_plan.py"
+    layout.write_text("fields = ('a', 'b')")
+    layout_id = compute()
+    layout.write_text("fields = ('b', 'a')")
+    assert compute() != layout_id
 
 
 def test_empty_and_mixed_conformer_scans():

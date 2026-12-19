@@ -14,6 +14,15 @@ Choose an API for the property you need to change.
 | Restrict initial design identities | Subclass `PackerPalette` | Start from compatible choices and only remove entries. |
 | Restrict positions or candidates for one job | Modify a `PackerTask` monotonically | A task cannot safely re-enable choices excluded earlier. |
 
+## Changing score weights
+
+Pass `param_db=ParameterDatabase.get_default()` to `beta2016_score_function`
+to get a fresh score function before calling `set_weight()`. Render again
+after changing the active terms. A rendered PyTorch scorer owns a snapshot
+of its weights. To differentiate the score with respect to those weights,
+call `scorer.weights.requires_grad_(True)` and read `scorer.weights.grad`
+after backpropagation.
+
 ## Validate an extension
 
 1. Build the smallest system that contains the changed chemistry or topology.

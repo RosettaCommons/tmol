@@ -12,6 +12,7 @@ import numpy as np
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.plan import rotamer_head
+from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
@@ -36,8 +37,7 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
-from tmol_jax.score.constraint import _prepare_geometric_constraints
+from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
     na_packed_state,
@@ -198,13 +198,6 @@ def _evaluate(
 
 
 def coordinate_vjp(coords, parameters, evaluate):
-    parameters = tuple(
-        jax.lax.stop_gradient(
-            p.astype(coords.dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p
-        )
-        for p in parameters
-    )
-
     @jax.custom_vjp
     def value(x, *args):
         return evaluate(x, args)
@@ -216,7 +209,7 @@ def coordinate_vjp(coords, parameters, evaluate):
             *(None for _ in res[1]),
         ),
     )
-    return value(coords, *parameters)
+    return value(coords, *fixed_params(parameters, coords.dtype))
 
 
 _GRADIENT_SCRATCH = frozenset(
@@ -552,9 +545,9 @@ def _eval_dunbrack(
     return vals.sum(axis=0) if backward else vals
 
 
-def _diagonal_indices(poses):
-    rot = jnp.arange(poses.shape[0], dtype=jnp.int32)
-    return jnp.stack((poses, rot, rot))
+def _diagonal_indices(poses, xp=jnp):
+    rot = xp.arange(poses.shape[0], dtype=xp.int32)
+    return xp.stack((poses, rot, rot))
 
 
 def sparse_dunbrack_scores(coords, state):
@@ -635,11 +628,7 @@ def _prepare_constraints(pose, rotamers, term):
     )
     if not isinstance(cs, ConstraintSet):
         raise TypeError("sparse constraints require a JAX ConstraintSet")
-    _prepare_geometric_constraints(pose, cs)
-    if np.any(np.asarray(cs.constraint_num_unique_blocks) > 2):
-        raise NotImplementedError(
-            "sparse constraints spanning more than two blocks are not supported"
-        )
+    prepare_geometric_constraint_groups(pose, cs, rotamers=rotamers)
     _, sources, atoms, indices = dlpack_rotamer_candidates(
         4,
         (
@@ -655,7 +644,7 @@ def _prepare_constraints(pose, rotamers, term):
     )
     fns = np.asarray(cs.constraint_function_inds)[np.asarray(sources)]
     groups = tuple(
-        (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32))
+        (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32, device=pose.device))
         for i, fn in enumerate(cs.constraint_functions)
         if np.any(fns == i)
     )
@@ -686,9 +675,8 @@ def _prepare_residue_values(pose, rotamers, term):
 
 
 def _residue_state(values, types, poses, device):
-    ids = np.arange(types.shape[0], dtype=np.int32)
     return jax.device_put(
-        (values[None, np.asarray(types)], np.stack((np.asarray(poses), ids, ids))),
+        (values[None, np.asarray(types)], _diagonal_indices(np.asarray(poses), np)),
         device,
     )
 
@@ -727,17 +715,7 @@ def _cast_float_params(params, dtype):
 def _cached_diag(poses, diag_cache):
     if diag_cache is not None and "idx" in diag_cache:
         return diag_cache["idx"]
-    p_h = np.asarray(poses)
-    indices = jax.device_put(
-        np.stack(
-            (
-                p_h,
-                np.arange(p_h.shape[0], dtype=np.int32),
-                np.arange(p_h.shape[0], dtype=np.int32),
-            )
-        ),
-        poses.device,
-    )
+    indices = jax.device_put(_diagonal_indices(np.asarray(poses), np), poses.device)
     if diag_cache is not None:
         diag_cache["idx"] = indices
     return indices
@@ -843,10 +821,17 @@ def _weighted_entries(x, entries, candidates, diag_cache):
         else:
             all_values[index] = entry.combine(vals, all_values[index])
     if not all_values:
-        return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
+        return _empty_entries(x)
     if len(all_values) == 1:
         return all_values[0], all_indices[0]
     return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
+
+
+def _empty_entries(coords, channels=None):
+    """Use empty input slices so JAX retains the device when there are no pairs."""
+    empty = coords[:0]
+    shape = (0,) if channels is None else (len(channels), 0)
+    return empty.reshape(shape), empty.T.astype(jnp.int32)
 
 
 class RotamerScorer:
@@ -863,6 +848,7 @@ class RotamerScorer:
         fixed_pose=False,
         movable_blocks=None,
     ):
+        pose = pose._snapshot_host_topology()
         validate_rotamer_context(pose, rotamers)
         self.rotamers, self.packed_block_types = rotamers, pose.packed_block_types
         self.score_types = tuple(score_function.all_score_types())
@@ -882,6 +868,11 @@ class RotamerScorer:
         # Validate once above. Every preparation uses the same pose and device.
         with jax.default_device(pose.device):
             for term in score_function.configured_terms():
+                if not term._is_stock:
+                    raise ValueError(
+                        "Block-pair and rotamer scoring require registered terms. "
+                        f"Use whole-pose scoring for {type(term).__name__}."
+                    )
                 key = term._term_key
                 if fused and key == "elec":
                     continue
@@ -1227,11 +1218,8 @@ def _compiled_rotamer_execution(
                 all_values[slot] = (
                     all_values[slot].at[lanes].set(values, unique_indices=True)
                 )
-        if not all_values:
-            return (
-                jnp.zeros((0,) if sum_terms else (len(channels), 0), x.dtype),
-                jnp.zeros((3, 0), jnp.int32),
-            )
+        if not any(v.shape[-1] for v in all_values):
+            return _empty_entries(x, None if sum_terms else channels)
         return jnp.concatenate(all_values, axis=-1), jnp.concatenate(
             all_indices, axis=1
         )

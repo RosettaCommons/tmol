@@ -225,12 +225,16 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
         env["PYTHONPATH"] = str(ROOT) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
         )
-        code = (
-            "import sys, tmol\nassert tmol.active_backend() == 'jax' and 'torch' not in sys.modules\n"
-            f"p = tmol.pose_stack_from_pdb({str(UBIQUITIN)!r})\n"
-            "e = tmol.beta2016_score_function().render_whole_pose_scoring_module(p)(p.coords)\n"
-            "assert 'torch' not in sys.modules and float(e.sum()) == float(e.sum())\n"
-        )
+        code = textwrap.dedent(f"""
+            import math, sys, tmol
+            assert tmol.active_backend() == "jax" and "torch" not in sys.modules
+            p = tmol.pose_stack_from_pdb({str(UBIQUITIN)!r})
+            assert p.packed_block_types.chem_db is tmol.ParameterDatabase.get_default().chemical
+            e = tmol.beta2016_score_function().render_whole_pose_scoring_module(p)(p.coords)
+            assert math.isfinite(float(e.sum()))
+            tmol.extended_pose_stack_from_sequences("ASL", device="cpu")
+            assert {{"torch", "atomworks"}}.isdisjoint(sys.modules)
+        """)
     elif mode == "lazy_import":
         code = textwrap.dedent("""
             import sys, tmol_jax
@@ -251,12 +255,19 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             else: raise AssertionError('unknown public name must raise')
         """)
     else:
+        env.update(TMOL_BACKEND="torch", JAX_PLATFORMS="cpu")
         code = textwrap.dedent("""
-            import sys, jax
+            import sys, jax, numpy as np
             x64 = jax.config.x64_enabled
             sys.path.insert(0, sys.argv[1])
             import tmol_jax
             from tmol_jax.score import ScoreFunction, EnergyTensorStore
+            device = jax.devices("cpu")[0]
+            plan = (tmol_jax.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
+            indices = tmol_jax.io.prepare_methyl_branch_indices(
+                np.arange(4), plan, device=device
+            )
+            assert indices.rows.device == device
             assert 'torch' not in sys.modules and jax.config.x64_enabled == x64
         """)
     proc = subprocess.run(
@@ -368,7 +379,7 @@ def test_eager_error_releases_partial_outputs(monkeypatch, failure):
         outputs[1] = ctypes.addressof(tensors[1])
         return 0
 
-    def consume(export):
+    def consume(export, *, device):
         if failure == "after":
             # A DLPack consumer renames the capsule when it takes ownership.
             ctypes.pythonapi.PyCapsule_SetName(
@@ -535,6 +546,14 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
     ):
         with pytest.raises(ValueError, match="workspace layout"):
             ws(target, bad, 32)
+
+
+def test_from_numpy_preserves_scalar_and_reversed_shapes(backend):
+    rows = np.arange(6, dtype=np.int32).reshape(2, 3)[::-1]
+    for array in (np.array(2, dtype=np.int32), rows, rows[:1], rows[:0]):
+        np.testing.assert_array_equal(
+            backend.numpy(backend.array(array)), array, strict=True
+        )
 
 
 def _stretch(backend, values, count):

@@ -18,12 +18,12 @@ struct NoAllocator : mgpu::context_t {
   void timer_begin() override { throw std::logic_error("parent timer"); }
   double timer_end() override { throw std::logic_error("parent timer"); }
 };
-template <class F>
+template <class Error = std::exception, class F>
 void rejects(F f) {
   bool rejected = false;
   try {
     f();
-  } catch (std::exception const&) {
+  } catch (Error const&) {
     rejected = true;
   }
   assert(rejected);
@@ -41,12 +41,17 @@ void check() {
   rejects([] { load_balancing_search_workspace_size<Offset>(-1, 1, 80); });
   rejects([] { load_balancing_search_workspace_size<Offset>(1, 0, 80); });
   rejects([] { load_balancing_search_workspace_size<Offset>(1, -1, 80); });
-  rejects([] { load_balancing_search_workspace_size<Offset>(INT_MAX, 1, 80); });
+  rejects<std::overflow_error>(
+      [] { load_balancing_search_workspace_size<Offset>(INT_MAX, 1, 80); });
   rejects([] { load_balancing_search_workspace_size<Offset>(1, 1, 0); });
-  assert(load_balancing_search_workspace_size<Offset>(INT_MAX - 1, 1, 80) > 0);
+  rejects<std::overflow_error>(
+      [] { load_balancing_search_workspace_size<Offset>(INT_MAX - 1, 1, 80); });
   NoAllocator parent;
   Offset storage[3] = {}, offsets[1] = {};
   Int output[1] = {};
+  rejects<std::overflow_error>([&] {
+    load_balancing_search_into_cuda(INT_MAX - 1, offsets, 1, output, parent);
+  });
   load_balancing_search_into_cuda(
       0, offsets, 1, output, static_cast<Offset*>(nullptr), 0, parent);
   rejects([&] {
@@ -73,6 +78,19 @@ void check() {
   (void)launch;
 }
 int main() {
+  // Both offsets precede the output. The first midpoint would overflow
+  // int32 if computed by adding the two ends of the search interval.
+  int const diag = INT_MAX / 2 + 128;
+  int const offsets[] = {0, 0};
+  assert(
+      mgpu::merge_path<mgpu::bounds_upper>(
+          mgpu::counting_iterator_t<int>(0),
+          diag + 1,
+          offsets,
+          2,
+          diag,
+          mgpu::less_t<int>())
+      == diag - 2);
   check<int32_t, int32_t>();
   check<int64_t, int32_t>();
   check<int32_t, int64_t>();
