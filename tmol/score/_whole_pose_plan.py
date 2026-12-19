@@ -10,12 +10,10 @@ from tmol.score.common._cuda_graph import capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
-    _ljlk_elec_payload,
 )
 from tmol_core.pose.bond_separation import InterBlockBondsep
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS, NATIVE_SCORES
 from tmol_core.scoring.plan import (
-    PLAN_BACKBONE,
     PLAN_BONDED_SPECS,
     PLAN_GENBONDED,
     PLAN_HAS_OFFSET,
@@ -27,6 +25,9 @@ from tmol_core.scoring.plan import (
     PairTopology,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
+    hbond_payload,
+    ljlk_elec_payload,
+    lk_ball_payload,
     plan_weight_slots,
 )
 
@@ -57,13 +58,12 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
     return torch.nn.functional.pad(t, pad, value=fill).contiguous()
 
 
-def _bonded_payload(module, bit, ports):
-    # Backbone has an extra block type table before its connections.
-    start = 2 if bit == PLAN_BACKBONE else 1
+def _bonded_payload(module, spec, ports):
+    start = 1 + NATIVE_SCORES[spec.key].block_type_prefix
     params = module.term_parameters[start : module._movable_blocks_slot]
     table = _pad_dim1(_i32(params[0]), ports, -1)
     arrays = [_f_or_i32(t) for t in params[1:]]
-    if bit == PLAN_GENBONDED:
+    if spec.bit == PLAN_GENBONDED:
         for i in (5, 6):
             arrays[i] = _pad_dim1(arrays[i], ports, 0)
     return (table, *arrays)
@@ -72,23 +72,12 @@ def _bonded_payload(module, bit, ports):
 def _hydrogen_bond_payload(module, bit, ports):
     p = module.term_parameters
     if bit == PLAN_HBOND:
-        return (
-            _i32(p[4]),
-            _pad_dim1(_i32(p[5]), ports, -1),
-            *(_i32(p[i]) for i in (6, 7, 8, 17, 9, *range(10, 17))),
-            *map(_c, p[18:21]),
-            _i32(p[22]),
+        arrays = hbond_payload(p, index=_i32, real=_c, polynomial=_c)
+    else:
+        arrays = lk_ball_payload(
+            p, index=_i32, real=_c, torsion=lambda t: _c(t.reshape(-1))
         )
-    return (
-        _i32(p[2]),
-        _pad_dim1(_i32(p[3]), ports, -1),
-        *(_i32(p[i]) for i in (4, 5, 6, 15, *range(7, 15))),
-        _c(p[16]),
-        *(_c(t.reshape(-1)) for t in p[17:20]),
-        *(_i32(p[i]) for i in (26, 22, 23, 24)),
-        _c(p[25]),
-        _c(p[27]),
-    )
+    return (arrays[0], _pad_dim1(arrays[1], ports, -1), *arrays[2:])
 
 
 class _WholePosePlanFunction(torch.autograd.Function):
@@ -363,7 +352,7 @@ class WholePosePlan:
         payloads = {}
         try:
             if term_mask & PLAN_LJLK_ELEC:
-                pair = _ljlk_elec_payload(
+                pair = ljlk_elec_payload(
                     by_key["ljlk"][0].term_parameters, by_key["elec"][0].term_parameters
                 )
                 arrays = [_f_or_i32(t) for t in pair]
@@ -375,7 +364,7 @@ class WholePosePlan:
             for spec in PLAN_BONDED_SPECS:
                 if term_mask & spec.bit:
                     payloads[spec.bit] = _bonded_payload(
-                        by_key[spec.key][0], spec.bit, ports
+                        by_key[spec.key][0], spec, ports
                     )
         except _UnsupportedPlan:
             return None

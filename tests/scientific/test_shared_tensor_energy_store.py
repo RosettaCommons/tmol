@@ -419,6 +419,7 @@ def test_portable_archives(tmp_path, pytestconfig):
         with use_backend("jax") as api, jax.device_ctx():
             from_torch = read(jax, api, torch_root, inputs)
             poses = write(api, jax.device, jax_root)
+            jax_roundtrip = read(jax, api, jax_root, inputs)
             # Archive the configured precision even when the pose is float32.
             precise = api.ScoreFunction(weight_dtype=np.float64)
             weight = 1.0 + 2.0**-30
@@ -434,7 +435,7 @@ def test_portable_archives(tmp_path, pytestconfig):
                 jax_root / "precise.bin", device=torch.device
             )
             assert bound.scorer.weights.item() == weight
-        for plan, stages, batch in (from_torch, from_jax):
+        for plan, stages, batch in (from_torch, from_jax, jax_roundtrip):
             _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
             _compare(stages, reference[1], atol=1e-4)
             _compare(batch, reference[2], rtol=1e-5, atol=1e-8)

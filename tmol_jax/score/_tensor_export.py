@@ -24,6 +24,7 @@ from tmol_core.scoring.channels import (
 )
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+from tmol_core.scoring.plan import archive_hbond_blocks
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tensor_store import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
@@ -109,7 +110,7 @@ def _export_term_numpy(  # noqa: C901
             conns,
             near_blocks,
             bondsep,
-            *(_as_host_i32(hb[i]) for i in (*range(8, 14), *range(15, 23), 14)),
+            *map(_as_host_i32, archive_hbond_blocks(hb[8:23])),
             np.ascontiguousarray(hb[23], np.float32),
             poly,
             np.ascontiguousarray(hb[25], np.float32),
@@ -121,7 +122,7 @@ def _export_term_numpy(  # noqa: C901
         cutoff = float(lk_reach)
         args = (
             conns,
-            *(_as_host_i32(lk_params[i]) for i in (*range(6, 12), *range(13, 21), 12)),
+            *map(_as_host_i32, archive_hbond_blocks(lk_params[6:21])),
             *(np.ascontiguousarray(value, np.float32) for value in lk_params[21:25]),
             near_blocks,
             bondsep,

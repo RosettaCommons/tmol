@@ -62,6 +62,48 @@ def rotamer_indices(view):
     return (*rotamer_head(view), view.block_ind_for_rot, view.pose_for_rot)
 
 
+def ljlk_elec_payload(lj, elec):
+    """Fused pair parameters for live and archived pose and rotamer scores."""
+    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
+
+
+def archive_hbond_blocks(tables):
+    """The archive stores is_hydrogen after the tiles for both HBond and LK-Ball."""
+    bonds, is_hydrogen, tiles = tables[:6], tables[6], tables[7:]
+    return (*bonds, *tiles, is_hydrogen)
+
+
+def _native_hbond_blocks(tables):
+    # The common header already carries the first bond table, n_atoms.
+    bonds, tiles, is_hydrogen = tables[1:6], tables[6:-1], tables[-1]
+    return (*bonds, is_hydrogen, *tiles)
+
+
+def hbond_payload(p, *, index, real, polynomial):
+    """HBond tables in native order. Polynomial coefficients retain float64."""
+    return (
+        *map(index, _native_hbond_blocks(p[3:18])),
+        real(p[18]),
+        polynomial(p[19]),
+        real(p[20]),
+        index(p[22]),
+    )
+
+
+def lk_ball_payload(p, *, index, real, torsion, separation=()):
+    """Water generation followed by pair scoring; fused plans share bond separation."""
+    return (
+        *map(index, _native_hbond_blocks(p[1:16])),
+        real(p[16]),
+        *map(torsion, p[17:20]),
+        *separation,
+        index(p[26]),
+        *map(index, p[22:25]),
+        real(p[25]),
+        real(p[27]),
+    )
+
+
 PLAN_HEADER_ARRAYS = len(PairTopology._fields)
 PLAN_TERM_PAYLOAD_LEN = (
     (PLAN_LJLK_ELEC, 11),

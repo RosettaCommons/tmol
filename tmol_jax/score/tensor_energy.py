@@ -25,6 +25,9 @@ from tmol_core.scoring.plan import (
     PLAN_SPEC_BY_CLASSNAME,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
+    hbond_payload,
+    ljlk_elec_payload,
+    lk_ball_payload,
     plan_weight_slots,
 )
 from tmol_core.scoring.tensor_leaf import (
@@ -515,21 +518,20 @@ class _RefDecoder:
         )
 
     def fused_pair(self, lj, el):
-        return (
-            *self.many(lj, range(5, 10), "i32"),
-            *self.many(lj, (10, 11), self.fmode),
-            self(el[3], self.fmode),
-            *self.many(el, (6, 7), "i32"),
-            self(el[9], self.fmode),
+        return tuple(
+            self(ref, self.fmode if self.raw(ref).dtype.kind == "f" else "i32")
+            for ref in ljlk_elec_payload(lj, el)
         )
 
+    def index(self, ref):
+        return self(ref, "i32")
+
+    def real(self, ref):
+        return self(ref, self.fmode)
+
     def hbond(self, p):
-        return (
-            *self.many(p, (*range(4, 9), 17, *range(9, 17)), "i32"),
-            self(p[18], self.fmode),
-            self(p[19], "poly"),
-            self(p[20], self.fmode),
-            self(p[22], "i32"),
+        return hbond_payload(
+            p, index=self.index, real=self.real, polynomial=lambda r: self(r, "poly")
         )
 
     def flat_float(self, ref):
@@ -539,16 +541,12 @@ class _RefDecoder:
         )
 
     def lk_ball(self, p, *, fused=False):
-        torsions = tuple(
-            self.flat_float(r) if fused else self(r, self.fmode) for r in p[17:20]
-        )
-        return (
-            *self.many(p, (*range(2, 7), 15, *range(7, 15)), "i32"),
-            self(p[16], self.fmode),
-            *torsions,
-            *(() if fused else (self(p[20], "i32"), self(p[21]))),
-            *self.many(p, (26, 22, 23, 24), "i32"),
-            *self.many(p, (25, 27), self.fmode),
+        return lk_ball_payload(
+            p,
+            index=self.index,
+            real=self.real,
+            torsion=self.flat_float if fused else self.real,
+            separation=() if fused else (self.index(p[20]), self(p[21])),
         )
 
     def native(self, name, p, *, fused=False):

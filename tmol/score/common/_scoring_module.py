@@ -211,11 +211,6 @@ class TermPoseScoringModule(TermScoringModule):
         return scores
 
 
-def _ljlk_elec_payload(lj, elec):
-    """Fused pair parameters shared by per-channel and whole-pose scoring."""
-    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
-
-
 class TermWholePoseScoringModule(TermPoseScoringModule):
     def __init__(
         self,

@@ -28,7 +28,6 @@ from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
-    _ljlk_elec_payload,
     _iter_rotamer_dispatches,
     _scoring_weights,
 )
@@ -43,6 +42,7 @@ from tmol_core.pack.streaming import (
     packing_windows,
 )
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_name
+from tmol_core.scoring.plan import ljlk_elec_payload
 from tmol_core.scoring.score_function import (  # noqa: F401
     SFXN_FORMAT_VERSION,
     ScoreTermLifecycle,
@@ -810,7 +810,7 @@ def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):
         coords.flatten(start_dim=0, end_dim=-2) if flat_coords is None else flat_coords,
         *common,
         *lp[:3],
-        *_ljlk_elec_payload(lp, ep),
+        *ljlk_elec_payload(lp, ep),
     )
 
 
