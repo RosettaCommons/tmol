@@ -131,10 +131,9 @@ auto dispatch_exact(
     return bonded(kernels::type{});
       TMOL_BONDED_SCORES(TMOL_BONDED)
 #undef TMOL_BONDED
-      // Only the original Torch disulfide op has an extra block-type tensor.
-#define TMOL_CONNECTION(name, type, id, pose) \
-  case ExactScoreOp::name:                    \
-    return connection(kernels::type{}, op == ExactScoreOp::disulfide ? 12 : 11);
+#define TMOL_CONNECTION(name, type, id, pose, prefix) \
+  case ExactScoreOp::name:                            \
+    return connection(kernels::type{}, 11 + prefix);
       TMOL_CONNECTION_SCORES(TMOL_CONNECTION)
 #undef TMOL_CONNECTION
     default:

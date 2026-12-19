@@ -327,6 +327,10 @@ class Thing:
         pass
     def environment_order(self, pose_stack, *, chem_db=None, context=None, ph=None):
         pass
+    def residue_policy(self, atom_array, canonical_ordering=None, *, unknown_residues="drop"):
+        pass
+    def reversed_policy(self, atom_array, unknown_residues="drop", canonical_ordering=None):
+        pass
     def positional_flag(self, pose_stack, seed=None, verbose=False):
         pass
     def set_flag(self, setting=False):
@@ -369,6 +373,11 @@ def test_reports_argument_order(repo):
         ("API002", "Thing.optional_db", "tensor option 'device' before the '*'"),
         ("API002", "Thing.positional_flag", "boolean option 'verbose' before the '*'"),
         ("API002", "Thing.required_kw", "required parameter 'sfxn' is keyword-only"),
+        (
+            "API002",
+            "Thing.reversed_policy",
+            "environment 'canonical_ordering' after 'unknown_residues'",
+        ),
         ("API002", "Thing.tensor", "parameter 'requires_grad' after private '_cache'"),
         ("API002", "Thing.tensor", "tensor option 'dtype' after 'device'"),
     ]
