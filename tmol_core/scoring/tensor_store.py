@@ -1404,6 +1404,14 @@ def _user_fields(metadata, n_heavy):
     return {k: v for k, v in metadata.items() if k != "n_heavy"}
 
 
+def _manifest_fields(metadata):
+    fields = dict(metadata or {})
+    reserved = {"schema", "runtime_id", "parameters", "rows", "rows_sqlite"}
+    if conflicts := reserved.intersection(fields):
+        raise ValueError(f"Reserved fields in manifest_extra: {sorted(conflicts)}")
+    return fields
+
+
 def _flat_row(row):
     # Older archives may duplicate user fields under "metadata". The record
     # header always owns the atom count, key, digest, and payload descriptor.
@@ -1432,6 +1440,7 @@ class BaseEnergyTensorStoreWriter:
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if not self.runtime_id:
             raise ValueError("runtime_id must be non-empty")
+        extra = _manifest_fields(manifest_extra)
         self.records_dir = self.root / "records"
         self.rows_dir = self.root / "rows"
         self.locks_dir = self.root / "locks"
@@ -1440,10 +1449,9 @@ class BaseEnergyTensorStoreWriter:
         meta_src = mf_path if mf_path.is_file() else ws_path
         if meta_src.is_file():
             ex = json.loads(meta_src.read_text())
-            bad = manifest_extra and any(
-                k in ex and ex[k] != v for k, v in manifest_extra.items()
-            )
-            if ex.get("runtime_id") != self.runtime_id or bad:
+            if ex.get("runtime_id") != self.runtime_id or any(
+                k in ex and ex[k] != v for k, v in extra.items()
+            ):
                 raise ValueError(
                     "EnergyTensorStore workspace metadata differs from current runtime"
                 )
@@ -1460,7 +1468,7 @@ class BaseEnergyTensorStoreWriter:
                 {
                     "schema": TENSOR_STORE_SCHEMA,
                     "runtime_id": self.runtime_id,
-                    **dict(manifest_extra or {}),
+                    **extra,
                 },
             )
         self.parameters = self._store_cls._param_cls(self.runtime_id)
@@ -1825,10 +1833,9 @@ class BaseEnergyTensorStore:
             raise ValueError(
                 "EnergyTensorStore workspace runtime_id differs from current runtime"
             )
-        extra = {
-            **{k: v for k, v in ws_meta.items() if k not in {"schema", "runtime_id"}},
-            **dict(manifest_extra or {}),
-        }
+        ws_meta.pop("runtime_id", None)
+        ws_meta.pop("schema", None)
+        extra = _manifest_fields({**ws_meta, **(manifest_extra or {})})
         merged = cls._merge_parameter_shards(sroot, rid)
         reused = reusable_sealed_manifest(
             sroot, rid, merged.nbytes, sqlite_threshold, extra

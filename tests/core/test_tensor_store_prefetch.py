@@ -84,6 +84,17 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
     assert not (tmp_path / "store").exists()
 
 
+@pytest.mark.parametrize(
+    "field", ["schema", "runtime_id", "parameters", "rows", "rows_sqlite"]
+)
+def test_manifest_metadata_cannot_replace_store_fields(tmp_path, field):
+    root = tmp_path / "store"
+    for prepare in (_Store.writer, _Store.seal):
+        with pytest.raises(ValueError, match=f"manifest_extra.*{field}"):
+            prepare(root, runtime_id="test", manifest_extra={field: "custom"})
+        assert not root.exists()
+
+
 def test_sqlite_row_count_and_iteration(tmp_path):
     rows = {str(i): {"id": str(i)} for i in range(2050)}
     spec = ts.write_sqlite_index(tmp_path, rows.items())

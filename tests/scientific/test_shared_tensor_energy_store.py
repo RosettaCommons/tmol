@@ -54,9 +54,15 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
         "ss": pdb_fragment(api, DATA / "pdb/bysize_015_res_1lu6.pdb", device),
     }
     for i, (key, p) in enumerate(poses.items()):
-        with store.writer(tmp_path, shard_index=i, shard_count=len(poses)) as writer:
+        with store.writer(
+            tmp_path,
+            shard_index=i,
+            shard_count=len(poses),
+            manifest_extra={"split": "train"},
+        ) as writer:
             writer.add_pose(key, p, optimize_hydrogens=key != "dna")
     seal = store.seal(tmp_path, sqlite_threshold=1)
+    assert seal["split"] == "train"
     assert seal["rows_sqlite"]["count"] == len(poses)
     with store.writer(tmp_path) as writer:
         with pytest.raises(ValueError, match="record fields"):
