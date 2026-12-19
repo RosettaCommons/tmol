@@ -221,14 +221,16 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
         env["PYTHONPATH"] = str(ROOT) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
         )
-        code = (
-            "import math, sys, tmol\nassert tmol.active_backend() == 'jax' and 'torch' not in sys.modules\n"
-            f"p = tmol.pose_stack_from_pdb({str(UBIQUITIN)!r})\n"
-            "assert p.packed_block_types.chem_db is tmol.ParameterDatabase.get_default().chemical\n"
-            "e = tmol.beta2016_score_function().render_whole_pose_scoring_module(p)(p.coords)\n"
-            "assert {'torch', 'atomworks'}.isdisjoint(sys.modules)\n"
-            "assert math.isfinite(float(e.sum()))\n"
-        )
+        code = textwrap.dedent(f"""
+            import math, sys, tmol
+            assert tmol.active_backend() == "jax" and "torch" not in sys.modules
+            p = tmol.pose_stack_from_pdb({str(UBIQUITIN)!r})
+            assert p.packed_block_types.chem_db is tmol.ParameterDatabase.get_default().chemical
+            e = tmol.beta2016_score_function().render_whole_pose_scoring_module(p)(p.coords)
+            assert math.isfinite(float(e.sum()))
+            tmol.extended_pose_stack_from_sequences("ASL", device="cpu")
+            assert {{"torch", "atomworks"}}.isdisjoint(sys.modules)
+        """)
     elif mode == "lazy_import":
         code = textwrap.dedent("""
             import sys, tmol_jax
