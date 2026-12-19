@@ -18,8 +18,7 @@ from tmol.kinematics._kinematics import (
     PoseStackKinematicsModule,
 )
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol_core.pose.pose_stack import PoseStack
-from tmol.score._score_function import ScoreFunction
+from tmol.score._score_function import ScoreFunction, _RenderedTopology
 from tmol.score.common._cuda_graph import (
     capture_guard,
     capture_scoring_graphs,
@@ -28,6 +27,8 @@ from tmol.score.common._cuda_graph import (
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.kinematics.fold_forest import FoldForest
+from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.pose.pose_stack import PoseStack
 
 
 class _ReusableSfxnNetwork(torch.nn.Module):
@@ -43,6 +44,24 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             score_function._options_version,
         )
         self.pose_stack = pose_stack
+        # A reset may replace the pose, but the scorer still reads the tensors
+        # from this render. Packing can replace the two block arrays by equal copies.
+        self._constraints = pose_stack.constraint_set
+        self._connections = pose_stack.inter_residue_connections
+        self._bondsep = pose_stack.inter_block_bondsep
+        self._coord_dtype = pose_stack.coords.dtype
+        distances = ()
+        if isinstance(self._bondsep, InterBlockBondsep):
+            distances = ("near_blocks", "bondsep")
+        elif self._bondsep is not None:
+            distances = ("inter_block_bondsep",)
+            # Pair terms also hold the compact tables derived from dense input.
+            if any(
+                getattr(t, "block_neighbor_cutoff", None) is not None
+                for t in wpsm.term_modules
+            ):
+                distances += ("near_blocks", "bondsep")
+        self._layout = _RenderedTopology(pose_stack, distances=distances)
 
         # Line searches amplify rounding in the sum of atomic forces.
         # Configure this minimizer's plan before either CUDA graph is captured.
@@ -62,24 +81,11 @@ class _ReusableSfxnNetwork(torch.nn.Module):
                 self._score_function._terms_version,
                 self._score_function._options_version,
             )
-            and pose_stack.packed_block_types is self.pose_stack.packed_block_types
-            and pose_stack.constraint_set is self.pose_stack.constraint_set
-            and pose_stack.coords.shape == self.pose_stack.coords.shape
-            and pose_stack.coords.dtype == self.pose_stack.coords.dtype
-            and pose_stack.inter_residue_connections
-            is self.pose_stack.inter_residue_connections
-            and pose_stack.inter_block_bondsep is self.pose_stack.inter_block_bondsep
-        )
-
-    def _has_matching_block_layout(self, pose_stack: PoseStack) -> bool:
-        return (
-            pose_stack.block_type_ind is self.pose_stack.block_type_ind
-            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
-        ) and (
-            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-            or torch.equal(
-                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
-            )
+            and pose_stack.constraint_set is self._constraints
+            and pose_stack.coords.dtype == self._coord_dtype
+            and pose_stack.inter_residue_connections is self._connections
+            and pose_stack.inter_block_bondsep is self._bondsep
+            and self._layout.matches(pose_stack)
         )
 
     def _copy_score_weights(self, score_function: ScoreFunction) -> None:
@@ -177,13 +183,11 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
             return False
         if (coord_mask is None) != self._uses_default_coord_mask:
             return False
-        if (
-            coord_mask is not None
-            and coord_mask is not self.coord_mask
-            and not torch.equal(coord_mask, self.coord_mask)
-        ):
-            return False
-        return self._has_matching_block_layout(pose_stack)
+        return (
+            coord_mask is None
+            or coord_mask is self.coord_mask
+            or torch.equal(coord_mask, self.coord_mask)
+        )
 
     def _reset(
         self, score_function: ScoreFunction, pose_stack: PoseStack, coord_mask=None
@@ -566,7 +570,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             and self.move_map_copy is not None
             and _same_fold_forest(fold_forest, self.fold_forest_copy)
             and _same_move_map(move_map, self.move_map_copy)
-            and self._has_matching_block_layout(pose_stack)
         )
 
     def _reset(

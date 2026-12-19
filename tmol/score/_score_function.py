@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 from typing import Callable, Sequence, TypeVar
+import weakref
 
 import torch
 
@@ -533,6 +534,40 @@ def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
         if getattr(module, "term_score_poses", None) is not expected:
             return False
     return not any(p.requires_grad for t in (first, second) for p in t.parameters())
+
+
+class _RenderedTopology:
+    """Track the original index tensors without retaining the pose or coordinates."""
+
+    def __init__(self, pose, *, distances=()):
+        self.palette = weakref.ref(pose.packed_block_types)
+        self.shape = pose.coords.shape
+        self.device = pose.coords.device
+        fields = ("block_type_ind", "block_coord_offset", "inter_residue_connections")
+        version = pose._backend().array_version
+        self.indices = {}
+        for name in (*fields, *distances):
+            index = getattr(pose, name)
+            self.indices[name] = index, version(index)
+
+    def matches(self, pose):
+        if (
+            self.palette() is not pose.packed_block_types
+            or self.shape != pose.coords.shape
+            or self.device != pose.coords.device
+        ):
+            return False
+        for name, (old, version) in self.indices.items():
+            if version is None or old._version != version:
+                return False
+            new = getattr(pose, name)
+            if old is not new and (
+                not isinstance(new, torch.Tensor)
+                or old.device != new.device
+                or not torch.equal(old, new)
+            ):
+                return False
+        return True
 
 
 class ScoreFunction(ScoreTermLifecycle):
