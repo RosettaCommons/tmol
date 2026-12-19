@@ -1,3 +1,5 @@
+from functools import wraps
+
 import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
@@ -5,7 +7,20 @@ from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.plan import rotamer_indices
 
 
-@torch.inference_mode(False)
+def _reusable_setup(fn):
+    """Keep cached parameters and block annotations usable by later autograd calls."""
+
+    @wraps(fn)
+    def setup(*args, **kwargs):
+        if not torch.is_inference_mode_enabled():
+            return fn(*args, **kwargs)
+        with torch.inference_mode(False), torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return setup
+
+
+@_reusable_setup
 def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
     """Own a versioned copy so in-place updates cannot change sibling scorers."""
     return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
@@ -96,11 +111,23 @@ class TermScoringModule(torch.nn.Module):
     def _static_tail_for_coords(self, coords: torch.Tensor) -> tuple[object, ...]:
         if coords.dtype != torch.float64:
             return self._static_tail_f32
+        # A detached cast would lose the gradient, and a cached one would
+        # keep the pre-update parameter value across training steps.
+        if any(
+            isinstance(t, torch.Tensor) and t.requires_grad
+            for t in self.term_parameters
+        ):
+            self._static_tail_f64 = None
+            return self._double_tail()
         if self._static_tail_f64 is None:
-            tail_f64 = list(self._static_tail_f32[:-1])
-            _convert_float64(tail_f64)
-            self._static_tail_f64 = tuple(tail_f64) + (self._static_tail_f32[-1],)
+            self._static_tail_f64 = self._double_tail()
         return self._static_tail_f64
+
+    @_reusable_setup
+    def _double_tail(self):
+        args = list(self._static_tail_f32)
+        _convert_float64(args)
+        return tuple(args)
 
 
 def _pose_scoring_parameters(pose_stack):

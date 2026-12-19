@@ -35,6 +35,7 @@ from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _iter_rotamer_dispatches,
     _pose_scoring_parameters,
+    _reusable_setup,
     _rotamer_scoring_parameters,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
@@ -541,6 +542,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def get_packing_rotamer_score_term_function(self) -> Callable:
         return self.iter_packing_rotamer_scores
 
+    @_reusable_setup
     def _param_tables(self, coords_dtype):
         tables = self._param_tables_by_dtype.get(coords_dtype)
         if tables is None:

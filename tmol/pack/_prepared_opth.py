@@ -10,7 +10,7 @@ import torch
 
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
 from tmol.pack.rotamer._samplers import OptHSampler
-from tmol.score._score_function import _reusable_setup
+from tmol.score.common._scoring_module import _reusable_setup
 from tmol.utility.weak_identity_cache import (
     _cuda_devices,
     _record_cuda_readiness,

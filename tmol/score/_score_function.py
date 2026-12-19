@@ -30,6 +30,7 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
     _iter_rotamer_dispatches,
+    _reusable_setup,
     _scoring_weights,
 )
 from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
@@ -498,19 +499,6 @@ def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
     return not any(p.requires_grad for t in (first, second) for p in t.parameters())
 
 
-def _reusable_setup(fn):
-    """Keep cached parameters and block annotations usable by later autograd calls."""
-
-    @functools.wraps(fn)
-    def setup(*args, **kwargs):
-        if not torch.is_inference_mode_enabled():
-            return fn(*args, **kwargs)
-        with torch.inference_mode(False), torch.no_grad():
-            return fn(*args, **kwargs)
-
-    return setup
-
-
 class ScoreFunction(ScoreTermLifecycle):
     """Weighted collection of energy terms rendered for a pose topology."""
 
@@ -592,6 +580,7 @@ class ScoreFunction(ScoreTermLifecycle):
         self.pre_work_initialization(pose_stack)
         return pose_stack
 
+    @_reusable_setup
     def render_whole_pose_scoring_module(
         self,
         pose_stack: PoseStack,
@@ -657,6 +646,7 @@ class ScoreFunction(ScoreTermLifecycle):
             )
         return scoring_module
 
+    @_reusable_setup
     def render_block_pair_scoring_module(
         self,
         pose_stack: PoseStack,
@@ -700,6 +690,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 )
         return module
 
+    @_reusable_setup
     def render_rotamer_scoring_module(
         self,
         pose_stack: PoseStack,

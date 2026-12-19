@@ -18,6 +18,7 @@ from tmol.score.common._scoring_module import (
     TermRotamerScoringModule,
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _reusable_setup,
     _shared_rotamer_tensors,
 )
 
@@ -170,6 +171,7 @@ class EnergyTerm(ScoreTerm):
         attrs.append(torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device))
         return attrs, slot
 
+    @_reusable_setup
     def _render_module(
         self, pose_stack: PoseStack, module_cls, *, include_no_grad: bool
     ):
@@ -225,6 +227,7 @@ class EnergyTerm(ScoreTerm):
             pose_stack, TermBlockPairScoringModule, include_no_grad=False
         )
 
+    @_reusable_setup
     def render_rotamer_scoring_module(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
     ) -> TermRotamerScoringModule:
