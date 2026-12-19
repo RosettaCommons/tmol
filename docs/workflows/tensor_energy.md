@@ -62,8 +62,10 @@ pass a `ScoreFunction` to `render_scoring_module(pose, sfxn)` from the same
 score package.
 The builder, OptH and this portable scorer each support `.save(path)` and
 `.to(device)`. Load each file with `TensorModule.load` in either frontend.
-OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
-`jax.value_and_grad`.
+OptH keeps heavy atoms fixed (`flip_NHQ=False`). In PyTorch you can prepare
+or load these modules and plans in `torch.inference_mode()` and reuse them
+for training. Create the differentiable input coordinates outside inference
+mode. In JAX use eager `jax.value_and_grad`.
 
 If you need a `movable_blocks` mask, use the rendered scorer directly.
 Portable plans cannot store the restricted neighbor selection or

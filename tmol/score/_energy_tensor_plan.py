@@ -16,6 +16,7 @@ from tmol.score._score_function import (
     ScoreFunction,
     WholePoseScoringModule,
     _global_score_hooks,
+    _reusable_setup,
     _score_module_has_custom_call,
 )
 from tmol.score.common._scoring_module import (
@@ -64,6 +65,9 @@ def _torch_to_numpy(val: Any) -> np.ndarray | None:
     return None
 
 
+# Autograd can save views of the record's indices after an inference-only
+# first pass. Keep the backing buffer versioned on both host and device.
+@_reusable_setup
 def _read_record_host(
     path: Path,
     *,
@@ -86,6 +90,7 @@ def _read_record_host(
     return tree, checked, host
 
 
+@_reusable_setup
 def _materialize_record(
     parsed: tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor],
     *,
@@ -375,6 +380,7 @@ class _BoundCoordinates(BaseBoundCoordinates):
     _float_dtypes = (torch.float32, torch.float64)
 
     @staticmethod
+    @_reusable_setup
     def _bind_leaf(state, device):
         return _TensorLeafPlan(**_move_tensor_state(state, device))
 
@@ -384,6 +390,7 @@ class _BoundCoordinates(BaseBoundCoordinates):
 
         return _BoundTensorOptH(state, parameters)
 
+    @_reusable_setup
     def _make_hydrogen_mask(self, hydrogen):
         mask = torch.zeros_like(self._leaf.leaf_args[1])
         mask[0, hydrogen.to(mask.device)] = True
@@ -420,6 +427,7 @@ class TensorModule(BaseTensorModule):
     _prepare_leaf = staticmethod(_TensorLeafPlan.prepare)
 
     @staticmethod
+    @_reusable_setup
     def _host_state(state):
         return _move_tensor_state(state, torch.device("cpu"))
 
@@ -465,6 +473,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     _module_cls = TensorModule
     _param_cls = ScoringTensorParameters
 
+    @_reusable_setup
     def to(self, device: torch.device | str) -> EnergyTensorPlan:
         target = self._param_cls._resolve_device(device)
         return type(self)(

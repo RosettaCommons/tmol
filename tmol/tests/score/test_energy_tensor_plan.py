@@ -101,6 +101,31 @@ def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
         )
 
 
+def test_coordinate_modules_survive_inference_mode(tmp_path, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    reference = EnergyTensorPlan.from_pose(pose).bind()
+    x = reference.heavy_coords(pose).detach().requires_grad_()
+    with torch.inference_mode():
+        leaf = tmol.score.render_leaf_atom_module(pose)
+        opth = tmol.score.render_opt_h_module(pose)
+        opth.save(tmp_path / "opth.bin")
+        restored = tmol.score.TensorModule.load(
+            tmp_path / "opth.bin", device=torch_device
+        )
+        plan = EnergyTensorPlan.from_pose(pose)
+        plan.save(tmp_path / "plan.bin")
+        loaded = EnergyTensorPlan.load(tmp_path / "plan.bin", device=torch_device)
+        bound = plan.to(torch_device).bind()
+        torch.testing.assert_close(opth(leaf(x)), restored(leaf(x)))
+        torch.testing.assert_close(loaded(x), bound(x))
+
+    for module in (opth, restored):
+        expected = reference.optimize_hydrogens(reference.complete(x))
+        _check_grad(module(leaf(x)), expected, x)
+    _check_grad(bound(x), reference(x), x)
+    _check_grad(loaded(x), reference(x), x)
+
+
 def test_inference_then_training(tmp_path, torch_device, monkeypatch):
     source = DATA / "pdb/bysize_015_res_1lu6.pdb"
     root = EnergyTensorStore.from_files(
