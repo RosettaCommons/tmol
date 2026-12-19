@@ -38,6 +38,16 @@ def term(chemistry, database):
     return GenBondedPreparation(chemistry, database)
 
 
+def test_torsion_table_preserves_source_order(database):
+    """Insertion order determines collision placement in shared native tables."""
+    expected = {}
+    for entry in database.torsions:
+        expected[entry.atoms] = expected[entry.atoms[::-1]] = None
+    assert list(database._torsion_index) == list(expected)
+    for bucket in database._torsion_index.values():
+        assert len(set(bucket)) == len(bucket)  # A symmetric entry appears once.
+
+
 GLOBAL_HIERARCHY_HOPS = {
     "CH1": "CS1",
     "CH2": "CS2",
