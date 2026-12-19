@@ -1003,7 +1003,7 @@ def reusable_sealed_manifest(
     if (
         ex.get("schema") != TENSOR_STORE_SCHEMA
         or ex.get("runtime_id") != rid
-        or any(ex.get(k) != v for k, v in extra.items())
+        or any(k not in ex or ex[k] != v for k, v in extra.items())
         or ps.get("nbytes") != nbytes
         or pfile not in ("parameters.bin", "parameters.pt")
         or (root / pfile).resolve().parent != root
@@ -1094,19 +1094,45 @@ def extract_loader_keys(
     return tuple(str(x) for x in seq)
 
 
+def _json_fields(fields):
+    # Validate before invalidating a seal or replacing a binary record. Compare
+    # metadata on resume in the same representation that readers will see.
+    if not fields:
+        return {}
+    if not all(isinstance(key, str) for key in fields):
+        raise TypeError("JSON metadata keys must be strings")
+    return json.loads(json.dumps(fields, sort_keys=True, allow_nan=False))
+
+
 def _user_fields(metadata, n_heavy):
     if {"key", "digest", "record", "metadata"}.intersection(metadata) or metadata.get(
         "n_heavy", n_heavy
     ) != n_heavy:
         raise ValueError("Metadata cannot replace tensor record fields")
-    return {k: v for k, v in metadata.items() if k != "n_heavy"}
+    return _json_fields({k: v for k, v in metadata.items() if k != "n_heavy"})
+
+
+_MANIFEST_FIELDS = {"schema", "runtime_id", "parameters", "rows", "rows_sqlite"}
 
 
 def _manifest_fields(metadata):
     fields = dict(metadata or {})
-    reserved = {"schema", "runtime_id", "parameters", "rows", "rows_sqlite"}
-    if conflicts := reserved.intersection(fields):
+    if conflicts := _MANIFEST_FIELDS.intersection(fields):
         raise ValueError(f"Reserved fields in manifest_extra: {sorted(conflicts)}")
+    return _json_fields(fields)
+
+
+def _workspace_fields(root, runtime_id):
+    """Keep fields added by writers and overrides from the last seal."""
+    fields = {}
+    for path in (root / "workspace.json", root / "manifest.json"):
+        if path.is_file():
+            saved = json.loads(path.read_text())
+            if saved.get("runtime_id") != runtime_id:
+                raise ValueError(
+                    "EnergyTensorStore workspace runtime_id differs from current runtime"
+                )
+            fields.update((k, v) for k, v in saved.items() if k not in _MANIFEST_FIELDS)
     return fields
 
 
@@ -1143,32 +1169,28 @@ class BaseEnergyTensorStoreWriter:
         self.rows_dir = self.root / "rows"
         self.locks_dir = self.root / "locks"
         self.param_shards_dir = self.root / "parameter_shards"
-        ws_path, mf_path = self.root / "workspace.json", self.root / "manifest.json"
-        meta_src = mf_path if mf_path.is_file() else ws_path
-        if meta_src.is_file():
-            ex = json.loads(meta_src.read_text())
-            if ex.get("runtime_id") != self.runtime_id or any(
-                k in ex and ex[k] != v for k, v in extra.items()
-            ):
-                raise ValueError(
-                    "EnergyTensorStore workspace metadata differs from current runtime"
+        # Shards may open concurrently. Serialize just the workspace update.
+        with lock_key(self.locks_dir, "workspace"):
+            saved = _workspace_fields(self.root, self.runtime_id)
+            for key, value in extra.items():
+                if key in saved and saved[key] != value:
+                    raise ValueError(f"Conflicting manifest_extra value for {key!r}")
+            ws_path = self.root / "workspace.json"
+            added = extra.keys() - saved.keys()
+            if added:
+                _invalidate_seal(self.root)
+            if added or not ws_path.is_file():
+                atomic_json(
+                    ws_path,
+                    {
+                        "schema": TENSOR_STORE_SCHEMA,
+                        "runtime_id": self.runtime_id,
+                        **saved,
+                        **extra,
+                    },
                 )
-        for d in (
-            self.records_dir,
-            self.rows_dir,
-            self.locks_dir,
-            self.param_shards_dir,
-        ):
+        for d in (self.records_dir, self.rows_dir, self.param_shards_dir):
             d.mkdir(parents=True, exist_ok=True)
-        if not ws_path.is_file():
-            atomic_json(
-                ws_path,
-                {
-                    "schema": TENSOR_STORE_SCHEMA,
-                    "runtime_id": self.runtime_id,
-                    **extra,
-                },
-            )
         self.parameters = self._store_cls._param_cls(self.runtime_id)
         self._shard_param_path = (
             self.param_shards_dir / f"parameters-{shard_index}-of-{shard_count}.bin"
@@ -1522,18 +1544,8 @@ class BaseEnergyTensorStore:
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        ws_meta = (
-            json.loads(wf.read_text())
-            if (wf := sroot / "workspace.json").is_file()
-            else {}
-        )
-        if "runtime_id" in ws_meta and ws_meta["runtime_id"] != rid:
-            raise ValueError(
-                "EnergyTensorStore workspace runtime_id differs from current runtime"
-            )
-        ws_meta.pop("runtime_id", None)
-        ws_meta.pop("schema", None)
-        extra = _manifest_fields({**ws_meta, **(manifest_extra or {})})
+        extra = _workspace_fields(sroot, rid)
+        extra.update(_manifest_fields(manifest_extra))
         merged = cls._merge_parameter_shards(sroot, rid)
         reused = reusable_sealed_manifest(
             sroot, rid, merged.nbytes, sqlite_threshold, extra

@@ -154,6 +154,38 @@ def test_overwrite_updates_a_flat_record(api, device, tmp_path, pose):
         assert dataset["example"]._opth is not None
 
 
+def test_resumed_writer_preserves_metadata(api, device, tmp_path, pose):
+    store = api.score.EnergyTensorStore
+    with store.writer(tmp_path) as writer:
+        original = writer.add_pose("example", pose, optimize_hydrogens=False)
+    store.seal(tmp_path)
+    tagged = store.seal(tmp_path, manifest_extra={"revision": None})
+    assert tagged["revision"] is None
+    with store.writer(tmp_path, manifest_extra={"split": "train"}) as writer:
+        assert "example" in writer
+    with pytest.raises(ValueError, match="manifest_extra.*split"):
+        store.writer(tmp_path, manifest_extra={"split": "test"})
+    updated = store.seal(tmp_path)
+    assert updated["split"] == "train" and updated["revision"] is None
+
+    # A rejected overwrite must leave both the old record and its seal usable.
+    with store.writer(tmp_path) as writer:
+        with pytest.raises(TypeError, match="JSON"):
+            writer.add_pose(
+                "example", pose, metadata={"path": tmp_path}, overwrite=True
+            )
+        assert writer.read_row("example") == original
+        with pytest.raises(TypeError, match="JSON"):
+            writer.update_metadata("example", {"path": tmp_path})
+        with pytest.raises(ValueError, match="JSON"):
+            writer.update_metadata("example", {"score": float("nan")})
+    with pytest.raises(TypeError, match="JSON"):
+        store.seal(tmp_path, manifest_extra={"path": tmp_path})
+    with store(tmp_path, device=device) as dataset:
+        assert dataset.manifest == updated
+        assert dataset.metadata("example") == original
+
+
 def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     from .io.metal_fixtures import residue_index
 

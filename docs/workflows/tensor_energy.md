@@ -113,6 +113,11 @@ For incremental preparation use `EnergyTensorStore.writer`. For parallel prepara
 pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
 Call `EnergyTensorStore.seal("store")` after all writers finish.
 
+Pass JSON-compatible `metadata` to `writer.add_pose` or `writer.add_file` for
+one record, or `manifest_extra` to `writer` for the whole dataset. Resumed
+writers can add new dataset fields. Existing fields must agree across shards.
+After a change, call `seal` again before opening the store.
+
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
 same binary plans and sealed stores when runtime IDs match. Rebuild a store
 if its runtime ID changes. This protects against reusing outdated hydrogen
