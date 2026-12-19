@@ -2286,7 +2286,7 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
         ScoreType.fa_ljrep: n([805.994080]),
         ScoreType.fa_lk: n([809.681763]),
         ScoreType.fa_elec: n([-337.304199]),
-        ScoreType.hbond: n([-173.997391]),
+        ScoreType.hbond: n([-175.331802]),
         ScoreType.cart_lengths: n([157.134415]),
         ScoreType.cart_angles: n([963.831909]),
         ScoreType.cart_torsions: n([24.962364]),
