@@ -28,7 +28,6 @@ from tmol.score.common._scoring_module import (
 from tmol.utility import resolve_device
 from tmol_core.scoring.channels import (
     RESIDUE_SCORES,
-    MOVABLE_BLOCK_TERMS,
     TERM_CLASSES,
     term_name,
 )
@@ -37,6 +36,7 @@ from tmol_core.scoring.tensor_store import (
     BaseBoundCoordinates,
     BaseTensorModule,
     BaseScoringTensorParameters,
+    MOVABLE_NAMES,
     ScoreRecord,
     native_term_classes,
     score_topology,
@@ -47,7 +47,6 @@ from tmol_core.scoring.tensor_store import (
     NP_DTYPES,
 )
 
-_MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
 _Scalar = int | float | bool | None
 _dtypes = {name: getattr(torch, name) for name in (*NP_DTYPES, "bfloat16")}
 
@@ -216,6 +215,13 @@ def _export_scorer(
     share_block_types: bool = False,
 ) -> dict[str, Any]:
     rotamers = type(scorer) is RotamerScoringModule
+    if getattr(scorer, "movable_blocks", None) is not None:
+        # A mask also controls neighbor selection and the frozen-energy offset.
+        # Copying the per-term arguments alone would change the score.
+        raise ValueError(
+            "Cannot export a scorer with movable_blocks. Pass an unmasked "
+            "ScoreFunction or use the masked scorer directly."
+        )
     if (
         type(scorer) not in (WholePoseScoringModule, RotamerScoringModule)
         or _global_score_hooks()
@@ -277,7 +283,7 @@ def _bind_one_term(
             cls.get_pose_score_term_function(),
             term["cutoff"],
         )
-        if name in _MOVABLE_NAMES:
+        if name in MOVABLE_NAMES:
             mod._movable_blocks_slot = len(args) - 1
         if dtype == torch.float64:
             mod._static_tail_for_coords(

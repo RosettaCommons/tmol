@@ -216,6 +216,19 @@ def test_composed_coordinate_gradients(backend, api, device, pose):
         api.score.render_opt_h_module(pose, flip_NHQ=True)
 
 
+def test_shared_parameters_exclude_pose_topology_and_mobility(api, device, pose):
+    """Reusing a palette must never reuse another pose's connections or mask."""
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, parameters=api.score.ScoringTensorParameters(), optimize_hydrogens=False
+    )
+    terms = {term["name"]: term for term in plan._state["scoring"]["terms"]}
+    for name, prefix in (("BackboneTorsion", 2), ("CartBonded", 1), ("Dunbrack", 1)):
+        args = terms[name]["arguments"]
+        assert all(kind == "local" for kind, _ in args[:prefix])
+        assert all(kind == "shared" for kind, _ in args[prefix:-1])
+        assert args[-1][0] == "local"
+
+
 @pytest.mark.parametrize("key", NATIVE_SCORES)
 def test_individual_native_module(
     backend, api, device, default_database, ubiquitin, key

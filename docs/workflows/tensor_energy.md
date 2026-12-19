@@ -57,12 +57,17 @@ opth.save("opth.bin")
 opth = TensorModule.load("opth.bin", device=device)
 ```
 
-The standalone stages use float32 coordinates. To save the scorer, use
-`score = render_scoring_module(pose, sfxn)` from the same score package.
+The standalone stages use float32 coordinates. To save a full-pose scorer,
+pass a `ScoreFunction` to `render_scoring_module(pose, sfxn)` from the same
+score package.
 The builder, OptH and this portable scorer each support `.save(path)` and
 `.to(device)`. Load each file with `TensorModule.load` in either frontend.
 OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
 `jax.value_and_grad`.
+
+If you need a `movable_blocks` mask, use the rendered scorer directly.
+Portable plans cannot store the restricted neighbor selection or
+frozen-energy offset.
 
 For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.

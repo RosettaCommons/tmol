@@ -41,7 +41,6 @@ from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorStore,
     ScoreRecord,
     NA_PARAMETER_SLOTS,
-    CONNECTION_INDEX,
     PAIR_LAYOUT,
     RESIDUE_NAMES,
     native_term_classes,
@@ -555,10 +554,11 @@ class _RefDecoder:
     def native(self, name, p, *, fused=False):
         # Both exporters store the prepared tables in native order. Only
         # floating parameters follow scoring precision. Preserve masks and indices.
-        if not self.rotamers and _NATIVE_TERMS[name]._native.movable:
+        spec = _NATIVE_TERMS[name]._native
+        if not self.rotamers and spec.movable:
             p = p[:-1]
         # The fused header already contains the connections.
-        start = CONNECTION_INDEX[name] + int(fused)
+        start = int(spec.block_type_prefix) + int(fused)
         return tuple(self(ref, self.fmode) for ref in p[start:])
 
     def pair(self, layout, common, p):

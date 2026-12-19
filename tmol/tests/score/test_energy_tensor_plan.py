@@ -8,6 +8,7 @@ import torch
 
 from tests.data import DATA
 from tests.scientific.pose import pdb_fragment
+from tests.scientific.score.masks import block_mask
 import tmol
 from tmol.io.details._missing_atoms import (
     _build_missing_leaf_atoms,
@@ -165,6 +166,22 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         pytest.raises(ValueError, match="Unsupported"),
     ):
         _export_scorer(live, tuple(x.shape), params)
+
+
+@pytest.mark.parametrize("include_frozen", [False, True])
+def test_export_rejects_masked_scorer(ubq_pdb, torch_device, include_frozen):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    sfxn = tmol.beta2016_score_function(device=torch_device)
+    scorer = sfxn.render_whole_pose_scoring_module(
+        pose,
+        movable_blocks=block_mask(pose, [3, 4]),
+        include_frozen_energy=include_frozen,
+        _allow_mps_offload=False,
+    )
+    with pytest.raises(ValueError, match="movable_blocks"):
+        tmol.score.render_scoring_module(pose, scorer)
+    with pytest.raises(ValueError, match="movable_blocks"):
+        EnergyTensorPlan.from_pose(pose, scorer=scorer, optimize_hydrogens=False)
 
 
 def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):

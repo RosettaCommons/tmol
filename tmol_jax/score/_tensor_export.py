@@ -18,7 +18,6 @@ from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.scoring.channels import (
     NATIVE_SCORES,
-    PAIR_LAYOUTS,
     RESIDUE_SCORES,
     TERM_CHANNELS,
     term_name,
@@ -26,7 +25,7 @@ from tmol_core.scoring.channels import (
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
+from tmol_core.scoring.tensor_store import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
@@ -61,7 +60,7 @@ def _export_term_numpy(  # noqa: C901
     is_rot = rotamers is not None
     n_st = len(TERM_CHANNELS[key])
     bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt = topology
-    layout = PAIR_LAYOUTS.get(key)
+    layout = native.pair_layout if native else None
     if layout:
         near_blocks = _as_host_i32(pose_stack.near_blocks)
         bondsep = np.ascontiguousarray(pose_stack.bondsep, np.int8)
@@ -145,10 +144,12 @@ def _export_term_numpy(  # noqa: C901
                 return zero
         else:
             state = term.setup_for_pose_stack(pose_stack)
-        head = (bti, conns) if CONNECTION_INDEX[cname] else (conns,)
         params = state.parameters if native.lockstep else state
-        args = (*head, *map(np.ascontiguousarray, params[4:]))
-    elif cname == "Dunbrack":
+        args = (
+            *native.connection_inputs(bti, conns),
+            *map(np.ascontiguousarray, params[4:]),
+        )
+    elif native and native.family == "dunbrack":
         tables = prepare_dunbrack_parameters(db, include_sampling=False)
         blocks = prepare_dunbrack_blocks(pbt, tables)
         if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
@@ -159,7 +160,7 @@ def _export_term_numpy(  # noqa: C901
             *map(np.ascontiguousarray, tables.scoring_db.values()),
             *(_as_host_i32(v) for v in blocks.values()),
         )
-    elif cname == "NaTorsion":
+    elif key == "na_torsion":
         if rotamers is None:
             params, attrs = term.setup_for_pose_stack(pose_stack)
             if not params:
@@ -205,10 +206,9 @@ def _export_term_numpy(  # noqa: C901
     else:
         raise ValueError(f"Unsupported score term: {cname}")
 
-    n_parameters = len(args)
     if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
-    entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
+    entry = record.term(cname, n_st, common, args, cutoff)
     if not is_rot:
         entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
     return entry

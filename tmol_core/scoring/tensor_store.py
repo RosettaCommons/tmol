@@ -30,6 +30,7 @@ from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
 from tmol_core.scoring.channels import (
+    MOVABLE_BLOCK_TERMS,
     NATIVE_SCORES,
     PAIR_LAYOUTS,
     RESIDUE_SCORES,
@@ -374,30 +375,19 @@ def _check_na_arguments(count):
         )
 
 
-# Radial pairs store bond separation instead of connections. Two layouts
-# have an extra block type table before the connections.
-CONNECTION_INDEX = {
-    term_name(key): int(key in ("backbone_torsion", "disulfide"))
-    for key, spec in NATIVE_SCORES.items()
-    if spec.family != "atom_pair"
-}
+_NATIVE_BY_NAME = {term_name(key): spec for key, spec in NATIVE_SCORES.items()}
 PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
 RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
+MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
 
-_SHARED_SPECS = {
-    **{
-        term_name(key): ((), slice(CONNECTION_INDEX[term_name(key)] + 1, None))
-        for key, spec in NATIVE_SCORES.items()
-        if spec.family in ("bonded", "connection")
-    },
-    "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
-    "Dunbrack": (tuple(range(2, 20)), (1, slice(20, None))),
-    "Elec": ((9,), range(2, 9)),
-    "HBond": ((18, 19, 20), tuple(range(3, 18))),
-    "LJLK": ((10, 11), range(2, 10)),
-    "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
-    "NaTorsion": (NA_PARAMETER_SLOTS, ()),
-    **{name: ((), (2,)) for name in RESIDUE_NAMES},
+# Global tables and additional palette tables by argument layout. Terms using
+# an existing layout inherit its sharing policy, including new pair potentials.
+_SHARED_SLOTS = {
+    "backbone_torsion": (range(9, 13), range(2, 9)),
+    "elec": ((9,), range(2, 9)),
+    "hbond": (range(18, 21), range(3, 18)),
+    "ljlk": ((10, 11), range(2, 10)),
+    "lk_ball": ((16, 17, 18, 19, 27), (*range(1, 16), *range(22, 27))),
 }
 
 
@@ -405,18 +395,21 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     """Indices into the on-disk argument list, shared by both exporters."""
     if name == "NaTorsion":
         _check_na_arguments(count)
-    # New terms are local unless a family or a term declares reusable tables.
-    if name in PAIR_LAYOUT:
-        name = term_name(PAIR_LAYOUT[name])
-    global_args, block_args = _SHARED_SPECS.get(name, ((), ()))
-    indices = set(global_args)
-    if share_blocks:
-        for item in (block_args,) if isinstance(block_args, slice) else block_args:
-            if isinstance(item, slice):
-                indices.update(range(*item.indices(count)))
-            else:
-                indices.add(item)
-    return frozenset(indices)
+        return frozenset(NA_PARAMETER_SLOTS)
+    if name in RESIDUE_NAMES:
+        return frozenset((2,)) if share_blocks else frozenset()
+    spec = _NATIVE_BY_NAME.get(name)
+    if spec is None:
+        return frozenset()
+    if spec.family in ("bonded", "connection", "dunbrack"):
+        # All tables following the pose connections can share a palette.
+        if share_blocks:
+            return frozenset(range(1 + spec.block_type_prefix, count))
+        return frozenset(range(2, 20)) if spec.family == "dunbrack" else frozenset()
+    global_args, block_args = _SHARED_SLOTS.get(
+        spec.pair_layout or spec.family, ((), ())
+    )
+    return frozenset((*global_args, *block_args) if share_blocks else global_args)
 
 
 def native_term_classes(module):
@@ -426,14 +419,17 @@ def native_term_classes(module):
 
 def score_topology(terms, decode):
     """Find the shared connection and neighbor tables in either backend's record."""
-    args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
-    conn = next((args[k][i] for k, i in CONNECTION_INDEX.items() if k in args), None)
-    sep = None
-    for name, layout in PAIR_LAYOUT.items():
-        if name in args:
-            i = {"lk_ball": 20, "hbond": 1}.get(layout, 0)
-            sep = args[name][i : i + 2]
-            break
+    conn = sep = None
+    for term in terms:
+        spec = _NATIVE_BY_NAME.get(term["name"])
+        if term["zero"] or spec is None:
+            continue
+        args = term["arguments"]
+        if conn is None and spec.family != "atom_pair":
+            conn = args[int(spec.block_type_prefix)]
+        if sep is None and spec.pair_layout:
+            start = {"lk_ball": 20, "hbond": 1}.get(spec.pair_layout, 0)
+            sep = args[start : start + 2]
     if conn is not None:
         return decode(conn).shape[2], conn, sep
     return (decode(sep[1]).shape[3] if sep else 0), None, sep
@@ -477,8 +473,9 @@ class ScoreRecord:
         self._local_refs[id(value)] = (value, ref)
         return ref
 
-    def term(self, name, channels, common, args, cutoff, *, n_parameters=None):
-        count = len(args) if n_parameters is None else n_parameters
+    def term(self, name, channels, common, args, cutoff):
+        # A pose's trailing mobility mask is local even for a shared palette.
+        count = len(args) - int(not self.rotamers and name in MOVABLE_NAMES)
         shared = shared_score_arguments(name, count, self.share_blocks)
         return {
             "name": name,
