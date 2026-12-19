@@ -34,18 +34,33 @@ jobs:
           path: dist
           run-id: ${{ inputs.candidate-run-id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: inputs.candidate-run-id != ''
+        with:
+          name: core-dist
+          path: core-dist
+          run-id: ${{ inputs.candidate-run-id }}
+          github-token: ${{ github.token }}
       - name: Install source build tools
         run: python -m pip install build packaging 'scikit-build-core>=0.10' 'setuptools>=77' wheel
-      - name: Build source distribution without compiling extensions
+      - name: Build source distributions and the shared core wheel
         if: inputs.candidate-run-id == ''
         run: |
           python -m build --sdist --no-isolation --skip-dependency-check --outdir dist
+          python scripts/build_packages.py core --no-isolation --outdir core-dist
       - name: Validate source metadata
-        run: python scripts/validate_pypi_sdist.py dist/*.tar.gz
+        run: |
+          python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz
+          python scripts/validate_pypi_sdist.py dist/*.tar.gz
       - name: Resolve, build, install and score from the source index
         run: |
           python scripts/test_package_install.py --sdist dist/*.tar.gz \
-            --torch-version '2.14.1'
+            --core-wheel core-dist/tmol_core-*.whl --torch-version '2.14.1'
+      - uses: actions/upload-artifact@v4
+        if: inputs.candidate-run-id == ''
+        with:
+          name: core-dist
+          path: core-dist/tmol_core-*
       - uses: actions/upload-artifact@v4
         if: inputs.candidate-run-id == ''
         with:

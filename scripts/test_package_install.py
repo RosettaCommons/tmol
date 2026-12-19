@@ -2,13 +2,11 @@
 """Install release candidates through a temporary package index and score."""
 
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import venv
 
@@ -41,7 +39,8 @@ def main():
     parser.add_argument(
         "--core-wheel",
         type=Path,
-        help="Matching tmol-core wheel (built from this checkout if omitted)",
+        required=True,
+        help="Matching tmol-core release candidate",
     )
     parser.add_argument("--torch-version", required=True)
     parser.add_argument("--torch-index", default="https://pypi.org/simple")
@@ -71,44 +70,12 @@ def main():
             "tmol" not in packages or packages["tmol"][0] != version
         ):
             parser.error("CUDA operators require --base-wheel at the same version")
-        core_wheel = args.core_wheel
-        if core_wheel is None and (ROOT / "scripts/build_packages.py").is_file():
-            core_dist = work / "core-dist"
-            if all(
-                importlib.util.find_spec(mod) is not None
-                for mod in ("build", "setuptools", "wheel")
-            ):
-                builder = sys.executable
-            else:
-                venv.EnvBuilder(with_pip=True).create(work / "core-build-env")
-                builder = work / "core-build-env/bin/python"
-                check(
-                    builder,
-                    "-m",
-                    "pip",
-                    "--isolated",
-                    "install",
-                    "build",
-                    "setuptools>=77",
-                    "wheel",
-                    cwd=work,
-                )
-            check(
-                builder,
-                ROOT / "scripts/build_packages.py",
-                "core",
-                "--no-isolation",
-                "--outdir",
-                core_dist,
-                cwd=ROOT,
-            )
-            core_wheel = next(core_dist.glob("tmol_core-*.whl"))
-        core_packages = {}
-        if core_wheel is not None:
-            core_name, core_version, _, _ = parse_wheel_filename(core_wheel.name)
-            core_artifact = files / core_wheel.name
-            shutil.copy2(core_wheel, core_artifact)
-            core_packages[core_name] = (core_version, core_artifact)
+        core_name, core_version, _, _ = parse_wheel_filename(args.core_wheel.name)
+        if core_name != "tmol-core" or core_version != version:
+            parser.error(f"Expected a tmol-core wheel at version {version}")
+        core_artifact = files / args.core_wheel.name
+        shutil.copy2(args.core_wheel, core_artifact)
+        packages[core_name] = (core_version, core_artifact)
         venv.EnvBuilder(with_pip=True).create(work / "env")
         python = work / "env/bin/python"
         pip = [python, "-m", "pip", "--isolated"]
@@ -134,8 +101,7 @@ def main():
                 cwd=work,
             )
         with serve(work) as url:
-            all_packages = {**packages, **core_packages}
-            for name, (_, artifact) in all_packages.items():
+            for name, (_, artifact) in packages.items():
                 write_index(
                     [artifact], work / f"simple/{name}/index.html", f"{url}/files"
                 )
@@ -143,14 +109,10 @@ def main():
                 [
                     "--no-binary=tmol",
                     "--no-build-isolation",
-                    *(
-                        ["--only-binary=" + ",".join(core_packages)]
-                        if core_packages
-                        else []
-                    ),
+                    "--only-binary=tmol-core",
                 ]
                 if args.sdist
-                else ["--only-binary=" + ",".join(all_packages)]
+                else ["--only-binary=" + ",".join(packages)]
             )
             check(
                 *pip,
@@ -171,7 +133,7 @@ def main():
                 canonicalize_name(item["metadata"]["name"]): item
                 for item in json.loads((work / "install.json").read_text())["install"]
             }
-            for name, (expected, _) in all_packages.items():
+            for name, (expected, _) in packages.items():
                 assert installed[name]["download_info"]["url"].startswith(
                     f"{url}/files/"
                 )

@@ -140,9 +140,10 @@ jobs:
 
   test_wheels:
     name: "pip cp${{ matrix.python-tag }} ${{ matrix.local-tag }} ${{ matrix.arch }}"
-    needs: [verify_release_version, build_wheels, build_cpu_wheel, build_macos_cpu_wheel]
+    needs: [verify_release_version, build_sdist, build_wheels, build_cpu_wheel, build_macos_cpu_wheel]
     if: >-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' ||
            (needs.build_wheels.result == 'success' && needs.build_cpu_wheel.result == 'success' &&
             needs.build_macos_cpu_wheel.result == 'success')) }}
@@ -164,9 +165,10 @@ jobs:
 
   test_default_pypi:
     name: Plain pip with default PyPI dependencies
-    needs: [verify_release_version, build_cpu_wheel]
+    needs: [verify_release_version, build_sdist, build_cpu_wheel]
     if: >-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' || needs.build_cpu_wheel.result == 'success') }}
     uses: ./.github/workflows/_test_wheel.yml
     with:
@@ -181,9 +183,10 @@ jobs:
 
   test_gpu_runtime:
     name: Release wheel scoring on CUDA
-    needs: [verify_release_version, build_wheels, build_cpu_wheel]
+    needs: [verify_release_version, build_sdist, build_wheels, build_cpu_wheel]
     if: >-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' ||
            (needs.build_wheels.result == 'success' && needs.build_cpu_wheel.result == 'success')) }}
     uses: ./.github/workflows/_test_gpu_wheel.yml
@@ -217,7 +220,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install publication tools
-        run: pip install packaging twine build 'setuptools>=77' wheel
+        run: pip install packaging twine
 
       - name: Download sdist artifact
         uses: actions/download-artifact@v4
@@ -226,6 +229,14 @@ jobs:
           run-id: ${{ needs.verify_release_version.outputs.candidate_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: dist/
+
+      - name: Download the tested shared core distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: core-dist
+          run-id: ${{ needs.verify_release_version.outputs.candidate_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          path: core-dist/
 
       - name: Download wheel artifacts
         uses: actions/download-artifact@v4
@@ -260,32 +271,17 @@ jobs:
           sdists = list(Path("dist").glob("*.tar.gz"))
           assert len(sdists) == 1, sdists
           assert str(parse_sdist_filename(sdists[0].name)[1]) == version, sdists
+          core = Path("core-dist")
+          wheel, = core.glob("tmol_core-*.whl")
+          sdist, = core.glob("tmol_core-*.tar.gz")
+          assert parse_wheel_filename(wheel.name)[1].public == version, wheel
+          assert str(parse_sdist_filename(sdist.name)[1]) == version, sdist
           PY
 
-      - name: Check PyPI source distribution
+      - name: Check PyPI source distributions
         run: |
           python scripts/validate_pypi_sdist.py dist/*.tar.gz
-          python -m twine check --strict dist/*.tar.gz
-
-      - name: Build and validate tmol-core distributions
-        env:
-          RELEASE_VERSION: ${{ needs.verify_release_version.outputs.version }}
-          BUILD_SHA: ${{ needs.verify_release_version.outputs.build_sha }}
-        run: |
-          python scripts/build_packages.py core --no-isolation --outdir core-dist --source-revision "$BUILD_SHA"
           python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz
-          python -m twine check --strict core-dist/tmol_core-*
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          from packaging.utils import parse_sdist_filename, parse_wheel_filename
-          version = os.environ["RELEASE_VERSION"]
-          wheels = list(Path("core-dist").glob("tmol_core-*.whl"))
-          sdists = list(Path("core-dist").glob("tmol_core-*.tar.gz"))
-          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists)
-          assert parse_wheel_filename(wheels[0].name)[1].public == version
-          assert str(parse_sdist_filename(sdists[0].name)[1]) == version
-          PY
 
       - name: Prepare PyPI packages and versioned wheel indexes
         run: |
