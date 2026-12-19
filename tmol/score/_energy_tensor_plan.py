@@ -74,16 +74,15 @@ def _read_record_host(
     data = _decompress_record_bytes(path, spec=spec, max_bytes=max_bytes)
     tree, raw_checked, start = parse_record_header(data, allowed_dtypes=_dtypes)
     checked = [(off, sz, _dtypes[kind], sh) for off, sz, kind, sh in raw_checked]
-    width = len(data) - start
-    if not width:
-        host = torch.empty(0, dtype=torch.uint8)
-    elif pin_memory:
-        host = torch.empty(width, dtype=torch.uint8, pin_memory=True)
-        host.numpy()[:] = np.frombuffer(data, dtype=np.uint8, offset=start)
-    else:
-        host = torch.from_numpy(
-            np.frombuffer(data, dtype=np.uint8, offset=start).copy()
-        )
+    raw = np.frombuffer(data, dtype=np.uint8, offset=start)
+    # Typed views need unit byte stride, even for an empty weight vector.
+    host = torch.empty(
+        raw.size,
+        dtype=torch.uint8,
+        device="cpu",
+        pin_memory=pin_memory and raw.size > 0,
+    )
+    host.numpy()[:] = raw
     return tree, checked, host
 
 

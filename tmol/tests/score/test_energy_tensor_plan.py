@@ -38,6 +38,14 @@ def _check_grad(actual, expected, x):
     )
 
 
+def test_empty_parameter_table_loads_on_explicit_device(tmp_path):
+    path = tmp_path / "empty.bin"
+    ScoringTensorParameters().save(path)
+    with torch.device("meta"):
+        loaded = ScoringTensorParameters.load(path, device="cpu")
+    assert loaded.device == torch.device("cpu") and loaded.nbytes == 0
+
+
 @pytest.mark.parametrize("fixture", ["ubq_pdb", "rna_pdb"])
 def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
     pose = pdb_fragment(tmol, request.getfixturevalue(fixture), torch_device, 18)

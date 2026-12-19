@@ -319,6 +319,19 @@ def test_portable_charge_snapshot(
         _compare(evaluate(module), expected)
 
 
+def test_empty_scorer_round_trip(
+    backend, api, device, default_database, pose, tmp_path
+):
+    score = api.ScoreFunction(default_database, device=device)
+    path = tmp_path / "empty.bin"
+    api.score.render_scoring_module(pose, score).save(path)
+    restored = api.score.TensorModule.load(path, device=device)
+    energy, grad = backend.scorer_value_and_grad(restored, pose.coords)
+    np.testing.assert_array_equal(energy, 0)
+    np.testing.assert_array_equal(grad, 0)
+    assert restored(pose.coords, sum_terms=False).shape == (0, pose.n_poses)
+
+
 def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
     pose = api.extended_pose_stack_from_sequences("AGA", device=device)
     score = api.ScoreFunction(default_database, device=device)
