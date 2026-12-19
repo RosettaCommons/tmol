@@ -234,7 +234,10 @@ def _ljlk_chemistry(pose, database, soft_repulsive):
             pbt.max_n_atoms,
             database.scoring.genbonded.rosetta_typed,
         )
-        arrays = ljlk_tables(pbt, pbt.atom_types, paths, generic, params)
+        atom_types = pbt.atom_types
+        if atom_types.dtype != np.int32:
+            atom_types = check_int32(atom_types, "LJ/LK atom type indices exceed int32")
+        arrays = ljlk_tables(pbt, atom_types, paths, generic, params)
         # Standard and soft repulsion differ by one scalar in the global row.
         gp = database.scoring.ljlk.global_parameters
         standard = native_ljlk_global_parameters(gp)
