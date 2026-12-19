@@ -16,12 +16,12 @@ from tmol.score._score_function import (
     ScoreFunction,
     WholePoseScoringModule,
     _global_score_hooks,
-    _reusable_setup,
     _score_module_has_custom_call,
 )
 from tmol.score.common._scoring_module import (
     _PoseInputs,
     _RotamerInputs,
+    _reusable_setup,
     TermRotamerScoringModule,
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,

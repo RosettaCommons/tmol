@@ -11,8 +11,9 @@ from tmol.pack import SetPackerTask, IncludeCurrentSampler, build_rotamers
 from tmol.score import HBondEnergyTerm
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
-    ubq_pdb, default_database, torch_device, monkeypatch
+    ubq_pdb, default_database, torch_device, monkeypatch, dtype
 ):
     from tmol.score import _standard_terms as _hbond_energy_term
 
@@ -40,7 +41,10 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
     scorer.n_score_types = 1
     monkeypatch.setattr(_hbond_energy_term, "_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW", 7)
 
-    full_coords = rotamers.coords.detach().requires_grad_(True)
+    coords = rotamers.coords.detach().to(dtype)
+    with torch.inference_mode():
+        scorer(coords)
+    full_coords = coords.requires_grad_()
     full_scores, full_indices = scorer(full_coords)
     full_weights = torch.linspace(
         -1, 2, full_scores.numel(), dtype=full_scores.dtype, device=torch_device
@@ -49,7 +53,7 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         torch.sum(full_scores * full_weights), full_coords
     )
 
-    paged_coords = rotamers.coords.detach().requires_grad_(True)
+    paged_coords = coords.detach().requires_grad_()
     pages = list(scorer.iter_packing_entries(paged_coords, topology_only=False))
     paged_scores = torch.cat([scores for scores, _ in pages], dim=1)
     paged_indices = torch.cat([indices for _, indices in pages], dim=1)

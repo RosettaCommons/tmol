@@ -24,7 +24,12 @@ score = scorer(pose_stack.coords)
 ```
 
 Reuse the scorer while coordinates change. Render a new one after changing
-block types, connectivity, or batch layout. To calculate coordinate gradients:
+block types, connectivity, atom offsets or batch layout. Scorers accept
+dense or sparse bond distances and copy NumPy topology arrays at render time.
+
+If you plan to differentiate later, create the pose outside
+`torch.inference_mode()`. You can render and evaluate the scorer under
+inference mode, then use fresh coordinates with gradients enabled:
 
 ```python
 coords = pose_stack.coords.detach().clone().requires_grad_(True)

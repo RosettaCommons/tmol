@@ -34,6 +34,7 @@ from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _iter_rotamer_dispatches,
+    _reusable_setup,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -277,9 +278,10 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
         global_params = torch.stack(
             ljlk_global_columns(self.global_params, self.soft_repulsive), dim=1
         )
+        sep = pose_stack._ensure_bondsep()
         return [
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             pbt.n_atoms,
             ann[0],
             ann[1],
@@ -452,9 +454,10 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         pbt = pose_stack.packed_block_types
         key = _elec_key(self._packed_annotation_key, pbt.active_block_types)
         p = _scoring_annotation(self, pbt, "_elec_annotation", key)
+        sep = pose_stack._ensure_bondsep()
         return [
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             pbt.n_atoms,
             p.charges,
             pbt.n_conn,
@@ -536,6 +539,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def get_packing_rotamer_score_term_function(cls) -> Callable:
         return cls.iter_packing_rotamer_scores
 
+    @_reusable_setup
     def _param_tables(self, coords_dtype):
         tables = self._param_tables_by_dtype.get(coords_dtype)
         if tables is None:
@@ -618,7 +622,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         if hb is None:
             self.setup_packed_block_types(pbt)
             hb = pbt.hbpbt_params
-        sep = pose_stack.inter_block_bondsep
+        sep = pose_stack._ensure_bondsep()
         return [
             pose_stack.inter_residue_connections,
             sep.near_blocks,
@@ -873,7 +877,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
     def _lk_ball_parameters(self, pose_stack, hb, lk):
         pbt = pose_stack.packed_block_types
-        sep = pose_stack.inter_block_bondsep
+        sep = pose_stack._ensure_bondsep()
         return [
             *self._water_parameters(pose_stack, hb),
             sep.near_blocks,

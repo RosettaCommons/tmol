@@ -390,6 +390,7 @@ class ScoreFunction(ScoreTermLifecycle):
         _precise_gradient=False,
     ):
         """Return an unjitted coords -> scores callable with frozen configuration."""
+        pose_stack = pose_stack._snapshot_host_topology()
         channels = tuple(self.all_score_types())
         weights = dict(self._weights)
         stock = self._all_stock_terms()

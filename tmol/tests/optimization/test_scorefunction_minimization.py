@@ -189,6 +189,11 @@ def test_kin_network_cuda_graph_matches_eager(ubq_pdb, default_database, torch_d
             with torch.set_grad_enabled(grad):
                 torch.testing.assert_close(graphed(), 2 * eager())
 
+    weights = graphed.whole_pose_scoring_module.weights.requires_grad_()
+    (grad,) = torch.autograd.grad(graphed().sum(), weights)
+    expected = eager.whole_pose_scoring_module.unweighted_scores(eager.full_coords)
+    torch.testing.assert_close(grad, expected, rtol=1e-5, atol=1e-3)
+
 
 def test_kin_minimize_w_pose_and_sfxn_smoke(ubq_pdb, default_database, torch_device):
     pose_stack1 = pose_stack_from_file(

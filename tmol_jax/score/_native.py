@@ -191,6 +191,7 @@ def precise_coordinate_energy(
 
 def pose_arguments(pose):
     """Flattened coordinate offsets and pose/block indices for native kernels."""
+    pose = pose._snapshot_host_topology()
     return pose._cached("native_pose_arguments", lambda: _pose_arguments(pose))
 
 

@@ -118,10 +118,7 @@ def _ljlk_fields(pbt, database):
 
 def _pose_topology(pose, *, spatial=True):
     """Build the native indices without requiring neighbor tables for bonded terms."""
-    if spatial and not all(
-        isinstance(v, jax.Array) for v in (pose.near_blocks, pose.bondsep)
-    ):
-        return _build_pose_topology(pose, spatial)
+    pose = pose._snapshot_host_topology()
     key = "native_nonbonded_topology" if spatial else "native_bonded_topology"
     return pose._cached(key, lambda: _build_pose_topology(pose, spatial))
 

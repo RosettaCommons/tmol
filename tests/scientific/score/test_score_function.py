@@ -37,6 +37,22 @@ def test_pose_score_smoke(api, device, short_pose, ljlk):
     assert np.isfinite(to_numpy(scores)).all()
 
 
+def test_dense_and_sparse_connection_scores_agree(api, backend, short_pose, ljlk):
+    for channel in ("fa_elec", "hbond", "lk_ball"):
+        ljlk.set_weight(api.ScoreType[channel], 1.0)
+    dense = short_pose.inter_block_bondsep.to_dense()
+    pose = short_pose.replace(inter_block_bondsep=dense)
+    for render in (
+        ljlk.render_whole_pose_scoring_module,
+        ljlk.render_block_pair_scoring_module,
+    ):
+        expected = backend.scorer_value_and_grad(render(short_pose), short_pose.coords)
+        actual = backend.scorer_value_and_grad(render(pose), pose.coords)
+        for got, want in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(got, want, rtol=3e-5, atol=1e-4)
+    assert pose.inter_block_bondsep is dense
+
+
 def test_whole_pose_gradients_respect_per_pose_upstream_weights(
     api, backend, device, short_pose, ljlk
 ):
@@ -572,6 +588,30 @@ def test_weighted_rama_matches_rosetta(default_database, sfxn_file, backend, api
         table = tables[res + ("_prepro" if next_res == "PRO" else "")]
         value = weight * float(table[(phi + 180) // 10, (psi + 180) // 10])
         assert value == pytest.approx(expected, abs=1e-3), (res, next_res, phi, psi)
+
+
+def test_rerender_after_host_topology_edit(api, device, score_function, backend):
+    left, right = (
+        api.extended_pose_stack_from_sequences(seq, device=device)
+        for seq in ("LAA", "IAA")
+    )
+    assert left.coords.shape == right.coords.shape
+    score_function.set_weight(api.ScoreType.fa_elec, 1.0)
+    score_function.set_weight(api.ScoreType.cart_lengths, 1.0)
+    for render in (
+        score_function.render_whole_pose_scoring_module,
+        score_function.render_block_pair_scoring_module,
+    ):
+        types = to_numpy(left.block_type_ind).copy()
+        pose = left.replace(block_type_ind=types)
+        original = render(pose)
+        types[...] = to_numpy(right.block_type_ind)
+        updated = render(pose)
+        for actual, expected in ((original, render(left)), (updated, render(right))):
+            got = backend.scorer_value_and_grad(actual, left.coords)
+            want = backend.scorer_value_and_grad(expected, left.coords)
+            for value, ref in zip(got, want, strict=True):
+                np.testing.assert_allclose(value, ref, rtol=3e-5, atol=3e-4)
 
 
 @pytest.mark.jax_only

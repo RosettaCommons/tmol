@@ -253,12 +253,19 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             else: raise AssertionError('unknown public name must raise')
         """)
     else:
+        env.update(TMOL_BACKEND="torch", JAX_PLATFORMS="cpu")
         code = textwrap.dedent("""
-            import sys, jax
+            import sys, jax, numpy as np
             x64 = jax.config.x64_enabled
             sys.path.insert(0, sys.argv[1])
             import tmol_jax
             from tmol_jax.score import ScoreFunction, EnergyTensorStore
+            device = jax.devices("cpu")[0]
+            plan = (tmol_jax.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
+            indices = tmol_jax.io.prepare_methyl_branch_indices(
+                np.arange(4), plan, device=device
+            )
+            assert indices.rows.device == device
             assert 'torch' not in sys.modules and jax.config.x64_enabled == x64
         """)
     proc = subprocess.run(

@@ -165,7 +165,7 @@ def test_float64_coordinates_score_entirely_on_host(
     torch.testing.assert_close(offloaded(coords), host(coords))
 
 
-def test_host_fallback_cannot_skip_hooks_on_metal_terms(
+def test_host_fallback_cannot_skip_changes_to_metal_terms(
     offload, default_database, ubq_stack
 ):
     score = ScoreFunction(default_database, device=CPU)
@@ -180,6 +180,16 @@ def test_host_fallback_cannot_skip_hooks_on_metal_terms(
         split.weights.requires_grad_(True)
         with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
             split(coords)
+    split.weights.requires_grad_(False)
+    charges = split.gpu.term_modules[0].term_parameters[3]
+    original = charges.clone()
+    try:
+        charges.zero_()
+        torch.testing.assert_close(split(coords), torch.zeros_like(before))
+        with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
+            split(coords.double())
+    finally:
+        charges.copy_(original)
 
 
 def test_rotamer_pair_energies_match_host(

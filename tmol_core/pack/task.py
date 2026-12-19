@@ -246,7 +246,7 @@ class PackerTask:
         orig_block_type = (
             be.clone(be.detach(pose_stack.block_type_ind64))
             if be.name == "torch"
-            else pose_stack.block_type_ind
+            else self.pose_stack.block_type_ind
         )
         self.per_block_orig_block_type = orig_block_type
         self.is_real_block = orig_block_type >= 0
@@ -304,6 +304,7 @@ class PackerTask:
         return be.from_numpy(block_mask, device=self.device, dtype=be.dtype("bool"))
 
     def _bind_pose(self, pose_stack: PoseStack) -> None:
+        pose_stack = pose_stack._snapshot_host_topology()
         self.pose_stack = pose_stack
         self._coordinate_shape = pose_stack.coords.shape
         self._topology = (

@@ -24,11 +24,24 @@ def test_float64_static_parameters_are_built_lazily() -> None:
     assert tail_f32[0].dtype == torch.float32
     assert module._static_tail_f64 is None
 
-    tail_f64 = module._static_tail_for_coords(torch.zeros(1, dtype=torch.float64))
+    coords = torch.zeros(1, dtype=torch.float64)
+    with torch.inference_mode():
+        tail_f64 = module._static_tail_for_coords(coords)
     assert tail_f64[0].dtype == torch.float64
-    assert (
-        module._static_tail_for_coords(torch.zeros(1, dtype=torch.float64)) is tail_f64
-    )
+    assert not tail_f64[0].is_inference()
+    assert module._static_tail_for_coords(coords) is tail_f64
+
+    weight = module.term_parameters[0].requires_grad_()
+    for value in (1, 2):
+        scale = module._static_tail_for_coords(coords)[0]
+        assert scale.item() == value
+        assert torch.autograd.grad(scale.sum(), weight)[0].item() == 1
+        with torch.no_grad():
+            weight.add_(1)
+    weight.requires_grad_(False)
+    assert module._static_tail_for_coords(coords)[0].item() == 3
+    weight.add_(1)
+    assert module._static_tail_for_coords(coords)[0].item() == 4
 
 
 def test_custom_scorer_can_enable_grad_in_no_grad(ubq_pdb, torch_device):

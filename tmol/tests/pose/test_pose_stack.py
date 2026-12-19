@@ -1,5 +1,24 @@
 import torch
-from tmol import pose_stack_from_file
+from tmol import extended_pose_stack_from_sequences, pose_stack_from_file
+
+
+def test_pose_indices_work_in_training_after_inference(torch_device):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+
+    def select(coords):
+        return (
+            coords[pose.real_atoms].sum()
+            + coords[0, pose.block_coord_offset64].sum()
+            + coords[pose.pose_ind_for_rot, pose.rot_coord_offset].sum()
+        )
+
+    with torch.inference_mode():
+        expected = select(pose.coords)
+    coords = pose.coords.detach().requires_grad_()
+    value = select(coords)
+    torch.testing.assert_close(value, expected)
+    value.backward()
+    assert torch.all(coords.grad[pose.real_atoms] >= 1)
 
 
 def test_clone_sharing_topology_aliases_only_immutable_tensors(

@@ -128,6 +128,7 @@ class BlockPairScorer:
         _partner_mask=None,
         _fragment_blocks=(),
     ):
+        pose = pose._snapshot_host_topology()
         self.shape, self.block_shape, self.interaction_only = (
             pose.coords.shape,
             pose.block_type_ind.shape,
