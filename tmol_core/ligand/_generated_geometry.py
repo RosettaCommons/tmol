@@ -1,9 +1,4 @@
-"""Corrections to the generated 3D structure.
-
-In some cases, generated conformers are incorrect in known,
-predicible ways.  This module handles those predictions, correcting
-very specific geometry issues before generating parameters.
-"""
+"""Prepare reference coordinates and correct known conformer defects."""
 
 from __future__ import annotations
 
@@ -64,7 +59,6 @@ def _is_sp2(atom) -> bool:
 def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
     """Make -NH2 groups conjugated to an sp2 center planar.
 
-    Correct proton geomoetry around amine N bound to sp2 heavy atoms.
     Both hydrogens are rebuilt in the neighbor's plane, 120 deg off the C-N
     bond, preserving each N-H bond length and each hydrogen's original side so
     the correction is minimal.

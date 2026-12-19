@@ -2535,11 +2535,10 @@ def prepare_ligand_from_smiles(
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a SMILES string and inject it into a database.
 
-    Follows the canonical ligand-prep protocol: Dimorphite-DL pKa-protonates
-    the SMILES at ``ph``, a 3D mol2 with MMFF94 partial charges is generated,
-    and that mol2 is read verbatim (atom names, coordinates, charges,
-    and bond orders preserved). The MMFF94 charges flow through untouched —
-    there is no biotite atom-array round-trip or MMFF recompute.
+    By default, Dimorphite-DL protonates the SMILES at ``ph``. TMol generates
+    a 3D MOL2 with MMFF94 partial charges, falling back to EEM with a warning.
+    Preparation preserves the generated atom names, coordinates, charges and
+    bond orders.
 
     Args:
         protonate: When ``True`` (default) Dimorphite protonates ``smiles``

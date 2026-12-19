@@ -1,7 +1,7 @@
 # Ligand Preparation Pipeline
 
 Turns a non-standard (non-polymer) residue into a fully parameterized tmol
-residue type — protonated 3D coordinates, MMFF94 partial charges,
+residue type — protonated 3D coordinates, partial charges,
 Rosetta-compatible atom types, and cartbonded parameters — and injects it into
 a `ParameterDatabase` so the ligand can be scored and minimized like any other
 residue.
@@ -26,11 +26,11 @@ from tmol.ligand import (
 param_db, co = prepare_ligand_from_mol2("ligand.mol2")
 
 # 2) CIF — the bond table drives a derived SMILES, which runs through the full
-#    prep pipeline (protonation, 3D conformer, MMFF94 charges).
+#    prep pipeline (protonation, 3D conformer, MMFF94 or EEM charges).
 param_db, co = prepare_ligand_from_cif("ligand.cif")
 
 # 3) SMILES — no input geometry. Dimorphite-DL protonates at the target pH and
-#    a 3D conformer + MMFF94 charges are generated.
+#    a 3D conformer and charges are generated.
 param_db, co = prepare_ligand_from_smiles("c1ccccc1C(=O)O", res_name="L_1")
 ```
 
@@ -382,7 +382,7 @@ it into the pose. Failure modes, in order of likelihood:
 | `_fragmentation.py` | Fragment annotations, fragment block types/connections, pose mapping |
 | `_conformer_generation.py` | 3D coordinates via distance geometry |
 | `_generated_geometry.py` | Corrections to known systematic errors in generated conformers |
-| `_rdkit_backend.py` | SMILES→mol2 (conformer, MMFF94 charges, Tripos types) |
+| `_rdkit_backend.py` | SMILES→mol2 (conformer, MMFF94 or EEM charges, Tripos types) |
 | `_mol2_reader.py` | mol2 reader: atoms, bonds, Kekule structure and formal charges |
 | `_mol3d.py` | Generated partial charges by atom index |
 | `_rdkit_mol.py` | AtomArray → RDKit `Mol` |
