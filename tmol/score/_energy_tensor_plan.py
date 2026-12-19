@@ -219,7 +219,8 @@ def _offloaded_host_terms(scorer):
             or part.movable_blocks is not None
             or part.weights.requires_grad
             or any(_score_module_has_custom_call(m) for m in part.term_modules)
-            or any(p.requires_grad for m in part.term_modules for p in m.parameters())
+            # Native argument lists also contain tensors outside nn.Module.parameters().
+            or any(p.requires_grad for p in part._score_parameters)
         ):
             raise ValueError("Unsupported or trainable scorer for tensor export")
 

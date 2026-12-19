@@ -278,3 +278,22 @@ def test_explicit_offload_exports_live_weights_in_score_order(offload, ubq_pdb):
     split.weights.requires_grad_(True)
     with pytest.raises(ValueError, match="trainable"):
         EnergyTensorPlan.from_pose(pose, scorer=split, optimize_hydrogens=False)
+
+
+def test_offload_export_rejects_trainable_native_inputs(
+    offload, default_database, ubq_stack
+):
+    from tmol.score import render_scoring_module
+
+    score = ScoreFunction(default_database, device=CPU)
+    score.set_weight(ScoreType.fa_ljatr, 1)
+    split = score.render_whole_pose_scoring_module(ubq_stack)
+    assert split.host is None
+    table = next(
+        p
+        for p in split.gpu.term_modules[0].term_parameters
+        if isinstance(p, torch.Tensor) and p.is_floating_point()
+    )
+    table.requires_grad_()
+    with pytest.raises(ValueError, match="trainable"):
+        render_scoring_module(ubq_stack, split)
