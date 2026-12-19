@@ -278,6 +278,27 @@ def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):
     backend.canonical_form(biotite_1r21)
 
 
+@pytest.mark.jax_only
+def test_direct_canonical_reader_keeps_incomplete_primary_alternate(api):
+    """Direct mapping accepts incomplete backbones without changing the source."""
+    atoms = struc.AtomArray(2)
+    atoms.res_name[:] = "ALA"
+    atoms.atom_name[:] = " CA "
+    atoms.element[:] = "C"
+    atoms.coord[:] = [[1, 2, 3], [4, 5, 6]]
+    atoms.set_annotation("altloc_id", np.array(["A", "B"]))
+    fields = api.io.canonical_form_from_biotite(struc.stack([atoms, atoms]))
+    assert fields["res_types"].shape == (2, 1)
+    assert fields["atom_b_factor"] is fields["atom_occupancy"] is None
+    np.testing.assert_array_equal(
+        fields["coords"][fields["atom_is_present"]], [[1, 2, 3], [1, 2, 3]]
+    )
+    assert atoms.atom_name[0] == " CA "
+    atoms.atom_name[0], atoms.element[0] = "HX", "H"
+    with pytest.raises(ValueError, match="ALA atom HX"):
+        api.io.canonical_form_from_biotite(atoms)
+
+
 def test_canonical_form_multipose_metadata_propagation(
     biotite_1r21, backend, canonical_defaults
 ):

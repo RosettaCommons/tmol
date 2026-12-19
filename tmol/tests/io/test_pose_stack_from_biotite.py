@@ -4,8 +4,24 @@ import numpy
 import torch
 
 from tmol import pose_stack_from_atom_array
+from tmol.io import build_context_from_atom_array, canonical_form_from_biotite
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 from tests.data import data_path
+
+
+def test_positional_reader_arguments(biotite_1ubq, torch_device):
+    """Calls valid in 1.1.0 must still bind the context, database and ordering."""
+    atoms = biotite_1ubq[biotite_1ubq.res_id <= 3]
+    context = build_context_from_atom_array(atoms, device=torch_device)
+    canonical = canonical_form_from_biotite(
+        atoms, 2.4, None, context.canonical_ordering, device=torch_device
+    )
+    args = (atoms, 2.4, None, 7.4, None, None, None, "names", None, None)
+    for ctx, db in ((context, None), (None, context.parameter_database)):
+        pose = pose_stack_from_atom_array(
+            *args, ctx, db, optimize_hydrogens=False, device=torch_device
+        )
+        assert pose.block_type_ind.shape == canonical.res_types.shape == (1, 3)
 
 
 def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
