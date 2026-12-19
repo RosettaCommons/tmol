@@ -3031,11 +3031,10 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">CanonicalOrdering</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Prepare a single ligand from a SMILES string and inject it into a database.</span>
 
-<span class="sd">    Follows the canonical ligand-prep protocol: Dimorphite-DL pKa-protonates</span>
-<span class="sd">    the SMILES at ``ph``, a 3D mol2 with MMFF94 partial charges is generated,</span>
-<span class="sd">    and that mol2 is read verbatim (atom names, coordinates, charges,</span>
-<span class="sd">    and bond orders preserved). The MMFF94 charges flow through untouched —</span>
-<span class="sd">    there is no biotite atom-array round-trip or MMFF recompute.</span>
+<span class="sd">    By default, Dimorphite-DL protonates the SMILES at ``ph``. TMol generates</span>
+<span class="sd">    a 3D MOL2 with MMFF94 partial charges, falling back to EEM with a warning.</span>
+<span class="sd">    Preparation preserves the generated atom names, coordinates, charges and</span>
+<span class="sd">    bond orders.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        protonate: When ``True`` (default) Dimorphite protonates ``smiles``</span>

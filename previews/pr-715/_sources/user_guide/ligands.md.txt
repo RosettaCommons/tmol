@@ -76,7 +76,8 @@ is not mutated.
 
 MOL2 and CIF input use their bond tables to derive chemistry; source heavy-atom
 names are retained. CIF and SMILES preparation apply pH-dependent protonation
-(default pH 7.4), generate conformers and calculate MMFF94 charges.
+(default pH 7.4) and generate conformers. TMol applies generated charges by
+atom index, using MMFF94 and warning when it falls back to EEM.
 
 For both `prepare_ligand_from_mol2()` and `write_params_from_mol2()`,
 `mode` selects the protonation state and partial charges.

@@ -655,9 +655,6 @@ pytest<span class="w"> </span>--benchmark-enable<span class="w"> </span>--benchm
 their own device fixtures. A JAX-only run excludes <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code> from
 repository discovery. Use <code class="docutils literal notranslate"><span class="pre">-rs</span></code> for skip reasons and <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">slow</span></code> to select
 the slow checks omitted by default.</p>
-<p>Ligand charge generation is intentionally strict. Partial charges come from the
-SMILES to mol2 step (MMFF94, or EEM where MMFF94 cannot type the molecule)
-and are applied by atom index. There is no charge-mode switch.</p>
 </section>
 <section id="containers">
 <h2>Containers<a class="headerlink" href="#containers" title="Link to this heading">#</a></h2>
