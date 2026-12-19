@@ -15,19 +15,20 @@ from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.channels import NATIVE_SCORES, term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
+    FUSED_PAIR_NAMES,
     PairTopology,
     PLAN_BONDED_SPECS,
     PLAN_SPATIAL,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
-    PLAN_SPEC_BY_CLASSNAME,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
     hbond_payload,
     ljlk_elec_payload,
     lk_ball_payload,
     plan_weight_slots,
+    split_plan_terms,
 )
 from tmol_core.scoring.score_record import (
     ScoreRecord,
@@ -293,7 +294,7 @@ class _JaxRotamerScorer:
                 self._n_atoms = dec(by_name[name][0]["arguments"][slot], "i32")
                 break
 
-        fuse_nb = "LJLK" in by_name and "Elec" in by_name
+        fuse_nb = all(name in by_name for name in FUSED_PAIR_NAMES)
         precise = "_precise" if self.is_gpu else ""
         bonded_cand: tuple[jax.Array, jax.Array] | None = None
 
@@ -301,10 +302,10 @@ class _JaxRotamerScorer:
             p = term["arguments"]
             cls = _NATIVE_TERMS.get(cname)
             family = cls._native.family if cls is not None else None
-            if fuse_nb and cname in ("LJLK", "Elec"):
-                if cname == "Elec":
+            if fuse_nb and cname in FUSED_PAIR_NAMES:
+                if cname != FUSED_PAIR_NAMES[0]:
                     continue
-                (lj, lw), (el, ew) = by_name["LJLK"], by_name["Elec"]
+                (lj, lw), (el, ew) = (by_name[name] for name in FUSED_PAIR_NAMES)
                 lp, ep = lj["arguments"], el["arguments"]
                 reach = max(float(lj["cutoff"]), float(el["cutoff"]))
                 params = (
@@ -428,15 +429,15 @@ def _eval_single_pose_term_jax(  # noqa: C901
 
 
 def _build_jax_plan_operands(
-    by_name: Mapping[str, tuple[dict[str, Any], int]],
+    by_key: Mapping[str, tuple[dict[str, Any], int]],
     term_mask: int,
     dec: _RefDecoder,
 ) -> tuple[int, tuple[jax.Array, ...]]:
-    anchor = next(iter(by_name.values()))[0]
+    anchor = next(iter(by_key.values()))[0]
     cp = anchor["common"]
     poses, blocks = dec.raw(cp[3]).shape
     ports, conn_ref, sep = score_topology(
-        (term for term, _ in by_name.values()), dec.raw
+        (term for term, _ in by_key.values()), dec.raw
     )
     conns = (
         dec(conn_ref, "i32")
@@ -458,23 +459,23 @@ def _build_jax_plan_operands(
         bsep,
         dec(anchor["n_atoms"], "i32"),
     )
-    args = {name: term["arguments"] for name, (term, _) in by_name.items()}
+    args = {key: term["arguments"] for key, (term, _) in by_key.items()}
     payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
-        payloads[PLAN_LJLK_ELEC] = dec.fused_pair(args["LJLK"], args["Elec"])
+        payloads[PLAN_LJLK_ELEC] = dec.fused_pair(args["ljlk"], args["elec"])
     if term_mask & PLAN_LK_BALL:
-        payloads[PLAN_LK_BALL] = dec.lk_ball(args["LKBall"], fused=True)
+        payloads[PLAN_LK_BALL] = dec.lk_ball(args["lk_ball"], fused=True)
     if term_mask & PLAN_HBOND:
-        payloads[PLAN_HBOND] = dec.hbond(args["HBond"])
+        payloads[PLAN_HBOND] = dec.hbond(args["hbond"])
     for spec in PLAN_BONDED_SPECS:
         if term_mask & spec.bit:
-            name = term_name(spec.key)
-            p = args[name]
-            payloads[spec.bit] = dec.native(name, p, fused=True)
+            payloads[spec.bit] = dec.native(
+                term_name(spec.key), args[spec.key], fused=True
+            )
     head, tail, flags = assemble_plan_operands(
         header=header,
         term_mask=term_mask,
-        ref=dec.flat_float(args["Ref"][1]) if "Ref" in args else None,
+        ref=dec.flat_float(args["ref"][1]) if "ref" in args else None,
         payloads=payloads,
     )
     return flags, (*head, *tail)
@@ -499,28 +500,10 @@ class _JaxWholePoseScorer:
         self.weights = jax.device_put(w_np.astype(score_dtype), dev)
         self._raw_terms = list(st["terms"])
 
-        by_name: dict[str, tuple[dict[str, Any], int]] = {}
-        self._extra_specs: list[tuple[dict[str, Any], int, int]] = []
-        row = 0
-        for term in self._raw_terms:
-            n_st = _term_lanes(term)
-            if not term.get("zero"):
-                cname = term["name"]
-                if cname in PLAN_SPEC_BY_CLASSNAME and cname not in by_name:
-                    by_name[cname] = (term, row)
-                else:
-                    self._extra_specs.append((term, row, row + n_st))
-            row += n_st
-
-        if not ("LJLK" in by_name and "Elec" in by_name):
-            for solo in ("LJLK", "Elec"):
-                if solo in by_name:
-                    t_s, r_s = by_name.pop(solo)
-                    self._extra_specs.append((t_s, r_s, r_s + _term_lanes(t_s)))
-
-        by_key = {
-            PLAN_SPEC_BY_CLASSNAME[name].key: data for name, data in by_name.items()
-        }
+        by_key, self._extra_specs = split_plan_terms(
+            (t["name"], None if t["zero"] else t, _term_lanes(t))
+            for t in self._raw_terms
+        )
         term_mask, shared_reach, count = compute_plan_mask_and_reach(
             by_key, lambda key: by_key[key][0]["cutoff"]
         )
@@ -530,7 +513,7 @@ class _JaxWholePoseScorer:
             self._plan_weights = jax.device_put(
                 np.where(mask, w_np[src], 0).astype(score_dtype), dev
             )
-            flags, self._plan_params = _build_jax_plan_operands(by_name, term_mask, dec)
+            flags, self._plan_params = _build_jax_plan_operands(by_key, term_mask, dec)
             self._plan_attrs, self._plan_ws = whole_pose_plan_options(
                 self.coordinate_shape,
                 score_dtype,

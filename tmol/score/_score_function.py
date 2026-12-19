@@ -42,15 +42,14 @@ from tmol_core.pack.streaming import (
     PACK_ROTAMER_BLOCK_PAIR_WINDOW as _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
     packing_windows,
 )
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_name
-from tmol_core.scoring.plan import ljlk_elec_payload
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS
+from tmol_core.scoring.plan import FUSED_PAIR_NAMES, ljlk_elec_payload
 from tmol_core.scoring.score_function import (  # noqa: F401
     SFXN_FORMAT_VERSION,
     ScoreTermLifecycle,
     normalized_movable_blocks,
 )
 
-_PAIR_NAMES = tuple(term_name(key) for key in FUSED_PAIR_TERMS)
 _PAIR_WIDTHS = tuple(len(TERM_CHANNELS[key]) for key in FUSED_PAIR_TERMS)
 
 _CUDA_ROTAMER_LAYOUT_DEDUP_MIN_BYTES = 16 * 1024 * 1024
@@ -487,7 +486,7 @@ def _is_ljlk_elec_pair(first, second):
     return (
         getattr(first, "classname", None),
         getattr(second, "classname", None),
-    ) == _PAIR_NAMES
+    ) == FUSED_PAIR_NAMES
 
 
 def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
@@ -888,7 +887,7 @@ class _FusedLJLKAndElecWholePoseModule(torch.nn.Module):
     def __init__(self, ljlk_module, elec_module):
         super().__init__()
         self.ljlk_module, self.elec_module = ljlk_module, elec_module
-        self.classname = "+".join(_PAIR_NAMES)
+        self.classname = "+".join(FUSED_PAIR_NAMES)
         self.block_neighbor_cutoff = max(
             ljlk_module.block_neighbor_cutoff, elec_module.block_neighbor_cutoff
         )
@@ -1324,7 +1323,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
                 self.term_modules,
                 self.movable_blocks,
                 plan_op=self._native_whole_pose_plan_op,
-                is_custom_call=_score_module_has_custom_call,
             )
             self._whole_pose_plan_checked = True
         return self._whole_pose_plan
@@ -2030,7 +2028,8 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
     def __init__(self, ljlk_module, elec_module):
         super().__init__()
         self.ljlk_module, self.elec_module = ljlk_module, elec_module
-        self.classname, self.n_score_types = "+".join(_PAIR_NAMES), sum(_PAIR_WIDTHS)
+        self.classname = "+".join(FUSED_PAIR_NAMES)
+        self.n_score_types = sum(_PAIR_WIDTHS)
         self.n_poses, self.n_rots = ljlk_module.n_poses, ljlk_module.n_rots
         self.block_neighbor_cutoff = max(
             ljlk_module.block_neighbor_cutoff, elec_module.block_neighbor_cutoff

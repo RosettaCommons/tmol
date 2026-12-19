@@ -12,7 +12,7 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol_core.pose.bond_separation import InterBlockBondsep
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, NATIVE_SCORES
+from tmol_core.scoring.channels import NATIVE_SCORES
 from tmol_core.scoring.plan import (
     PLAN_BONDED_SPECS,
     PLAN_GENBONDED,
@@ -21,7 +21,6 @@ from tmol_core.scoring.plan import (
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
     PLAN_SPATIAL,
-    PLAN_SPEC_BY_CLASSNAME,
     PairTopology,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
@@ -29,6 +28,7 @@ from tmol_core.scoring.plan import (
     ljlk_elec_payload,
     lk_ball_payload,
     plan_weight_slots,
+    split_plan_terms,
 )
 
 
@@ -284,37 +284,21 @@ class WholePosePlan:
         movable_blocks: torch.Tensor | None,
         *,
         plan_op,
-        is_custom_call,
     ) -> "WholePosePlan | None":
         if plan_op is None or not term_modules:
             return None
-        by_key: dict[str, tuple[torch.nn.Module, int]] = {}
-        extra_terms: list[tuple[torch.nn.Module, int, int]] = []
-        row = 0
+        entries = []
         for m in term_modules:
             if isinstance(m, ZeroTermPoseScoringModule):
-                row += int(m.shape[0])
+                entries.append((None, None, int(m.shape[0])))
                 continue
             n_st = getattr(m, "n_score_types", None)
             if n_st is None:
                 return None
-            spec = PLAN_SPEC_BY_CLASSNAME.get(getattr(m, "classname", None))
-            if (
-                type(m) is TermWholePoseScoringModule
-                and spec is not None
-                and spec.key not in by_key
-                and not is_custom_call(m)
-            ):
-                by_key[spec.key] = (m, row)
-            else:
-                extra_terms.append((m, row, row + n_st))
-            row += n_st
+            name = m.classname if type(m) is TermWholePoseScoringModule else None
+            entries.append((name, m, n_st))
 
-        if not all(key in by_key for key in FUSED_PAIR_TERMS):
-            for solo in FUSED_PAIR_TERMS:
-                if solo in by_key:
-                    m, r = by_key.pop(solo)
-                    extra_terms.append((m, r, r + m.n_score_types))
+        by_key, extra_terms = split_plan_terms(entries)
         if "hbond" in by_key:
             m, r = by_key["hbond"]
             tp = m.term_parameters

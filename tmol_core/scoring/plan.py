@@ -143,12 +143,40 @@ PLAN_TERM_SPECS = (
 SPATIAL_TERMS = frozenset(PAIR_LAYOUTS)
 PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
 PLAN_SPEC_BY_CLASSNAME = {term_name(spec.key): spec for spec in PLAN_TERM_SPECS}
+FUSED_PAIR_NAMES = tuple(map(term_name, FUSED_PAIR_TERMS))
 PLAN_BONDED_SPECS = tuple(
     spec for spec in PLAN_TERM_SPECS if spec.bit and not spec.bit & PLAN_SPATIAL
 )
 PLAN_WEIGHT_NAMES = tuple(name for spec in PLAN_TERM_SPECS for name in spec.channels)
 PLAN_WEIGHT_COUNT = len(PLAN_WEIGHT_NAMES)
 PLAN_WEIGHT_SLOT = {name: i for i, name in enumerate(PLAN_WEIGHT_NAMES)}
+
+
+def split_plan_terms(entries):
+    """Partition (name, term, width) rows for rendered and archived scorers.
+
+    An inactive term is None but still occupies weight rows. Unregistered
+    names and duplicate terms keep their original, standalone calls.
+    """
+    by_key, extra = {}, []
+    row = 0
+    for name, term, width in entries:
+        start, row = row, row + width
+        if term is None:
+            continue
+        spec = PLAN_SPEC_BY_CLASSNAME.get(name)
+        if spec is None or spec.key in by_key or width != len(spec.channels):
+            extra.append((term, start, row))
+        else:
+            by_key[spec.key] = (term, start)
+
+    # The fused kernel needs both partners even when one has zero weight.
+    if not all(key in by_key for key in FUSED_PAIR_TERMS):
+        for key in FUSED_PAIR_TERMS:
+            if key in by_key:
+                term, start = by_key.pop(key)
+                extra.append((term, start, start + len(TERM_CHANNELS[key])))
+    return by_key, extra
 
 
 def compute_plan_mask_and_reach(present_keys, get_reach) -> tuple[int, float, int]:
