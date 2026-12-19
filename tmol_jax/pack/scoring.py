@@ -36,7 +36,7 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
+from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
@@ -190,13 +190,6 @@ def _evaluate(
 
 
 def coordinate_vjp(coords, parameters, evaluate):
-    parameters = tuple(
-        jax.lax.stop_gradient(
-            p.astype(coords.dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p
-        )
-        for p in parameters
-    )
-
     @jax.custom_vjp
     def value(x, *args):
         return evaluate(x, args)
@@ -208,7 +201,7 @@ def coordinate_vjp(coords, parameters, evaluate):
             *(None for _ in res[1]),
         ),
     )
-    return value(coords, *parameters)
+    return value(coords, *fixed_params(parameters, coords.dtype))
 
 
 _GRADIENT_SCRATCH = frozenset(
