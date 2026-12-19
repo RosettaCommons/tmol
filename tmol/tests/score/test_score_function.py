@@ -601,6 +601,28 @@ def test_large_cpu_spatial_neighbor_build_is_deterministic(
     torch.testing.assert_close(compact_scores, legacy_scores, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("evaluate", [torch.no_grad, torch.inference_mode])
+def test_weight_updates_after_inference(default_database, torch_device, evaluate):
+    with evaluate():
+        score = ScoreFunction(default_database, device=torch_device)
+        score.set_weight(ScoreType.fa_ljatr, 1.0)
+        score.weights_tensor()
+
+    weight = torch.tensor(2.0, device=torch_device, requires_grad=True)
+    score.set_weight(ScoreType.fa_ljrep, weight)
+    with evaluate():
+        assert not score.weights_tensor().requires_grad
+    for _ in range(2):
+        weights = score.weights_tensor()
+        assert weights.tolist() == [1.0, 2.0, 0.0]
+        (grad,) = torch.autograd.grad(weights.sum(), weight)
+        assert grad.item() == 1.0
+
+    score.set_weight(ScoreType.fa_ljrep, 3.0)
+    assert not score.weights_tensor().requires_grad
+    assert score.weights_tensor().tolist() == [1.0, 3.0, 0.0]
+
+
 def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("Requires CUDA")

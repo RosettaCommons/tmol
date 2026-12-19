@@ -516,13 +516,14 @@ class ScoreFunction(ScoreTermLifecycle):
 
     _score_type = ScoreType
 
+    @_reusable_setup
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
         device = resolve_device(device)
         self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
         super().__init__(param_db)
-        self._weights_tensor_out_of_date = True
+        self._trainable_weights = {}
         self._weights_tensor = self._weight_indices_tensor = None
         self._device = device
         self._prepared_packed_block_types = None
@@ -546,10 +547,22 @@ class ScoreFunction(ScoreTermLifecycle):
         return value, value
 
     def _store_weight(self, channel, weight):
-        self._weights[channel.value] = weight
-        self._weights_tensor_out_of_date = True
+        # An in-place assignment of a trainable scalar would retain a CopySlices
+        # graph that can only be differentiated once, even after reweighting.
+        if (
+            isinstance(weight, torch.Tensor)
+            and weight.requires_grad
+            and torch.is_grad_enabled()
+        ):
+            self._trainable_weights[channel] = weight.to(self._device, copy=True)
+        else:
+            self._trainable_weights.pop(channel, None)
+            self._weights[channel.value] = weight
+        self._weights_tensor = None
 
     def _read_weight(self, channel):
+        if channel in self._trainable_weights:
+            return self._trainable_weights[channel]
         return self._weights[channel.value]
 
     @_reusable_setup
@@ -559,8 +572,7 @@ class ScoreFunction(ScoreTermLifecycle):
         )
 
     def _term_membership_changed(self):
-        self._weight_indices_tensor = None
-        self._weights_tensor_out_of_date = True
+        self._weights_tensor = self._weight_indices_tensor = None
 
     @staticmethod
     def _render_terms(terms, render_fn):
@@ -712,7 +724,7 @@ class ScoreFunction(ScoreTermLifecycle):
         if (
             self._device.type != "cpu"
             or pose_stack.device.type != "cpu"
-            or self._weights.requires_grad
+            or self._trainable_weights
             or not mps_offload_enabled()
             or _global_score_hooks()
             or pose_stack.coords.dtype == torch.float64
@@ -783,16 +795,20 @@ class ScoreFunction(ScoreTermLifecycle):
         for energy_term in terms:
             energy_term.setup_poses(pose_stack)
 
+    @_reusable_setup
     def weights_tensor(self) -> Tensor[torch.float32][:]:
-        if self._weights_tensor_out_of_date:
+        """Return active weights in kernel order, with fresh edges for autograd."""
+        if self._weights_tensor is None:
+            channels = self.all_score_types()
+            if self._trainable_weights and channels:
+                return torch.stack([self._read_weight(st) for st in channels])
             if self._weight_indices_tensor is None:
                 self._weight_indices_tensor = torch.tensor(
-                    [st.value for st in self.all_score_types()],
+                    [st.value for st in channels],
                     dtype=torch.int64,
                     device=self._device,
                 )
             self._weights_tensor = self._weights[self._weight_indices_tensor]
-            self._weights_tensor_out_of_date = False
         return self._weights_tensor
 
     @classmethod
