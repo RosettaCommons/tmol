@@ -328,6 +328,42 @@ def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     _check_grad(bound.scorer(live), score(live), live)
 
 
+def test_bound_dunbrack_shares_fused_indices(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    score = tmol.ScoreFunction(default_database, device=torch_device)
+    score.set_weight(tmol.ScoreType.dunbrack_rot, 1.0)
+    params = ScoringTensorParameters()
+    plan = EnergyTensorPlan.from_pose(
+        pose, params, scorer=score, optimize_hydrogens=False
+    )
+    params = params.to(torch_device)
+    original = params.nbytes
+    with torch.inference_mode():
+        a = plan.bind(params, dtype=torch.float32).scorer
+    b = plan.bind(params, dtype=torch.float32).scorer
+    # Size and stride tables remain int64 for standalone scoring.
+    direct = [
+        t
+        for t in a.term_modules[0].term_parameters
+        if isinstance(t, torch.Tensor) and t.dtype == torch.int64
+    ]
+    assert direct and params.nbytes == original + sum(t.nbytes // 2 for t in direct)
+    for scorer in (a, b):
+        tail = scorer._whole_pose_plan._tail_f32
+        for table in params._derived.values():
+            assert table.dtype == torch.int32 and any(table.is_set_to(t) for t in tail)
+    coords = pose.coords.detach().requires_grad_()
+    _check_grad(a(coords), b(coords, sum_terms=False).sum(dim=0), coords)
+
+
+def test_fused_indices_reject_overflow_before_caching():
+    params = ScoringTensorParameters()
+    key = params._add(torch.tensor([2**31], dtype=torch.int64))
+    with pytest.raises(OverflowError, match="int32"):
+        params._resolve(key, torch.int32)
+    assert not params._derived
+
+
 def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device):
     pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
     pose, rots = repack_rotamers(tmol, pose, default_database)

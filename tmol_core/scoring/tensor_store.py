@@ -989,7 +989,7 @@ class BaseEnergyTensorStore:
             raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
         if self.parameters.nbytes > self.max_parameter_bytes:
             raise ValueError(
-                "Shared parameters including float64 tables exceed max_parameter_bytes"
+                "Shared parameters including derived tables exceed max_parameter_bytes"
             )
         self._loads += 1
         return bound

@@ -143,11 +143,17 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     @_reusable_setup
     def _resolve(self, key: str, dtype: torch.dtype) -> torch.Tensor:
         table = self._tables[key]
-        if dtype == torch.float64 and table.dtype == torch.float32:
-            if key not in self._derived:
-                self._derived[key] = table.double()
-            return self._derived[key]
-        return table
+        if not (
+            (dtype == torch.float64 and table.dtype == torch.float32)
+            or (dtype == torch.int32 and table.dtype == torch.int64)
+        ):
+            return table
+        if key not in self._derived:
+            converted = table.to(dtype)
+            if dtype == torch.int32 and not torch.equal(converted, table):
+                raise OverflowError("scoring index exceeds int32")
+            self._derived[key] = converted
+        return self._derived[key]
 
     @classmethod
     def _write(cls, target, payload):
@@ -246,7 +252,7 @@ def _bind_one_term(
     common = tuple(decode(p) for p in term["common"])
     if len(common) != (13 if rotamers else 12):
         raise ValueError("Incompatible common scoring layout")
-    args = tuple(decode(p, True) for p in term["arguments"])
+    args = tuple(decode(p, dtype) for p in term["arguments"])
     if rotamers:
         family = cls._execution_family
         if family == "bonded" and family not in topology:
@@ -259,6 +265,17 @@ def _bind_one_term(
             raise ValueError("Incompatible common scoring layout")
         inputs = _PoseInputs(common, decode(term["n_atoms"]), *topology)
     mod = cls._bind_prepared(inputs, args, term["cutoff"])
+    if not rotamers and cls._execution_family == "dunbrack":
+        # Direct Dunbrack calls use int64 sizes and strides. The fused kernel
+        # uses int32, so share those conversions across poses in the store.
+        mod._plan_parameters = tuple(
+            (
+                decode(ref, torch.int32)
+                if ref[0] == "shared" and t.dtype == torch.int64
+                else t
+            )
+            for ref, t in zip(term["arguments"], mod.term_parameters, strict=True)
+        )
     if not rotamers and dtype == torch.float64:
         mod._static_tail_for_coords(torch.empty(0, dtype=torch.float64, device=device))
     return mod
@@ -299,20 +316,16 @@ def _bind_scorer(
     local = {k: t.to(device) for k, t in st["tensors"].items()}
     local_f64: dict[str, torch.Tensor] = {}
 
-    def decode(val: tuple[str, Any], convert: bool = False) -> torch.Tensor | _Scalar:
+    def decode(val: tuple[str, Any], target=torch.float32) -> torch.Tensor | _Scalar:
         kind, item = val
         if kind == "local":
-            if (
-                convert
-                and dtype == torch.float64
-                and local[item].dtype == torch.float32
-            ):
+            if target == torch.float64 and local[item].dtype == torch.float32:
                 if item not in local_f64:
                     local_f64[item] = local[item].double()
                 return local_f64[item]
             return local[item]
         if kind == "shared":
-            return parameters._resolve(item, dtype if convert else torch.float32)
+            return parameters._resolve(item, target)
         if kind == "scalar" and type(item) in (int, float, bool, type(None)):
             return item
         raise ValueError("Invalid scoring tensor reference")
