@@ -575,6 +575,31 @@ def test_weighted_rama_matches_rosetta(default_database, sfxn_file, backend, api
 
 
 @pytest.mark.jax_only
+def test_rerender_after_host_topology_edit(api, device, score_function, backend):
+    left, right = (
+        api.extended_pose_stack_from_sequences(seq, device=device)
+        for seq in ("LAA", "IAA")
+    )
+    assert left.coords.shape == right.coords.shape
+    score_function.set_weight(api.ScoreType.fa_elec, 1.0)
+    score_function.set_weight(api.ScoreType.cart_lengths, 1.0)
+    for render in (
+        score_function.render_whole_pose_scoring_module,
+        score_function.render_block_pair_scoring_module,
+    ):
+        types = np.array(left.block_type_ind)
+        pose = left.replace(block_type_ind=types)
+        original = render(pose)
+        types[...] = right.block_type_ind
+        updated = render(pose)
+        for actual, expected in ((original, render(left)), (updated, render(right))):
+            got = backend.scorer_value_and_grad(actual, left.coords)
+            want = backend.scorer_value_and_grad(expected, left.coords)
+            for value, ref in zip(got, want, strict=True):
+                np.testing.assert_allclose(value, ref, rtol=3e-5, atol=3e-4)
+
+
+@pytest.mark.jax_only
 @pytest.mark.parametrize(
     "name, channel, partner",
     [

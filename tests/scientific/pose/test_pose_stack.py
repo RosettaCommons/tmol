@@ -5,6 +5,7 @@ from inspect import Parameter, signature
 import numpy as np
 import pytest
 
+from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION
 from tmol_core.pose import packed_block_types
 from tmol_core.runtime import get_runtime, to_numpy
 from . import ragged_ubiquitin
@@ -17,6 +18,18 @@ def ragged(api, ubq_pdb, device):
 
 def test_n_poses(ragged):
     assert ragged.n_poses == 2
+
+
+def test_dense_host_distances_refresh_after_edit(ragged, backend):
+    dense = to_numpy(ragged.inter_block_bondsep.to_dense()).copy()
+    pose = ragged.replace(inter_block_bondsep=dense)
+    assert np.any(to_numpy(pose.near_blocks)[..., 0] >= 0)
+    snapshot = pose._snapshot_host_topology()
+    dense.fill(MAX_SIG_BOND_SEPARATION)
+    assert np.all(to_numpy(pose.near_blocks)[..., 0] == -1)
+    backend.assert_close(
+        snapshot.inter_block_bondsep.to_dense(), ragged.inter_block_bondsep.to_dense()
+    )
 
 
 def test_max_n_blocks(ragged):

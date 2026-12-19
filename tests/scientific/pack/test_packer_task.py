@@ -37,6 +37,32 @@ def _mask(task, pose, block):
     return get_runtime().from_numpy(mask, device=task.device)
 
 
+@pytest.mark.jax_only
+def test_host_topology_edit_requires_new_task_and_rotamers(api, device):
+    from tmol_core.pack.samplers import IncludeCurrentSampler
+
+    pose = api.extended_pose_stack_from_sequences("LAA", device=device)
+    types = np.array(pose.block_type_ind)
+    source = pose.replace(block_type_ind=types)
+    task = PackerTask(source)
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(IncludeCurrentSampler())
+    fixed = SetPackerTask.from_packer_task(task)
+    _, rotamers = api.pack.build_rotamers(source, fixed)
+    other = api.extended_pose_stack_from_sequences("IAA", device=device)
+    types[...] = other.block_type_ind
+
+    for candidate in (fixed, task):
+        with pytest.raises(ValueError, match="different pose layout"):
+            api.pack.build_rotamers(source, candidate)
+        candidate._validate_pose(pose)
+    score = api.ScoreFunction(device=device)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    with pytest.raises(ValueError, match="different pose topology"):
+        score.render_rotamer_scoring_module(source, rotamers)
+    score.render_rotamer_scoring_module(pose, rotamers)
+
+
 def test_terminal_palette_keeps_glycine_and_proline_design_choices(pbt, backend):
     """Terminal chemistry agrees despite Gly/Pro's different backbone H counts."""
     names = [bt.name for bt in pbt.active_block_types]

@@ -777,6 +777,7 @@ class RotamerScorer:
         fixed_pose=False,
         movable_blocks=None,
     ):
+        pose = pose._snapshot_host_topology()
         validate_rotamer_context(pose, rotamers)
         self.rotamers, self.packed_block_types = rotamers, pose.packed_block_types
         self.score_types = tuple(score_function.all_score_types())

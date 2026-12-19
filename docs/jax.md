@@ -106,7 +106,8 @@ Key scoring notes:
   `float32` and `float64`.
 - Rendered scorers snapshot weights, term options, and topology. Reuse them as
   coordinates move, call `scorer.with_weights(sfxn)` for updated weights, and
-  re-render after topology changes.
+  re-render after topology changes. If you edit residue types or connections
+  in NumPy arrays, rebuild the packing task and rotamers too.
 - For a custom whole-pose `EnergyTerm`, override `evaluate` and forward any
   `neighbors` or `movable_blocks` keywords so that movement masks still apply.
   Block-pair and rotamer scoring require [registered terms](shared_core.md#registering-a-native-score)

@@ -22,12 +22,12 @@ if TYPE_CHECKING:
     from tmol_core.io.pdb_info import PDBInfo
     from tmol_core.io.split_block_mapping import SplitBlockMapping
 
-_CORE_ARRAYS = (
-    "coords",
+_TOPOLOGY_ARRAYS = (
     "block_coord_offset",
     "inter_residue_connections",
     "block_type_ind",
 )
+_CORE_ARRAYS = ("coords", *_TOPOLOGY_ARRAYS)
 
 
 def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
@@ -180,12 +180,33 @@ class PoseStack:
             near_blocks=b.from_numpy(near, device=self.device),
             bondsep=b.from_numpy(dist, device=self.device),
         )
-        if not b.is_tracer(ibb):
+        if not isinstance(ibb, np.ndarray) and not b.is_tracer(ibb):
             self._topo_cache["_sparse_bondsep"] = (ibb, out)
         return out
 
     near_blocks = property(lambda self: self._ensure_bondsep().near_blocks)
     bondsep = property(lambda self: self._ensure_bondsep().bondsep)
+
+    def _snapshot_host_topology(self) -> PoseStack:
+        """Copy mutable NumPy indices before caching a layout by array identity."""
+
+        def copies(obj, names):
+            # A CPU transfer can share storage with its NumPy input.
+            return {
+                name: self._backend().from_numpy(value.copy(), device=self.device)
+                for name in names
+                if isinstance(value := getattr(obj, name), np.ndarray)
+            }
+
+        updates = copies(self, _TOPOLOGY_ARRAYS)
+        sep = self.inter_block_bondsep
+        if isinstance(sep, np.ndarray):
+            updates["inter_block_bondsep"] = self._ensure_bondsep()
+        elif isinstance(sep, InterBlockBondsep):
+            fields = copies(sep, ("near_blocks", "bondsep"))
+            if fields:
+                updates["inter_block_bondsep"] = attr.evolve(sep, **fields)
+        return self.replace(**updates) if updates else self
 
     # ---------- Lazy rotamer-view attributes ----------
 
