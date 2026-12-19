@@ -399,6 +399,26 @@ def test_reference_only_plan_has_zero_gradient(backend, api, device, default_dat
     assert np.count_nonzero(grad) == 0
 
 
+@pytest.mark.jax_only
+def test_export_rejects_overridden_scoring_term(api, pose):
+    from tmol_jax.score.terms import RefEnergyTerm
+
+    class ShiftedRef(RefEnergyTerm):
+        @classmethod
+        def evaluate(cls, term_state, coords):
+            return {api.ScoreType.ref: term_state.astype(coords.dtype) + 7.0}
+
+    class CustomScore(api.ScoreFunction):
+        def _create_term_for_score_type(self, score_type):
+            return ShiftedRef(self.param_db)
+
+    score = CustomScore()
+    score.set_weight(api.ScoreType.ref, 1.0)
+    # A stock reference record would silently lose the extra energy.
+    with pytest.raises(ValueError, match="ShiftedRef"):
+        api.score.render_scoring_module(pose, score)
+
+
 def test_scalar_and_vector_parameters_keep_distinct_shapes(
     api, backend, device, tmp_path
 ):

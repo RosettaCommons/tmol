@@ -65,9 +65,9 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     return frozenset((*global_args, *block_args) if share_blocks else global_args)
 
 
-def native_term_classes(module):
-    """Resolve archived term names against the selected backend's native registry."""
-    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in NATIVE_SCORES}
+def score_term_classes(module, keys=(*NATIVE_SCORES, *RESIDUE_SCORES, "na_torsion")):
+    """Resolve portable term names against the selected frontend's registry."""
+    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in keys}
 
 
 def score_topology(terms, decode):

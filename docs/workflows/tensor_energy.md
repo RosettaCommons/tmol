@@ -67,9 +67,10 @@ or load these modules and plans in `torch.inference_mode()` and reuse them
 for training. Create the differentiable input coordinates outside inference
 mode. In JAX use eager `jax.value_and_grad`.
 
-If you need a `movable_blocks` mask, use the rendered scorer directly.
-Portable plans cannot store the restricted neighbor selection or
-frozen-energy offset.
+Use the live scorer for custom scoring code, constraint callbacks or a
+`movable_blocks` mask. Portable plans store registered kernels and their
+parameters. They cannot preserve Python overrides, restricted neighbor
+selection or a frozen-energy offset.
 
 For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.

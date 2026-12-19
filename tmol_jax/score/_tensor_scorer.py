@@ -12,7 +12,7 @@ import numpy as np
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import RotamerScoreInputs
 from tmol_core.pose.bond_separation import InterBlockBondsepData
-from tmol_core.scoring.channels import term_name
+from tmol_core.scoring.channels import NATIVE_SCORES, term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     PairTopology,
@@ -34,7 +34,7 @@ from tmol_core.scoring.score_record import (
     NA_PARAMETER_SLOTS,
     PAIR_LAYOUT,
     RESIDUE_NAMES,
-    native_term_classes,
+    score_term_classes,
     score_topology,
 )
 from tmol_jax._dlpack import dlpack_call_ffi
@@ -75,7 +75,7 @@ from tmol_jax.score.terms import (
 if TYPE_CHECKING:
     from tmol_jax.score.tensor_energy import ScoringTensorParameters
 
-_NATIVE_TERMS = native_term_classes(terms)
+_NATIVE_TERMS = score_term_classes(terms, NATIVE_SCORES)
 
 
 def _term_lanes(term: dict[str, Any]) -> int:

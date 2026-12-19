@@ -27,15 +27,10 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.scoring.channels import (
-    RESIDUE_SCORES,
-    TERM_CLASSES,
-    term_name,
-)
 from tmol_core.scoring.score_record import (
     MOVABLE_NAMES,
     ScoreRecord,
-    native_term_classes,
+    score_term_classes,
     score_topology,
 )
 from tmol_core.scoring.tensor_energy import (
@@ -109,10 +104,7 @@ def _term_classes():
     """Resolve the same stock kernels used by ordinary rendered modules."""
     import tmol.score as score
 
-    classes = native_term_classes(score)
-    for key in (*RESIDUE_SCORES, "na_torsion"):
-        classes[term_name(key)] = getattr(score, TERM_CLASSES[key])
-    return classes
+    return score_term_classes(score)
 
 
 class ScoringTensorParameters(BaseScoringTensorParameters):
