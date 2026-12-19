@@ -171,6 +171,11 @@ def _canonical_form_from_plan(plan, coords=None):
         for name, value in plan.fields.items()
         if value is not None or name in ("atom_b_factor", "atom_occupancy")
     }
+    # Match the int32 residue numbers in PDBInfo without wrapping author IDs.
+    numbers = fields["res_num"].astype(np.int32, copy=False)
+    if not np.array_equal(numbers, fields["res_num"]):
+        raise ValueError("residue numbers must fit in int32")
+    fields["res_num"] = numbers
     fields["res_name"] = np.broadcast_to(
         np.asarray(plan.residue_names, dtype=object), fields["res_types"].shape
     ).copy()

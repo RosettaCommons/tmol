@@ -11,6 +11,8 @@ import numpy as np
 
 from . import structure_context as context
 from .atom_array import (
+    EXPLICIT_TERMINI,
+    PROTONATION_VARIANT,
     covalent_bonds_from_biotite,
     metal_coordination_from_biotite,
     template_array,
@@ -21,9 +23,7 @@ from .canonical_atom_mapping import (
     map_atoms_to_canonical,
     map_neutral_terminal_hydrogens,
 )
-from .input_termini import EXPLICIT_TERMINI
 from .polymer_gaps import break_polymer_gaps, orient_polymer_gap_flags
-from .protonation_input import PROTONATION_VARIANT
 
 
 @dataclass(frozen=True)
