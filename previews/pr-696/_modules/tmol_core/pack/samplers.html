@@ -674,11 +674,11 @@
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
-        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">block_type_inds</span><span class="p">)</span>
-        <span class="n">size</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
+        <span class="n">size</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">integer</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"block type indices must be integers"</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">((</span><span class="n">indices</span> <span class="o">&lt;</span> <span class="o">-</span><span class="n">size</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">indices</span> <span class="o">&gt;=</span> <span class="n">size</span><span class="p">)):</span>
@@ -686,15 +686,15 @@
         <span class="n">supported</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
             <span class="p">[</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span>
+                <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
             <span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
         <span class="p">)</span>
         <span class="n">idx</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">block_type_inds</span>
             <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">is_array</span><span class="p">(</span><span class="n">block_type_inds</span><span class="p">)</span>
-            <span class="k">else</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+            <span class="k">else</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">supported</span><span class="p">[</span><span class="n">idx</span><span class="p">]</span>
 
@@ -789,18 +789,12 @@
         <span class="k">return</span> <span class="kc">True</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
-        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span>
-                <span class="n">packed_block_types</span><span class="p">,</span> <span class="n">block_type_inds</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span>
-            <span class="n">block_type_inds</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
+            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">block_type_inds</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
@@ -938,42 +932,33 @@
         <span class="k">return</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
-        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span>
-                <span class="n">packed_block_types</span><span class="p">,</span> <span class="n">block_type_inds</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
+            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
         <span class="k">return</span> <span class="n">fixed_amino_acid_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
-            <span class="nb">setattr</span><span class="p">(</span>
-                <span class="n">residue_type</span><span class="p">,</span>
-                <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">,</span>
-                <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">),</span>
-            <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
+            <span class="n">block_type</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span> <span class="o">=</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
         <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
             <span class="k">return</span>
         <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
-        <span class="nb">setattr</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span>
-            <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">,</span>
-            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-                <span class="p">[</span><span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
-                <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-            <span class="p">),</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
@@ -1365,9 +1350,12 @@
         <span class="n">residue_type</span><span class="o">.</span><span class="n">na_chi_sampler_params</span><span class="p">,</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">_na_chi_sampler_key</span> <span class="o">=</span> <span class="n">p</span><span class="p">,</span> <span class="n">key</span>
         <span class="k">return</span> <span class="n">p</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">pack_na_sampler_params</span>
 
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
         <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
         <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_na_chi_sampler_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span> <span class="s2">"na_chi_sampler_cache"</span>

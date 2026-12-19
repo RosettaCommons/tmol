@@ -1684,6 +1684,7 @@
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"dunbrack"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">get_torsion</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">dunbrack_torsion</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1997,10 +1998,10 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_torsion</span><span class="p">(</span><span class="n">atoms</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_torsion</span><span class="p">(</span><span class="n">tensor</span><span class="p">):</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_get_torsion_angle</span>
 
-    <span class="k">return</span> <span class="n">_get_torsion_angle</span><span class="p">(</span><span class="n">atoms</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_get_torsion_angle</span><span class="p">(</span><span class="n">tensor</span><span class="p">)</span>
 
 
 <span class="n">_CONSTRAINT_OPS</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">ConstraintOps</span><span class="p">(</span>
@@ -2106,7 +2107,7 @@
         <span class="n">n_rots_for_pose</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">rot_offset_for_pose</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">n_rots_for_block</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">rot_offset_for_block_2</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">rot_offset_for_block______2</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">max_n_rots_per_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">constraint_set</span><span class="p">:</span> <span class="n">ConstraintSet</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">plan</span><span class="p">:</span> <span class="n">_ConstraintScoringPlan</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
