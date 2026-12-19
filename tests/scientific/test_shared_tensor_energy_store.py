@@ -137,6 +137,23 @@ def test_leaf_source_order_accepts_integer_indices(api, backend, pose):
         render(pose, backend.array(backend.numpy(ids), np.float32))
 
 
+def test_overwrite_updates_a_flat_record(api, device, tmp_path, pose):
+    store = api.score.EnergyTensorStore
+    with store.writer(tmp_path) as writer:
+        writer.add_pose("example", pose, optimize_hydrogens=False)
+        # Older stores kept rows and records directly under their directories.
+        for folder in ("rows", "records"):
+            (path,) = (tmp_path / folder).glob("*/*")
+            path.rename(path.parent.parent / path.name)
+
+        updated = writer.add_pose("example", pose, overwrite=True)
+        assert writer.read_row("example") == updated
+
+    store.seal(tmp_path)
+    with store(tmp_path, device=device) as dataset:
+        assert dataset["example"]._opth is not None
+
+
 def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     from .io.metal_fixtures import residue_index
 

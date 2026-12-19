@@ -1566,7 +1566,6 @@ class BaseEnergyTensorStoreWriter:
         if not isinstance(key, str) or not key:
             raise ValueError("Expected a non-empty string key")
         digest = storage_digest(key)
-        rec_path = self.records_dir / digest[:2] / f"{digest}.bin"
         with lock_key(self.locks_dir, digest):
             if not overwrite and self.has(key):
                 existing = self.read_row(key, verify_sha256=True)
@@ -1591,6 +1590,7 @@ class BaseEnergyTensorStoreWriter:
                 _invalidate_seal(self.root)
                 os.replace(tmp, self._shard_param_path)
                 self._saved_table_count = len(self.parameters._tables)
+            rec_path = self._file(self.records_dir, digest, ".bin")
             rec_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_rec = rec_path.with_suffix(".bin.tmp")
             spec = plan.save(tmp_rec)
