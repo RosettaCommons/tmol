@@ -102,7 +102,8 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     def _local(value):
         if not isinstance(value, np.ndarray):
             raise ValueError("Unsupported scoring argument")
-        return np.asarray(value, order="C")
+        # Pose indices and cached palette tables can be mutable NumPy arrays.
+        return np.array(value, order="C", copy=True)
 
     @staticmethod
     def _resolve_device(device):

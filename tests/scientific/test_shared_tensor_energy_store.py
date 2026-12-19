@@ -361,6 +361,26 @@ def test_individual_native_module(
     _compare(evaluate(portable), expected)
 
 
+def test_export_owns_pose_topology(backend, api, device, default_database, tmp_path):
+    pose = api.extended_pose_stack_from_sequences("LSVL", device=device)
+    if backend.framework == "jax":
+        # JAX also accepts mutable host arrays for a fixed topology.
+        pose.block_type_ind = np.array(pose.block_type_ind)
+        pose.inter_residue_connections = np.array(pose.inter_residue_connections)
+        pose.block_coord_offset = np.array(pose.block_coord_offset)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, scorer=score, optimize_hydrogens=False
+    )
+    path = tmp_path / "plan.bin"
+    before = plan.save(path)
+    pose.block_coord_offset[...] = 0
+    pose.inter_residue_connections[...] = -1
+    pose.block_type_ind[...] = 0
+    assert plan.save(path) == before
+
+
 def test_portable_charge_snapshot(
     backend, api, device, default_database, monkeypatch, tmp_path
 ):
