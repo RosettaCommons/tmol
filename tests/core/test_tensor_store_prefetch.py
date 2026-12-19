@@ -76,7 +76,12 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
     pdb, cif = tmp_path / "a.pdb", tmp_path / "a.cif"
     pdb.touch()
     cif.touch()
-    for files in (tmp_path, [pdb, cif], {1: pdb, "1": cif}):
+    for files in (
+        tmp_path,
+        [pdb, cif],
+        {1: pdb, "1": cif},
+        {"a": pdb, ts.storage_digest("a"): cif},
+    ):
         with pytest.raises(ValueError, match="Duplicate"):
             ts.discover_structure_files(files)
     assert ts.discover_structure_files({"a": pdb, "b": cif}) == [("a", pdb), ("b", cif)]

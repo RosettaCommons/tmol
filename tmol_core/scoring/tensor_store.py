@@ -912,11 +912,12 @@ def discover_structure_files(
 def _check_structure_keys(items):
     seen = set()
     for key, _ in items:
-        if not key or key in seen:
+        digest = storage_digest(key)
+        if not key or digest in seen:
             raise ValueError(
-                f"Duplicate or empty structure key {key!r}. Pass a mapping with unique keys."
+                f"Duplicate or empty storage key for {key!r}. Pass a mapping with unique keys."
             )
-        seen.add(key)
+        seen.add(digest)
 
 
 class SqliteRowMap(Mapping[str, dict[str, Any]]):
@@ -1219,21 +1220,32 @@ class BaseEnergyTensorStoreWriter:
     def _file(self, base: Path, digest: str, suffix: str) -> Path:
         return sharded_file(base, digest, f"{digest}{suffix}")
 
+    def _lookup(self, key, digest, *, adding=False):
+        path = self._file(self.rows_dir, digest, ".json")
+        if not path.is_file():
+            return None
+        row = json.loads(path.read_text())
+        # A caller-supplied digest can name the same file as a different key.
+        if row.get("key", key) != key:
+            if adding:
+                raise ValueError(
+                    f"Key digest collision for {key!r} with {row['key']!r}"
+                )
+            return None
+        if not self._file(self.records_dir, digest, ".bin").is_file():
+            return None
+        return _flat_row(row)
+
     def has(self, key: str) -> bool:
-        d = storage_digest(key)
-        return (
-            self._file(self.rows_dir, d, ".json").is_file()
-            and self._file(self.records_dir, d, ".bin").is_file()
-        )
+        return self._lookup(key, storage_digest(key)) is not None
 
     def read_row(self, key: str, *, verify_sha256: bool = True) -> dict[str, Any]:
         d = storage_digest(key)
-        rf = self._file(self.rows_dir, d, ".json")
-        if not rf.is_file() or not self._file(self.records_dir, d, ".bin").is_file():
+        row = self._lookup(key, d)
+        if row is None:
             raise FileNotFoundError(f"Prepared tensor record missing for {key!r}")
-        row = json.loads(rf.read_text())
         verify_store_record(self.records_dir, row, d, check_sha=bool(verify_sha256))
-        return _flat_row(row)
+        return row
 
     def update_metadata(self, key: str, updates: Mapping[str, Any]) -> dict[str, Any]:
         d = storage_digest(key)
@@ -1283,10 +1295,9 @@ class BaseEnergyTensorStoreWriter:
             raise ValueError("Expected a non-empty string key")
         digest = storage_digest(key)
         with lock_key(self.locks_dir, digest):
-            if not overwrite and self.has(key):
-                existing = self.read_row(key, verify_sha256=True)
-                if existing.get("key", key) != key:
-                    raise ValueError(f"Key digest collision for {key!r}")
+            existing = self._lookup(key, digest, adding=True)
+            if existing is not None and not overwrite:
+                verify_store_record(self.records_dir, existing, digest, check_sha=True)
                 return existing
             plan = self._store_cls._plan_cls.from_pose(
                 pose_stack,

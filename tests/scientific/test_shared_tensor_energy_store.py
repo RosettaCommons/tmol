@@ -154,6 +154,19 @@ def test_overwrite_updates_a_flat_record(api, device, tmp_path, pose):
         assert dataset["example"]._opth is not None
 
 
+def test_writer_distinguishes_a_key_from_its_storage_name(api, tmp_path, pose):
+    with api.score.EnergyTensorStore.writer(tmp_path) as writer:
+        original = writer.add_pose("example", pose, optimize_hydrogens=False)
+        alias = original["digest"]
+        assert alias not in writer
+        with pytest.raises(FileNotFoundError):
+            writer.update_metadata(alias, {"split": "test"})
+        for overwrite in (False, True):
+            with pytest.raises(ValueError, match="Key digest collision"):
+                writer.add_pose(alias, pose, overwrite=overwrite)
+        assert writer.read_row("example") == original
+
+
 def test_resumed_writer_preserves_metadata(api, device, tmp_path, pose):
     store = api.score.EnergyTensorStore
     with store.writer(tmp_path) as writer:
