@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -531,7 +532,8 @@ class BoundEnergyTensors(_BoundCoordinates):
     """Callable fixed-topology completion, OptH and differentiable scorer."""
 
     def fork(self) -> BoundEnergyTensors:
-        return self
+        """Share immutable arrays while keeping the caller's plan attributes local."""
+        return copy(self)
 
     def _score_completed(
         self,

@@ -21,7 +21,7 @@ class _Store(ts.BaseEnergyTensorStore):
 
     def _load_plan_worker(self, key):
         self.loads[key] += 1
-        return SimpleNamespace(key=key, source_heavy_to_packed=None), None
+        return SimpleNamespace(source_heavy_to_packed=None, fork=lambda: key), None
 
     def _bind_plan(self, key, plan):
         return plan

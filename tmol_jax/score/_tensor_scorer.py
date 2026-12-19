@@ -478,7 +478,7 @@ class _JaxWholePoseScorer:
         self.coordinate_shape = tuple(int(d) for d in st["coordinate_shape"])
 
         w_np = dec.weights
-        self.weights = jax.device_put(w_np.astype(score_dtype), dev)
+        self._weights = jax.device_put(w_np.astype(score_dtype), dev)
         self._raw_terms = list(st["terms"])
 
         by_key, self._extra_specs = split_plan_terms(
@@ -504,6 +504,11 @@ class _JaxWholePoseScorer:
                 shared_reach,
                 precise=False,
             )
+
+    @property
+    def weights(self) -> jax.Array:
+        """Fixed export weights, also used to build the fused plan's weight rows."""
+        return self._weights
 
     @property
     def _local_gpu_bytes(self) -> int:

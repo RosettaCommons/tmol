@@ -106,6 +106,11 @@ with EnergyTensorStore(root, device=device) as store:
   `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
 - Keys, samples, per-pose seeds and energies follow batch order. A single seed
   applies to every sample.
+- `store.acquire_batch(keys)` returns a plan for each distinct key in order
+  of first use. Like `store[key]`, these plans share the store's read-only
+  topology and parameter tables. In PyTorch, editing `bound.scorer.weights`
+  affects only the returned plan. JAX weights are fixed at export. To change
+  the stored weights, prepare the record with an updated `ScoreFunction`.
 - Use `sum_terms=False` for per-term diagnostics. All keys must have the same
   score channels in the same order. Weights can differ. For different channels,
   request totals or call `store.score(key, coords, sum_terms=False)` per key.
@@ -135,7 +140,8 @@ inputs. Call `EnergyTensorStore.seal("store")` once after all writers finish.
 Pass JSON-compatible `metadata` to `writer.add_pose` or `writer.add_file` for
 one record, or `manifest_extra` to `writer` for the whole dataset. Resumed
 writers can add new dataset fields. Existing fields must agree across shards.
-After a change, call `seal` again before opening the store.
+`store.metadata(key)` returns a copy. To persist edits, use
+`writer.update_metadata(key, updates)` and call `seal` again before reading.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
 same binary plans and sealed stores when runtime IDs match. Rebuild a store

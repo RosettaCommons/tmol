@@ -126,6 +126,33 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
                 dataset(keys, xs.at[1, 0].set(np.nan))
 
 
+def test_acquired_weights_do_not_change_store_scores(
+    backend, api, device, tmp_path, default_database, pose
+):
+    store = api.score.EnergyTensorStore
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    with store.writer(tmp_path) as writer:
+        writer.add_pose("a", pose, scorer=score, optimize_hydrogens=False)
+    store.seal(tmp_path)
+    with store(tmp_path, device=device) as dataset:
+        first = dataset["a"]
+        h = first.heavy_coords(pose)
+        expected = backend.numpy(dataset.score("a", h))
+        assert expected.item() != 0
+        local = dataset.acquire_batch(["a"])["a"]
+        assert local is not first
+        if backend.framework == "torch":
+            local.scorer.weights.zero_()
+            np.testing.assert_array_equal(backend.numpy(local(h)), 0)
+        else:
+            # JAX binds the same fixed weights into both fused and per-term scoring.
+            with pytest.raises(AttributeError, match="weights"):
+                local.scorer.weights = local.scorer.weights * 0
+        np.testing.assert_allclose(backend.numpy(dataset(["a"], [h])), expected)
+        assert dataset.stats()["loads"] == 1
+
+
 def test_batch_diagnostics_require_matching_channels(
     backend, api, device, tmp_path, default_database, pose
 ):

@@ -1130,7 +1130,10 @@ class BaseEnergyTensorStore:
         self._deferred_keys = None
         yield current
 
-    def _acquire_missing_plans(self, unique: Collection[str]) -> dict[str, Any]:
+    def _acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
+        """Borrow cached plans for scoring without rebuilding their scorers."""
+        if not (unique := self._batch_sizes(keys)):
+            return {}
         staged = {k: self._cache_lookup(k) for k in unique}
         missing = [k for k, bound in staged.items() if bound is None]
         self._cache_misses += len(missing)
@@ -1162,15 +1165,18 @@ class BaseEnergyTensorStore:
         return staged
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
-        """Return one bound plan per distinct key, in first occurrence order."""
+        """Return one plan per distinct key in order, isolating editable weights."""
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
-        sizes = self._batch_sizes(keys)
-        return self._acquire_missing_plans(sizes) if sizes else {}
+        plans = self._acquire_batch(keys)
+        for key in plans:
+            if key in self._gpu_cache:
+                plans[key] = plans[key].fork()
+        return plans
 
     def __getitem__(self, key: str) -> Any:
-        staged = self.acquire_batch((str(key),))[str(key)]
-        return staged.fork() if self.max_cached_gpu_bytes > 0 else staged
+        key = str(key)
+        return self.acquire_batch((key,))[key]
 
     def score(
         self,
@@ -1182,7 +1188,8 @@ class BaseEnergyTensorStore:
         apply_weights: bool = True,
     ) -> Array:
         """Score one key using its heavy coordinates or a matching pose."""
-        return self.acquire_batch((str(key),))[str(key)].score(
+        key = str(key)
+        return self._acquire_batch((key,))[key].score(
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )
 
@@ -1269,7 +1276,7 @@ class BaseEnergyTensorStore:
             seeds = [int(s) for s in seed]
         else:
             seeds = [int(seed)] * len(key_list)
-        staged = self.acquire_batch(key_list)
+        staged = self._acquire_batch(key_list)
         bounds = [staged[k] for k in key_list]
         if not sum_terms and any(
             b._score_terms != bounds[0]._score_terms for b in staged.values()

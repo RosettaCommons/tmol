@@ -112,10 +112,14 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     def _wait_worker_event(self, ev: Any) -> None:
         torch.cuda.current_stream(self.device).wait_event(ev)
 
-    def acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
+    def _acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
         # Cached indices need version counters even when validation loads them first.
         with torch.inference_mode(False), torch.no_grad():
-            return super().acquire_batch(keys)
+            return super()._acquire_batch(keys)
+
+    def acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
+        """Return plans in key order with independent weights and shared tables."""
+        return super().acquire_batch(keys)
 
     def _score_batch(
         self,
