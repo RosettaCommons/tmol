@@ -57,7 +57,8 @@ def aligned_offset(size: int) -> int:
 
 def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
     """Normalize once for both the content key and the on-disk payload."""
-    c = np.ascontiguousarray(arr)
+    # ascontiguousarray would give a scalar and a length-one vector the same key.
+    c = np.asarray(arr, order="C")
     if c.dtype.byteorder not in ("=", "<", "|"):
         c = c.astype(c.dtype.newbyteorder("<"), copy=False)
     kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))

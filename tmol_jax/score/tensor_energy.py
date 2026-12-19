@@ -120,7 +120,7 @@ def _resolve_jax_score_dtype(dtype: Any = None) -> jnp.dtype:
 
 def _jax_to_numpy(val: Any) -> np.ndarray | None:
     if isinstance(val, (jax.Array, np.ndarray)):
-        return np.ascontiguousarray(np.asarray(val))
+        return np.asarray(val, order="C")
     return None
 
 
@@ -181,7 +181,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     def _local(value):
         if not isinstance(value, np.ndarray):
             raise ValueError("Unsupported scoring argument")
-        return np.ascontiguousarray(value)
+        return np.asarray(value, order="C")
 
     @staticmethod
     def _resolve_device(device):
@@ -194,14 +194,14 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     def _table(raw, device):
         if not isinstance(raw, (np.ndarray, jax.Array)):
             raise ValueError("Corrupt shared scoring tensor")
-        return np.ascontiguousarray(raw)
+        return np.asarray(raw, order="C")
 
     def _resolve(self, key: str, mode: str = "raw") -> jax.Array:
         ck = (mode, key)
         if (hit := self._derived.get(ck)) is not None:
             return hit
         arr = _convert_mode(self._tables[key], mode)
-        dev_arr = jax.device_put(np.ascontiguousarray(arr), self.device)
+        dev_arr = jax.device_put(np.asarray(arr, order="C"), self.device)
         self._derived[ck] = dev_arr
         return dev_arr
 
@@ -472,7 +472,7 @@ class _RefDecoder:
         if (hit := self.lcache.get(ck)) is not None:
             return hit
         dev_arr = jax.device_put(
-            np.ascontiguousarray(_convert_mode(self.local_np[item], mode)), self.device
+            np.asarray(_convert_mode(self.local_np[item], mode), order="C"), self.device
         )
         self.lcache[ck] = dev_arr
         return dev_arr

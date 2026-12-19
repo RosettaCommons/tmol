@@ -141,7 +141,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     @staticmethod
     def _table(raw, device):
         if isinstance(raw, np.ndarray):
-            raw = torch.from_numpy(np.ascontiguousarray(raw))
+            raw = torch.from_numpy(np.asarray(raw, order="C"))
         if type(raw) is not torch.Tensor:
             raise ValueError("Corrupt shared scoring tensor")
         return raw.to(device)

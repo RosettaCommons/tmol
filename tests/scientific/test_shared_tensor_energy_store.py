@@ -399,6 +399,20 @@ def test_reference_only_plan_has_zero_gradient(backend, api, device, default_dat
     assert np.count_nonzero(grad) == 0
 
 
+def test_scalar_and_vector_parameters_keep_distinct_shapes(
+    api, backend, device, tmp_path
+):
+    params = api.score.ScoringTensorParameters()
+    vector = backend.array([3.0], np.float32)
+    scalar_key = params._add(vector[0])
+    vector_key = params._add(vector)
+    path = tmp_path / "parameters.bin"
+    params.save(path)
+    loaded = api.score.ScoringTensorParameters.load(path, device=device)
+    assert loaded._tables[scalar_key].shape == ()
+    assert loaded._tables[vector_key].shape == (1,)
+
+
 def test_invalid_tensor_records_fail_before_device_transfer(api, device, tmp_path):
     plan = api.score.EnergyTensorPlan
     path = tmp_path / "malformed.bin"
