@@ -101,7 +101,8 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                 )
                 ev = torch.cuda.Event()
                 ev.record(self._prefetch_stream)
-            return plan, ev
+            # All the record's tensors are views into one CUDA allocation.
+            return plan, (ev, plan._state["leaf"]["source"])
         return (
             EnergyTensorPlan._from_host(
                 parsed, self.runtime_id, non_blocking=False, device=self.device
@@ -109,8 +110,14 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             None,
         )
 
-    def _wait_worker_event(self, ev: Any) -> None:
-        torch.cuda.current_stream(self.device).wait_event(ev)
+    def _wait_worker_event(
+        self, pending: tuple[torch.cuda.Event, torch.Tensor]
+    ) -> None:
+        event, record = pending
+        caller = torch.cuda.current_stream(self.device)
+        caller.wait_event(event)
+        # A caller may drop the plan while a kernel still reads the record.
+        record.record_stream(caller)
 
     def _acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
         # Cached indices need version counters even when validation loads them first.

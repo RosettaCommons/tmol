@@ -20,6 +20,7 @@ from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
 from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
 from tmol_core.runtime import backend_for_pose
+from tmol.tests import requires_cuda
 from tmol.tests.ligand.complexes import load_target_pose
 
 
@@ -407,6 +408,29 @@ def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatc
     plan = EnergyTensorPlan.from_pose(pose)
     assert plan._state["packing"] is not None
     assert plan.bind().source_heavy_to_packed.device.type == "cpu"
+
+
+@requires_cuda
+def test_cuda_prefetched_record_tracks_consumer_stream(tmp_path, monkeypatch):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device="cpu")
+    root = EnergyTensorStore.from_poses(tmp_path, {"a": pose}, optimize_hydrogens=False)
+    consumer = torch.cuda.Stream()
+    recorded = set()
+    record = torch.Tensor.record_stream
+
+    def observe(tensor, stream):
+        recorded.add((tensor.untyped_storage().data_ptr(), stream))
+        return record(tensor, stream)
+
+    with (
+        torch.cuda.stream(consumer),
+        EnergyTensorStore(root, device="cuda", max_cached_gpu_bytes=0) as store,
+    ):
+        monkeypatch.setattr(torch.Tensor, "record_stream", observe)
+        store.prefetch(["a"])
+        bound = store["a"]
+        storage = bound.source_heavy_to_packed.untyped_storage()
+        assert (storage.data_ptr(), consumer) in recorded
 
 
 def test_batch_stream_ownership():
