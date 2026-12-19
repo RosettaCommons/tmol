@@ -86,9 +86,13 @@ For CPU execution, use `torch.device("cpu")`. On Apple silicon this is also
 the device to use: poses stay on the CPU, and the most expensive operations --
 the pairwise score terms, the packer's interaction graph, and simulated
 annealing -- run on the GPU automatically, with their inputs copied over as
-needed. Set `TMOL_MPS_OFFLOAD=0` to keep everything on the CPU. Do not place
-poses on `torch.device("mps")`. For GPU execution with CUDA, both CUDA
-checks must be true. Applications that require a GPU should fail explicitly:
+needed. Keep poses on the CPU. Set `TMOL_MPS_OFFLOAD=0` before rendering
+to run everything on the CPU. Use that setting if you attach hooks to score
+terms and need float64 coordinates or trainable weights. Both cases use a
+separate CPU scorer that cannot run hooks attached to Metal modules.
+
+For GPU execution with CUDA, both CUDA checks must be true. Applications
+that require a GPU should fail explicitly:
 
 ```python
 if not (tmol.has_cuda() and torch.cuda.is_available()):

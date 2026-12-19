@@ -815,7 +815,7 @@ def test_fused_ljlk_elec_backward_respects_lane_and_pose_weights(
 
         def separate(coords):
             if backend.requested_device == "mps":
-                return scorer.plan.unsplit_lanes(*scorer._run(coords, raw, raw))
+                return scorer.plan.unsplit_lanes(*scorer._run(coords, raw))
             return raw(scorer, coords)
 
     else:

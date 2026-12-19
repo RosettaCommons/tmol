@@ -91,6 +91,16 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         rtol=0,
         atol=0,
     )
+    with scorer.register_forward_hook(lambda m, args, out: (out[0] + 1, out[1])):
+        hooked = list(
+            weighted_scorer._iter_weighted_sparse_entries(
+                paged_coords.detach(), retain_shared_dispatch=False
+            )
+        )
+    assert len(hooked) == len(weighted_pages)
+    for (_, idx, vals), (_, ref_idx, ref_vals) in zip(hooked, weighted_pages):
+        torch.testing.assert_close(idx, ref_idx)
+        torch.testing.assert_close(vals, ref_vals + 2)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

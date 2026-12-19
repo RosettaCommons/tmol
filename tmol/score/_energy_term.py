@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from tmol.chemical import RefinedResidueType
-from tmol_core.scoring.channels import PAIR_LAYOUTS, ScoreTerm
+from tmol_core.scoring.channels import PAIR_LAYOUTS, TERM_CLASSES, ScoreTerm
 from tmol.score._score_types import ScoreType
 from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
@@ -95,6 +95,13 @@ class EnergyTerm(ScoreTerm):
     _rotamer_dispatch_key: Hashable | None = None
     _score_ops: _ExactScoreOps | _PairScoreOps | None = None
     score_only_in_no_grad: bool = False
+
+    @staticmethod
+    @cache
+    def _registered_term_class(key):
+        import tmol.score
+
+        return getattr(tmol.score, TERM_CLASSES[key])
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

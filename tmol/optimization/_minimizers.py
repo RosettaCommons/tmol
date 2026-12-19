@@ -124,7 +124,11 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
             pose_stack, cuda_graph=False, movable_blocks=coord_mask
         )
         self._init_score_tracking(score_function, pose_stack, wpsm)
-        if cuda_graph and pose_stack.device.type == "cuda":
+        if (
+            cuda_graph
+            and pose_stack.device.type == "cuda"
+            and not wpsm._has_custom_calls()
+        ):
             enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
             if not (enable_plan is not None and enable_plan(pose_stack.coords)):
                 mode = cuda_graph if isinstance(cuda_graph, str) else "forward_backward"
@@ -387,7 +391,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             | None
         ) = None
         self._cuda_graphs: dict[str, object] = {}
-        if cuda_graph:
+        if cuda_graph and not (self.masked_dofs.is_cuda and wpsm._has_custom_calls()):
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if not (
                 mode == "forward_backward" and self._enable_direct_plan_cuda_graph(plan)
@@ -479,6 +483,8 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
 
     def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
         if self._direct_cg is not None:
+            if self.whole_pose_scoring_module._has_custom_calls():
+                return None
             graph, static_in, static_e, static_g, captured_weights = self._direct_cg
             if self.whole_pose_scoring_module.weights is captured_weights:
                 with torch.no_grad():
@@ -599,14 +605,11 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         return True
 
     def forward(self) -> torch.Tensor:
-        if torch.is_grad_enabled():
-            graph = self._cuda_graphs.get("autograd")
-            if graph is not None:
-                return graph(self.masked_dofs).clone()
-        else:
-            graph = self._cuda_graphs.get("forward")
-            if graph is not None:
-                return graph(self.masked_dofs)
+        grad = torch.is_grad_enabled()
+        graph = self._cuda_graphs.get("autograd" if grad else "forward")
+        if graph is not None and not self.whole_pose_scoring_module._has_custom_calls():
+            scores = graph(self.masked_dofs)
+            return scores.clone() if grad else scores
         return self._kinematic_scoring(self.masked_dofs)
 
     def pose_stack_from_dofs(self) -> PoseStack:

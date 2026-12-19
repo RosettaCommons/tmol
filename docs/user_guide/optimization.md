@@ -148,7 +148,8 @@ On CUDA, both minimizers capture each stage's forward/backward scoring path as
 a CUDA graph and replay it, which removes repeated kernel-launch overhead. Pass
 `cuda_graph=False` to the minimizer to force eager execution. Graph replay
 retains working tensors while a stage minimizes; measure memory for very large
-batches. CPU execution remains eager.
+batches. CPU execution remains eager. PyTorch minimizers also use eager
+scoring for custom terms and while hooks are installed on score terms.
 
 ## Examples and reference
 

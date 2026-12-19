@@ -195,6 +195,17 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
     assert torch.equal(fused.indices(), separate.indices())
     torch.testing.assert_close(fused.values(), separate.values(), atol=2e-3, rtol=2e-5)
 
+    # A hook belongs to the original term even when fusion is available.
+    calls = []
+
+    def observe(term, args, result):
+        calls.append(term)
+
+    with torch.no_grad(), fused_group.elec_module.register_forward_hook(observe):
+        observed = scorer(rotamer_set.coords).coalesce()
+    assert calls == [fused_group.elec_module]
+    torch.testing.assert_close(observed, separate)
+
     fused_group = scorer._fused_ljlk_elec
     weight_begin = scorer._fused_ljlk_elec_weight_offset
     fused_weights = scorer.weights[weight_begin : weight_begin + 4, 0, 0, 0]

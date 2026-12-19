@@ -430,6 +430,12 @@ def _reduce_weighted_fused(
 class _SharedBlockNeighbors:
     """Build one neighbor list for active pair terms or a movable subset."""
 
+    def _has_custom_calls(self):
+        # Hooks can be installed on individual terms after rendering or capture.
+        return _global_score_hooks() or any(
+            _score_module_has_custom_call(m) for m in self.term_modules
+        )
+
     def _init_shared_block_neighbors(self):
         self._shared_neighbor_term_indices = tuple(
             i
@@ -562,6 +568,9 @@ class ScoreFunction(ScoreTermLifecycle):
         for term in terms:
             m = render_fn(term)
             m.n_score_types = len(term.score_types())
+            if not getattr(term, "_is_stock", False):
+                # The module can have a standard name but a different kernel.
+                m._custom_score_term = True
             modules.append(m)
         return modules
 
@@ -638,12 +647,12 @@ class ScoreFunction(ScoreTermLifecycle):
         interaction_only: bool = False,
     ) -> "BlockPairScoringModule":
         self.pre_work_initialization(pose_stack)
-        term_modules = [
-            t.render_block_pair_scoring_module(
+        term_modules = self._render_terms(
+            self.all_terms(),
+            lambda t: t.render_block_pair_scoring_module(
                 pose_stack, interaction_only=interaction_only
-            )
-            for t in self.all_terms()
-        ]
+            ),
+        )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
         _declare_movable_blocks(term_modules, mask)
         module = BlockPairScoringModule(
@@ -659,8 +668,8 @@ class ScoreFunction(ScoreTermLifecycle):
         ):
             owners = (
                 rendered
-                for term, rendered in zip(self.all_terms(), term_modules)
-                for _ in term.score_types()
+                for rendered in term_modules
+                for _ in range(rendered.n_score_types)
             )
             lanes = [
                 i
@@ -705,6 +714,7 @@ class ScoreFunction(ScoreTermLifecycle):
             or pose_stack.device.type != "cpu"
             or self._weights.requires_grad
             or not mps_offload_enabled()
+            or _global_score_hooks()
             or pose_stack.coords.dtype == torch.float64
             or (rotamer_set is not None and rotamer_set.coords.dtype == torch.float64)
         ):
@@ -898,6 +908,7 @@ def _whole_pose_execution_modules(term_modules):
 def _score_module_has_custom_call(module):
     return bool(
         module._compiled_call_impl is not None
+        or "_custom_score_term" in module.__dict__
         or "forward" in module.__dict__
         or module._forward_pre_hooks
         or module._forward_hooks
@@ -1244,8 +1255,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
                     or any(p.requires_grad for p in self._score_parameters)
                 )
             )
-            or _global_score_hooks()
-            or any(_score_module_has_custom_call(m) for m in self.term_modules)
+            or self._has_custom_calls()
         ):
             return None
         if not self._whole_pose_plan_checked:
@@ -1263,7 +1273,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
     def _score_with_cuda_graph(self, coords: torch.Tensor) -> torch.Tensor | None:
         forward = getattr(self, "_cuda_graphed_forward", None)
         autograd = getattr(self, "_cuda_graphed_autograd", None)
-        if forward is None and autograd is None:
+        if (forward is None and autograd is None) or self._has_custom_calls():
             return None
         if torch.is_grad_enabled() and (
             coords.requires_grad
@@ -1306,6 +1316,8 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             # A single channel needs neither concatenation nor reduction.
             if self.weights.shape[0] == 1 and self.movable_blocks is None:
                 return self.term_modules[0](coords)[0] * self.weights[0]
+            if self._has_custom_calls():
+                return (self.unweighted_scores(coords) * self.weights).sum(dim=0)
         if (
             sum_terms
             and apply_weights
@@ -1318,7 +1330,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             and coords.dtype == self.weights.dtype
             and not self.weights.requires_grad
             and not any(p.requires_grad for p in self._score_parameters)
-            and not _global_score_hooks()
             and not self._can_use_weighted_fused_default(coords)
             and (
                 coords.is_cuda
@@ -1348,6 +1359,11 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             return _empty_score_lanes(coords)
         needs_grad = torch.is_grad_enabled() and coords.requires_grad
         shared_nbrs = self._build_shared_block_neighbors(coords)
+        if self._has_custom_calls():
+            # Call each original module once, without pair fusion or sharding.
+            return torch.cat(
+                [self._call_term(m, coords, shared_nbrs) for m in self.term_modules]
+            )
         exec_mods = (
             self._execution_modules if shared_nbrs is not None else self.term_modules
         )
@@ -1391,11 +1407,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             if sharded is not None:
                 return sharded
         if cpu_workers < 2:
-            flat = (
-                None
-                if coords.dim() < 2 or _global_score_hooks()
-                else coords.flatten(0, -2)
-            )
+            flat = None if coords.dim() < 2 else coords.flatten(0, -2)
             return torch.cat(
                 [
                     self._call_term(
@@ -1572,6 +1584,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             raise ValueError("CUDA graphs require CUDA coordinates")
         if mode not in ("forward", "forward_backward", "both"):
             raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
+        self._check_graph_capture()
 
         if mode in ("forward", "both") and not hasattr(self, "_cuda_graphed_forward"):
             fused = self._fused_ljlk_elec_module_index is not None
@@ -1601,9 +1614,16 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
                 )
         return self
 
+    def _check_graph_capture(self):
+        if self._has_custom_calls():
+            raise ValueError(
+                "CUDA graph capture requires unmodified score terms without hooks"
+            )
+
     def _graph_capturable_module(
         self, example_coords, frozen_offset=None
     ) -> "_DefaultWholePoseScoringModule":
+        self._check_graph_capture()
         # The scorer owns the capture. Retain the plan and its tensors here,
         # since retaining the scorer would also keep both graphs alive.
         with torch.enable_grad():
@@ -1809,7 +1829,7 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         if not torch.is_grad_enabled() and coords.requires_grad:
             coords = coords.detach()
         shared_nbrs = self._build_shared_block_neighbors(coords)
-        if sum_terms and apply_weights:
+        if sum_terms and apply_weights and not self._has_custom_calls():
             parallel = self._parallel_forward_scores(coords, shared_nbrs)
             active_it = iter(parallel) if parallel is not None else None
             active_scores, active_weights, off = [], [], 0
@@ -1856,6 +1876,7 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
             not sum_terms
             and self._interaction_lanes is not None
             and block_i.numel() < self._active_term_modules[0].max_n_blocks ** 2
+            and not self._has_custom_calls()
         ):
             nbrs = self._build_shared_block_neighbors(coords)
             terms = self._active_term_modules
@@ -1961,6 +1982,9 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         return (
             self.ljlk_module.block_neighbor_cutoff == 6.0
             and self.elec_module.block_neighbor_cutoff == 5.5
+            and not _global_score_hooks()
+            and not _score_module_has_custom_call(self.ljlk_module)
+            and not _score_module_has_custom_call(self.elec_module)
             and not any(
                 p.requires_grad
                 for t in (self.ljlk_module, self.elec_module)
@@ -2093,10 +2117,10 @@ class RotamerScoringModule:
             if use_fused and i == self._fused_ljlk_elec_index:
                 wb = self._fused_ljlk_elec_weight_offset
                 assert wb is not None
-                terms.append(
-                    (self._fused_ljlk_elec, self.weights[wb : wb + 4, 0, 0, 0], True)
-                )
-                i += 2
+                fused = self._fused_ljlk_elec
+                weights = self.weights[wb : wb + fused.n_score_types, 0, 0, 0]
+                terms.append((fused, weights, True))
+                i += len(_PAIR_WIDTHS)
             else:
                 terms.append((self.term_modules[i], None, False))
                 i += 1
@@ -2133,9 +2157,9 @@ class RotamerScoringModule:
                 assert score_weights is not None
                 result = term(coords, score_weights)
             elif shared is not None:
-                result = term.forward(coords, shared)
+                result = term(coords, shared)
             else:
-                result = term.forward(coords)
+                result = term(coords)
             cutoff = getattr(term, "block_neighbor_cutoff", None)
             key = getattr(term, "rotamer_dispatch_key", None)
             if retain_shared_dispatch and key is not None and cutoff is not None:
@@ -2194,6 +2218,33 @@ class RotamerScoringModule:
             yield term, indices, vals
             del scores, indices, vals
 
+    def _packing_term_results(self, term, coords, topology_only, can_share):
+        """Keep dispatch pages bounded when a hook needs the original module."""
+        if term.packing_score_iterator is not None:
+            if topology_only or not (
+                _global_score_hooks() or _score_module_has_custom_call(term)
+            ):
+                yield from term.iter_packing_entries(
+                    coords, topology_only=topology_only
+                )
+                return
+            if getattr(term, "accepts_shared_dispatch", False):
+                for _, idx in term.iter_packing_entries(coords, topology_only=True):
+                    yield term(coords, idx)
+                    del idx
+                return
+        if not can_share:
+            yield term(coords)
+            return
+        for dispatch in self._fused_ljlk_elec.iter_packing_dispatches(coords):
+            for begin, count in packing_windows(
+                dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
+            ):
+                idx = dispatch[:, begin : begin + count]
+                yield (None, idx) if topology_only else term(coords, idx)
+                del idx
+            del dispatch
+
     def _iter_weighted_sparse_entries(
         self,
         coords: torch.Tensor,
@@ -2220,7 +2271,7 @@ class RotamerScoringModule:
                 # The widest compatible dispatch already covers topology for
                 # terms that score their own (possibly narrower) pages.
                 can_share = (
-                    use_fused
+                    self._fused_ljlk_elec is not None
                     and coords.device.type in ("cuda", "mps")
                     and getattr(term, "accepts_shared_dispatch", False)
                     and getattr(term, "rotamer_dispatch_key", None)
@@ -2232,56 +2283,20 @@ class RotamerScoringModule:
                         term.block_neighbor_cutoff,
                     )
                 )
-                if topology_only and can_share:
+                if topology_only and use_fused and can_share:
                     continue
                 weights = self.weights[off - term.n_score_types : off, 0, 0, 0]
                 empty = weights.new_empty(0)
-                if term.packing_score_iterator is not None:
-                    for scores, idx in term.iter_packing_entries(
-                        coords, topology_only=topology_only
-                    ):
-                        idx = self._native_sparse_indices(idx)
-                        vals = (
-                            empty
-                            if topology_only
-                            else _weighted_score_sum(weights, scores)
-                        )
-                        del scores
-                        yield term, idx, vals
-                        del idx, vals
-                    continue
-                dispatches = (
-                    self._fused_ljlk_elec.iter_packing_dispatches(coords)
-                    if can_share
-                    else (None,)
-                )
-                for dispatch in dispatches:
-                    windows = (
-                        (
-                            dispatch[:, b : b + c]
-                            for b, c in packing_windows(
-                                dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
-                            )
-                        )
-                        if dispatch is not None
-                        else (None,)
+                for scores, idx in self._packing_term_results(
+                    term, coords, topology_only, can_share
+                ):
+                    idx = self._native_sparse_indices(idx)
+                    vals = (
+                        empty if topology_only else _weighted_score_sum(weights, scores)
                     )
-                    for win in windows:
-                        scores, idx = (
-                            term.forward(coords, win)
-                            if win is not None
-                            else term.forward(coords)
-                        )
-                        idx = self._native_sparse_indices(idx)
-                        vals = (
-                            empty
-                            if topology_only
-                            else _weighted_score_sum(weights, scores)
-                        )
-                        del scores
-                        yield term, idx, vals
-                        del idx, vals, win
-                    del windows, dispatch
+                    del scores
+                    yield term, idx, vals
+                    del idx, vals
             return
 
         yield from self._yield_weighted_results(
@@ -2298,20 +2313,18 @@ class RotamerScoringModule:
             or self.weights.requires_grad
             or self._has_trainable_term_parameters
         )
-        exec_terms = self._execution_terms(self._use_fused_ljlk_elec(coords))
         if (
             self._cpu_term_workers >= 2
             and not differentiable
             and not _openmp_place_cpus()
         ):
+            exec_terms = self._execution_terms(self._use_fused_ljlk_elec(coords))
             executor = _cpu_score_term_executor(
                 self._cpu_term_workers, share_threads=False
             )
             ctx = _cpu_thread_context()
             futures = [
-                executor.submit(
-                    _score_call_in_thread, term.forward, coords, *ctx, None, sw
-                )
+                executor.submit(_score_call_in_thread, term, coords, *ctx, None, sw)
                 for term, sw, _ in exec_terms
             ]
             weighted_entries = self._yield_weighted_results(
