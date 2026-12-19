@@ -523,6 +523,11 @@ def _heavy_adjacency(atom_array):
     return adj, double, element
 
 
+def _has_acyl_double_bond(atom, double, element):
+    """C=O and C=S occupy the same backbone site during polymer capping."""
+    return any(element[n].strip().upper() in ("O", "S") for n in double.get(atom, ()))
+
+
 def _can_cap_through(atom_array, atom: str) -> bool:
     """Whether a terminating residue's only bond can be a peptide bond: through a carbon
     only with its C=O/C=S (not 5T4J's PLP C4A aldimine); untyped bonds keep the cap."""
@@ -535,9 +540,7 @@ def _can_cap_through(atom_array, atom: str) -> bool:
         and (atom_array.bonds.get_bonds(int(index[0]))[1] == struc.BondType.ANY).any()
     ):
         return True
-    return any(
-        element.get(o, "").strip().upper() in ("O", "S") for o in double.get(atom, ())
-    )
+    return _has_acyl_double_bond(atom, double, element)
 
 
 def _smallest_ring_size(adj, start: str, end: str) -> Optional[int]:
@@ -1536,8 +1539,8 @@ def _cap_residue(
     displaced = set()
     retained_backbone = {name for name, _ in profile.backbone_types}
     for _connection, anchor in profile.connections:
-        carbonyl = elements.get(anchor) == "C" and any(
-            elements.get(n) == "O" for n in double.get(anchor, ())
+        carbonyl = elements.get(anchor) == "C" and _has_acyl_double_bond(
+            anchor, double, elements
         )
         if not carbonyl and elements.get(anchor) != "P":
             continue

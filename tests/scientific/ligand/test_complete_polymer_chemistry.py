@@ -33,17 +33,27 @@ def test_capping_replaces_terminal_hydroxyl_and_preserves_sidechain(
     assert "OXT" in array.atom_name  # Source was not modified.
 
 
-def test_terminal_hydroxyl_does_not_replace_a_missing_carbonyl(default_database):
+@pytest.mark.parametrize("substituted", [False, True])
+def test_carbonyl_completion_uses_the_bond_order(default_database, substituted):
+    """A C=S fills the same site as C=O. A terminal hydroxyl leaves it open."""
     profile = _alpha_profile(default_database.chemical)
-    array = info.residue("ALA")
-    array = array[array.atom_name != "O"]
+    array = info.residue("ALA")[::-1]
+    if substituted:
+        oxygen = array.atom_name == "O"
+        array.element[oxygen] = "S"
+        array.atom_name[oxygen] = "X1"
+    else:
+        array = array[array.atom_name != "O"]
     completed = _complete_backbone_from_reference(array, profile, default_database)
-    assert {"O", "OXT"} <= set(completed.atom_name)
+    site = "X1" if substituted else "O"
+    assert {"OXT", site} <= set(completed.atom_name)
+    assert ("O" in completed.atom_name) == (not substituted)
     capped, _ = _cap_residue(completed, profile)
     assert "OXT" not in capped.atom_name
     c = int(np.flatnonzero(capped.atom_name == "C")[0])
     neighbors, orders = capped.bonds.get_bonds(c)
-    assert dict(zip(capped.atom_name[neighbors], orders))["O"] == 2
+    assert sum(orders) == 4
+    assert dict(zip(capped.atom_name[neighbors], orders))[site] == 2
 
 
 @pytest.mark.parametrize(
