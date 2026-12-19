@@ -105,6 +105,12 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
             rows = [v[: len(h)] for v, h in zip(x, inputs, strict=True)]
             return dataset.score_batch(keys[::-1], rows[::-1], seed=seeds[::-1])
 
+        if backend.framework == "jax":
+            # A rejected first trace must leave cached plans usable for gradients.
+            dataset.clear_cache()
+            with pytest.raises(TypeError, match="eager coordinates"):
+                backend.module.jit(batch)(xs)
+
         for fn, order in ((batch, 1), (reversed_batch, -1)):
             w = backend.array(weights[::order].copy())
             result = backend.scorer_value_and_grad(fn, xs, weights=w)
@@ -120,8 +126,6 @@ def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pd
         with pytest.raises(TypeError, match="store.score"):
             dataset(keys[0], xs)
         if backend.framework == "jax":
-            with pytest.raises(TypeError, match="eager coordinates"):
-                backend.module.jit(batch)(xs)
             with pytest.raises(ValueError, match="Nonfinite coordinates"):
                 dataset(keys, xs.at[1, 0].set(np.nan))
 

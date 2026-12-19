@@ -519,13 +519,16 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         device: jax.Device | str | None = None,
     ) -> BoundEnergyTensors:
         """Bind once for eager scoring, using float64 if x64 is enabled and float32 otherwise."""
-        params = self._parameters(parameters, device)
-        gpu_bytes = (
-            (self._decoded_bytes or 0) if params.device.platform == "gpu" else None
-        )
-        return self._bind(
-            BoundEnergyTensors, params, _resolve_jax_score_dtype(dtype), gpu_bytes
-        )
+        # A first lookup can occur inside a trace. Only coordinates depend on
+        # that trace; cached plans and shared tables must outlive it.
+        with jax.ensure_compile_time_eval():
+            params = self._parameters(parameters, device)
+            gpu_bytes = (
+                (self._decoded_bytes or 0) if params.device.platform == "gpu" else None
+            )
+            return self._bind(
+                BoundEnergyTensors, params, _resolve_jax_score_dtype(dtype), gpu_bytes
+            )
 
 
 class BoundEnergyTensors(_BoundCoordinates):
