@@ -108,6 +108,24 @@ def test_zero_weight_removes_term_only_after_last_subterm(api, score_function):
     assert score_function.all_terms() == []
 
 
+def test_removing_last_term_leaves_a_zero_score(
+    api, backend, short_pose, score_function
+):
+    score_function.set_weight(api.ScoreType.fa_lk, 0.8)
+    score_function.set_weight(api.ScoreType.fa_lk, 0.0)
+    blocks = short_pose.max_n_blocks
+    for render, shape in (
+        (score_function.render_whole_pose_scoring_module, (1,)),
+        (score_function.render_block_pair_scoring_module, (1, blocks, blocks)),
+    ):
+        scorer = render(short_pose)
+        total, grad = backend.scorer_value_and_grad(scorer, short_pose.coords)
+        assert total.shape == shape
+        np.testing.assert_array_equal(total, 0)
+        np.testing.assert_array_equal(grad, 0)
+        assert scorer(short_pose.coords, sum_terms=False).shape == (0, *shape)
+
+
 @pytest.mark.parametrize(
     "channel", ["ref", "fa_ljrep"], ids=lambda name: f"ScoreType.{name}"
 )

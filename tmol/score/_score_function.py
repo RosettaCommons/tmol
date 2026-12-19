@@ -646,7 +646,12 @@ class ScoreFunction(ScoreTermLifecycle):
         ]
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
         _declare_movable_blocks(term_modules, mask)
-        module = BlockPairScoringModule(self.weights_tensor(), term_modules, mask)
+        module = BlockPairScoringModule(
+            self.weights_tensor(),
+            term_modules,
+            mask,
+            max_n_blocks=pose_stack.max_n_blocks,
+        )
         if (
             interaction_only
             and pose_stack.device.type == "cuda"
@@ -971,6 +976,11 @@ def _declare_movable_blocks(term_modules, mask) -> None:
         if slot is not None:
             m.term_parameters[slot] = torch.nn.Parameter(value, requires_grad=False)
             m._build_static_tails(bool(m._static_tail_f32[-1]))
+
+
+def _empty_score_lanes(coords, *dims):
+    # Keep a zero coordinate derivative. The caller weights the result in place.
+    return coords[:0].reshape(0, coords.shape[0], *dims).clone()
 
 
 def _whole_pose_module(
@@ -1334,6 +1344,8 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         *,
         fused_score_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if not self.term_modules:
+            return _empty_score_lanes(coords)
         needs_grad = torch.is_grad_enabled() and coords.requires_grad
         shared_nbrs = self._build_shared_block_neighbors(coords)
         exec_mods = (
@@ -1654,6 +1666,8 @@ class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
         return scores
 
     def _score(self, coords):
+        if not self.term_modules:
+            return _empty_score_lanes(coords).sum(dim=0)
         shared_nbrs = self._build_shared_block_neighbors(coords)
         use_wf = (
             self._fused_weight_range is not None
@@ -1729,7 +1743,10 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         weights: Tensor[torch.float32][:],
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
+        *,
+        max_n_blocks: int = 0,
     ):
+        self.max_n_blocks = max_n_blocks
         self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
         self.term_modules = tuple(term_modules)
         self.movable_blocks, self._interaction_lanes = movable_blocks, None
@@ -1864,6 +1881,8 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         return scores[..., block_i, block_j].sum(dim=1 if sum_terms else 2)
 
     def unweighted_scores(self, coords: torch.Tensor, shared_block_neighbors=None):
+        if not self.term_modules:
+            return _empty_score_lanes(coords, self.max_n_blocks, self.max_n_blocks)
         if shared_block_neighbors is None:
             shared_block_neighbors = self._build_shared_block_neighbors(coords)
         parallel = self._parallel_forward_scores(coords, shared_block_neighbors)
