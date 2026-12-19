@@ -51,11 +51,13 @@ jobs:
   test_wheels:
     needs:
     - verify_release_version
+    - build_sdist
     - build_wheels
     - build_cpu_wheel
     - build_macos_cpu_wheel
     if: |-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' ||
            (needs.build_wheels.result == 'success' && needs.build_cpu_wheel.result == 'success' &&
             needs.build_macos_cpu_wheel.result == 'success')) }}
@@ -65,9 +67,11 @@ jobs:
   test_default_pypi:
     needs:
     - verify_release_version
+    - build_sdist
     - build_cpu_wheel
     if: |-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' || needs.build_cpu_wheel.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
@@ -75,10 +79,12 @@ jobs:
   test_gpu_runtime:
     needs:
     - verify_release_version
+    - build_sdist
     - build_wheels
     - build_cpu_wheel
     if: |-
       ${{ !cancelled() && needs.verify_release_version.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
           (needs.verify_release_version.outputs.candidate_run_id != '' ||
            (needs.build_wheels.result == 'success' && needs.build_cpu_wheel.result == 'success')) && !inputs.skip-gate }}
     runs-on: ubuntu-latest

@@ -9,7 +9,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 bootstrap=$(mktemp -d)
 trap 'rm -rf "$bootstrap"' EXIT
 python3.12 -m venv "$bootstrap/env"
-"$bootstrap/env/bin/python" -m pip install packaging build 'setuptools>=77' wheel
+"$bootstrap/env/bin/python" -m pip install packaging
 for backend in cu12 cu13; do
   case "$backend" in
     cu12) torch_cuda=cu128 ;;
@@ -17,6 +17,6 @@ for backend in cu12 cu13; do
   esac
   "$bootstrap/env/bin/python" scripts/test_package_install.py \
     --wheel wheels/tmol_ops_${backend}-*.whl --base-wheel base-wheel/*.whl \
-    --torch-version 2.11.0 \
+    --core-wheel core-dist/tmol_core-*.whl --torch-version 2.11.0 \
     --torch-index "https://download.pytorch.org/whl/$torch_cuda" --device cuda
 done
