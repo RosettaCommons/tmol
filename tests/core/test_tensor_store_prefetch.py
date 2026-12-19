@@ -48,7 +48,8 @@ def test_fast_prefetch_keeps_current_batch(budget, cache):
         def loader():
             yield {"ids": ["aa"]}
             store._prefetched["aa"][1].result()
-            yield {"ids": ["aa", "bb"] if cache else ["bb"]}
+            # A cache hit for aa must not put it ahead of bb in the result.
+            yield {"ids": ["bb", "aa"] if cache else ["bb"]}
 
         for batch in store.prefetch_loader(loader()):
             keys = batch["ids"]
@@ -188,3 +189,14 @@ def test_legacy_nested_metadata_cannot_override_record():
         store.rows["aa"].update(n_heavy=4, metadata={"n_heavy": 8, "tag": "abc"})
         row = store.metadata("aa")
         assert row["n_heavy"] == 4 and row["tag"] == "abc"
+
+
+def test_metadata_edits_do_not_change_cached_rows():
+    with _Store(1) as store:
+        store.rows["aa"]["tags"] = ["train"]
+        row = store.metadata("aa")
+        row["tags"].append("local")
+        row["record"]["decoded_bytes"] = 2
+        assert store.metadata("aa")["tags"] == ["train"]
+        store.prefetch(["aa"])
+        assert list(store.acquire_batch(["aa"])) == ["aa"]

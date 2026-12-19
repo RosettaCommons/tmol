@@ -6,6 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from functools import lru_cache
 import fcntl
 import hashlib
@@ -926,7 +927,8 @@ class BaseEnergyTensorStore:
             cls.seal(writer.root, runtime_id=runtime_id)
 
     def metadata(self, key: str) -> dict[str, Any]:
-        return _flat_row(self.rows[key])
+        """Return a copy, including nested fields and the record descriptor."""
+        return deepcopy(_flat_row(self.rows[key]))
 
     def stats(self) -> dict[str, int]:
         return {
@@ -1129,8 +1131,8 @@ class BaseEnergyTensorStore:
         yield current
 
     def _acquire_missing_plans(self, unique: Collection[str]) -> dict[str, Any]:
-        staged = {k: b for k in unique if (b := self._cache_lookup(k)) is not None}
-        missing = [k for k in unique if k not in staged]
+        staged = {k: self._cache_lookup(k) for k in unique}
+        missing = [k for k, bound in staged.items() if bound is None]
         self._cache_misses += len(missing)
         futures = {}
         if missing:
@@ -1160,6 +1162,7 @@ class BaseEnergyTensorStore:
         return staged
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
+        """Return one bound plan per distinct key, in first occurrence order."""
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
         sizes = self._batch_sizes(keys)
