@@ -28,37 +28,48 @@ void load_balancing_search_into_cpu(
     }
   }
 }
+
+// ModernGPU indexes the merged lists and the end of the last full tile with
+// signed ints, even for int64 offsets. Reject overflow before launching.
+inline int64_t checked_load_balance_extent(
+    int total, int generators, int spacing = 1) {
+  if (total < 0 || generators < 0 || (total > 0 && generators == 0))
+    throw std::invalid_argument("invalid load-balancing extent");
+  if (spacing <= 0)
+    throw std::invalid_argument("unsupported load-balancing PTX version");
+  int64_t const combined = int64_t(total) + generators;
+  int const last_tile_end = std::numeric_limits<int>::max() / spacing * spacing;
+  if (total && combined > last_tile_end)
+    throw std::overflow_error(
+        "load-balancing launch exceeds int32; reduce the packing batch size");
+  return combined;
+}
+
 #ifdef __NVCC__
 template <typename Offset, typename Int>
 void load_balancing_search_into_cuda(
-    int n_work_units_total,
+    int total,
     Offset const* offsets,
-    int n_generators,
+    int generators,
     Int* output,
     mgpu::context_t& context) {
-  if (n_work_units_total == 0) return;
-  mgpu::load_balance_search(
-      n_work_units_total, offsets, n_generators, output, context);
+  checked_load_balance_extent(
+      total, generators, mgpu::default_load_balance_launch_t::nv(context));
+  if (total == 0) return;
+  mgpu::load_balance_search(total, offsets, generators, output, context);
 }
 
 // Number of Offset elements, not bytes. The canonical ModernGPU launch policy
 // determines the partition spacing; no framework-specific tuning constants.
-// Merge-path dispatch uses a signed-int combined extent even for int64 offsets.
 template <typename Offset>
 std::size_t load_balancing_search_workspace_size(
     int total, int generators, int ptx_version) {
   static_assert(
       std::is_same_v<Offset, int32_t> || std::is_same_v<Offset, int64_t>);
-  if (total < 0 || generators < 0 || (total > 0 && generators == 0))
-    throw std::invalid_argument("invalid load-balancing extent");
-  if (total == 0) return 0;
-  int64_t const combined = int64_t(total) + generators;
-  if (combined > std::numeric_limits<int>::max())
-    throw std::overflow_error("load-balancing merged extent exceeds int32");
   int const spacing =
       mgpu::default_load_balance_launch_t::cta_dim(ptx_version).nv();
-  if (spacing <= 0)
-    throw std::invalid_argument("unsupported load-balancing PTX version");
+  auto const combined = checked_load_balance_extent(total, generators, spacing);
+  if (total == 0) return 0;
   return static_cast<std::size_t>((combined + spacing - 1) / spacing + 1);
 }
 

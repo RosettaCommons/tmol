@@ -15,7 +15,7 @@ MGPU_HOST_DEVICE int_t merge_path(a_keys_it a_keys, int_t a_count,
   int_t end = min(diag, a_count);
 
   while(begin < end) {
-    int_t mid = (begin + end) / 2;
+    int_t mid = begin + (end - begin) / 2;
     type_t a_key = a_keys[mid];
     type_t b_key = b_keys[diag - 1 - mid];
     bool pred = (bounds_upper == bounds) ?
