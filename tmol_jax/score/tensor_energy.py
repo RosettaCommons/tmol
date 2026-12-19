@@ -12,6 +12,11 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import RotamerScoreInputs, flat_chi_correction
+from tmol_core.pack.tensor_opth import (
+    BaseTensorOptH,
+    run_batch_opth,
+    validate_opth_coords,
+)
 from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
@@ -36,22 +41,21 @@ from tmol_core.scoring.tensor_leaf import (
     place_context_frames,
     prepare_tensor_leaf_plan_numpy,
 )
-from tmol_core.scoring.tensor_store import (
-    BaseEnergyTensorPlan,
-    BaseBoundCoordinates,
-    BaseTensorModule,
-    BaseScoringTensorParameters,
-    BaseEnergyTensorStore,
+from tmol_core.scoring.score_record import (
     ScoreRecord,
     NA_PARAMETER_SLOTS,
     PAIR_LAYOUT,
     RESIDUE_NAMES,
     native_term_classes,
     score_topology,
+)
+from tmol_core.scoring.tensor_store import (
+    BaseEnergyTensorPlan,
+    BaseBoundCoordinates,
+    BaseTensorModule,
+    BaseScoringTensorParameters,
+    BaseEnergyTensorStore,
     is_zstd_tensor_record,
-    BaseTensorOptH,
-    run_batch_opth,
-    validate_opth_coords,
     read_record_numpy,
 )
 from tmol_jax._dlpack import (

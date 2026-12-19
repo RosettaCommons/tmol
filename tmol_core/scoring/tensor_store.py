@@ -1,11 +1,11 @@
-"""Framework-neutral binary tensor-plan codec, OptH batching, and store index."""
+"""Portable tensor modules, energy plans and dataset storage."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from functools import cache, lru_cache
 import fcntl
 import hashlib
@@ -22,25 +22,9 @@ from weakref import ref
 import numpy as np
 import zstandard
 
-from tmol_core.pack.annealing import (
-    DEFAULT_ANNEAL_TRAJECTORIES,
-    validate_anneal_trajectories,
-)
-from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
-from tmol_core.pack.streaming import interaction_graph_chunk_size
+from tmol_core.pack.tensor_opth import pack_rotamer_layouts, validate_opth_coords
 from tmol_core.runtime import Array, Device, DType
-from tmol_core.scoring.channels import (
-    MOVABLE_BLOCK_TERMS,
-    NATIVE_SCORES,
-    PAIR_LAYOUTS,
-    RESIDUE_SCORES,
-    TERM_CLASSES,
-    term_name,
-)
-from tmol_core.scoring.na_torsion_params import (
-    NA_NATIVE_PARAMETER_FIELDS,
-    NA_SCALAR_ATTRIBUTE_FIELDS,
-)
+from tmol_core.scoring.score_record import TENSOR_SCORE_SCHEMA
 
 if TYPE_CHECKING:
     from tmol_core.io.methyl_branches import MethylBranch
@@ -48,7 +32,6 @@ if TYPE_CHECKING:
 
 TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
 TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
-TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v1"
 TENSOR_STORE_SCHEMA = "tmol.energy_tensor_store.v2"
 DEFAULT_SQLITE_THRESHOLD = 4096
 ALIGNMENT = 64
@@ -359,145 +342,6 @@ def is_zstd_tensor_record(path: Path) -> bool:
     with path.open("rb") as fh:
         magic = fh.read(4)
     return magic == b"\x28\xb5\x2f\xfd"
-
-
-# Pose and rotamer records have the same layout: presence flag, seven
-# resolved topology arrays, native parameter tables, then scalar attributes.
-NA_PARAMETER_SLOTS = range(8, 8 + len(NA_NATIVE_PARAMETER_FIELDS))
-_NA_ARGUMENT_COUNT = NA_PARAMETER_SLOTS.stop + len(NA_SCALAR_ATTRIBUTE_FIELDS)
-
-
-def _check_na_arguments(count):
-    if count != _NA_ARGUMENT_COUNT:
-        raise ValueError(
-            "Incompatible NaTorsion tensor layout. Rebuild the tensor store."
-        )
-
-
-_NATIVE_BY_NAME = {term_name(key): spec for key, spec in NATIVE_SCORES.items()}
-PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
-RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
-MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
-
-# Global tables and additional palette tables by argument layout. Terms using
-# an existing layout inherit its sharing policy, including new pair potentials.
-_SHARED_SLOTS = {
-    "backbone_torsion": (range(9, 13), range(2, 9)),
-    "elec": ((9,), range(2, 9)),
-    "hbond": (range(18, 21), range(3, 18)),
-    "ljlk": ((10, 11), range(2, 10)),
-    "lk_ball": ((16, 17, 18, 19, 27), (*range(1, 16), *range(22, 27))),
-}
-
-
-def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozenset[int]:
-    """Indices into the on-disk argument list, shared by both exporters."""
-    if name == "NaTorsion":
-        _check_na_arguments(count)
-        return frozenset(NA_PARAMETER_SLOTS)
-    if name in RESIDUE_NAMES:
-        return frozenset((2,)) if share_blocks else frozenset()
-    spec = _NATIVE_BY_NAME.get(name)
-    if spec is None:
-        return frozenset()
-    if spec.family in ("bonded", "connection", "dunbrack"):
-        # All tables following the pose connections can share a palette.
-        if share_blocks:
-            return frozenset(range(1 + spec.block_type_prefix, count))
-        return frozenset(range(2, 20)) if spec.family == "dunbrack" else frozenset()
-    global_args, block_args = _SHARED_SLOTS.get(
-        spec.pair_layout or spec.family, ((), ())
-    )
-    return frozenset((*global_args, *block_args) if share_blocks else global_args)
-
-
-def native_term_classes(module):
-    """Resolve archived term names against the selected backend's native registry."""
-    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in NATIVE_SCORES}
-
-
-def score_topology(terms, decode):
-    """Find the shared connection and neighbor tables in either backend's record."""
-    conn = sep = None
-    for term in terms:
-        spec = _NATIVE_BY_NAME.get(term["name"])
-        if term["zero"] or spec is None:
-            continue
-        args = term["arguments"]
-        if conn is None and spec.family != "atom_pair":
-            conn = args[int(spec.block_type_prefix)]
-        if sep is None and spec.pair_layout:
-            start = {"lk_ball": 20, "hbond": 1}.get(spec.pair_layout, 0)
-            sep = args[start : start + 2]
-    if conn is not None:
-        return decode(conn).shape[2], conn, sep
-    return (decode(sep[1]).shape[3] if sep else 0), None, sep
-
-
-class ScoreRecord:
-    """Encode a scorer using one table of local tensors and shared parameter keys."""
-
-    def __init__(self, parameters, *, rotamers, share_blocks):
-        self.parameters = parameters
-        self.rotamers = rotamers
-        self.share_blocks = share_blocks
-        self.local = {}
-        self._local_refs = {}
-
-    @staticmethod
-    def validate(state, parameters, *, rotamers):
-        if (
-            state.get("schema") != TENSOR_SCORE_SCHEMA
-            or state.get("runtime_id") != parameters.runtime_id
-            or state.get("kind") != "plan"
-            or state.get("rotamers") is not rotamers
-        ):
-            raise ValueError("Incompatible tensor scoring schema or runtime")
-        for term in state["terms"]:
-            if term["name"] == "NaTorsion" and not term["zero"]:
-                _check_na_arguments(len(term["arguments"]))
-
-    def encode(self, value, shared=False, *, slot=None):
-        if type(value) in (int, float, bool, type(None)):
-            return ("scalar", value)
-        if shared:
-            return ("shared", self.parameters._add(value, slot))
-        # Multiple terms use the very same topology tensors. Keep each source
-        # alive until export finishes so its id cannot be reused.
-        if (cached := self._local_refs.get(id(value))) is not None:
-            return cached[1]
-        key = str(len(self.local))
-        self.local[key] = self.parameters._local(value)
-        ref = ("local", key)
-        self._local_refs[id(value)] = (value, ref)
-        return ref
-
-    def term(self, name, channels, common, args, cutoff):
-        # A pose's trailing mobility mask is local even for a shared palette.
-        count = len(args) - int(not self.rotamers and name in MOVABLE_NAMES)
-        shared = shared_score_arguments(name, count, self.share_blocks)
-        return {
-            "name": name,
-            "zero": False,
-            "n_score_types": channels,
-            "common": tuple(self.encode(p) for p in common),
-            "arguments": tuple(
-                self.encode(p, i in shared, slot=(name, i)) for i, p in enumerate(args)
-            ),
-            "cutoff": cutoff,
-        }
-
-    def finish(self, shape, terms, weights):
-        return {
-            "schema": TENSOR_SCORE_SCHEMA,
-            "kind": "plan",
-            "rotamers": self.rotamers,
-            "runtime_id": self.parameters.runtime_id,
-            "coordinate_shape": tuple(shape),
-            "terms": terms,
-            "weights": self.encode(weights, True),
-            "tensors": self.local,
-        }
 
 
 class BaseScoringTensorParameters:
@@ -968,130 +812,6 @@ class BaseBoundCoordinates:
     _tracers = ()
 
 
-def validate_opth_coords(coords, shape, device, dtype):
-    if tuple(coords.shape) != shape or coords.dtype != dtype or coords.device != device:
-        raise ValueError(
-            "Tensor OptH requires its prepared float32 coordinate layout and device"
-        )
-
-
-def opth_atom_layout(rot, coord_offsets, topology):
-    """Resolve the atom source for choice k as base + k * stride in pose order.
-
-    OptH changes torsions only. Each rotamer of a block has the same atom
-    layout, so no block selection or atom scatter is needed during scoring.
-    """
-    counts = rot["n_rots_for_block"]
-    blocks = np.asarray(topology["block_for_atom"])
-    dest = np.asarray(topology["destination"])
-    atoms = np.asarray(topology["atom_in_block"])
-    if len(counts) != 1 or not np.array_equal(np.sort(dest), np.arange(len(dest))):
-        raise ValueError("Tensor OptH requires one unpadded pose")
-    counts = counts[0]
-    widths = np.bincount(blocks, minlength=len(counts))
-    offsets = np.asarray(coord_offsets, dtype=np.int64)
-    starts = rot["rot_offset_for_block"][0]
-    if (
-        len(widths) != len(counts)
-        or np.any((widths > 0) & (counts < 1))
-        or counts.sum() != len(offsets)
-        or not np.array_equal(starts, counts.cumsum() - counts)
-    ):
-        raise ValueError("Invalid OptH block offsets or counts")
-    sizes = np.repeat(widths, counts)
-    if (
-        not np.array_equal(offsets, sizes.cumsum() - sizes)
-        or np.any((atoms < 0) | (atoms >= widths[blocks]))
-        or sizes.sum() > np.iinfo(np.int32).max
-    ):
-        raise ValueError("OptH rotamer coordinates differ from the block layout")
-    movable = counts > 1
-    # Fixed blocks use a valid slot but have zero stride.
-    layout = np.empty((3, len(dest)), np.int32)
-    layout[:, dest] = (
-        offsets[starts[blocks]] + atoms,
-        (widths * movable)[blocks],
-        np.maximum(movable.cumsum() - 1, 0)[blocks],
-    )
-    return layout
-
-
-class BaseTensorOptH:
-    """Static topology and annealing order shared by the two native adapters."""
-
-    _stream = staticmethod(nullcontext)
-    _layout_fields = _ROTAMER_LAYOUT_FIELDS
-
-    def _prepare_topology(self, rot, topology, platform):
-        self.chunk_size = interaction_graph_chunk_size(platform)
-        self._rot_np = {k: np.asarray(rot[k]) for k in self._layout_fields}
-        self._has_molten_blocks = bool((self._rot_np["n_rots_for_block"] > 1).any())
-        if self._has_molten_blocks:
-            self._layout = opth_atom_layout(
-                self._rot_np, rot["coord_offset_for_rot"], topology
-            )
-            self._ig = self._ig_tensors(self._rot_np, self.device)
-
-    def _entries(self, coords):
-        rot = self.conformers.build(coords)
-        return rot, *self.scorer.forward_sparse_entries(rot)
-
-    def __call__(
-        self, coords, *, seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-    ):
-        if not self._has_molten_blocks:
-            return coords
-        trajectories = validate_anneal_trajectories(n_anneal_trajectories)
-        rot, indices, values = self._entries(coords)
-        top = self._anneal(self._ig, indices, values, (seed,), trajectories)
-        return self._gather_chosen(rot, top[0])
-
-    @classmethod
-    def _batch_static(cls, data, device):
-        rot, shifts = data
-        return cls._ig_tensors(rot, device), cls._put_shifts(shifts, device)
-
-    def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
-        ig, shifts = pack_batch(self._batch_static, active)
-        shifted = [ii + shifts[m] if m else ii for m, ii in enumerate(indices)]
-        return self._anneal(
-            ig,
-            self._cat(shifted, axis=1),
-            self._cat(values),
-            seeds,
-            DEFAULT_ANNEAL_TRAJECTORIES,
-        )
-
-
-def run_batch_opth(bounds, coords, seeds, pack_batch, *, streams=None, pullbacks=None):
-    """Anneal movable poses together on CUDA and keep each pose's seed and frame."""
-    indices = [i for i, b in enumerate(bounds) if b._hydrogen_mask is not None]
-    if not indices:
-        return
-    active = [bounds[i]._opth for i in indices]
-    streams = [streams[i] for i in indices] if streams else [None] * len(indices)
-    first = active[0]
-    batch = len(active) > 1 and first.plat == "cuda"
-    if batch:
-        entries = []
-        for i, opth, stream in zip(indices, active, streams, strict=True):
-            with first._stream(stream):
-                entries.append(opth._entries(coords[i]))
-        rotamers, rows, values = zip(*entries, strict=True)
-        assignment = first._anneal_batch(
-            active, rows, values, [seeds[i] for i in indices], pack_batch, streams
-        )
-        del entries, rows, values
-    for m, i in enumerate(indices):
-        steps = None if pullbacks is None else pullbacks[i]
-        with first._stream(streams[m]):
-            if batch:
-                chosen = active[m]._gather_chosen(rotamers[m], assignment[m])
-                coords[i] = bounds[i]._rebuild_selected(coords[i], chosen, steps)
-            else:
-                coords[i] = bounds[i]._apply_opth(coords[i], seeds[i], steps)
-
-
 def sha256_file(path: Path) -> str:
     with path.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()
@@ -1372,32 +1092,6 @@ def extract_loader_keys(
     if isinstance(seq, str):
         seq = (seq,)
     return tuple(str(x) for x in seq)
-
-
-def pack_rotamer_layouts(rows):
-    """Stack singleton layouts, translating local offsets to batch offsets."""
-    counts = np.concatenate([row["n_rots_for_pose"] for row in rows]).astype(np.int64)
-    offsets = counts.cumsum() - counts
-    width = max(row["n_rots_for_block"].shape[1] for row in rows)
-    per_block = np.zeros((len(rows), width), np.int64)
-    starts = np.zeros_like(per_block)
-    for i, row in enumerate(rows):
-        n = row["n_rots_for_block"].shape[1]
-        per_block[i, :n] = row["n_rots_for_block"][0]
-        starts[i, :n] = row["rot_offset_for_block"][0] + offsets[i]
-    poses = np.arange(len(rows))
-    rot = {
-        "n_rots_for_pose": counts,
-        "rot_offset_for_pose": offsets,
-        "n_rots_for_block": per_block,
-        "rot_offset_for_block": starts,
-        "pose_for_rot": np.repeat(poses, counts),
-        "block_ind_for_rot": np.concatenate(
-            [r["block_ind_for_rot"] for r in rows]
-        ).astype(np.int32),
-    }
-    shifts = np.stack([poses, offsets, offsets], axis=1).astype(np.int32)[..., None]
-    return rot, shifts
 
 
 def _user_fields(metadata, n_heavy):

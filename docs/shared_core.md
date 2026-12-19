@@ -178,9 +178,10 @@ preserve annotation identity and mutable parameters. A new execution
 family needs an adapter for its calling convention.
 
 [Tensor modules and plans](workflows/tensor_energy.md) use the same registry.
-A term using an existing pattern works through the ordinary scorer, including
-when other terms are fused. The fixed layout in `tmol_core/scoring/plan.py`
-only changes when extending fusion. The shared `test_individual_native_module`
+`tmol_core/scoring/score_record.py` derives the portable topology and shared
+tables from each execution pattern. A new term using an existing pattern
+works alongside fused terms. Only a change to fusion requires updating the
+fixed layout in `tmol_core/scoring/plan.py`. The shared `test_individual_native_module`
 in `tests/scientific/test_shared_tensor_energy_store.py` compares each registered
 native term's energy and coordinate gradient with its portable module.
 

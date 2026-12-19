@@ -8,6 +8,7 @@ from weakref import ref
 import numpy as np
 import pytest
 
+from tmol_core.pack.tensor_opth import opth_atom_layout
 from tmol_core.scoring import tensor_store as ts
 
 
@@ -171,10 +172,10 @@ def test_opth_selection_in_pose_order():
         "atom_in_block": [0, 0, 1, 0],
         "destination": [1, 0, 3, 2],
     }
-    base, stride, slot = ts.opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
+    base, stride, slot = opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
     np.testing.assert_array_equal(base + stride * np.array([1, 2])[slot], [3, 0, 7, 4])
     with pytest.raises(ValueError, match="layout"):
-        ts.opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
+        opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
 
 
 def test_legacy_nested_metadata_cannot_override_record():

@@ -23,10 +23,7 @@ from tmol.score._energy_tensor_plan import (
     _export_scorer,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
-from tmol_core.scoring.tensor_store import (
-    BaseTensorOptH,
-    validate_opth_coords,
-)
+from tmol_core.pack.tensor_opth import BaseTensorOptH, validate_opth_coords
 
 _RNG_TLS = threading.local()
 

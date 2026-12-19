@@ -31,15 +31,17 @@ from tmol_core.scoring.channels import (
     TERM_CLASSES,
     term_name,
 )
+from tmol_core.scoring.score_record import (
+    MOVABLE_NAMES,
+    ScoreRecord,
+    native_term_classes,
+    score_topology,
+)
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundCoordinates,
     BaseTensorModule,
     BaseScoringTensorParameters,
-    MOVABLE_NAMES,
-    ScoreRecord,
-    native_term_classes,
-    score_topology,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
     is_zstd_tensor_record,
@@ -190,21 +192,19 @@ def _export_one_term(term, record):
         or term.term_score_poses != kernel
     ):
         raise ValueError(f"Unsupported score kernel: {term.classname}")
-    entry = record.term(
+    if (
+        rotamers
+        and term.packing_score_iterator != cls.get_packing_rotamer_score_term_function()
+    ):
+        raise ValueError("Unsupported packing iterator")
+    return record.term(
         term.classname,
         term.n_score_types,
         term.common_parameters,
         term.term_parameters,
         term.block_neighbor_cutoff,
+        None if rotamers else term._neighbor_block_type_n_atoms,
     )
-    if rotamers:
-        if term.packing_score_iterator != cls.get_packing_rotamer_score_term_function():
-            raise ValueError("Unsupported packing iterator")
-    else:
-        entry["n_atoms"] = record.encode(
-            term._neighbor_block_type_n_atoms, record.share_blocks
-        )
-    return entry
 
 
 def _export_scorer(

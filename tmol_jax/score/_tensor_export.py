@@ -26,7 +26,7 @@ from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import archive_hbond_blocks
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.tensor_store import ScoreRecord
+from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
@@ -209,10 +209,7 @@ def _export_term_numpy(  # noqa: C901
 
     if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
-    entry = record.term(cname, n_st, common, args, cutoff)
-    if not is_rot:
-        entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
-    return entry
+    return record.term(cname, n_st, common, args, cutoff, n_atoms_bt)
 
 
 def _export_sfxn_numpy(

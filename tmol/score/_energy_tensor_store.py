@@ -16,7 +16,8 @@ from tmol.score._energy_tensor_plan import (
     _AttachHeavyGrad,
     _resolve_torch_score_dtype,
 )
-from tmol_core.scoring.tensor_store import BaseEnergyTensorStore, run_batch_opth
+from tmol_core.pack.tensor_opth import run_batch_opth
+from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
 _prefetch_streams: dict[int, tuple[torch.cuda.Stream, threading.Lock]] = {}
