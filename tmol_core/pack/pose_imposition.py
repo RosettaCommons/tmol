@@ -67,21 +67,31 @@ def impose_pdb_info(
     return info
 
 
-def validate_constraint_identities(constraint_atoms, old, new, blocks):
-    """Reject designs that change the identity of any constrained atom."""
+def validate_constraint_identities(
+    constraint_atoms, old, new, blocks, *, rotamer_ranges=None
+):
+    """Check each constrained atom in the proposed pose or all its candidate types."""
     atoms = np.unique(np.asarray(constraint_atoms).reshape(-1, 3), axis=0)
     atoms = atoms[atoms[:, 0] >= 0]
     for pose, block, atom in atoms:
-        original, selected = blocks[old[pose, block]], blocks[new[pose, block]]
-        if (
-            atom >= selected.n_atoms
-            or original.atoms[atom].name != selected.atoms[atom].name
-        ):
-            raise NotImplementedError(
-                "design with changed constraint atom identities requires remapping: "
-                f"pose {pose}, block {block}, atom {atom}, "
-                f"{original.name} -> {selected.name}"
-            )
+        original = blocks[old[pose, block]]
+        if rotamer_ranges is None:
+            types = (new[pose, block],)
+        else:
+            offsets, counts = rotamer_ranges
+            start = offsets[pose, block]
+            types = np.unique(new[start : start + counts[pose, block]])
+        for index in types:
+            selected = blocks[index]
+            if (
+                atom >= selected.n_atoms
+                or original.atoms[atom].name != selected.atoms[atom].name
+            ):
+                raise NotImplementedError(
+                    "design with changed constraint atom identities requires remapping: "
+                    f"pose {pose}, block {block}, atom {atom}, "
+                    f"{original.name} -> {selected.name}"
+                )
 
 
 def select_pose_rotamers(

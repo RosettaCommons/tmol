@@ -13,6 +13,7 @@ import weakref
 import torch
 
 from tmol.database import ParameterDatabase
+from tmol_core.pose.constraints import ConstraintSet
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._mps_offload import (
     ROTAMER_SCORE_TYPES as _MPS_ROTAMER_SCORE_TYPES,
@@ -440,7 +441,7 @@ class _RenderedTerms:
         self._init_weights(weights)
         self.term_modules = tuple(term_modules)
         self._score_parameters = _parameter_versions(
-            p
+            p.constraint_params if isinstance(p, ConstraintSet) else p
             for term in self.term_modules
             for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
         )

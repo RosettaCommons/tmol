@@ -33,34 +33,7 @@ class _PoseInputs(NamedTuple):
 
 class _RotamerInputs(NamedTuple):
     common: tuple
-
-
-def _precompute_connected_rotamer_dispatch(common, conns):
-    """Emit connected upper-block pairs followed by each valid rotamer's diagonal."""
-    first, block, pose, types = common[2], common[4].long(), common[5].long(), common[6]
-    counts, groups = common[9], common[11]
-    other = conns[pose, block, :, 0].long()
-    # The last column is the diagonal, even on topologies with no connections.
-    valid = (types >= 0)[:, None]
-    neighbors = torch.cat((other.clamp_min(0), block[:, None]), dim=1)
-    group = groups[pose, block, None]
-    same = (group >= 0) & (group == groups[pose[:, None], neighbors])
-    widths = counts[pose[:, None], neighbors].long()
-    widths = torch.where(same, 1, widths)
-    widths[:, :-1] *= other > block[:, None]
-    widths[:, -1] = 1
-    widths = (widths * valid).flatten()
-    owners = torch.repeat_interleave(widths)
-    stride = neighbors.shape[1]
-    left, slot = owners // stride, owners % stride
-    starts = widths.cumsum(0) - widths
-    offset = torch.arange(owners.numel(), device=owners.device) - starts[owners]
-    p = pose[left]
-    paired = left - first[p, block[left]]
-    offset = torch.where(same.flatten()[owners], paired, offset)
-    right = first[p, neighbors.flatten()[owners]] + offset
-    right = torch.where(slot == stride - 1, left, right)
-    return owners.int(), torch.stack((p, left, right)).int()
+    dispatch: tuple = ()
 
 
 def _parameter_versions(tensors):
@@ -155,13 +128,14 @@ class TermScoringModule(torch.nn.Module):
         ]
         self.term_score_poses = term_score_poses
 
-    def _build_static_tails(self, block_pair_scoring: bool) -> None:
+    def _build_static_tails(self, block_pair_scoring: bool, dispatch=()) -> None:
         # Pre-build the non-coordinate argument list used by every forward.
         # Float64 scoring is mainly used by gradcheck, so defer those copies
         # until a float64 input actually arrives.
         self._static_tail_f32 = (
             *self.common_parameters,
             *self.term_parameters,
+            *dispatch,
             block_pair_scoring,
         )
         self._static_tail_f64 = None
@@ -390,13 +364,7 @@ class TermRotamerScoringModule(TermScoringModule):
             "_empty_dispatch_indices",
             torch.empty((0, 0), dtype=torch.int32, device=common[0].device),
         )
-        self._build_static_tails(True)
-        self._fast_nograd_tail_f32 = None
-        if prepared and classname in ("CartBonded", "GenBonded"):
-            dispatch = _precompute_connected_rotamer_dispatch(
-                common, term_parameters[0]
-            )
-            self._fast_nograd_tail_f32 = (*self._static_tail_f32[:-1], *dispatch, True)
+        self._build_static_tails(True, rotamer_set.dispatch if prepared else ())
 
     def forward(self, coords, shared_dispatch_indices=None):
         """Return (scores, indices) without creating any sparse tensor.
@@ -405,15 +373,7 @@ class TermRotamerScoringModule(TermScoringModule):
         indices: [3, nnz]          int32  (pose, rot_i, rot_j in global rot numbering)
         """
         flat = coords.flatten(start_dim=0, end_dim=-2)
-        fast_tail = self._fast_nograd_tail_f32
-        if (
-            fast_tail is not None
-            and not torch.is_grad_enabled()
-            and coords.dtype == torch.float32
-        ):
-            tail = fast_tail
-        else:
-            tail = self._static_tail_for_coords(coords)
+        tail = self._static_tail_for_coords(coords)
         if self.accepts_shared_dispatch:
             if shared_dispatch_indices is None:
                 shared_dispatch_indices = self._empty_dispatch_indices

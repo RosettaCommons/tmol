@@ -7,6 +7,7 @@ from typing import Any, Optional, Sequence
 import jax
 import jax.numpy as jnp
 
+from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.scoring import constraints as common
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import zero_scores
@@ -58,7 +59,16 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
             return ()
         if not isinstance(cs, ConstraintSet):
             raise TypeError("coordinate constraints require a JAX ConstraintSet")
-        return _prepare_geometric_constraints(pose_stack, cs)
+        groups, atoms, poses = prepare_geometric_constraint_groups(pose_stack, cs)
+        return tuple(
+            (
+                fn,
+                jnp.asarray(atoms[rows], device=pose_stack.device),
+                cs.constraint_params[rows],
+                jnp.asarray(poses[rows], device=pose_stack.device),
+            )
+            for fn, rows in groups
+        )
 
     @classmethod
     def evaluate(
@@ -86,34 +96,6 @@ harmonic_coordinate = ConstraintEnergyTerm.harmonic_coordinate
 bounded = ConstraintEnergyTerm.bounded
 circularharmonic = ConstraintEnergyTerm.circularharmonic
 coordinate_flatbottom = ConstraintEnergyTerm.coordinate_flatbottom
-
-
-def _prepare_geometric_constraints(pose, constraints):
-    from tmol_core.pose.constraints import prepare_geometric_constraint_groups
-
-    params = constraints.constraint_params
-    if params.ndim != 2:
-        raise ValueError("constraint parameters must have one row per constraint")
-    if not jnp.issubdtype(params.dtype, jnp.floating):
-        raise TypeError("constraint parameters must be floating point")
-    groups = prepare_geometric_constraint_groups(
-        n_poses=pose.coords.shape[0],
-        max_n_blocks=pose.max_n_blocks,
-        max_n_atoms=pose.coords.shape[1],
-        block_type_ind=pose.block_type_ind,
-        block_coord_offset=pose.block_coord_offset,
-        n_atoms_per_type=pose.packed_block_types.n_atoms,
-        constraint_n_poses=constraints.n_poses,
-        constraint_atoms=constraints.constraint_atoms,
-        constraint_function_inds=constraints.constraint_function_inds,
-        constraint_functions=constraints.constraint_functions,
-        n_param_rows=params.shape[0],
-        n_param_cols=params.shape[1],
-    )
-    return tuple(
-        (fn, jnp.asarray(fa), params[rows], jnp.asarray(ps))
-        for fn, rows, fa, ps in groups
-    )
 
 
 def create_mainchain_coordinate_constraints(

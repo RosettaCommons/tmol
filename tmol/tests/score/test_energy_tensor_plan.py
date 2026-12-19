@@ -328,6 +328,33 @@ def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
     _check_grad(bound.scorer(live), score(live), live)
 
 
+def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    pose, rots = repack_rotamers(tmol, pose, default_database)
+    score = tmol.ScoreFunction(default_database, device=torch_device)
+    score.set_weight(tmol.ScoreType.cart_lengths, 1.0)
+    score.set_weight(tmol.ScoreType.gen_torsions, 0.75)
+    live = score.render_rotamer_scoring_module(pose, rots)
+    params = ScoringTensorParameters()
+    state = _export_scorer(live, tuple(rots.coords.shape), params)
+    # An empty group table also denotes independent sampling.
+    for term in state["terms"]:
+        _, key = term["common"][11]
+        state["tensors"][key] = torch.empty((0, 0), dtype=torch.int32, device="cpu")
+    with torch.inference_mode():
+        bound, _, _ = _bind_scorer(state, params.to(torch_device), torch.float32)
+
+    x = rots.coords.detach().double().requires_grad_()
+    indices = []
+    for fixed, fresh in zip(bound.term_modules, live.term_modules, strict=True):
+        actual, pairs = fixed(x)
+        expected, reference = fresh(x)
+        torch.testing.assert_close(pairs, reference)
+        _check_grad(actual, expected, x)
+        indices.append(pairs)
+    assert indices[0].is_set_to(indices[1])
+
+
 def test_lk_ball_direct_calls_match_rendered_tables(
     ubq_pdb, default_database, torch_device
 ):

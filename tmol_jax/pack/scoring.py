@@ -12,6 +12,7 @@ import numpy as np
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.plan import rotamer_head
+from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
@@ -37,7 +38,6 @@ from tmol_jax._ffi import (
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
 from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
-from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
     na_packed_state,
@@ -628,11 +628,7 @@ def _prepare_constraints(pose, rotamers, term):
     )
     if not isinstance(cs, ConstraintSet):
         raise TypeError("sparse constraints require a JAX ConstraintSet")
-    _prepare_geometric_constraints(pose, cs)
-    if np.any(np.asarray(cs.constraint_num_unique_blocks) > 2):
-        raise NotImplementedError(
-            "sparse constraints spanning more than two blocks are not supported"
-        )
+    prepare_geometric_constraint_groups(pose, cs, rotamers=rotamers)
     _, sources, atoms, indices = dlpack_rotamer_candidates(
         4,
         (
@@ -648,7 +644,7 @@ def _prepare_constraints(pose, rotamers, term):
     )
     fns = np.asarray(cs.constraint_function_inds)[np.asarray(sources)]
     groups = tuple(
-        (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32))
+        (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32, device=pose.device))
         for i, fn in enumerate(cs.constraint_functions)
         if np.any(fns == i)
     )

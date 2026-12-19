@@ -16,6 +16,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.database import ParameterDatabase
 from tmol.pose._constraint_set import ConstraintSet
 from tmol.pose._packed_block_types import PackedBlockTypes
+from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._annotation_cache import (
     AnnotationKey,
@@ -122,6 +123,7 @@ from tmol_core.scoring.metal import (  # noqa: F401
     validate_donors,
 )
 from tmol_core.scoring.plan import (
+    RotamerScoreInputs,
     elec_tables,
     ljlk_tables,
     pose_score_inputs,
@@ -1553,31 +1555,91 @@ _CONSTRAINT_OPS = _cphys.ConstraintOps(
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
 class _ConstraintScoringPlan:
-    function_rows: tuple[tuple[int, torch.Tensor], ...]
+    groups: tuple[tuple[Callable, torch.Tensor], ...]
+    atoms: torch.Tensor
     pose_rows: torch.Tensor
+    fixed_counts: torch.Tensor
 
     @classmethod
-    def build(cls, cs: ConstraintSet, n_poses: int):
-        fn_inds = cs.constraint_function_inds
+    def build(cls, pose_stack: PoseStack, cs: ConstraintSet):
+        groups, atoms, poses = prepare_geometric_constraint_groups(pose_stack, cs)
+        indices = _dev_tensor(atoms, pose_stack.device)
+        if indices.numel():
+            # Legacy Torch callbacks index (-1, -1, -1) relative to the last block.
+            indices = torch.where(
+                indices < 0, pose_stack.rot_coord_offset[-1] - 1, indices
+            )
         fn_rows = tuple(
-            (i, rows)
-            for i in range(len(cs.constraint_functions))
-            if (rows := torch.nonzero(fn_inds == i).flatten()).numel()
+            (fn, _dev_tensor(rows, pose_stack.device)) for fn, rows in groups
         )
-        n = fn_inds.shape[0]
-        pose = cs.constraint_unique_blocks[:, 0].long()
-        counts = torch.bincount(pose, minlength=n_poses)
-        order = torch.argsort(pose, stable=True)
-        starts = torch.cumsum(counts, 0) - counts
-        slot = torch.arange(n, device=pose.device) - starts[pose[order]]
-        pose_rows = torch.full(
-            (n_poses, int(counts.max()) if n else 0),
-            n,
-            dtype=torch.long,
-            device=pose.device,
+        # Pad each pose with a sentinel row whose score is zero.
+        counts = numpy.bincount(poses, minlength=pose_stack.n_poses)
+        width = counts.max(initial=0)
+        pose_rows = numpy.full((pose_stack.n_poses, width), len(poses), numpy.int64)
+        pose_rows[numpy.arange(width) < counts[:, None]] = numpy.argsort(
+            poses, kind="stable"
         )
-        pose_rows[pose[order], slot] = order
-        return cls(fn_rows, pose_rows)
+        return cls(
+            fn_rows,
+            indices,
+            _dev_tensor(pose_rows, pose_stack.device),
+            pose_stack.n_rots_for_block,
+        )
+
+
+def _constraint_scores(coords, params, atoms, groups):
+    """Gather in input row order so repeated atoms accumulate gradients in that order."""
+    xyz = coords[atoms]
+    scores = coords.new_zeros(len(params))
+    for fn, rows in groups:
+        values = _cphys.constraint_scores(fn, xyz[rows], params[rows])
+        scores = scores.index_put((rows,), values.to(scores.dtype))
+    return scores
+
+
+def _empty_constraints(coords, shape):
+    return (
+        _coordinate_independent_score(
+            coords, coords.new_zeros(shape), materialize=True
+        ),
+        torch.empty((3, 0), dtype=torch.int32, device=coords.device),
+    )
+
+
+def _constraint_candidates(
+    coords, cs, offsets, counts, starts, *, expanded, groups=None
+):
+    """Expand a rotamer layout or a direct call without a prepared pose."""
+    from tmol.score.constraint.potentials._compiled import _expand_constraint_candidates
+
+    if cs is None or cs.n_constraints == 0:
+        return _empty_constraints(coords, (1, 0))
+    dev = coords.device
+    exec_dev = dev if dev.type in ("cpu", "cuda") else torch.device("cpu")
+    inputs = [
+        cs.constraint_atoms,
+        cs.constraint_num_unique_blocks,
+        cs.constraint_unique_blocks,
+        offsets,
+        counts,
+        starts,
+    ]
+    if groups is not None:
+        inputs.append(groups)
+    atoms, sources, indices = (
+        v.to(dev)
+        for v in _expand_constraint_candidates(
+            [v.to(exec_dev) for v in inputs], expanded
+        )
+    )
+    functions = cs.constraint_function_inds[sources]
+    callbacks = (
+        (fn, rows)
+        for i, fn in enumerate(cs.constraint_functions)
+        if (rows := torch.nonzero(functions == i).flatten()).numel()
+    )
+    scores = _constraint_scores(coords, cs.constraint_params[sources], atoms, callbacks)
+    return scores.unsqueeze(0), indices.T
 
 
 class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
@@ -1597,6 +1659,12 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     _constraint_ops = _CONSTRAINT_OPS
     get_torsion_angle_test = staticmethod(_constraint_torsion)
 
+    def block_pair_score_term_is_invariant_zero_off_diagonal(
+        self, pose_stack: PoseStack
+    ) -> bool:
+        # A distance or angle restraint may connect different blocks.
+        return pose_stack.get_constraint_set() is None
+
     def get_pose_score_term_function(self) -> Callable:
         return self._constraint_pose_scores_positional
 
@@ -1604,9 +1672,16 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         return self.constraint_rotamer_scores
 
     def constraint_rotamer_scores(self, *args) -> tuple[torch.Tensor, torch.Tensor]:
-        *score_args, output_bp = (*args[:12], *args[13:])
-        return self.constraint_pose_scores(
-            *score_args, output_block_pair_energies=output_bp, _sparse_rotamers=True
+        coords, *common, cs, _, _ = args
+        rot = RotamerScoreInputs(*common)
+        return _constraint_candidates(
+            coords,
+            cs,
+            rot.coord_offset_for_rot,
+            rot.n_rots_for_block,
+            rot.rot_offset_for_block,
+            expanded=True,
+            groups=rot.group_for_block,
         )
 
     def _constraint_pose_scores_positional(self, *args):
@@ -1621,12 +1696,14 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         cs = pose_stack.get_constraint_set()
         return [
             cs,
-            (
-                None
-                if cs is None
-                else _ConstraintScoringPlan.build(cs, pose_stack.n_poses)
-            ),
+            None if cs is None else _ConstraintScoringPlan.build(pose_stack, cs),
         ]
+
+    def get_rotamer_score_term_attributes(self, pose_stack, rotamer_set):
+        cs = pose_stack.get_constraint_set()
+        if cs is not None:
+            prepare_geometric_constraint_groups(pose_stack, cs, rotamers=rotamer_set)
+        return [cs, None]
 
     def constraint_pose_scores(
         self,
@@ -1649,73 +1726,44 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         output_block_pair_energies: bool = False,
         _sparse_rotamers: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        dev = coords.device
-        empty_idx = torch.zeros((3, 0), dtype=torch.int32, device=dev)
-        if constraint_set is None:
-            if _sparse_rotamers or (
-                output_block_pair_energies and n_rots_for_block.max().item() > 1
-            ):
-                return torch.zeros((1, 0), dtype=coords.dtype, device=dev), empty_idx
-            n_poses, max_b = first_rot_block_type.shape
-            shape = (
-                (1, n_poses, max_b, max_b)
-                if output_block_pair_energies
-                else (1, n_poses)
-            )
-            return torch.zeros(shape, dtype=coords.dtype, device=dev), empty_idx
-
+        # A rendered pose has exactly one conformer per block. Only direct
+        # calls with a different layout need to inspect the device counts.
         has_rotamers = _sparse_rotamers or (
-            output_block_pair_energies and bool((n_rots_for_block.max() > 1).item())
+            output_block_pair_energies
+            and (plan is None or n_rots_for_block is not plan.fixed_counts)
+            and n_rots_for_block.numel()
+            and n_rots_for_block.max().item() > 1
         )
-        from tmol.score.constraint.potentials._compiled import (
-            _expand_constraint_candidates,
-        )
+        n_poses, max_b = first_rot_block_type.shape
+        if constraint_set is None or constraint_set.n_constraints == 0:
+            shape = (1, 0) if has_rotamers else (1, n_poses)
+            if output_block_pair_energies and not has_rotamers:
+                shape += (max_b, max_b)
+            return _empty_constraints(coords, shape)
 
-        exec_dev = dev if dev.type in ("cpu", "cuda") else torch.device("cpu")
-        inputs = (
-            constraint_set.constraint_atoms,
-            constraint_set.constraint_num_unique_blocks,
-            constraint_set.constraint_unique_blocks,
-            rot_coord_offset,
-            n_rots_for_block,
-            rot_offset_for_block,
-        )
-        rot_atoms, src_rows, rot_inds = (
-            v.to(dev)
-            for v in _expand_constraint_candidates(
-                *(v.to(exec_dev) for v in inputs), has_rotamers
+        if plan is None or has_rotamers:
+            values, indices = _constraint_candidates(
+                coords,
+                constraint_set,
+                rot_coord_offset,
+                n_rots_for_block,
+                rot_offset_for_block,
+                expanded=has_rotamers,
             )
-        )
-        fn_inds = constraint_set.constraint_function_inds[src_rows]
-        params = constraint_set.constraint_params[src_rows]
-        atom_coords = coords[rot_atoms.flatten()].view(
-            rot_atoms.size(0), rot_atoms.size(1), 3
-        )
-        scores = torch.zeros((len(fn_inds),), dtype=coords.dtype, device=dev)
-        fn_rows = (
-            plan.function_rows
-            if plan is not None and not has_rotamers
-            else [
-                (i, torch.nonzero(fn_inds == i).flatten())
-                for i in range(len(constraint_set.constraint_functions))
-            ]
-        )
-        for ind, rows in fn_rows:
-            if rows.numel():
-                res = _cphys.constraint_scores(
-                    constraint_set.constraint_functions[ind],
-                    atom_coords[rows],
-                    params[rows],
-                )
-                scores = scores.index_put((rows,), res.to(scores.dtype))
-
-        if not has_rotamers and not output_block_pair_energies and plan is not None:
+            if has_rotamers:
+                return values, indices
+            scores = values[0]
+        else:
+            scores = _constraint_scores(
+                coords, constraint_set.constraint_params, plan.atoms, plan.groups
+            )
+            indices = constraint_set.constraint_unique_blocks.T
+        if not output_block_pair_energies and plan is not None:
             scores = torch.cat((scores, scores.new_zeros(1)))[plan.pose_rows].sum(dim=1)
-        elif not has_rotamers:
-            n_poses, max_b = first_rot_block_type.shape
-            scores = torch.sparse_coo_tensor(
-                rot_inds.transpose(0, 1), scores, size=(n_poses, max_b, max_b)
-            ).to_dense()
+        else:
+            scores = scores.new_zeros((n_poses, max_b, max_b)).index_put_(
+                indices.unbind(), scores, accumulate=True
+            )
             if not output_block_pair_energies:
                 scores = scores.sum(dim=(1, 2))
-        return scores.unsqueeze(0), rot_inds.transpose(0, 1)
+        return scores.unsqueeze(0), indices

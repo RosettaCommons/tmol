@@ -1,11 +1,8 @@
 """Torch kinematic datatypes, scan ordering, move maps, modules, and torsion updates."""
 
-from collections.abc import Iterable
-
 import attr
 import attrs
 import numpy
-from numpy.typing import ArrayLike
 import torch
 
 from tmol_core.pose.pose_stack import PoseStack
@@ -50,17 +47,11 @@ from tmol_core.kinematics.scan_ordering import (  # noqa: F401
     _get_children,
     _get_scans,
 )
-from tmol_core.kinematics.torsion_updates import (
+from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     collect_torsion_labels,
     controlling_node,
     require_bonded_node,
-    set_named_torsions_common,
-)
-from tmol_core.pose.query import (
-    _IndexSelection,
-    _measure_torsions,
-    _torsion_requests,
-    residue_label,
+    set_named_torsions,
 )
 
 _FOREST_INDEX_NAMES = ("parent", "frame_x", "frame_y", "frame_z", "doftype")
@@ -594,8 +585,6 @@ def torsion_labels(
         pose,
         lambda p, b, t: _controlling_kfo_node(pose_stack, kmd, kfo_for_atom, p, b, t),
         kmd.forest.doftype,
-        _torsion_requests,
-        residue_label,
     )
     return labels, torch.tensor(nodes, dtype=torch.int64)
 
@@ -633,28 +622,3 @@ def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
     flat = pose_stack.coords.reshape(-1, 3).clone()
     flat[ids] = kin_coords[1:].to(flat.dtype)
     return attr.evolve(pose_stack, coords=flat.view(pose_stack.coords.shape))
-
-
-def set_named_torsions(
-    pose_stack: PoseStack,
-    poses: _IndexSelection,
-    blocks: _IndexSelection,
-    names: str | Iterable[str] | None,
-    values: ArrayLike,
-    fold_forest: FoldForest | None = None,
-    *,
-    degrees: bool = True,
-) -> PoseStack:
-    """Set named torsions, returning a new PoseStack."""
-    return set_named_torsions_common(
-        pose_stack,
-        poses,
-        blocks,
-        names,
-        values,
-        degrees,
-        fold_forest,
-        requests_fn=_torsion_requests,
-        measure_fn=_measure_torsions,
-        apply_fn=_apply_torsion_deltas,
-    )

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
-from tmol.score._energy_term import EnergyTerm
+from tmol.score._energy_term import EnergyTerm, _score_bridge
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -247,13 +247,17 @@ def _bind_one_term(
     if len(common) != (13 if rotamers else 12):
         raise ValueError("Incompatible common scoring layout")
     args = tuple(decode(p, True) for p in term["arguments"])
-    if not rotamers and common[3].shape[0] != cshape[0]:
-        raise ValueError("Incompatible common scoring layout")
-    inputs = (
-        _RotamerInputs(common)
-        if rotamers
-        else _PoseInputs(common, decode(term["n_atoms"]), *topology)
-    )
+    if rotamers:
+        family = cls._execution_family
+        if family == "bonded" and family not in topology:
+            # Every bonded term uses the same fixed connections and rotamer order.
+            dispatch = _score_bridge("connected_rotamer_dispatch")
+            topology[family] = tuple(dispatch([*common[:-1], args[0]]))
+        inputs = _RotamerInputs(common, topology.get(family, ()))
+    else:
+        if common[3].shape[0] != cshape[0]:
+            raise ValueError("Incompatible common scoring layout")
+        inputs = _PoseInputs(common, decode(term["n_atoms"]), *topology)
     mod = cls._bind_prepared(inputs, args, term["cutoff"])
     if not rotamers and dtype == torch.float64:
         mod._static_tail_for_coords(torch.empty(0, dtype=torch.float64, device=device))
@@ -314,7 +318,7 @@ def _bind_scorer(
         raise ValueError("Invalid scoring tensor reference")
 
     cshape = tuple(st["coordinate_shape"])
-    topology = None
+    topology = {}
     if not rotamers:
         from tmol_core.pose.bond_separation import InterBlockBondsep
 

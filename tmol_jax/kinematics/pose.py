@@ -20,13 +20,12 @@ from tmol_core.kinematics.move_map import (  # noqa: F401
     MoveMap as CoreMoveMap,
 )
 from tmol_core.kinematics.scan_ordering import ScanOrdering, ScanPlan
-from tmol_core.kinematics.torsion_updates import (
+from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     collect_torsion_labels,
     controlling_node,
     require_bonded_node,
-    set_named_torsions_common,
+    set_named_torsions,
 )
-from tmol_core.pose.query import _measure_torsions, _torsion_requests, residue_label
 from tmol_jax._host import invoke
 from tmol_jax.types import pytree_dataclass
 from ._native import forward_coordinates, inverse_coordinates
@@ -514,8 +513,6 @@ def torsion_labels(pose_stack, kin_module, pose):
         pose,
         _node_resolver(pose_stack, kin_module),
         kin_module.forest._indices.doftype,
-        _torsion_requests,
-        residue_label,
     )
     return labels, jax.device_put(np.asarray(nodes, np.int32), jax.devices("cpu")[0])
 
@@ -543,21 +540,3 @@ def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
             jax.device_put(accum, device)
         )
     return pose_stack.replace(coords=mapping(dofs))
-
-
-def set_named_torsions(
-    pose_stack, poses, blocks, names, values, degrees=True, fold_forest=None
-):
-    """Set scalar or batched named torsions, preserving chemistry and input."""
-    return set_named_torsions_common(
-        pose_stack,
-        poses,
-        blocks,
-        names,
-        values,
-        degrees,
-        fold_forest,
-        requests_fn=_torsion_requests,
-        measure_fn=_measure_torsions,
-        apply_fn=_apply_torsion_deltas,
-    )
