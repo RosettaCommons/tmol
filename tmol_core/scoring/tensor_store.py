@@ -685,6 +685,7 @@ class BaseEnergyTensorStore:
         self._cache_hits = self._cache_misses = self._cache_evictions = 0
         self._prefetch_batches = self._prefetch_hits = 0
         self._prefetch_lock = threading.Lock()
+        self._bind_lock = threading.Lock()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
         self._deferred_keys: tuple[str, ...] | None = None
         self._executor = (
@@ -982,15 +983,24 @@ class BaseEnergyTensorStore:
 
     def _bind_plan(self, key: str, plan: Any) -> Any:
         row = self.rows[key]
-        bound = plan.bind(self.parameters, dtype=self.score_dtype)
-        # Registered terms determine the order and width of diagnostic columns.
-        bound._score_terms = tuple(t["name"] for t in plan._state["scoring"]["terms"])
-        if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
-            raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
-        if self.parameters.nbytes > self.max_parameter_bytes:
-            raise ValueError(
-                "Shared parameters including derived tables exceed max_parameter_bytes"
-            )
+        # Binding only appends conversions. Keep tables used by earlier records
+        # if a new record is invalid or exceeds the shared budget.
+        derived = self.parameters._derived
+        previous = len(derived)
+        try:
+            bound = plan.bind(self.parameters, dtype=self.score_dtype)
+            terms = plan._state["scoring"]["terms"]
+            bound._score_terms = tuple(t["name"] for t in terms)
+            if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
+                raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
+            if self.parameters.nbytes > self.max_parameter_bytes:
+                raise ValueError(
+                    "Shared parameters including derived tables exceed max_parameter_bytes"
+                )
+        except Exception:
+            while len(derived) > previous:
+                derived.popitem()
+            raise
         self._loads += 1
         return bound
 
@@ -1156,8 +1166,10 @@ class BaseEnergyTensorStore:
                     self._wait_worker_event(ev)
             else:
                 plan = self._load_sync(k)
-            staged[k] = bound = self._bind_plan(k, plan)
-            self._cache_insert(k, bound, unique)
+            # Decode in parallel, but let only one reader change shared tables.
+            with self._bind_lock:
+                staged[k] = bound = self._bind_plan(k, plan)
+                self._cache_insert(k, bound, unique)
         # Submit lookahead after admission so overlapping keys hit the cache.
         if (deferred := self._deferred_keys) is not None:
             self._deferred_keys = None

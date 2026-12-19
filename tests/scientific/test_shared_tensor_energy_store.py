@@ -153,6 +153,27 @@ def test_acquired_weights_do_not_change_store_scores(
         assert dataset.stats()["loads"] == 1
 
 
+def test_rejected_plan_releases_new_parameter_tables(
+    api, device, tmp_path, default_database, pose
+):
+    store = api.score.EnergyTensorStore
+    with store.writer(tmp_path) as writer:
+        for key in ("hbond", "dunbrack_rot"):
+            score = api.ScoreFunction(default_database, device=device)
+            score.set_weight(api.ScoreType[key], 1.0)
+            writer.add_pose(key, pose, scorer=score, optimize_hydrogens=False)
+    store.seal(tmp_path)
+    with store(tmp_path, device=device, max_cached_gpu_bytes=0) as dataset:
+        first = dataset["hbond"]
+        # Allow reuse of existing tables, but no additional conversions.
+        used = dataset.parameters.nbytes
+        dataset.max_parameter_bytes = used
+        with pytest.raises(ValueError, match="max_parameter_bytes"):
+            dataset["dunbrack_rot"]
+        assert dataset.parameters.nbytes == used
+        assert dataset["hbond"].n_heavy == first.n_heavy
+
+
 def test_batch_diagnostics_require_matching_channels(
     backend, api, device, tmp_path, default_database, pose
 ):
