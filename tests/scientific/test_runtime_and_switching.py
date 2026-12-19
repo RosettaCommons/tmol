@@ -539,6 +539,14 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
             ws(target, bad, 32)
 
 
+def test_from_numpy_preserves_scalar_and_reversed_shapes(backend):
+    rows = np.arange(6, dtype=np.int32).reshape(2, 3)[::-1]
+    for array in (np.array(2, dtype=np.int32), rows, rows[:1], rows[:0]):
+        np.testing.assert_array_equal(
+            backend.numpy(backend.array(array)), array, strict=True
+        )
+
+
 def _stretch(backend, values, count):
     if backend.framework == "torch":
         from tmol.utility.tensor import _common_operations as ops

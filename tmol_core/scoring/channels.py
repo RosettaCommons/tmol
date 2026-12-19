@@ -283,6 +283,12 @@ class ScoreTerm:
         self.param_db = param_db
         self._preparations = PreparationCache()
 
+    @property
+    def _is_stock(self):
+        # A subclass can inherit the key and replace the energy or its derivative.
+        key = self._term_key
+        return key in TERM_CLASSES and type(self) is self._registered_term_class(key)
+
     def _prepared(self, name, prepare, *sources, settings=()):
         key = AnnotationKey.from_sources(
             self.param_db, *sources, settings=self.preparation_settings + settings

@@ -113,14 +113,18 @@ class TorchBackend(Backend):
         dev = self.resolve_device(device)
         if isinstance(arr, torch.Tensor):
             return arr.to(device=dev, dtype=dtype or arr.dtype)
-        np_arr = np.asarray(arr)
+        # ascontiguousarray promotes scalars to vectors. Even a C-contiguous
+        # view can have a negative stride on an empty or singleton axis.
+        np_arr = np.asarray(arr, order="C")
+        if not np_arr.flags.writeable or min(np_arr.strides, default=0) < 0:
+            np_arr = np_arr.copy()
         if not np_arr.size:
             return torch.empty(
                 np_arr.shape,
                 dtype=dtype if dtype is not None else torch.from_numpy(np_arr).dtype,
                 device=dev,
             )
-        t = torch.from_numpy(np.ascontiguousarray(np_arr))
+        t = torch.from_numpy(np_arr)
         return t.to(device=dev, dtype=dtype or t.dtype)
 
     def to_numpy(self, arr: Any) -> np.ndarray:

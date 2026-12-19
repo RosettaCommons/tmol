@@ -29,7 +29,6 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
     """Score geometric constraint callbacks per pose."""
 
     _term_key = "constraint"
-    _is_stock = True
     _constraint_set_type = ConstraintSet
     _constraint_ops = common.ConstraintOps(
         norm=_norm,

@@ -108,6 +108,24 @@ def test_zero_weight_removes_term_only_after_last_subterm(api, score_function):
     assert score_function.all_terms() == []
 
 
+def test_removing_last_term_leaves_a_zero_score(
+    api, backend, short_pose, score_function
+):
+    score_function.set_weight(api.ScoreType.fa_lk, 0.8)
+    score_function.set_weight(api.ScoreType.fa_lk, 0.0)
+    blocks = short_pose.max_n_blocks
+    for render, shape in (
+        (score_function.render_whole_pose_scoring_module, (1,)),
+        (score_function.render_block_pair_scoring_module, (1, blocks, blocks)),
+    ):
+        scorer = render(short_pose)
+        total, grad = backend.scorer_value_and_grad(scorer, short_pose.coords)
+        assert total.shape == shape
+        np.testing.assert_array_equal(total, 0)
+        np.testing.assert_array_equal(grad, 0)
+        assert scorer(short_pose.coords, sum_terms=False).shape == (0, *shape)
+
+
 @pytest.mark.parametrize(
     "channel", ["ref", "fa_ljrep"], ids=lambda name: f"ScoreType.{name}"
 )
@@ -556,6 +574,63 @@ def test_weighted_rama_matches_rosetta(default_database, sfxn_file, backend, api
         assert value == pytest.approx(expected, abs=1e-3), (res, next_res, phi, psi)
 
 
+@pytest.mark.jax_only
+@pytest.mark.parametrize(
+    "name, channel, partner",
+    [
+        ("ref", "ref", "hbond"),
+        ("elec", "fa_elec", "fa_ljatr"),
+        ("lk_ball", "lk_bridge", "hbond"),
+    ],
+)
+def test_jax_overrides_survive_fusion_and_reweighting(
+    api, backend, short_pose, score_function, name, channel, partner
+):
+    base = getattr(backend.term_classes(), TERM_CLASSES[name])
+    key = api.ScoreType[channel]
+
+    class Custom(base):
+        @classmethod
+        def evaluate(cls, state, coords, **kwargs):
+            scores = super().evaluate(state, coords, **kwargs)
+            scores[key] = scores[key] + 7
+            return scores
+
+        def __call__(self, pose, state, coords, **kwargs):
+            scores = super().__call__(pose, state, coords, **kwargs)
+            scores[key] = scores[key] + coords[:, 0, 0]
+            return scores
+
+    class CustomScore(api.ScoreFunction):
+        def _create_term_for_score_type(self, st):
+            if st == key:
+                return Custom(self.param_db)
+            return super()._create_term_for_score_type(st)
+
+    custom = CustomScore(score_function.param_db)
+    for score in (score_function, custom):
+        score.set_weight(key, 0.75)
+        score.set_weight(api.ScoreType[partner], 0.5)
+    x = short_pose.coords
+    for mask in (None, np.array([[True, False, False, False]])):
+        original, changed = (
+            score.render_whole_pose_scoring_module(short_pose, movable_blocks=mask)
+            for score in (score_function, custom)
+        )
+        expected = backend.scorer_value_and_grad(
+            lambda c: original(c) + 0.75 * (7 + c[:, 0, 0]), x
+        )
+        cloned = custom.clone().render_whole_pose_scoring_module(
+            short_pose, movable_blocks=mask
+        )
+        for scorer in (changed, original.with_weights(custom), cloned):
+            energy, grad = backend.scorer_value_and_grad(scorer, x)
+            np.testing.assert_allclose(energy, expected[0], rtol=3e-5, atol=3e-4)
+            np.testing.assert_allclose(grad, expected[1], rtol=3e-5, atol=3e-4)
+    with pytest.raises(ValueError, match="Custom"):
+        custom.render_block_pair_scoring_module(short_pose)
+
+
 @pytest.mark.parametrize("channel", ["fa_ljrep", "omega"])
 def test_score_term_factory_smoke(api, score_function, channel):
     score_type = api.ScoreType[channel]
@@ -740,7 +815,7 @@ def test_fused_ljlk_elec_backward_respects_lane_and_pose_weights(
 
         def separate(coords):
             if backend.requested_device == "mps":
-                return scorer.plan.unsplit_lanes(*scorer._run(coords, raw, raw))
+                return scorer.plan.unsplit_lanes(*scorer._run(coords, raw))
             return raw(scorer, coords)
 
     else:

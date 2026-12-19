@@ -124,9 +124,12 @@ def test_backend_registry_and_caches(monkeypatch):
     assert cache.get_or_create("a", k1s, lambda: next(it)) == 1
     assert cache.get_or_create("a", k1d, lambda: next(it)) == 2
     assert cache.get_or_create("b", k2, lambda: next(it)) == 3
+    copied = cache.copy()
     assert cache.get_or_create("c", k2, lambda: next(it)) == 4
     assert "a" not in cache._entries
     cache.clear()
+    assert copied.get_or_create("a", k1d, lambda: next(it)) == 2
+    assert copied.get_or_create("b", k2, lambda: next(it)) == 3
     with pytest.raises(TypeError):
         PreparationCache(max_entries=True)
     with pytest.raises(ValueError):

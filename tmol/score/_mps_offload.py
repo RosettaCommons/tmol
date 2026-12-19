@@ -115,8 +115,12 @@ class OffloadPlan:
         host_terms, gpu_terms, host_lanes, gpu_lanes = [], [], [], []
         lane = 0
         for term in terms:
-            n = len(term.score_types())
-            on_gpu = all(st in offloadable for st in term.score_types())
+            types = term.score_types()
+            n = len(types)
+            # The Metal twin reconstructs terms from their channels alone.
+            on_gpu = getattr(term, "_is_stock", False) and all(
+                st in offloadable for st in types
+            )
             (gpu_terms if on_gpu else host_terms).append(term)
             (gpu_lanes if on_gpu else host_lanes).extend(range(lane, lane + n))
             lane += n
@@ -171,6 +175,18 @@ class OffloadedWholePoseScoringModule:
         host = self.host._term_offsets if self.host is not None else None
         return (self.weights * self.plan.unsplit_lanes(host, gpu.cpu())).sum(dim=0)
 
+    def _get_host_twin(self):
+        """A separately rendered CPU term cannot run hooks attached to the GPU term."""
+        if self.gpu._has_custom_calls():
+            raise ValueError(
+                "Metal score hooks require float32 coordinates and fixed weights. "
+                "Set TMOL_MPS_OFFLOAD=0 before rendering to run these hooks on CPU."
+            )
+        if self._host_twin is None:
+            self._host_twin = self._render_host_twin()
+            self._synced_weights_key = None
+        return self._host_twin
+
     def _sync_weights(self):
         weights = self.weights
         version = weights._version
@@ -185,30 +201,19 @@ class OffloadedWholePoseScoringModule:
                 self._host_twin.weights.copy_(weights[self.plan.gpu_lanes])
         self._synced_weights_key = (weights, version)
 
-    def _run(self, coords, call_gpu, call_host):
-        if coords.dtype != torch.float32 or (
-            torch.is_grad_enabled() and self.weights.requires_grad
-        ):
-            if self._host_twin is None:
-                self._host_twin = self._render_host_twin()
-                self._synced_weights_key = None
-            if torch.is_grad_enabled() and self.weights.requires_grad:
-                # Propagate weight gradients cleanly on host by multiplying
-                # unweighted host/twin scores with live self.weights lanes.
-                host = (
-                    self.host.unweighted_scores(coords)
-                    if self.host is not None
-                    else None
-                )
-                gpu = self._host_twin.unweighted_scores(coords)
-                return host, gpu
-            self._sync_weights()
-            host = call_host(self.host, coords) if self.host is not None else None
-            return host, call_host(self._host_twin, coords)
+    def _run(self, coords, call):
+        train_weights = torch.is_grad_enabled() and self.weights.requires_grad
+        if coords.dtype != torch.float32 or train_weights:
+            twin = self._get_host_twin()
+            # Trainable weights are applied once, after reassembling unweighted lanes.
+            if not train_weights:
+                self._sync_weights()
+            host = call(self.host, coords) if self.host is not None else None
+            return host, call(twin, coords)
         self._sync_weights()
-        gpu = call_gpu(self.gpu, coords.to(_MPS))
+        gpu = call(self.gpu, coords.to(_MPS))
         _commit_mps()
-        host = call_host(self.host, coords) if self.host is not None else None
+        host = call(self.host, coords) if self.host is not None else None
         return host, gpu.to(coords.device)
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
@@ -221,7 +226,7 @@ class OffloadedWholePoseScoringModule:
         def call(module, c):
             return module(c, sum_terms=sum_terms, apply_weights=apply_weights)
 
-        host, gpu = self._run(coords, call, call)
+        host, gpu = self._run(coords, call)
         if sum_terms:
             return gpu if host is None else host + gpu
         return self.plan.unsplit_lanes(host, gpu)
@@ -230,7 +235,7 @@ class OffloadedWholePoseScoringModule:
         def call(module, c):
             return module.unweighted_scores(c)
 
-        return self.plan.unsplit_lanes(*self._run(coords, call, call))
+        return self.plan.unsplit_lanes(*self._run(coords, call))
 
     def value_and_grad(
         self,
@@ -242,11 +247,9 @@ class OffloadedWholePoseScoringModule:
         if self.weights.requires_grad:
             return None
         if coords.dtype != torch.float32:
-            if self._host_twin is None:
-                self._host_twin = self._render_host_twin()
-                self._synced_weights_key = None
+            twin = self._get_host_twin()
             self._sync_weights()
-            gpu_res = self._host_twin.value_and_grad(
+            gpu_res = twin.value_and_grad(
                 coords, copy_grad=copy_grad, use_graph=use_graph
             )
             if gpu_res is None:

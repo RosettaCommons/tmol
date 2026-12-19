@@ -882,6 +882,11 @@ class RotamerScorer:
         # Validate once above. Every preparation uses the same pose and device.
         with jax.default_device(pose.device):
             for term in score_function.configured_terms():
+                if not term._is_stock:
+                    raise ValueError(
+                        "Block-pair and rotamer scoring require registered terms. "
+                        f"Use whole-pose scoring for {type(term).__name__}."
+                    )
                 key = term._term_key
                 if fused and key == "elec":
                     continue

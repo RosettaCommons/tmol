@@ -165,6 +165,23 @@ def test_float64_coordinates_score_entirely_on_host(
     torch.testing.assert_close(offloaded(coords), host(coords))
 
 
+def test_host_fallback_cannot_skip_hooks_on_metal_terms(
+    offload, default_database, ubq_stack
+):
+    score = ScoreFunction(default_database, device=CPU)
+    score.set_weight(ScoreType.fa_elec, 1)
+    split = score.render_whole_pose_scoring_module(ubq_stack)
+    coords = ubq_stack.coords
+    before = split(coords)
+    with split.gpu.term_modules[0].register_forward_hook(lambda m, args, out: out + 7):
+        torch.testing.assert_close(split(coords), before + 7)
+        with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
+            split(coords.double())
+        split.weights.requires_grad_(True)
+        with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
+            split(coords)
+
+
 def test_rotamer_pair_energies_match_host(
     offload, default_database, ubq_pdb, dun_sampler
 ):

@@ -834,7 +834,6 @@ def na_packed_state(pbt, database, device):
 
 class NaTorsionEnergyTerm(EnergyTerm):
     _term_key = "na_torsion"
-    _is_stock = True
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
@@ -893,8 +892,6 @@ class NaTorsionEnergyTerm(EnergyTerm):
 
 
 class _ResidueEnergyTerm(EnergyTerm):
-    _is_stock = True
-
     def __init__(self, param_db):
         super().__init__(param_db)
         self.setup_residue(param_db)
