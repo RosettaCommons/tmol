@@ -15,10 +15,10 @@
   <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/github/license/RosettaCommons/tmol.svg" alt="License"></a>
 </p>
 
-TMol provides all-atom scoring, packing, minimization, and
-FastRelax in PyTorch. It batches proteins, nucleic acids, ligands, and complexes
-on CPU or CUDA, with gradients through coordinate scoring. On Apple silicon,
-CPU runs move their heaviest work onto the GPU automatically.
+TMol provides all-atom scoring, packing, minimization, and FastRelax in
+PyTorch and JAX. Both frontends support batches of proteins, nucleic acids,
+ligands, and complexes on CPU or CUDA, with gradients through coordinate
+scoring. On Apple silicon, the PyTorch frontend can offload work to Metal.
 
 [Documentation](https://rosettacommons.github.io/tmol/) ·
 [Tutorials](https://rosettacommons.github.io/tmol/latest/examples_index.html) ·
@@ -26,9 +26,12 @@ CPU runs move their heaviest work onto the GPU automatically.
 
 ## Install
 
-TMol 1.0 requires Python 3.12+ and PyTorch 2.11+. Install from PyPI.
-For GPU use, first install [PyTorch](https://pytorch.org/get-started/locally/)
-with the matching CUDA major, then choose one command:
+Use Python 3.12 or newer. For **JAX** alone or alongside PyTorch, follow
+the [JAX source build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+
+For **PyTorch** 2.11 or newer, install TMol from PyPI. For GPU use, first
+install [PyTorch](https://pytorch.org/get-started/locally/) with the matching
+CUDA major, then choose one command:
 
 ```bash
 python -m pip install tmol          # CPU, including Apple Silicon
@@ -37,9 +40,9 @@ python -m pip install "tmol[cu13]"   # CUDA 13-enabled PyTorch
 ```
 
 The base package includes the PyTorch API, data and compiled CPU kernels.
-GPU extras add `tmol-ops-cu12` or `tmol-ops-cu13` at the same version. GPU use also needs a
-compatible NVIDIA driver; pip does not detect GPUs or select a PyTorch CUDA build.
-For JAX alone or both frontends, follow the [JAX installation guide](docs/jax.md#install).
+GPU extras add `tmol-ops-cu12` or `tmol-ops-cu13` at the same version. GPU use
+also needs a compatible NVIDIA driver; pip does not detect GPUs or select a
+PyTorch CUDA build.
 The [installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
 covers requirements, verification, upgrades, and source builds. TMol wheels work
 across supported PyTorch minor versions; no per-Torch wheel selection is needed.
@@ -76,12 +79,10 @@ runnable notebooks, each also available in Colab.
 
 ## Development
 
-Use the [source build instructions](docs/installation.md#build-from-source) to install
-the matching core and PyTorch frontend from a checkout. For native test
-extensions, follow [local setup](docs/user_guide/development.md#local-setup).
-
-The [development guide](https://rosettacommons.github.io/tmol/latest/user_guide/development.html)
-covers builds, tests, benchmarks, and releases. See the
+Use the [source build instructions](https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source)
+to install the matching core and PyTorch frontend from a checkout.
+The [development guide](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#local-setup)
+covers native test extensions, tests, benchmarks, and releases. See the
 [contributor guide](https://rosettacommons.github.io/tmol/latest/contributor_guide.html)
 for code and documentation conventions, or [agent skills](https://github.com/RosettaCommons/tmol/blob/master/skills/README.md)
 for reusable coding-agent instructions.

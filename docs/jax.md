@@ -62,7 +62,10 @@ torch_tmol = tmol.get_backend("torch")
 ```
 
 Setting `TMOL_BACKEND=jax` before `import tmol` routes top-level lookups to
-`tmol_jax` without importing `torch`.
+`tmol_jax` without importing `torch`. Look up functions on `tmol` inside the
+scope: a name imported earlier with `from tmol import ...` keeps its original
+binding. For submodules, use explicit imports such as `import tmol_jax.score`
+or use the handle returned by `tmol.get_backend("jax")`.
 
 When loading a structure, pass a JAX device or a platform name such as
 `device="cpu"` or `device="gpu:0"`. Indices start at zero. Omitting `device`

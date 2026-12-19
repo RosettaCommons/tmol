@@ -78,9 +78,7 @@ def stamp_package(root, stage, package, revision, *, sources):
     (stage / "VERSION").write_text(project["version"] + "\n")
 
 
-def build_pure(
-    name, readme, prepare_data, outdir, *, no_isolation=False, source_revision=None
-):
+def build_pure(name, prepare_data, outdir, *, no_isolation=False, source_revision=None):
     package = f"tmol_{name}"
     with tempfile.TemporaryDirectory(prefix=f"tmol-{name}-build-") as temporary:
         stage = Path(temporary)
@@ -89,11 +87,9 @@ def build_pure(
             ROOT / package, directory, ".py", "NOTICE", "LICENSE.md", "PYTORCH_LICENSE"
         )
         prepare_data(directory)
-        shutil.copyfile(
-            ROOT / "packages" / name / "pyproject.toml", stage / "pyproject.toml"
-        )
+        for filename in ("pyproject.toml", "README.md"):
+            shutil.copyfile(ROOT / "packages" / name / filename, stage / filename)
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
-        shutil.copyfile(ROOT / "docs" / readme, stage / "README.md")
         stamp_package(ROOT, stage, package, source_revision, sources=directory)
         (stage / "MANIFEST.in").write_text(
             f"include VERSION\ninclude {package}/source.json\n"
@@ -349,9 +345,9 @@ def main():
         source_revision=args.source_revision,
     )
     if args.target != "jax-native":
-        build_pure("core", "shared_core.md", core_data, **options)
+        build_pure("core", core_data, **options)
     if args.target in ("jax", "jax-python"):
-        build_pure("jax", "jax.md", jax_data, **options)
+        build_pure("jax", jax_data, **options)
     if native:
         build_native(args)
 
