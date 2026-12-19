@@ -4,9 +4,6 @@ Coordinate assembly and junction geometry are shared; frontends execute torsion
 measurement/updates and place the resulting arrays on their own devices.
 """
 
-import math
-from typing import Dict
-
 import numpy
 from tmol_core.chemical.icoor_tree import _vertex_angle
 from tmol_core.pose.sequence import (
@@ -40,69 +37,75 @@ def ideal_chained_coords(
     active_types, block_type_ind, offsets, connections, coord_shape
 ):
     coords = numpy.zeros(coord_shape, dtype=numpy.float32)
-    for pose in range(block_type_ind.shape[0]):
-        placed: Dict[int, numpy.ndarray] = {}
-        for block in range(block_type_ind.shape[1]):
-            bt_ind = int(block_type_ind[pose, block])
+    for pose, indices in enumerate(block_type_ind):
+        placed = {}
+        for block, bt_ind in enumerate(indices):
             if bt_ind == -1:
                 continue
             bt = active_types[bt_ind]
             local = numpy.asarray(bt.ideal_coords, dtype=numpy.float64)
-
-            prev = _bonded_predecessor(
-                active_types, block_type_ind, connections, pose, block
-            )
-            if prev is None:
-                placed[block] = local
-            else:
-                rot, trans = _junction_transform(
-                    active_types, block_type_ind, pose, block, bt, local, prev, placed
-                )
-                placed[block] = local @ rot.T + trans
-
-        for block, block_coords in placed.items():
-            bt_ind = int(block_type_ind[pose, block])
-            bt = active_types[bt_ind]
+            prev = _bonded_predecessor(bt, connections[pose, block], placed)
+            if prev is not None:
+                rot, trans = _junction_transform(bt, local, *prev)
+                local = local @ rot.T + trans
+            # Keep full precision for the next junction, even for float32 output.
+            placed[block] = bt, local
             offset = int(offsets[pose, block])
-            coords[pose, offset : offset + bt.n_atoms] = block_coords[
-                bt.at_to_icoor_ind
-            ]
+            coords[pose, offset : offset + bt.n_atoms] = local[bt.at_to_icoor_ind]
     return coords
 
 
-def _bonded_predecessor(active_types, block_type_ind, connections, pose, block):
-    bt_ind = int(block_type_ind[pose, block])
-    bt = active_types[bt_ind]
+def _bonded_predecessor(bt, connections, placed):
     if bt.down_connection_ind == -1:
         return None
-    partner = connections[pose, block, bt.down_connection_ind]
-    prev_block, prev_conn = int(partner[0]), int(partner[1])
-    if prev_block == -1 or prev_block >= block:
+    block, conn = connections[bt.down_connection_ind]
+    if block not in placed:
         return None
-    prev_bt_ind = int(block_type_ind[pose, prev_block])
-    prev_bt = active_types[prev_bt_ind]
-    if prev_conn != prev_bt.up_connection_ind:
+    prev_bt, coords = placed[block]
+    if conn != prev_bt.up_connection_ind:
         return None
-    return prev_block, prev_conn
+    return prev_bt, coords
 
 
-def _junction_transform(
-    active_types, block_type_ind, pose, block, bt, local, prev, placed
-):
-    from atomworks.experimental.protonation.geometry import build_coordinates
+def _junction_atom(ref, anchor, hinge, dist, angle, torsion):
+    """Place the next backbone atom without importing AtomWorks or its ML stack."""
+    axis = hinge - anchor
+    length = numpy.linalg.norm(axis, axis=-1)
+    if not numpy.isfinite(length) or length <= 1e-8:
+        raise numpy.linalg.LinAlgError(
+            "A polymer junction must have a finite, nonzero bond length"
+        )
+    axis = axis / length
+    other = ref - anchor
+    span = numpy.linalg.norm(other, axis=-1)
+    # Test the angle independently of the length of the reference bond.
+    normal = numpy.cross(axis, other / span) if span > 1e-8 else numpy.zeros(3)
+    if numpy.linalg.norm(normal, axis=-1) < 1e-8:
+        # A straight junction leaves the plane free. Match AtomWorks' choice.
+        normal = numpy.cross(axis, numpy.eye(3)[numpy.argmin(numpy.abs(axis))])
+    normal = normal / numpy.linalg.norm(normal, axis=-1)
+    tangent = numpy.cross(normal, axis)
 
-    prev_block, prev_conn = prev
-    prev_bt = active_types[int(block_type_ind[pose, prev_block])]
-    prev_coords = placed[prev_block]
+    # Preserve the supplementary angle and operation order along long chains.
+    theta = numpy.pi - angle
+    radius = dist * numpy.sin(theta)
+    return (
+        hinge
+        + (dist * numpy.cos(theta)) * axis
+        + (radius * numpy.cos(torsion)) * tangent
+        + (radius * numpy.sin(torsion)) * normal
+    )
 
-    prev_conn_name = prev_bt.connections[prev_conn].name
+
+def _junction_transform(bt, local, prev_bt, prev_coords):
+    prev_conn = prev_bt.up_connection_ind
+    connection = prev_bt.connections[prev_conn]
     prev_mainchain = prev_bt.properties.polymer.mainchain_atoms
-    conn_atom = prev_bt.connections[prev_conn].atom
-    ref_atom = prev_mainchain[prev_mainchain.index(conn_atom) - 1]
+    ref_atom = prev_mainchain[prev_mainchain.index(connection.atom) - 1]
 
     ref = prev_coords[prev_bt.icoors_index[ref_atom]]
-    anchor = prev_coords[prev_bt.icoors_index[conn_atom]]
-    hinge = prev_coords[prev_bt.icoors_index[prev_conn_name]]
+    anchor = prev_coords[prev_bt.icoors_index[connection.atom]]
+    hinge = prev_coords[prev_bt.icoors_index[connection.name]]
 
     mainchain = bt.properties.polymer.mainchain_atoms
     src = numpy.array(
@@ -116,14 +119,8 @@ def _junction_transform(
     angle = _vertex_angle(src[0], src[1], src[2])
     torsion = numpy.radians(_junction_torsion_value(prev_bt, prev_conn))
 
-    dst = numpy.array(
-        [
-            anchor,
-            hinge,
-            build_coordinates(hinge, anchor, ref, (dist, math.pi - angle, torsion)),
-        ]
-    )
-    return _rigid_transform(src, dst)
+    next_atom = _junction_atom(ref, anchor, hinge, dist, angle, torsion)
+    return _rigid_transform(src, numpy.array([anchor, hinge, next_atom]))
 
 
 def _junction_torsion_value(prev_bt, prev_conn):

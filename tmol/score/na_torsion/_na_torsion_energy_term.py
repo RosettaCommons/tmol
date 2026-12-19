@@ -1,4 +1,3 @@
-from collections.abc import Callable, Sequence
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
@@ -18,7 +17,7 @@ if TYPE_CHECKING:
 import numpy
 import torch
 
-from .._energy_term import EnergyTerm
+from .._energy_term import EnergyTerm, _ScoreKernels
 from .._annotation_cache import AnnotationKey, _get_or_store_annotation
 
 from tmol.database import ParameterDatabase
@@ -129,15 +128,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
             fields=("na_torsion_pose_params", "na_torsion_has_na"),
         )
 
-    def get_pose_score_term_function(
-        self,
-    ) -> Callable[..., Sequence[torch.Tensor | None]]:
-        return _eval_na_torsion_for_pose
-
-    def get_rotamer_score_term_function(
-        self,
-    ) -> Callable[..., Sequence[torch.Tensor | None]]:
-        return _eval_na_torsion_for_rotamers
+    @classmethod
+    def _prepared_kernels(cls):
+        return _ScoreKernels(_eval_na_torsion_for_pose, _eval_na_torsion_for_rotamers)
 
     def _pose_has_na(self, pose_stack: PoseStack):
         if hasattr(pose_stack, "na_torsion_has_na"):

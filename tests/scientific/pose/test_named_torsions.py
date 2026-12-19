@@ -89,9 +89,12 @@ def test_named_torsions_agree_across_fold_forests(api, pose_stack):
 
     targets = {"phi": -61.0, "psi": -43.0, "chi1": 58.0}
     names, values = list(targets), list(targets.values())
-    default_moved = api.kinematics.set_named_torsions(pose_stack, 0, 2, names, values)
+    # The sixth positional argument selects the forest, even when it is None.
+    default_moved = api.kinematics.set_named_torsions(
+        pose_stack, 0, 2, names, values, None
+    )
     reversed_moved = api.kinematics.set_named_torsions(
-        pose_stack, 0, 2, names, values, fold_forest=reversed_ff
+        pose_stack, 0, 2, names, values, reversed_ff
     )
 
     # both trees drive the torsion to the requested value

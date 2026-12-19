@@ -153,6 +153,17 @@ def test_na_sampler_chi_level_widens_the_rotamer_set(rna_pdb, sample):
     assert expanded.sum() == 3 * baseline.sum()
 
 
+def test_single_rna_nucleotide_respects_proton_expansion_budget(
+    api, backend, default_database, device
+):
+    # Both termini and the ribose supply a hydroxyl. Expanding all three
+    # would give 9**3 combinations, above the default expansion limit of 100.
+    pose = api.extended_pose_stack_from_sequences("a[RA]", device=device)
+    sampler = backend.na_sampler(default_database, chi_sample_level=1)
+    _, _, _, chi = sampler.sample_chi_for_poses(pose, _set_task(pose, sampler))
+    assert len(np.unique(to_numpy(chi)[:, 1:], axis=0)) == 3**3
+
+
 def test_na_sampler_measures_only_enabled_na_puckers(
     protein_dna_pdb, default_database, backend, monkeypatch
 ):

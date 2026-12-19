@@ -6,13 +6,14 @@ import pytest
 import torch
 
 from tmol import (
+    extended_pose_stack_from_sequences,
     pose_stack_from_file,
     beta2016_score_function,
     pack_rotamers,
     PackerTask,
     PackerPalette,
 )
-from tmol.pack.rotamer._opth_sampler import OptHSampler
+from tmol.pack.rotamer._samplers import OptHSampler
 from tmol.pack import PreparedOptHTask
 
 
@@ -104,11 +105,26 @@ def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
         PreparedOptHTask(pose, flip_NHQ=False, state={**state, "annotations": None})
 
 
-def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):
-    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
-    prepared = PreparedOptHTask(pose, flip_NHQ=False)
-    pose.inter_block_bondsep.bondsep.add_(0)
+@pytest.mark.parametrize("dense", (False, True))
+def test_prepared_opth_rejects_bondsep_edits(torch_device, dense):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    if dense:
+        pose.inter_block_bondsep = pose.inter_block_bondsep.to_dense()
+    distances = pose.inter_block_bondsep if dense else pose.bondsep
+    with torch.inference_mode():
+        prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    prepared.bind(pose)
+    restored = PreparedOptHTask(pose, state=prepared.snapshot(), flip_NHQ=False)
+    distances.add_(0)
     with pytest.raises(ValueError, match="inter_block_bondsep"):
-        prepared.bind(pose)
+        restored.bind(pose)
     with pytest.raises(ValueError, match="inter_block_bondsep"):
         prepared.snapshot()
+
+
+def test_prepared_opth_requires_versioned_topology(torch_device):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device)
+    with torch.inference_mode():
+        frozen = pose.clone()
+    with pytest.raises(ValueError, match="inference_mode"):
+        PreparedOptHTask(frozen)

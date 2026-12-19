@@ -24,12 +24,12 @@
 #include <tmol/kernels/lbfgs_armijo.hh>
 #include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/kernels/score_bonded.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #include <tmol/kinematics/compiled/native_pose_kinematics.impl.hh>
 #include <tmol/pack/rotamer/conformer_dofs.hh>
 #include <tmol/pack/rotamer/dunbrack/dispatch.impl.hh>
-#include <tmol/score/common/connected_rotamer_dispatch.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
@@ -317,37 +317,22 @@ auto exact_pose_typed(
   return detail::dispatch_exact(op_id, backbone, bonded, dunbrack, connection);
 }
 
-// Expand sparse counts to offsets and, when needed, the owner of each row.
-template <Device D, size_t N>
-int scan_counts(
-    ContextManager& mgr,
-    const TPack<int64_t, N, D>& counts,
-    TPack<int64_t, N, D>& offsets,
-    int cells,
-    const char* label) {
-  if (!cells) return 0;
-  auto total = KernelOps<D>::template scan_and_return_total<
-      portable::scan_type::exclusive>(
-      mgr,
-      counts.view.data(),
-      offsets.view.data(),
-      cells,
-      portable::plus_t<int64_t>());
-  return score::common::checked_dispatch_size(total, label);
+namespace detail {
+template <Device D>
+auto bonded_dispatch(ContextManager& mgr, const std::vector<Tensor>& a) {
+  // Select the topology in the same order as the DLPack adapter.
+  TORCH_CHECK(a.size() >= 13, "missing bonded rotamer topology");
+  const TensorRef fields[] = {
+      to_ref(a[4]),
+      to_ref(a[5]),
+      to_ref(a[6]),
+      to_ref(a[9]),
+      to_ref(a[11]),
+      to_ref(a[12]),
+      to_ref(a[2])};
+  return kernels::connected_rotamer_dispatch<D, TorchPack>(mgr, {{fields, 7}});
 }
-
-template <typename Int, Device D, size_t N>
-TPack<Int, 1, D> dispatch_owners(
-    ContextManager& mgr,
-    const TPack<int64_t, N, D>& offsets,
-    int cells,
-    int total) {
-  auto owners = TPack<Int, 1, D>::empty({total});
-  if (total > 0)
-    KernelOps<D>::load_balance_into(
-        mgr, total, offsets.view.data(), cells, owners.view.data());
-  return owners;
-}
+}  // namespace detail
 
 template <Device D, typename Real>
 std::vector<Tensor> exact_rotamer_forward_typed(
@@ -374,39 +359,24 @@ std::vector<Tensor> exact_rotamer_forward_typed(
   auto block_type_ind_for_rot = tv<I, 1, D>(a[6]);
   auto n_rots_for_block = tv<I, 2, D>(a[9]);
   int64_t const n_atoms = rot_coords.size(0), n_rots = rot_coord_offset.size(0);
-  int64_t const n_poses = first_rot_for_block.size(0),
-                max_n_blocks = first_rot_for_block.size(1);
+  int64_t const n_poses = first_rot_for_block.size(0);
   ContextManager mgr;
 
   auto backbone = [&]() -> std::vector<Tensor> {
     using namespace score::backbone_torsion::potentials;
     auto views = detail::bb_views<D, Real>(a, 13);
-    auto lockstep = tv<I, 2, D>(a[11]), btype = tv<I, 2, D>(a[12]);
-    auto conns = std::get<0>(views);
-    auto upper = std::get<1>(views).upper;
-    auto counts = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
-    int const cells = score::common::checked_dispatch_product(
-        n_poses, max_n_blocks, "backbone-torsion count dispatch");
-    backbone_rotamer_count_native<KernelOps, D, Real, I>(
-        mgr, n_rots_for_block, btype, conns, upper, counts.view, lockstep);
-    auto offsets = TPack<int64_t, 2, D>::zeros({n_poses, max_n_blocks});
-    int const total = scan_counts(
-        mgr, counts, offsets, cells, "backbone-torsion output dispatch");
-    auto blk_for_disp = dispatch_owners<I>(mgr, offsets, cells, total);
-    auto disp = TPack<I, 2, D>::zeros({3, total});
-    backbone_rotamer_fill_native<KernelOps, D, Real, I>(
+    auto lockstep = tv<I, 2, D>(a[11]);
+    auto candidates = kernels::backbone_rotamer_dispatch<D, TorchPack>(
         mgr,
-        first_rot_for_block,
         n_rots_for_block,
-        btype,
-        conns,
-        upper,
-        offsets.view,
-        blk_for_disp.view,
-        disp.view,
+        tv<I, 2, D>(a[12]),
+        std::get<0>(views),
+        std::get<1>(views).upper,
+        first_rot_for_block,
         lockstep);
+    auto& disp = std::get<1>(candidates);
     int64_t const n_V =
-        topology_only ? 0 : (output_block_pair ? total : n_poses);
+        topology_only ? 0 : (output_block_pair ? disp.view.size(1) : n_poses);
     auto V = make_buf<Real, 2, D>({2, n_V}, !topology_only);
     bool const acc = !topology_only && compute_derivs && !output_block_pair;
     auto dV = make_buf<Vec<GradReal, 3>, 2, D>({2, acc ? n_atoms : 0}, acc);
@@ -436,38 +406,10 @@ std::vector<Tensor> exact_rotamer_forward_typed(
   };
   auto bonded = [&](auto spec) -> std::vector<Tensor> {
     using Term = decltype(spec);
-    auto lockstep = tv<I, 2, D>(a.at(11));
-    auto conns = tv<Vec<I, 2>, 3, D>(a.at(12));
-    int const max_intxns = score::common::checked_dispatch_product(
-        n_rots, int(conns.size(2)) + 1, "bonded rotamer count dispatch");
-    auto counts = TPack<int64_t, 1, D>::zeros({max_intxns});
-    auto offsets = TPack<int64_t, 1, D>::zeros({max_intxns});
-    score::common::connected_rotamer_count_native<KernelOps, D, Real, I>(
-        mgr,
-        block_ind_for_rot,
-        pose_ind_for_rot,
-        block_type_ind_for_rot,
-        n_rots_for_block,
-        lockstep,
-        conns,
-        counts.view);
-    int const total = scan_counts(
-        mgr, counts, offsets, max_intxns, "bonded rotamer output dispatch");
-    auto rotconn = dispatch_owners<I>(mgr, offsets, max_intxns, total);
-    auto disp = TPack<I, 2, D>::zeros({3, total});
-    score::common::connected_rotamer_fill_native<KernelOps, D, Real, I>(
-        mgr,
-        first_rot_for_block,
-        block_ind_for_rot,
-        pose_ind_for_rot,
-        lockstep,
-        conns,
-        offsets.view,
-        rotconn.view,
-        disp.view);
+    auto [rotconn, disp] = detail::bonded_dispatch<D>(mgr, a);
     constexpr int ch = Term::channels;
     int64_t const n_V =
-        topology_only ? 0 : (output_block_pair ? total : n_poses);
+        topology_only ? 0 : (output_block_pair ? disp.view.size(1) : n_poses);
     auto V = make_buf<Real, 2, D>({ch, n_V}, !topology_only);
     bool const acc = !topology_only && compute_derivs && !output_block_pair;
     auto dV = make_buf<R3, 2, D>({ch, acc ? n_atoms : 0}, acc);
@@ -556,8 +498,8 @@ std::vector<Tensor> exact_rotamer_forward_typed(
     int const cand = score::common::checked_dispatch_product(
         n_rots, max_e, "connection candidates");
     auto offsets = TPack<int64_t, 1, D>::zeros({n_rots});
-    int const total =
-        scan_counts(mgr, counts, offsets, int(n_rots), "connection output");
+    int const total = kernels::scan_counts(
+        mgr, counts.view, offsets.view, int(n_rots), "connection output");
     auto disp = TPack<I, 2, D>::zeros({3, total});
     auto meta = TPack<I, 2, D>::zeros({Term::identities, total});
     Term::template topology<true, KernelOps>(
@@ -896,45 +838,29 @@ std::vector<Tensor> expand_constraint_typed(
     const std::vector<Tensor>& args_in, bool expanded) {
   using namespace score::constraint::potentials;
   auto a = contig_vec(args_in);
-  ConstraintCandidateTopology<Int, D> ctx{
-      tv<Vec<Int, 3>, 2, D>(a[0]),
-      tv<Int, 1, D>(a[1]),
-      tv<Int, 1, D>(a[3]),
-      tv<Vec<Int, 3>, 1, D>(a[2]),
-      tv<Int, 2, D>(a[4]),
-      tv<Int, 2, D>(a[5])};
-  int const n =
-      score::common::checked_dispatch_size(a[0].size(0), "constraint rows");
+  std::array<TensorRef, 7> refs;
+  for (size_t i = 0; i < a.size(); ++i) {
+    TORCH_CHECK(
+        a[i].device() == a[0].device()
+            && a[i].scalar_type() == a[0].scalar_type(),
+        "constraint indices must share a device and dtype");
+    refs[i] = to_ref(a[i]);
+  }
+  auto ctx =
+      kernels::bind_constraint_topology<Int, D>({{refs.data(), a.size()}});
   ContextManager mgr;
-  if (!expanded) {
-    auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({n});
-    auto srcs = TPack<Int, 1, D>::empty({n});
-    auto inds = TPack<Vec<Int, 3>, 1, D>::empty({n});
-    constraint_candidate_fill_native<KernelOps, D, Int, Int>(
-        mgr, ctx, false, {}, {}, srcs.view, atoms.view, inds.view);
+  if (expanded) {
+    auto [owners, srcs, atoms, inds] =
+        kernels::constraint_rotamer_dispatch<TorchPack, int64_t>(mgr, ctx);
     return {atoms.tensor, srcs.tensor, inds.tensor};
   }
-  int const gens =
-      score::common::checked_dispatch_product(n, 2, "constraint gens");
-  auto counts = TPack<int64_t, 1, D>::empty({gens});
-  auto offsets = TPack<int64_t, 1, D>::zeros({gens});
-  if (gens)
-    constraint_candidate_count_native<KernelOps, D>(mgr, ctx, counts.view);
-  int const total =
-      scan_counts(mgr, counts, offsets, gens, "expanded constraint rows");
-  auto owners = dispatch_owners<Int>(mgr, offsets, gens, total);
-  auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({total});
-  auto srcs = TPack<Int, 1, D>::empty({total});
-  auto inds = TPack<Vec<int64_t, 3>, 1, D>::empty({total});
-  constraint_candidate_fill_native<KernelOps, D, Int, int64_t>(
-      mgr,
-      ctx,
-      true,
-      offsets.view,
-      owners.view,
-      srcs.view,
-      atoms.view,
-      inds.view);
+  int const n = score::common::checked_dispatch_size(
+      ctx.atoms.size(0), "constraint rows");
+  auto atoms = TPack<Vec<Int, 4>, 1, D>::empty({n});
+  auto srcs = TPack<Int, 1, D>::empty({n});
+  auto inds = TPack<Vec<Int, 3>, 1, D>::empty({n});
+  constraint_candidate_fill_native<KernelOps, D, Int, Int>(
+      mgr, ctx, false, {}, {}, srcs.view, atoms.view, inds.view);
   return {atoms.tensor, srcs.tensor, inds.tensor};
 }
 

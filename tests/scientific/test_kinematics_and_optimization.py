@@ -151,6 +151,14 @@ def test_kinematics_forward_inverse_and_dof_ad(backend, api, name, case):
         )
 
 
+def test_cartesian_minimization_rejects_block_mask(api, six_residues):
+    pose = six_residues
+    score = api.beta2016_score_function(device=pose.device)
+    mask = pose.block_coord_offset > 0
+    with pytest.raises(ValueError, match="coord_mask"):
+        api.run_cart_min(pose, score, coord_mask=mask, optimizer_kwargs={"max_iter": 1})
+
+
 @pytest.mark.parametrize("optimizer", ("armijo", "strong_wolfe"))
 def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     """Verify full and masked Cartesian minimization lowers energy & preserves frozen atoms."""

@@ -10,19 +10,10 @@ from tmol.score.common._cuda_graph import capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
-    _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import (
-    _hbond_tiles,
-    _lk_ball_tiles,
-    _lk_ball_scoring_tiles,
-    _water_torsions,
-)
-from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pose.bond_separation import InterBlockBondsep
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS
+from tmol_core.scoring.channels import NATIVE_SCORES
 from tmol_core.scoring.plan import (
-    PLAN_BACKBONE,
     PLAN_BONDED_SPECS,
     PLAN_GENBONDED,
     PLAN_HAS_OFFSET,
@@ -30,11 +21,14 @@ from tmol_core.scoring.plan import (
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
     PLAN_SPATIAL,
-    PLAN_SPEC_BY_CLASSNAME,
     PairTopology,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
+    hbond_payload,
+    ljlk_elec_payload,
+    lk_ball_payload,
     plan_weight_slots,
+    split_plan_terms,
 )
 
 
@@ -64,47 +58,26 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
     return torch.nn.functional.pad(t, pad, value=fill).contiguous()
 
 
-def _bonded_payload(module, bit, ports):
-    # Backbone has an extra block type table before its connections.
-    start = 2 if bit == PLAN_BACKBONE else 1
+def _bonded_payload(module, spec, ports):
+    start = 1 + NATIVE_SCORES[spec.key].block_type_prefix
     params = module.term_parameters[start : module._movable_blocks_slot]
     table = _pad_dim1(_i32(params[0]), ports, -1)
     arrays = [_f_or_i32(t) for t in params[1:]]
-    if bit == PLAN_GENBONDED:
+    if spec.bit == PLAN_GENBONDED:
         for i in (5, 6):
             arrays[i] = _pad_dim1(arrays[i], ports, 0)
     return (table, *arrays)
 
 
 def _hydrogen_bond_payload(module, bit, ports):
-    pose, hb, data = module.term_parameters[:3]
-    owner = module.term_score_poses.__self__
-    pbt = pose.packed_block_types
-    _, n_conn, conn_atom, *bonds = native_bond_inputs(pbt)
-    prefix = (
-        _i32(n_conn),
-        _pad_dim1(_i32(conn_atom), ports, -1),
-        *map(_i32, bonds),
-        _i32(hb.is_hydrogen),
-    )
+    p = module.term_parameters
     if bit == PLAN_HBOND:
-        return (
-            *prefix,
-            _i32(pbt.bond_separation),
-            *map(_i32, _hbond_tiles(hb)),
-            *map(_c, owner._param_tables(torch.float32)),
-            _i32(data),
+        arrays = hbond_payload(p, index=_i32, real=_c, polynomial=_c)
+    else:
+        arrays = lk_ball_payload(
+            p, index=_i32, real=_c, torsion=lambda t: _c(t.reshape(-1))
         )
-    gp = owner.ljlk_param_resolver.global_params
-    return (
-        *prefix,
-        *map(_i32, _lk_ball_tiles(hb)),
-        _c(owner._lk_ball_water_gen_global_params),
-        *(_c(t.reshape(-1)) for t in _water_torsions(gp)),
-        _i32(pbt.bond_separation),
-        *map(_f_or_i32, _lk_ball_scoring_tiles(data)),
-        _c(owner._lk_ball_global_params),
-    )
+    return (arrays[0], _pad_dim1(arrays[1], ports, -1), *arrays[2:])
 
 
 class _WholePosePlanFunction(torch.autograd.Function):
@@ -118,7 +91,8 @@ class _WholePosePlanFunction(torch.autograd.Function):
             [c, plan_w, *tensors], term_mask, flags, shared_reach, needs_grad, precise
         )
         if needs_grad:
-            ctx.save_for_backward(c, outs[1])
+            # Check in-place edits to the original view, even when c is a copy.
+            ctx.save_for_backward(coords, outs[1])
         return outs[0]
 
     @staticmethod
@@ -311,41 +285,21 @@ class WholePosePlan:
         movable_blocks: torch.Tensor | None,
         *,
         plan_op,
-        is_custom_call,
     ) -> "WholePosePlan | None":
         if plan_op is None or not term_modules:
             return None
-        by_key: dict[str, tuple[torch.nn.Module, int]] = {}
-        extra_terms: list[tuple[torch.nn.Module, int, int]] = []
-        row = 0
+        entries = []
         for m in term_modules:
             if isinstance(m, ZeroTermPoseScoringModule):
-                row += int(m.shape[0])
+                entries.append((None, None, int(m.shape[0])))
                 continue
             n_st = getattr(m, "n_score_types", None)
             if n_st is None:
                 return None
-            spec = PLAN_SPEC_BY_CLASSNAME.get(getattr(m, "classname", None))
-            if (
-                type(m) is TermWholePoseScoringModule
-                and spec is not None
-                and spec.key not in by_key
-                and not is_custom_call(m)
-            ):
-                by_key[spec.key] = (m, row)
-            else:
-                extra_terms.append((m, row, row + n_st))
-            row += n_st
+            name = m.classname if type(m) is TermWholePoseScoringModule else None
+            entries.append((name, m, n_st))
 
-        if not all(key in by_key for key in FUSED_PAIR_TERMS):
-            for solo in FUSED_PAIR_TERMS:
-                if solo in by_key:
-                    m, r = by_key.pop(solo)
-                    extra_terms.append((m, r, r + m.n_score_types))
-        if "hbond" in by_key and by_key["hbond"][0].term_parameters[2] is None:
-            m, r = by_key.pop("hbond")
-            extra_terms.append((m, r, r + m.n_score_types))
-
+        by_key, extra_terms = split_plan_terms(entries)
         term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
             by_key, lambda k: by_key[k][0].block_neighbor_cutoff
         )
@@ -374,7 +328,7 @@ class WholePosePlan:
         payloads = {}
         try:
             if term_mask & PLAN_LJLK_ELEC:
-                pair = _ljlk_elec_payload(
+                pair = ljlk_elec_payload(
                     by_key["ljlk"][0].term_parameters, by_key["elec"][0].term_parameters
                 )
                 arrays = [_f_or_i32(t) for t in pair]
@@ -386,7 +340,7 @@ class WholePosePlan:
             for spec in PLAN_BONDED_SPECS:
                 if term_mask & spec.bit:
                     payloads[spec.bit] = _bonded_payload(
-                        by_key[spec.key][0], spec.bit, ports
+                        by_key[spec.key][0], spec, ports
                     )
         except _UnsupportedPlan:
             return None

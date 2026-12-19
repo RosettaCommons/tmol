@@ -1,12 +1,12 @@
 """Factories for constructing standard score terms."""
 
-import importlib
 from typing import Any, Dict
 
 import torch
 
 from tmol_core.scoring.channels import TERM_CLASSES
 from tmol.database import ParameterDatabase
+from tmol.score._energy_term import EnergyTerm
 from tmol.score._score_types import ScoreType, _score_types_for_term
 
 
@@ -56,7 +56,7 @@ class _LazyTermCreator(TermCreator):
     def create_term(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
-        term = getattr(importlib.import_module("tmol.score"), TERM_CLASSES[self.key])
+        term = EnergyTerm._registered_term_class(self.key)
         return term(param_db, device=device)
 
 

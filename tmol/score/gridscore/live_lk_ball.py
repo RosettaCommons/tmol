@@ -11,7 +11,7 @@ from tmol_core.scoring.lk_ball import LK_BALL_TYPE_FIELDS, lk_ball_type_columns
 
 from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
-from tmol.score.common._scoring_module import _pose_scoring_parameters
+from tmol_core.scoring.plan import pose_score_inputs
 from tmol.score._standard_terms import (
     LKBallEnergyTerm,
     _water_torsions,
@@ -105,7 +105,7 @@ def _generate_reference_waters(
         # do not inherit a rounded float32 representation of 2.65 A.
         water_gen_global_params = water_gen_global_params.to(torch.float64).clone()
         water_gen_global_params[:, 0] = water_distance
-    topology = _pose_scoring_parameters(pose_stack)
+    topology = pose_score_inputs(pose_stack)
     common = (
         pose_stack.coords.reshape(-1, 3).to(torch.float64).contiguous(),
         *topology[:-1],

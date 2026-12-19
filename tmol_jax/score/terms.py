@@ -56,11 +56,18 @@ from tmol_core.scoring.na_torsion_params import (
     prepare_na_torsion_parameters,
 )
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
-from tmol_core.scoring.plan import PairTopology, rotamer_indices
+from tmol_core.scoring.plan import (
+    PairTopology,
+    elec_tables,
+    fused_radial_tables,
+    ljlk_tables,
+    rotamer_indices,
+)
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
+from tmol_jax.score._execution import zero_scores
 from tmol_jax.score._native import (
     PreciseTermState,
     atom_downstream_of_conn,
@@ -118,10 +125,7 @@ def _ljlk_fields(pbt, database):
 
 def _pose_topology(pose, *, spatial=True):
     """Build the native indices without requiring neighbor tables for bonded terms."""
-    if spatial and not all(
-        isinstance(v, jax.Array) for v in (pose.near_blocks, pose.bondsep)
-    ):
-        return _build_pose_topology(pose, spatial)
+    pose = pose._snapshot_host_topology()
     key = "native_nonbonded_topology" if spatial else "native_bonded_topology"
     return pose._cached(key, lambda: _build_pose_topology(pose, spatial))
 
@@ -192,6 +196,7 @@ def _radial_inputs(pose):
         t.first_rot_block_type,
         t.near_blocks,
         t.bondsep,
+        t.n_atoms,
     )
 
 
@@ -207,16 +212,7 @@ def _elec_chemistry(pose, database):
             database.scoring.genbonded.rosetta_typed,
             chem_db=pbt.chem_db,
         )
-        arrays = (
-            pbt.n_atoms,
-            pbt.n_conn,
-            pbt.conn_atoms,
-            elec.all_ligand_typed,
-            elec.charges,
-            elec.inter,
-            elec.intra,
-            elec.global_parameters,
-        )
+        arrays = (*elec_tables(pbt, elec), elec.global_parameters)
         return jax.device_put(arrays, device), float(elec.global_parameters[0, 4])
 
     return prepared_palette(
@@ -239,15 +235,10 @@ def _ljlk_chemistry(pose, database, soft_repulsive):
             pbt.max_n_atoms,
             database.scoring.genbonded.rosetta_typed,
         )
-        arrays = (
-            pbt.n_atoms,
-            pbt.n_conn,
-            pbt.conn_atoms,
-            generic,
-            pbt.atom_types,
-            paths,
-            params,
-        )
+        atom_types = pbt.atom_types
+        if atom_types.dtype != np.int32:
+            atom_types = check_int32(atom_types, "LJ/LK atom type indices exceed int32")
+        arrays = ljlk_tables(pbt, atom_types, paths, generic, params)
         # Standard and soft repulsion differ by one scalar in the global row.
         gp = database.scoring.ljlk.global_parameters
         standard = native_ljlk_global_parameters(gp)
@@ -264,19 +255,7 @@ def prepare_nonbonded(pose, database, *, soft_repulsive=False):
     topo = _radial_inputs(pose)
     ljlk, lj_reach = _ljlk_chemistry(pose, database, soft_repulsive)
     elec, elec_reach = _elec_chemistry(pose, database)
-    n_atoms, n_conn, conn_atoms, generic, atom_types, paths, lj, globals_ = ljlk
-    params = (
-        *topo,
-        n_atoms,
-        atom_types,
-        n_conn,
-        conn_atoms,
-        paths,
-        generic,
-        lj,
-        globals_,
-        *elec[4:],
-    )
+    params = (*topo, *fused_radial_tables(ljlk, elec))
     precise = pose.coords.device.platform == "gpu"
     for target in ("tmol_nonbonded", "tmol_nonbonded_weighted"):
         register(target)
@@ -346,24 +325,34 @@ class _PairEnergyTerm(_NativeEnergyTerm):
         )
 
 
+def radial_payload(layout, tables):
+    """The standalone JAX kernels take connection metadata before atom data."""
+    if layout == "elec":
+        charges, n_conn, conn, inter, intra, flags, gp = tables
+        return n_conn, conn, flags, charges, inter, intra, gp
+    types, n_conn, conn, paths, flags, params, gp = tables
+    return n_conn, conn, flags, types, paths, params, gp
+
+
 class _IndependentNonbondedTerm(_PairEnergyTerm):
     soft_repulsive = False
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        electrostatic = self._native.pair_layout == "elec"
-        topo = _radial_inputs(pose_stack)
-        if electrostatic:
+    def _radial_tables(self, pose_stack):
+        if self._native.pair_layout == "elec":
             chem, reach = _elec_chemistry(pose_stack, self.param_db)
-            pose_stack.packed_block_types.elec_partial_charge = chem[4]
-        else:
-            chem, reach = _ljlk_chemistry(
-                pose_stack, self.param_db, self.soft_repulsive
-            )
+            pose_stack.packed_block_types.elec_partial_charge = chem[0]
+            return chem, reach
+        return _ljlk_chemistry(pose_stack, self.param_db, self.soft_repulsive)
+
+    def setup_for_pose_stack(self, pose_stack, pbt=None):
+        layout = self._native.pair_layout
+        topo = _radial_inputs(pose_stack)
+        chem, reach = self._radial_tables(pose_stack)
         register(self._target)
-        precise = not electrostatic and pose_stack.coords.device.platform == "gpu"
+        precise = layout != "elec" and pose_stack.coords.device.platform == "gpu"
         if precise:
             register(self._target + "_precise")
-        return NonbondedState((*topo, *chem), reach, precise)
+        return NonbondedState((*topo, *radial_payload(layout, chem)), reach, precise)
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
@@ -827,7 +816,6 @@ def na_packed_state(pbt, database, device):
 
 class NaTorsionEnergyTerm(EnergyTerm):
     _term_key = "na_torsion"
-    _is_stock = True
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
@@ -880,14 +868,12 @@ class NaTorsionEnergyTerm(EnergyTerm):
                 attributes=term_state.attributes,
             )
             if term_state.parameters
-            else jnp.zeros((2, coords.shape[0]), coords.dtype)
+            else zero_scores(coords, (2, coords.shape[0]))
         )
         return dict(zip(cls.score_types_provided(), vals))
 
 
 class _ResidueEnergyTerm(EnergyTerm):
-    _is_stock = True
-
     def __init__(self, param_db):
         super().__init__(param_db)
         self.setup_residue(param_db)

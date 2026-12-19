@@ -289,6 +289,7 @@ def build_rotamers(poses, task, chem_db=None):
     """Build task-selected coordinates using a bounded reusable execution plan."""
     if isinstance(poses.coords, jax.core.Tracer):
         raise TypeError("conformer assembly requires eager coordinates")
+    poses = poses._snapshot_host_topology()
     cache_owner = task
     if isinstance(task, PackerTask):
         task = SetPackerTask.from_packer_task(task)

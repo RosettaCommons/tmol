@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-import importlib
+from functools import partial
 import weakref
 
 import jax
@@ -16,7 +16,6 @@ from tmol_core.scoring.channels import (
     NATIVE_CHANNEL_ORDER,
     SCORE_OPTIONS,
     TERM_FOR_CHANNEL,
-    TERM_CLASSES,
 )
 from tmol_core.scoring.plan import (
     PLAN_BONDED_SPECS,
@@ -35,7 +34,7 @@ from tmol_core.scoring.score_function import (
     normalized_movable_blocks,
 )
 from tmol_jax._compilation import jit_without_autotuning
-from ._execution import WholePoseScorer, render_execution
+from ._execution import WholePoseScorer, render_execution, zero_scores
 from .energy_term import EnergyTerm
 from .score_types import ScoreType
 
@@ -51,21 +50,11 @@ def _all_finite(x):
 
 def _term_spec_entry(term, pose_stack):
     # Cached stock executors must not close over a particular pose.
-    if (
-        term._is_stock
-        and type(term).evaluate.__func__ is not EnergyTerm.evaluate.__func__
-    ):
-        evaluate = type(term).evaluate
-    else:
-
-        def evaluate(state, coords, **kwargs):
-            if kwargs:
-                return term.evaluate(state, coords, **kwargs)
-            return term(pose_stack, state, coords)
-
+    # An inherited weighted kernel would bypass a custom __call__ or evaluate.
+    stock = term._is_stock
     return (
-        evaluate,
-        getattr(term, "weighted_energy", None),
+        type(term).evaluate if stock else partial(term, pose_stack),
+        getattr(term, "weighted_energy", None) if stock else None,
         tuple(term.score_types_provided()),
         term._is_spatial,
         term.takes_movable_blocks(),
@@ -130,12 +119,8 @@ def _evaluate_whole_pose(coords, prepared, sum_terms, apply_weights, plan):
             energies.update(evaluate(state, coords, **extra))
     selected = tuple(st for st in channels if st not in combined)
     if not selected:
-        result = sum(
-            weighted_terms,
-            jnp.zeros(
-                (coords.shape[0],) if sum_terms else (0, coords.shape[0]), coords.dtype
-            ),
-        )
+        shape = (coords.shape[0],) if sum_terms else (0, coords.shape[0])
+        result = sum(weighted_terms) if weighted_terms else zero_scores(coords, shape)
     else:
         values = jnp.stack([energies[st] for st in selected])
         if apply_weights:
@@ -315,11 +300,11 @@ class ScoreFunction(ScoreTermLifecycle):
         cloned.set_options(copy.deepcopy(self.term_options))
         cloned._weights = self._weights.copy()
         for term in self.all_terms():
-            st = term.score_types_provided()[0]
-            cloned.retrieve_term_for_score_type(st)
-            other = cloned._term_for_channel(st)
-            if type(other) is type(term) and hasattr(term, "_preparations"):
-                other._preparations._entries.update(term._preparations._entries)
+            # The first channel need not be the one that selected this implementation.
+            other = copy.copy(term)
+            if hasattr(term, "_preparations"):
+                other._preparations = term._preparations.copy()
+            cloned._add_term(term.score_types_provided()[0], other)
         return cloned
 
     def set_options(self, options):
@@ -344,10 +329,10 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def _create_term_for_score_type(self, score_type):
         key = TERM_FOR_CHANNEL[score_type.name]
-        module = ".constraint" if key == "constraint" else ".terms"
-        return getattr(importlib.import_module(module, __package__), TERM_CLASSES[key])(
-            self._param_db
-        )
+        return EnergyTerm._registered_term_class(key)(self._param_db)
+
+    def _all_stock_terms(self):
+        return all(t._is_stock for t in self.all_terms())
 
     def weights_tensor(self):
         return jnp.asarray(
@@ -401,9 +386,11 @@ class ScoreFunction(ScoreTermLifecycle):
         _precise_gradient=False,
     ):
         """Return an unjitted coords -> scores callable with frozen configuration."""
+        pose_stack = pose_stack._snapshot_host_topology()
         channels = tuple(self.all_score_types())
         weights = dict(self._weights)
-        fused_terms = self._fused_nonbonded_terms()
+        stock = self._all_stock_terms()
+        fused_terms = self._fused_nonbonded_terms() if stock else ()
         device, shape = pose_stack.coords.device, pose_stack.coords.shape
         with jax.default_device(device):
             entries = self._setup(
@@ -434,15 +421,14 @@ class ScoreFunction(ScoreTermLifecycle):
             )
 
         terms = tuple(t for t, _ in entries)
-        cache = self._executors if all(t._is_stock for t in terms) else None
+        cache = self._executors if stock else None
         mask = normalized_movable_blocks(
             pose_stack, movable_blocks, collapse_all_movable=True
         )
         n_spatial = int(has_fused_terms) + sum(t._is_spatial for t in terms)
         shared_reach = neighbor_topology = pose_block_neighbors = None
-        if cache is not None and (
-            (n_spatial >= 2 and pose_stack.block_type_ind.shape[1] > 1)
-            or (mask is not None and n_spatial >= 1)
+        if (mask is not None and n_spatial >= 1) or (
+            stock and n_spatial >= 2 and pose_stack.block_type_ind.shape[1] > 1
         ):
             shared_reach, neighbor_topology, pose_block_neighbors = (
                 _prepare_shared_neighbors(pose_stack, entries, fused_state)
@@ -592,7 +578,9 @@ class ScoreFunction(ScoreTermLifecycle):
 
         def reweight(other_sfxn, s_terms, a_weights):
             if (
-                tuple(other_sfxn.all_score_types()) != channels
+                not stock
+                or not other_sfxn._all_stock_terms()
+                or tuple(other_sfxn.all_score_types()) != channels
                 or bool(other_sfxn._fused_nonbonded_terms()) != has_fused_terms
                 or other_sfxn.term_options != options_snap
                 or other_sfxn._param_db is not param_db_ref()

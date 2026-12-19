@@ -81,6 +81,20 @@ def test_reused_packed_set_does_not_hide_missing_charges(
     )
 
 
+@pytest.mark.jax_only
+def test_ljlk_normalizes_wide_atom_type_indices(backend, default_database, ala_pose):
+    pbt = ala_pose.packed_block_types
+    types = to_numpy(pbt.atom_types).astype(np.int64)
+    prepare = backend.prepare_term("ljlk", default_database)
+    pbt.atom_types = types + 2**32
+    with pytest.raises(OverflowError, match="atom type indices"):
+        prepare(ala_pose)
+
+    pbt.atom_types = types
+    state = prepare(ala_pose)
+    assert all(p.dtype != np.int64 for p in state.parameters)
+
+
 def test_explicit_zero_charges_and_unused_bad_rows_allowed(
     backend, default_database, ala
 ):

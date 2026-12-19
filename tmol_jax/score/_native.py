@@ -96,6 +96,14 @@ jax.tree_util.register_pytree_node(
 )
 
 
+def fixed_params(params, dtype):
+    """Only coordinates carry derivatives. Cast floating tables to their precision."""
+    tables = tuple(
+        p.astype(dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p for p in params
+    )
+    return jax.lax.stop_gradient(tables)
+
+
 def coordinate_energy(
     target,
     coords,
@@ -111,12 +119,6 @@ def coordinate_energy(
         raise TypeError(
             "native molecular scoring requires float32 or float64 coordinates"
         )
-    parameters = tuple(
-        jax.lax.stop_gradient(
-            p.astype(coords.dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p
-        )
-        for p in parameters
-    )
     prefix = () if channels == 1 else (channels,)
     shape = jax.ShapeDtypeStruct(prefix + coords.shape[:1], coords.dtype)
 
@@ -148,7 +150,7 @@ def coordinate_energy(
         value, gradient = evaluate(primals[0], primals[1:], True)
         return value, jnp.sum(gradient * tangents[0], axis=(-2, -1))
 
-    return energy(coords, *parameters)
+    return energy(coords, *fixed_params(parameters, coords.dtype))
 
 
 def precise_coordinate_energy(
@@ -191,6 +193,7 @@ def precise_coordinate_energy(
 
 def pose_arguments(pose):
     """Flattened coordinate offsets and pose/block indices for native kernels."""
+    pose = pose._snapshot_host_topology()
     return pose._cached("native_pose_arguments", lambda: _pose_arguments(pose))
 
 

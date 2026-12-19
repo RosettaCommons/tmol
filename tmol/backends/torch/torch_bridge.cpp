@@ -920,22 +920,12 @@ std::vector<Tensor> na_rotamer_topology_op(std::vector<Tensor> args) {
 }
 
 std::tuple<Tensor, Tensor, Tensor> expand_constraint_op(
-    Tensor atoms,
-    Tensor n_unique,
-    Tensor unique_blocks,
-    Tensor coord_offsets,
-    Tensor n_conformers,
-    Tensor first_conformer,
-    bool expanded) {
-  std::vector<Tensor> args = {
-      atoms,
-      n_unique,
-      unique_blocks,
-      coord_offsets,
-      n_conformers,
-      first_conformer};
+    std::vector<Tensor> args, bool expanded) {
+  TORCH_CHECK(
+      args.size() == 6 || (expanded && args.size() == 7),
+      "expected constraint topology and optional rotamer groups");
   auto res = dispatch_device(
-      atoms, [&](auto d) { return d.expand_constraint(args, expanded); });
+      args[0], [&](auto d) { return d.expand_constraint(args, expanded); });
   return {res[0], res[1], res[2]};
 }
 

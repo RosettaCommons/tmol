@@ -8,11 +8,12 @@ import os
 import sys
 import threading
 from typing import Callable, Sequence, TypeVar
-import warnings
+import weakref
 
 import torch
 
 from tmol.database import ParameterDatabase
+from tmol_core.pose.constraints import ConstraintSet
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._mps_offload import (
     ROTAMER_SCORE_TYPES as _MPS_ROTAMER_SCORE_TYPES,
@@ -21,16 +22,16 @@ from tmol.score._mps_offload import (
     OffloadedWholePoseScoringModule,
     OffloadPlan,
     mps_offload_enabled,
-    to_mps,
 )
 from tmol.score._score_types import ScoreType
-from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
+from tmol.score.common._cuda_graph import capture_scoring_graphs, replay_scoring_graph
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
-    _ljlk_elec_payload,
     _iter_rotamer_dispatches,
-    _scoring_weights,
+    _parameter_versions,
+    _parameters_changed,
+    _reusable_setup,
 )
 from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
 from tmol.score.terms import ScoreTermFactory
@@ -42,14 +43,14 @@ from tmol_core.pack.streaming import (
     PACK_ROTAMER_BLOCK_PAIR_WINDOW as _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
     packing_windows,
 )
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_name
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS
+from tmol_core.scoring.plan import FUSED_PAIR_NAMES, ljlk_elec_payload
 from tmol_core.scoring.score_function import (  # noqa: F401
     SFXN_FORMAT_VERSION,
     ScoreTermLifecycle,
     normalized_movable_blocks,
 )
 
-_PAIR_NAMES = tuple(term_name(key) for key in FUSED_PAIR_TERMS)
 _PAIR_WIDTHS = tuple(len(TERM_CHANNELS[key]) for key in FUSED_PAIR_TERMS)
 
 _CUDA_ROTAMER_LAYOUT_DEDUP_MIN_BYTES = 16 * 1024 * 1024
@@ -427,6 +428,50 @@ def _reduce_weighted_fused(
     return _weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
 
 
+class _RenderedTerms:
+    """Own the score weights and track edits to rendered term parameters."""
+
+    @_reusable_setup
+    def _init_terms(self, weights, term_modules):
+        self._weights = torch.nn.Parameter(
+            weights.detach().clone(), requires_grad=False
+        )
+        self.term_modules = tuple(term_modules)
+        self._score_parameters = _parameter_versions(
+            p.constraint_params if isinstance(p, ConstraintSet) else p
+            for term in self.term_modules
+            for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
+        )
+
+    @property
+    def weights(self):
+        return self._weights
+
+    @weights.setter
+    def weights(self, value):
+        # Plans and Metal transfers check the version. An inference tensor has
+        # no counter and cannot be saved for coordinate gradients either.
+        if value.is_inference():
+            with torch.inference_mode(False):
+                value = value.clone()
+        self._weights = value
+
+    def _has_custom_calls(self):
+        # Hooks can be installed on individual terms after rendering or capture.
+        return _global_score_hooks() or any(
+            _score_module_has_custom_call(m) for m in self.term_modules
+        )
+
+    def _requires_eager_terms(self):
+        # A caller can enable gradients after rendering. Native plans cache
+        # casts even in inference, and parallel backward returns only dE/dxyz.
+        return self._has_custom_calls() or _parameters_changed(self._score_parameters)
+
+    @property
+    def _has_trainable_term_parameters(self):
+        return any(p.requires_grad for p in self._score_parameters)
+
+
 class _SharedBlockNeighbors:
     """Build one neighbor list for active pair terms or a movable subset."""
 
@@ -480,7 +525,7 @@ def _is_ljlk_elec_pair(first, second):
     return (
         getattr(first, "classname", None),
         getattr(second, "classname", None),
-    ) == _PAIR_NAMES
+    ) == FUSED_PAIR_NAMES
 
 
 def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
@@ -492,17 +537,38 @@ def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
     return not any(p.requires_grad for t in (first, second) for p in t.parameters())
 
 
-def _reusable_setup(fn):
-    """Keep cached parameters and block annotations usable by later autograd calls."""
+class _RenderedTopology:
+    """Track the original index tensors without retaining the pose or coordinates."""
 
-    @functools.wraps(fn)
-    def setup(*args, **kwargs):
-        if not torch.is_inference_mode_enabled():
-            return fn(*args, **kwargs)
-        with torch.inference_mode(False), torch.no_grad():
-            return fn(*args, **kwargs)
+    def __init__(self, pose, *, distances=()):
+        self.palette = weakref.ref(pose.packed_block_types)
+        self.shape = pose.coords.shape
+        self.device = pose.coords.device
+        fields = ("block_type_ind", "block_coord_offset", "inter_residue_connections")
+        version = pose._backend().array_version
+        self.indices = {}
+        for name in (*fields, *distances):
+            index = getattr(pose, name)
+            self.indices[name] = index, version(index)
 
-    return setup
+    def matches(self, pose):
+        if (
+            self.palette() is not pose.packed_block_types
+            or self.shape != pose.coords.shape
+            or self.device != pose.coords.device
+        ):
+            return False
+        for name, (old, version) in self.indices.items():
+            if version is None or old._version != version:
+                return False
+            new = getattr(pose, name)
+            if old is not new and (
+                not isinstance(new, torch.Tensor)
+                or old.device != new.device
+                or not torch.equal(old, new)
+            ):
+                return False
+        return True
 
 
 class ScoreFunction(ScoreTermLifecycle):
@@ -510,20 +576,20 @@ class ScoreFunction(ScoreTermLifecycle):
 
     _score_type = ScoreType
 
+    @_reusable_setup
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
         device = resolve_device(device)
         self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
         super().__init__(param_db)
-        self._weights_tensor_out_of_date = True
+        self._trainable_weights = {}
         self._weights_tensor = self._weight_indices_tensor = None
         self._device = device
         self._prepared_packed_block_types = None
         self._prepared_versions = self._prepared_block_type_ids = None
         self._prepared_packed_annotation_names = ()
         self._setup_token = object()
-        self._mps_twins = {}
 
     device = property(lambda self: self._device)
 
@@ -540,10 +606,22 @@ class ScoreFunction(ScoreTermLifecycle):
         return value, value
 
     def _store_weight(self, channel, weight):
-        self._weights[channel.value] = weight
-        self._weights_tensor_out_of_date = True
+        # An in-place assignment of a trainable scalar would retain a CopySlices
+        # graph that can only be differentiated once, even after reweighting.
+        if (
+            isinstance(weight, torch.Tensor)
+            and weight.requires_grad
+            and torch.is_grad_enabled()
+        ):
+            self._trainable_weights[channel] = weight.to(self._device, copy=True)
+        else:
+            self._trainable_weights.pop(channel, None)
+            self._weights[channel.value] = weight
+        self._weights_tensor = None
 
     def _read_weight(self, channel):
+        if channel in self._trainable_weights:
+            return self._trainable_weights[channel]
         return self._weights[channel.value]
 
     @_reusable_setup
@@ -553,8 +631,7 @@ class ScoreFunction(ScoreTermLifecycle):
         )
 
     def _term_membership_changed(self):
-        self._weight_indices_tensor = None
-        self._weights_tensor_out_of_date = True
+        self._weights_tensor = self._weight_indices_tensor = None
 
     @staticmethod
     def _render_terms(terms, render_fn):
@@ -562,9 +639,19 @@ class ScoreFunction(ScoreTermLifecycle):
         for term in terms:
             m = render_fn(term)
             m.n_score_types = len(term.score_types())
+            if not getattr(term, "_is_stock", False):
+                # The module can have a standard name but a different kernel.
+                m._custom_score_term = True
             modules.append(m)
         return modules
 
+    def _prepare_pose(self, pose_stack):
+        # All terms must see the same layout, including during a later backward.
+        pose_stack = pose_stack._snapshot_host_topology(versioned=True)
+        self.pre_work_initialization(pose_stack)
+        return pose_stack
+
+    @_reusable_setup
     def render_whole_pose_scoring_module(
         self,
         pose_stack: PoseStack,
@@ -574,62 +661,29 @@ class ScoreFunction(ScoreTermLifecycle):
         include_frozen_energy: bool = True,
     ) -> "WholePoseScoringModule":
         """Render a callable that repeatedly scores one fixed pose topology."""
-        self.pre_work_initialization(pose_stack)
+        pose_stack = self._prepare_pose(pose_stack)
         plan = (
             None
             if cuda_graph
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
-        term_modules = self._render_terms(
-            plan.host_terms if plan else self.all_terms(),
-            lambda t: t.render_whole_pose_scoring_module(pose_stack),
+        terms = self.all_terms()
+        modules = self._render_terms(
+            terms, lambda t: t.render_whole_pose_scoring_module(pose_stack)
         )
-        if plan is not None:
-            weights = self.weights_tensor()
-            host = (
-                _whole_pose_module(
-                    weights[plan.host_lanes],
-                    term_modules,
-                    pose_stack,
-                    mask,
-                    include_frozen_energy,
-                )
-                if term_modules
-                else None
-            )
-            gpu = self._mps_twin(plan).render_whole_pose_scoring_module(
-                to_mps(pose_stack),
-                movable_blocks=None if mask is None else to_mps(mask),
-                include_frozen_energy=include_frozen_energy,
-            )
-
-            def render_host_twin():
-                self.pre_work_initialization(pose_stack)
-                modules = self._render_terms(
-                    plan.gpu_terms,
-                    lambda t: t.render_whole_pose_scoring_module(pose_stack),
-                )
-                return _whole_pose_module(
-                    weights[plan.gpu_lanes],
-                    modules,
-                    pose_stack,
-                    mask,
-                    include_frozen_energy,
-                )
-
-            return OffloadedWholePoseScoringModule(
-                plan, weights, host, gpu, render_host_twin
-            )
         scoring_module = _whole_pose_module(
-            self.weights_tensor(), term_modules, pose_stack, mask, include_frozen_energy
+            self.weights_tensor(), modules, pose_stack, mask, include_frozen_energy
         )
+        if plan is not None and not scoring_module._has_trainable_term_parameters:
+            return _offload_whole_pose(plan, terms, scoring_module)
         if cuda_graph:
             scoring_module.enable_cuda_graphs(
                 pose_stack.coords, mode="both" if cuda_graph is True else cuda_graph
             )
         return scoring_module
 
+    @_reusable_setup
     def render_block_pair_scoring_module(
         self,
         pose_stack: PoseStack,
@@ -637,16 +691,21 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         interaction_only: bool = False,
     ) -> "BlockPairScoringModule":
-        self.pre_work_initialization(pose_stack)
-        term_modules = [
-            t.render_block_pair_scoring_module(
+        pose_stack = self._prepare_pose(pose_stack)
+        term_modules = self._render_terms(
+            self.all_terms(),
+            lambda t: t.render_block_pair_scoring_module(
                 pose_stack, interaction_only=interaction_only
-            )
-            for t in self.all_terms()
-        ]
+            ),
+        )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
         _declare_movable_blocks(term_modules, mask)
-        module = BlockPairScoringModule(self.weights_tensor(), term_modules, mask)
+        module = BlockPairScoringModule(
+            self.weights_tensor(),
+            term_modules,
+            mask,
+            max_n_blocks=pose_stack.max_n_blocks,
+        )
         if (
             interaction_only
             and pose_stack.device.type == "cuda"
@@ -654,8 +713,8 @@ class ScoreFunction(ScoreTermLifecycle):
         ):
             owners = (
                 rendered
-                for term, rendered in zip(self.all_terms(), term_modules)
-                for _ in term.score_types()
+                for rendered in term_modules
+                for _ in range(rendered.n_score_types)
             )
             lanes = [
                 i
@@ -668,59 +727,44 @@ class ScoreFunction(ScoreTermLifecycle):
                 )
         return module
 
+    @_reusable_setup
     def render_rotamer_scoring_module(
         self,
         pose_stack: PoseStack,
         rotamer_set: "RotamerSet",  # noqa: F821
     ) -> "RotamerScoringModule":
-        self.pre_work_initialization(pose_stack)
+        pose_stack = self._prepare_pose(pose_stack)
         plan = self._mps_offload_plan(
             pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
         )
-        term_modules = self._render_terms(
-            plan.host_terms if plan else self.all_terms(),
-            lambda t: t.render_rotamer_scoring_module(pose_stack, rotamer_set),
+        terms = self.all_terms()
+        modules = self._render_terms(
+            terms, lambda t: t.render_rotamer_scoring_module(pose_stack, rotamer_set)
         )
-        if plan is not None:
-            weights = self.weights_tensor()
-            host = (
-                RotamerScoringModule(weights[plan.host_lanes], term_modules)
-                if term_modules
-                else None
-            )
-            gpu = self._mps_twin(plan).render_rotamer_scoring_module(
-                *to_mps((pose_stack, rotamer_set))
-            )
-            return OffloadedRotamerScoringModule(host, gpu)
-        return RotamerScoringModule(self.weights_tensor(), term_modules)
+        weights = self.weights_tensor()
+        cpu = RotamerScoringModule(weights, modules)
+        if plan is None or cpu._has_trainable_term_parameters:
+            return cpu
+        host, gpu = plan.split_modules(terms, modules)
+        return OffloadedRotamerScoringModule(
+            plan,
+            cpu,
+            RotamerScoringModule(weights[plan.host_lanes], host) if host else None,
+            RotamerScoringModule(weights[plan.gpu_lanes].to("mps"), gpu),
+        )
 
     def _mps_offload_plan(self, pose_stack, offloadable, *, rotamer_set=None):
         if (
             self._device.type != "cpu"
             or pose_stack.device.type != "cpu"
-            or self._weights.requires_grad
+            or self._trainable_weights
             or not mps_offload_enabled()
+            or _global_score_hooks()
             or pose_stack.coords.dtype == torch.float64
             or (rotamer_set is not None and rotamer_set.coords.dtype == torch.float64)
         ):
             return None
         return OffloadPlan.for_terms(self.all_terms(), offloadable)
-
-    def _mps_twin(self, plan):
-        score_types = tuple(st for t in plan.gpu_terms for st in t.score_types())
-        twin = self._mps_twins.get(score_types)
-        if twin is None:
-            twin = self._mps_twins[score_types] = ScoreFunction(
-                self._param_db, device=torch.device("mps")
-            )
-            twin._source_options_version = None
-        for st in score_types:
-            twin.set_weight(st, float(self._weights[st.value]))
-        if twin._source_options_version != self._options_version:
-            twin.set_options(dict(self.term_options))
-            twin._source_options_version = self._options_version
-        assert tuple(twin.all_score_types()) == score_types
-        return twin
 
     @_reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
@@ -768,16 +812,20 @@ class ScoreFunction(ScoreTermLifecycle):
         for energy_term in terms:
             energy_term.setup_poses(pose_stack)
 
+    @_reusable_setup
     def weights_tensor(self) -> Tensor[torch.float32][:]:
-        if self._weights_tensor_out_of_date:
+        """Return active weights in kernel order, with fresh edges for autograd."""
+        if self._weights_tensor is None:
+            channels = self.all_score_types()
+            if self._trainable_weights and channels:
+                return torch.stack([self._read_weight(st) for st in channels])
             if self._weight_indices_tensor is None:
                 self._weight_indices_tensor = torch.tensor(
-                    [st.value for st in self.all_score_types()],
+                    [st.value for st in channels],
                     dtype=torch.int64,
                     device=self._device,
                 )
             self._weights_tensor = self._weights[self._weight_indices_tensor]
-            self._weights_tensor_out_of_date = False
         return self._weights_tensor
 
     @classmethod
@@ -802,7 +850,7 @@ def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):
         coords.flatten(start_dim=0, end_dim=-2) if flat_coords is None else flat_coords,
         *common,
         *lp[:3],
-        *_ljlk_elec_payload(lp, ep),
+        *ljlk_elec_payload(lp, ep),
     )
 
 
@@ -812,7 +860,7 @@ class _FusedLJLKAndElecWholePoseModule(torch.nn.Module):
     def __init__(self, ljlk_module, elec_module):
         super().__init__()
         self.ljlk_module, self.elec_module = ljlk_module, elec_module
-        self.classname = "+".join(_PAIR_NAMES)
+        self.classname = "+".join(FUSED_PAIR_NAMES)
         self.block_neighbor_cutoff = max(
             ljlk_module.block_neighbor_cutoff, elec_module.block_neighbor_cutoff
         )
@@ -893,6 +941,7 @@ def _whole_pose_execution_modules(term_modules):
 def _score_module_has_custom_call(module):
     return bool(
         module._compiled_call_impl is not None
+        or "_custom_score_term" in module.__dict__
         or "forward" in module.__dict__
         or module._forward_pre_hooks
         or module._forward_hooks
@@ -919,11 +968,7 @@ def _can_capture_score_term(term):
             type(term) is TermWholePoseScoringModule
             and (
                 isinstance(term.term_score_poses, torch._ops.OpOverloadPacket)
-                or (
-                    getattr(term.term_score_poses, "__func__", None)
-                    is HBondEnergyTerm.pose_score_hbond
-                    and type(term.term_score_poses.__self__) is HBondEnergyTerm
-                )
+                or term.term_score_poses == HBondEnergyTerm._score_hbond_pose
             )
         )
     )
@@ -973,6 +1018,11 @@ def _declare_movable_blocks(term_modules, mask) -> None:
             m._build_static_tails(bool(m._static_tail_f32[-1]))
 
 
+def _empty_score_lanes(coords, *dims):
+    # Keep a zero coordinate derivative. The caller weights the result in place.
+    return coords[:0].reshape(0, coords.shape[0], *dims).clone()
+
+
 def _whole_pose_module(
     weights, term_modules, pose_stack, mask, include_frozen_energy=True
 ):
@@ -991,6 +1041,31 @@ def _whole_pose_module(
     return FrozenContextScoringModule(masked, offset)
 
 
+def _offload_whole_pose(plan, terms, cpu):
+    """Split a finished scorer so both devices use the same frozen reference."""
+    host, gpu = plan.split_modules(terms, cpu.term_modules)
+
+    def part(modules, lanes, device):
+        mask = cpu.movable_blocks
+        scorer = WholePoseScoringModule(
+            cpu.weights[lanes, 0].to(device),
+            modules,
+            movable_blocks=None if mask is None else mask.to(device),
+        )
+        if isinstance(cpu, FrozenContextScoringModule):
+            return FrozenContextScoringModule(
+                scorer, cpu._term_offsets[lanes].to(device)
+            )
+        return scorer
+
+    return OffloadedWholePoseScoringModule(
+        plan,
+        cpu,
+        part(host, plan.host_lanes, "cpu") if host else None,
+        part(gpu, plan.gpu_lanes, "mps"),
+    )
+
+
 class _WholePoseValueAndGrad:
     """Direct scoring for both ordinary and frozen-context whole-pose plans."""
 
@@ -1007,7 +1082,7 @@ class _WholePoseValueAndGrad:
         if plan is None:
             return None
         if use_graph is None:
-            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
+            use_graph = "autograd" in self._cuda_graphs or getattr(
                 self, "_use_plan_cuda_graph", False
             )
         return plan.value_and_grad(
@@ -1025,6 +1100,15 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
     def __init__(self, masked, offset: torch.Tensor):
         self._masked, self._term_offsets = masked, offset
         self._cached_offset = self._cached_weights_key = None
+
+    @property
+    def weights(self):
+        return self._masked.weights
+
+    @weights.setter
+    def weights(self, value):
+        # A replacement must reach both the movable score and the frozen offset.
+        self._masked.weights = value
 
     @property
     def offset(self):
@@ -1077,7 +1161,9 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
         )
 
 
-class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
+class WholePoseScoringModule(
+    _WholePoseValueAndGrad, _SharedBlockNeighbors, _RenderedTerms
+):
     """Rendered energy modules that score complete poses."""
 
     def __init__(
@@ -1086,8 +1172,7 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
     ):
-        self.weights = _scoring_weights(weights.unsqueeze(1))
-        self.term_modules = tuple(term_modules)
+        self._init_terms(weights.unsqueeze(1), term_modules)
         self.movable_blocks = movable_blocks
         self._execution_modules = _whole_pose_execution_modules(self.term_modules)
         from tmol._cpp_lib import _native
@@ -1097,19 +1182,9 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         self._native_whole_pose_plan_op = getattr(_native, "_whole_pose_plan", None)
         self._whole_pose_plan = None
         self._whole_pose_plan_checked = False
-        self._score_parameters = tuple(
-            {
-                id(p): p
-                for term in self.term_modules
-                for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
-                if isinstance(p, torch.Tensor) and p.is_floating_point()
-            }.values()
-        )
+        self._cuda_graphs = {}
         self._capture_score_terms = (
             sum(_can_capture_score_term(t) for t in self._execution_modules) >= 2
-        )
-        self._has_trainable_term_parameters = any(
-            p.requires_grad for t in self.term_modules for p in t.parameters()
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self._execution_modules), weights.device
@@ -1227,15 +1302,8 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             or coords.device.type not in ("cpu", "cuda")
             or coords.dim() != 3
             or coords.dtype not in (torch.float32, torch.float64)
-            or (
-                torch.is_grad_enabled()
-                and (
-                    self.weights.requires_grad
-                    or any(p.requires_grad for p in self._score_parameters)
-                )
-            )
-            or _global_score_hooks()
-            or any(_score_module_has_custom_call(m) for m in self.term_modules)
+            or (torch.is_grad_enabled() and self.weights.requires_grad)
+            or self._requires_eager_terms()
         ):
             return None
         if not self._whole_pose_plan_checked:
@@ -1245,26 +1313,12 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
                 self.term_modules,
                 self.movable_blocks,
                 plan_op=self._native_whole_pose_plan_op,
-                is_custom_call=_score_module_has_custom_call,
             )
             self._whole_pose_plan_checked = True
         return self._whole_pose_plan
 
     def _score_with_cuda_graph(self, coords: torch.Tensor) -> torch.Tensor | None:
-        forward = getattr(self, "_cuda_graphed_forward", None)
-        autograd = getattr(self, "_cuda_graphed_autograd", None)
-        if forward is None and autograd is None:
-            return None
-        if torch.is_grad_enabled() and (
-            coords.requires_grad
-            or self.weights.requires_grad
-            or self._has_trainable_term_parameters
-            or any(p.requires_grad for p in self._score_parameters)
-        ):
-            if autograd is not None and autograd.matches_trainable():
-                return autograd(coords).clone()
-            return None
-        return forward(coords) if forward is not None else None
+        return replay_scoring_graph(self._cuda_graphs, self, coords)
 
     def enable_plan_cuda_graph(self, example_coords: torch.Tensor) -> bool:
         plan = self._get_whole_pose_plan(example_coords)
@@ -1296,6 +1350,8 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             # A single channel needs neither concatenation nor reduction.
             if self.weights.shape[0] == 1 and self.movable_blocks is None:
                 return self.term_modules[0](coords)[0] * self.weights[0]
+            if self._requires_eager_terms():
+                return (self.unweighted_scores(coords) * self.weights).sum(dim=0)
         if (
             sum_terms
             and apply_weights
@@ -1307,8 +1363,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             and coords.dtype == torch.float32
             and coords.dtype == self.weights.dtype
             and not self.weights.requires_grad
-            and not any(p.requires_grad for p in self._score_parameters)
-            and not _global_score_hooks()
             and not self._can_use_weighted_fused_default(coords)
             and (
                 coords.is_cuda
@@ -1334,8 +1388,15 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         *,
         fused_score_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if not self.term_modules:
+            return _empty_score_lanes(coords)
         needs_grad = torch.is_grad_enabled() and coords.requires_grad
         shared_nbrs = self._build_shared_block_neighbors(coords)
+        if self._requires_eager_terms():
+            # Call each original module once, without pair fusion or sharding.
+            return torch.cat(
+                [self._call_term(m, coords, shared_nbrs) for m in self.term_modules]
+            )
         exec_mods = (
             self._execution_modules if shared_nbrs is not None else self.term_modules
         )
@@ -1351,7 +1412,6 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
         )
         if (
             coords.device.type == "cuda"
-            and not (torch.is_grad_enabled() and self._has_trainable_term_parameters)
             and len(active) >= 2
             and coords.numel() >= min_elems
         ):
@@ -1366,24 +1426,14 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
             cpu_workers = min(
                 cpu_workers, _cpu_score_term_worker_count(len(exec_mods), coords.device)
             )
-        if torch.is_grad_enabled() and self._has_trainable_term_parameters:
-            cpu_workers = 0
-        if (
-            self._cpu_pair_shards >= 2
-            and not self._has_trainable_term_parameters
-            and shared_nbrs is not None
-        ):
+        if self._cpu_pair_shards >= 2 and shared_nbrs is not None:
             sharded = self._parallel_cpu_sharded_scores(
                 coords, needs_grad, shared_nbrs, fused_score_weights
             )
             if sharded is not None:
                 return sharded
         if cpu_workers < 2:
-            flat = (
-                None
-                if coords.dim() < 2 or _global_score_hooks()
-                else coords.flatten(0, -2)
-            )
+            flat = None if coords.dim() < 2 else coords.flatten(0, -2)
             return torch.cat(
                 [
                     self._call_term(
@@ -1558,40 +1608,42 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _SharedBlockNeighbors):
     ) -> "WholePoseScoringModule":
         if not example_coords.is_cuda:
             raise ValueError("CUDA graphs require CUDA coordinates")
-        if mode not in ("forward", "forward_backward", "both"):
-            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
-
-        if mode in ("forward", "both") and not hasattr(self, "_cuda_graphed_forward"):
+        self._check_graph_capture()
+        if mode in ("forward", "both"):
             fused = self._fused_ljlk_elec_module_index is not None
             self._cuda_forward_graph_uses_fused_execution = fused
             self._cuda_forward_graph_uses_weighted_fusion = fused
-            self._force_weighted_fusion_for_cuda_graph = True
-            try:
-                self._cuda_graphed_forward = _InferenceCUDAGraph(self, example_coords)
-            finally:
-                del self._force_weighted_fusion_for_cuda_graph
-
-        if mode in ("forward_backward", "both") and not hasattr(
-            self, "_cuda_graphed_autograd"
-        ):
-            sample = example_coords.detach().clone().requires_grad_(True)
-            with (
-                torch.cuda.device(example_coords.device),
-                torch.enable_grad(),
-                warnings.catch_warnings(),
-            ):
-                warnings.filterwarnings(
-                    "ignore",
-                    message="The AccumulateGrad node's stream does not match",
-                )
-                self._cuda_graphed_autograd = CapturedScoringGraph(
-                    self._graph_capturable_module(sample), sample
-                )
+        # Forward capture retains parallel term streams. The backward graph
+        # needs a separate module that can outlive the enclosing scorer.
+        self._force_weighted_fusion_for_cuda_graph = True
+        try:
+            capture_scoring_graphs(
+                self._cuda_graphs,
+                self.weights,
+                example_coords,
+                mode,
+                forward=self,
+                autograd=(
+                    self._graph_capturable_module(example_coords)
+                    if mode != "forward"
+                    else None
+                ),
+            )
+        finally:
+            del self._force_weighted_fusion_for_cuda_graph
         return self
+
+    def _check_graph_capture(self):
+        if self._requires_eager_terms():
+            raise ValueError(
+                "CUDA graph capture requires fixed parameters and unmodified "
+                "score terms without hooks"
+            )
 
     def _graph_capturable_module(
         self, example_coords, frozen_offset=None
     ) -> "_DefaultWholePoseScoringModule":
+        self._check_graph_capture()
         # The scorer owns the capture. Retain the plan and its tensors here,
         # since retaining the scorer would also keep both graphs alive.
         with torch.enable_grad():
@@ -1654,10 +1706,13 @@ class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
         return scores
 
     def _score(self, coords):
+        if not self.term_modules:
+            return _empty_score_lanes(coords).sum(dim=0)
         shared_nbrs = self._build_shared_block_neighbors(coords)
         use_wf = (
             self._fused_weight_range is not None
             and shared_nbrs is not None
+            and not (torch.is_grad_enabled() and self.weights.requires_grad)
             and _use_weighted_fused_score(
                 coords, force_for_cuda_graph=self._force_weighted_fusion_for_cuda_graph
             )
@@ -1687,41 +1742,7 @@ class _DefaultWholePoseScoringModule(torch.nn.Module, _SharedBlockNeighbors):
         )
 
 
-class _InferenceCUDAGraph:
-    """Forward-only graph replay with a fixed-address input buffer."""
-
-    def __init__(self, module, example_coords):
-        self._coords = example_coords.detach().clone()
-        with capture_guard(), torch.cuda.device(example_coords.device):
-            stream = torch.cuda.Stream()
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream), torch.no_grad():
-                for _ in range(3):
-                    module(self._coords)
-            torch.cuda.current_stream().wait_stream(stream)
-            self._graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph, stream=stream), torch.no_grad():
-                self._output = module(self._coords)
-
-    def __call__(self, coords: torch.Tensor) -> torch.Tensor:
-        if coords.shape != self._coords.shape:
-            raise ValueError(
-                f"CUDA graph coordinates must have shape {tuple(self._coords.shape)}; got {tuple(coords.shape)}"
-            )
-        if coords.dtype != self._coords.dtype:
-            raise TypeError(
-                f"CUDA graph coordinates must have dtype {self._coords.dtype}; got {coords.dtype}"
-            )
-        if coords.device != self._coords.device:
-            raise ValueError(
-                f"CUDA graph coordinates must be on {self._coords.device}; got {coords.device}"
-            )
-        self._coords.copy_(coords)
-        self._graph.replay()
-        return self._output
-
-
-class BlockPairScoringModule(_SharedBlockNeighbors):
+class BlockPairScoringModule(_SharedBlockNeighbors, _RenderedTerms):
     """Rendered energy modules that retain per-block-pair scores."""
 
     def __init__(
@@ -1729,16 +1750,15 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         weights: Tensor[torch.float32][:],
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
+        *,
+        max_n_blocks: int = 0,
     ):
-        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self.term_modules = tuple(term_modules)
+        self.max_n_blocks = max_n_blocks
+        self._init_terms(weights.view(-1, 1, 1, 1), term_modules)
         self.movable_blocks, self._interaction_lanes = movable_blocks, None
         self._init_shared_block_neighbors()
         self._active_term_modules = tuple(
             m for m in self.term_modules if not isinstance(m, ZeroTermPoseScoringModule)
-        )
-        self._has_trainable_term_parameters = any(
-            p.requires_grad for m in self.term_modules for p in m.parameters()
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self.term_modules), weights.device
@@ -1792,7 +1812,7 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         if not torch.is_grad_enabled() and coords.requires_grad:
             coords = coords.detach()
         shared_nbrs = self._build_shared_block_neighbors(coords)
-        if sum_terms and apply_weights:
+        if sum_terms and apply_weights and not self._has_custom_calls():
             parallel = self._parallel_forward_scores(coords, shared_nbrs)
             active_it = iter(parallel) if parallel is not None else None
             active_scores, active_weights, off = [], [], 0
@@ -1839,6 +1859,7 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
             not sum_terms
             and self._interaction_lanes is not None
             and block_i.numel() < self._active_term_modules[0].max_n_blocks ** 2
+            and not self._has_custom_calls()
         ):
             nbrs = self._build_shared_block_neighbors(coords)
             terms = self._active_term_modules
@@ -1864,6 +1885,8 @@ class BlockPairScoringModule(_SharedBlockNeighbors):
         return scores[..., block_i, block_j].sum(dim=1 if sum_terms else 2)
 
     def unweighted_scores(self, coords: torch.Tensor, shared_block_neighbors=None):
+        if not self.term_modules:
+            return _empty_score_lanes(coords, self.max_n_blocks, self.max_n_blocks)
         if shared_block_neighbors is None:
             shared_block_neighbors = self._build_shared_block_neighbors(coords)
         parallel = self._parallel_forward_scores(coords, shared_block_neighbors)
@@ -1931,7 +1954,8 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
     def __init__(self, ljlk_module, elec_module):
         super().__init__()
         self.ljlk_module, self.elec_module = ljlk_module, elec_module
-        self.classname, self.n_score_types = "+".join(_PAIR_NAMES), sum(_PAIR_WIDTHS)
+        self.classname = "+".join(FUSED_PAIR_NAMES)
+        self.n_score_types = sum(_PAIR_WIDTHS)
         self.n_poses, self.n_rots = ljlk_module.n_poses, ljlk_module.n_rots
         self.block_neighbor_cutoff = max(
             ljlk_module.block_neighbor_cutoff, elec_module.block_neighbor_cutoff
@@ -1942,11 +1966,6 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         return (
             self.ljlk_module.block_neighbor_cutoff == 6.0
             and self.elec_module.block_neighbor_cutoff == 5.5
-            and not any(
-                p.requires_grad
-                for t in (self.ljlk_module, self.elec_module)
-                for p in t.parameters()
-            )
         )
 
     def _native_arguments(self, coords):
@@ -2032,7 +2051,7 @@ def _fused_ljlk_elec_rotamer_module(term_modules):
     return None
 
 
-class RotamerScoringModule:
+class RotamerScoringModule(_RenderedTerms):
     """Rendered energy modules that build sparse rotamer-pair energy tables."""
 
     def __init__(
@@ -2040,8 +2059,7 @@ class RotamerScoringModule:
         weights: Tensor[torch.float32][:],
         term_modules: Sequence[torch.nn.Module],
     ):
-        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
-        self.term_modules = tuple(term_modules)
+        self._init_terms(weights.view(-1, 1, 1, 1), term_modules)
         fused = _fused_ljlk_elec_rotamer_module(self.term_modules)
         (
             self._fused_ljlk_elec,
@@ -2049,9 +2067,6 @@ class RotamerScoringModule:
             self._fused_ljlk_elec_weight_offset,
         ) = (
             fused if fused is not None else (None, None, None)
-        )
-        self._has_trainable_term_parameters = any(
-            p.requires_grad for m in self.term_modules for p in m.parameters()
         )
         self._cpu_term_workers = _cpu_score_term_worker_count(
             len(self.term_modules), weights.device
@@ -2062,6 +2077,7 @@ class RotamerScoringModule:
             self._fused_ljlk_elec is None
             or not self._fused_ljlk_elec.is_compatible()
             or self.weights.requires_grad
+            or self._requires_eager_terms()
         ):
             return False
         return coords.device.type != "mps" or not (
@@ -2074,10 +2090,10 @@ class RotamerScoringModule:
             if use_fused and i == self._fused_ljlk_elec_index:
                 wb = self._fused_ljlk_elec_weight_offset
                 assert wb is not None
-                terms.append(
-                    (self._fused_ljlk_elec, self.weights[wb : wb + 4, 0, 0, 0], True)
-                )
-                i += 2
+                fused = self._fused_ljlk_elec
+                weights = self.weights[wb : wb + fused.n_score_types, 0, 0, 0]
+                terms.append((fused, weights, True))
+                i += len(_PAIR_WIDTHS)
             else:
                 terms.append((self.term_modules[i], None, False))
                 i += 1
@@ -2114,9 +2130,9 @@ class RotamerScoringModule:
                 assert score_weights is not None
                 result = term(coords, score_weights)
             elif shared is not None:
-                result = term.forward(coords, shared)
+                result = term(coords, shared)
             else:
-                result = term.forward(coords)
+                result = term(coords)
             cutoff = getattr(term, "block_neighbor_cutoff", None)
             key = getattr(term, "rotamer_dispatch_key", None)
             if retain_shared_dispatch and key is not None and cutoff is not None:
@@ -2175,6 +2191,33 @@ class RotamerScoringModule:
             yield term, indices, vals
             del scores, indices, vals
 
+    def _packing_term_results(self, term, coords, topology_only, can_share):
+        """Keep dispatch pages bounded when a hook needs the original module."""
+        if term.packing_score_iterator is not None:
+            if topology_only or not (
+                _global_score_hooks() or _score_module_has_custom_call(term)
+            ):
+                yield from term.iter_packing_entries(
+                    coords, topology_only=topology_only
+                )
+                return
+            if getattr(term, "accepts_shared_dispatch", False):
+                for _, idx in term.iter_packing_entries(coords, topology_only=True):
+                    yield term(coords, idx)
+                    del idx
+                return
+        if not can_share:
+            yield term(coords)
+            return
+        for dispatch in self._fused_ljlk_elec.iter_packing_dispatches(coords):
+            for begin, count in packing_windows(
+                dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
+            ):
+                idx = dispatch[:, begin : begin + count]
+                yield (None, idx) if topology_only else term(coords, idx)
+                del idx
+            del dispatch
+
     def _iter_weighted_sparse_entries(
         self,
         coords: torch.Tensor,
@@ -2201,7 +2244,7 @@ class RotamerScoringModule:
                 # The widest compatible dispatch already covers topology for
                 # terms that score their own (possibly narrower) pages.
                 can_share = (
-                    use_fused
+                    self._fused_ljlk_elec is not None
                     and coords.device.type in ("cuda", "mps")
                     and getattr(term, "accepts_shared_dispatch", False)
                     and getattr(term, "rotamer_dispatch_key", None)
@@ -2213,56 +2256,20 @@ class RotamerScoringModule:
                         term.block_neighbor_cutoff,
                     )
                 )
-                if topology_only and can_share:
+                if topology_only and use_fused and can_share:
                     continue
                 weights = self.weights[off - term.n_score_types : off, 0, 0, 0]
                 empty = weights.new_empty(0)
-                if term.packing_score_iterator is not None:
-                    for scores, idx in term.iter_packing_entries(
-                        coords, topology_only=topology_only
-                    ):
-                        idx = self._native_sparse_indices(idx)
-                        vals = (
-                            empty
-                            if topology_only
-                            else _weighted_score_sum(weights, scores)
-                        )
-                        del scores
-                        yield term, idx, vals
-                        del idx, vals
-                    continue
-                dispatches = (
-                    self._fused_ljlk_elec.iter_packing_dispatches(coords)
-                    if can_share
-                    else (None,)
-                )
-                for dispatch in dispatches:
-                    windows = (
-                        (
-                            dispatch[:, b : b + c]
-                            for b, c in packing_windows(
-                                dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
-                            )
-                        )
-                        if dispatch is not None
-                        else (None,)
+                for scores, idx in self._packing_term_results(
+                    term, coords, topology_only, can_share
+                ):
+                    idx = self._native_sparse_indices(idx)
+                    vals = (
+                        empty if topology_only else _weighted_score_sum(weights, scores)
                     )
-                    for win in windows:
-                        scores, idx = (
-                            term.forward(coords, win)
-                            if win is not None
-                            else term.forward(coords)
-                        )
-                        idx = self._native_sparse_indices(idx)
-                        vals = (
-                            empty
-                            if topology_only
-                            else _weighted_score_sum(weights, scores)
-                        )
-                        del scores
-                        yield term, idx, vals
-                        del idx, vals, win
-                    del windows, dispatch
+                    del scores
+                    yield term, idx, vals
+                    del idx, vals
             return
 
         yield from self._yield_weighted_results(
@@ -2279,20 +2286,18 @@ class RotamerScoringModule:
             or self.weights.requires_grad
             or self._has_trainable_term_parameters
         )
-        exec_terms = self._execution_terms(self._use_fused_ljlk_elec(coords))
         if (
             self._cpu_term_workers >= 2
             and not differentiable
             and not _openmp_place_cpus()
         ):
+            exec_terms = self._execution_terms(self._use_fused_ljlk_elec(coords))
             executor = _cpu_score_term_executor(
                 self._cpu_term_workers, share_threads=False
             )
             ctx = _cpu_thread_context()
             futures = [
-                executor.submit(
-                    _score_call_in_thread, term.forward, coords, *ctx, None, sw
-                )
+                executor.submit(_score_call_in_thread, term, coords, *ctx, None, sw)
                 for term, sw, _ in exec_terms
             ]
             weighted_entries = self._yield_weighted_results(
