@@ -545,9 +545,9 @@ def _eval_dunbrack(
     return vals.sum(axis=0) if backward else vals
 
 
-def _diagonal_indices(poses):
-    rot = jnp.arange(poses.shape[0], dtype=jnp.int32)
-    return jnp.stack((poses, rot, rot))
+def _diagonal_indices(poses, xp=jnp):
+    rot = xp.arange(poses.shape[0], dtype=xp.int32)
+    return xp.stack((poses, rot, rot))
 
 
 def sparse_dunbrack_scores(coords, state):
@@ -675,9 +675,8 @@ def _prepare_residue_values(pose, rotamers, term):
 
 
 def _residue_state(values, types, poses, device):
-    ids = np.arange(types.shape[0], dtype=np.int32)
     return jax.device_put(
-        (values[None, np.asarray(types)], np.stack((np.asarray(poses), ids, ids))),
+        (values[None, np.asarray(types)], _diagonal_indices(np.asarray(poses), np)),
         device,
     )
 
@@ -716,17 +715,7 @@ def _cast_float_params(params, dtype):
 def _cached_diag(poses, diag_cache):
     if diag_cache is not None and "idx" in diag_cache:
         return diag_cache["idx"]
-    p_h = np.asarray(poses)
-    indices = jax.device_put(
-        np.stack(
-            (
-                p_h,
-                np.arange(p_h.shape[0], dtype=np.int32),
-                np.arange(p_h.shape[0], dtype=np.int32),
-            )
-        ),
-        poses.device,
-    )
+    indices = jax.device_put(_diagonal_indices(np.asarray(poses), np), poses.device)
     if diag_cache is not None:
         diag_cache["idx"] = indices
     return indices

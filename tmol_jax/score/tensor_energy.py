@@ -43,6 +43,7 @@ from tmol_jax.pack.packing import anneal_cpu, cuda_phase_seeds
 from tmol_jax.pack.rotamers import _eager_forward, _eager_inverse
 from tmol_jax.score import _tensor_export
 from tmol_jax.score._tensor_scorer import (
+    _array_bytes,
     _convert_mode,
     _JaxRotamerScorer,
     _JaxWholePoseScorer,
@@ -367,7 +368,8 @@ class _JaxBoundOptH(BaseTensorOptH):
     def _owned_static_gpu_bytes(self) -> int:
         if self.plat != "cuda" or not self._has_molten_blocks:
             return 0
-        return sum(t.nbytes for t in self._ig[0])
+        layout = _array_bytes(self._ig, vars(self.conformers))
+        return layout + self.scorer._local_gpu_bytes
 
     def _gather_chosen(
         self, rot_coords: jax.Array, top_assign_np: np.ndarray
@@ -491,11 +493,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     _param_cls = ScoringTensorParameters
 
     def to(self, device: jax.Device | str) -> EnergyTensorPlan:
-        return type(self)(
-            self._state,
-            _decoded_bytes=self._decoded_bytes,
-            _default_device=resolve_device(device),
-        )
+        return type(self)(self._state, _default_device=resolve_device(device))
 
     @classmethod
     def _load_plan(
@@ -507,9 +505,9 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         *,
         device: jax.Device | None = None,
     ) -> EnergyTensorPlan:
-        state, dec_b = read_record_numpy(Path(root), spec=spec, max_bytes=max_bytes)
+        state, _ = read_record_numpy(Path(root), spec=spec, max_bytes=max_bytes)
         cls._verify_header(state, runtime_id)
-        return cls(state, _decoded_bytes=dec_b, _default_device=resolve_device(device))
+        return cls(state, _default_device=resolve_device(device))
 
     def bind(
         self,
@@ -523,12 +521,14 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         # that trace; cached plans and shared tables must outlive it.
         with jax.ensure_compile_time_eval():
             params = self._parameters(parameters, device)
-            gpu_bytes = (
-                (self._decoded_bytes or 0) if params.device.platform == "gpu" else None
-            )
-            return self._bind(
-                BoundEnergyTensors, params, _resolve_jax_score_dtype(dtype), gpu_bytes
-            )
+            score_dtype = _resolve_jax_score_dtype(dtype)
+            # The decoded record stays on the host. Count the arrays retained
+            # by each stage on the device; the store applies its record-size floor.
+            gpu_bytes = 0 if params.device.platform == "gpu" else None
+            bound = self._bind(BoundEnergyTensors, params, score_dtype, gpu_bytes)
+            if gpu_bytes is not None:
+                bound._gpu_bytes += _array_bytes(vars(bound._leaf))
+            return bound
 
 
 class BoundEnergyTensors(_BoundCoordinates):

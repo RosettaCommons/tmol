@@ -51,6 +51,7 @@ from tmol_jax.pack.scoring import (
     _bind_dunbrack,
     _bonded_candidates,
     _candidate_groups,
+    _diagonal_indices,
     _rot_common,
     _rotamer_spheres,
     _weighted_entries,
@@ -97,6 +98,14 @@ def _convert_mode(raw: np.ndarray, mode: str) -> np.ndarray:
     return raw
 
 
+def _array_bytes(*trees, shared=()):
+    """Count each bound JAX array once, excluding shared parameter tables."""
+    arrays = {id(a): a for a in jax.tree.leaves(trees) if isinstance(a, jax.Array)}
+    for array in shared:
+        arrays.pop(id(array), None)
+    return sum(a.nbytes for a in arrays.values())
+
+
 class _RefDecoder:
     """Resolve local and shared score tables once per device representation."""
 
@@ -108,9 +117,17 @@ class _RefDecoder:
         self.device = parameters.device
         self.fmode = fmode
         self.local_arrays: dict[tuple[str, str], jax.Array] = {}
+        self._borrowed = []
         self.weights = np.asarray(self.raw(state["weights"]))
         if self.weights.shape != (sum(map(term_channel_count, state["terms"])),):
             raise ValueError("Incompatible scoring weights")
+
+    def local_gpu_bytes(self, *prepared):
+        if self.device.platform != "gpu":
+            return 0
+        # Direct channel closures retain their decoded operands. Fused and
+        # rotamer kernels may also keep derived indices and weight rows.
+        return _array_bytes(self.local_arrays, prepared, shared=self._borrowed)
 
     def _tables(self, kind):
         if kind == "local":
@@ -138,7 +155,11 @@ class _RefDecoder:
                 # Reshape on the host to avoid a JAX compilation per input shape.
                 array = array.reshape(-1)
             cache[key] = jax.device_put(np.asarray(array, order="C"), self.device)
-        return cache[key]
+        result = cache[key]
+        if kind == "shared":
+            # Only visit the tables this plan uses, even for a large store.
+            self._borrowed.append(result)
+        return result
 
     def many(
         self, refs: Sequence[tuple[str, Any]], idxs: Sequence[int], mode: str
@@ -270,6 +291,7 @@ class _JaxRotamerScorer:
         self._diag_cache: dict[str, jax.Array] = {}
         if not by_name:
             self.entries, self._reaches = (), ()
+            self._local_gpu_bytes = 0
             return
 
         common = next(iter(by_name.values()))[0]["common"]
@@ -358,6 +380,15 @@ class _JaxRotamerScorer:
                 raise ValueError(f"Unsupported rotamer term in plan: {cname}")
 
         self.entries, self._reaches = _bind_entries(entries, self.is_gpu)
+        if any(
+            entry.evaluate in (sparse_dunbrack_scores, sparse_na_torsion_scores)
+            for entry in self.entries
+        ):
+            # Use the archived pose indices before cache admission. Waiting
+            # until the first score would also copy them back from the GPU.
+            poses = check_int32(dec.raw(common[5]))
+            self._diag_cache["idx"] = jax.device_put(_diagonal_indices(poses, np), dev)
+        self._local_gpu_bytes = dec.local_gpu_bytes(self.entries, self._diag_cache)
 
     def forward_sparse_entries(
         self, rot_coords: jax.Array
@@ -515,11 +546,8 @@ class _JaxWholePoseScorer:
                 shared_reach,
                 precise=False,
             )
-        self._local_gpu_bytes = (
-            sum(a.nbytes for a in dec.local_arrays.values())
-            if dev.platform == "gpu"
-            else 0
-        )
+        fused = (self._plan_weights, self._plan_params) if self._has_plan else ()
+        self._local_gpu_bytes = dec.local_gpu_bytes(self.weights, fused)
 
     @property
     def weights(self) -> jax.Array:

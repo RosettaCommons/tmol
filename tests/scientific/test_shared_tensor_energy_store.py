@@ -391,6 +391,33 @@ def test_composed_coordinate_gradients(backend, api, device, pose):
 
 
 @pytest.mark.jax_only
+def test_jax_cache_includes_prepared_opth(backend, api, device, tmp_path):
+    # Many movable hydroxyls make the prepared indices larger than the record.
+    pose = api.extended_pose_stack_from_sequences("S" * 24, device=device)
+    store = api.score.EnergyTensorStore
+    store.from_poses(tmp_path, {"a": pose})
+    with store(tmp_path, device=device) as dataset:
+        bound = dataset["a"]
+        diagonal = bound._opth.scorer._diag_cache["idx"]
+        cost = bound._owned_gpu_bytes()
+        heavy = bound.heavy_coords(pose)
+        assert np.isfinite(backend.numpy(bound(heavy))).all()
+        assert bound._opth.scorer._diag_cache["idx"] is diagonal
+        if backend.requested_device == "cuda":
+            assert cost > dataset.metadata("a")["record"]["decoded_bytes"]
+            assert dataset.stats()["cached_gpu_bytes"] == cost
+            dataset.clear_cache()
+            dataset.max_cached_gpu_bytes = cost - 1
+            assert dataset["a"].n_heavy == bound.n_heavy
+            assert dataset.stats()["cached_entries"] == 0
+            dataset.max_cached_gpu_bytes = cost
+            assert dataset["a"].n_heavy == bound.n_heavy
+            assert dataset.stats()["cached_gpu_bytes"] == cost
+        else:
+            assert cost == 0
+
+
+@pytest.mark.jax_only
 def test_jax_traced_diagnostics_reuse_bound_tables(
     backend, api, device, default_database, pose
 ):
