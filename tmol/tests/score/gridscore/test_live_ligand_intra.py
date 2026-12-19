@@ -59,7 +59,8 @@ def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
         energy, gradient = score_ligand_intra_with_gradients(data, coords)
-    for displacement in (0.0, 0.01):
+    for displacement, scale in ((0.0, 1.0), (0.01, 0.1), (0.0, 0.0)):
+        data.set_rep_scale(scale)
         coords[:, 0, 0].add_(displacement)
         expected = score_ligand_intra_with_gradients(data, coords)
         graph.replay()
@@ -155,11 +156,8 @@ def test_full_live_ligand_intra_matches_exact_oracle_native_and_perturbed(target
 def test_flexible_intra_whole_pose_matches_block_pair_definition():
     """The whole-pose evaluation equals the block-pair one at every ramp step.
 
-    The block-pair energy weights intra-block (diagonal) pairs with the search
-    profile's softened weights; the whole-pose path reaches the same energy by
-    correcting each movable block alone. Only the ligand and the sidechain chi
-    atoms move, as in docking. Scoring must also leave the shared beta2016
-    weights untouched.
+    Only the ligand and the sidechain chi atoms move, as in docking.
+    The ramp must leave both the configured and shared beta2016 weights intact.
     """
     reference, param_db = load_target_pose("cdk2")
     ligand_block = find_ligand_block(reference)
@@ -174,6 +172,7 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
     assert context
     shared = beta2016_score_function(device=pose.device, param_db=param_db)
     shared_before = shared.weights_tensor().clone()
+    configured = data.score_function.weights_tensor().clone()
 
     # Move the ligand and every sidechain atom past CB; hold backbones and
     # context fixed.
@@ -192,7 +191,7 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         coords.shape, generator=generator, dtype=coords.dtype
     ) * moving[None, :, None].to(coords.dtype)
 
-    for scale in (1.0, 0.1, 0.02):
+    for scale in (1.0, 0.1, 0.02, 0.0, 1.0):
         data.set_rep_scale(scale)
         with torch.enable_grad():
             leaf = coords.detach().requires_grad_(True)
@@ -203,4 +202,5 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         torch.testing.assert_close(
             grad[:, moving], expected_grad[:, moving], atol=1e-5, rtol=1e-6
         )
+        torch.testing.assert_close(data.score_function.weights_tensor(), configured)
     torch.testing.assert_close(shared.weights_tensor(), shared_before)
