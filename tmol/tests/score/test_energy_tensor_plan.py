@@ -181,6 +181,22 @@ def test_fork_reuses_term_setup_with_independent_execution(torch_device):
     torch.testing.assert_close(original(h), expected)
 
 
+def test_bound_score_differentiates_coordinates_and_weights(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    bound = EnergyTensorPlan.from_pose(pose).bind(dtype=torch.float32)
+    h = bound.heavy_coords(pose).detach().requires_grad_()
+    weights = bound.scorer.weights.requires_grad_()
+
+    full = bound.optimize_hydrogens(bound.complete(h), seed=19)
+    expected = bound.scorer(full)
+    actual = bound(h, seed=19)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), (h, weights)),
+        torch.autograd.grad(expected.sum(), (h, weights)),
+    )
+
+
 def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
     params = ScoringTensorParameters()
     cases = []

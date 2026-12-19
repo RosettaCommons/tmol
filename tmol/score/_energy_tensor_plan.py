@@ -577,11 +577,12 @@ class BoundEnergyTensors(_BoundCoordinates):
         res.scorer = self.scorer._fork()
         return res
 
-    @staticmethod
-    def _score_input(heavy, sum_terms):
-        # Differentiate only the local reconstruction. The caller gets a
-        # compact first-order gradient, independent of the scorer's workspaces.
+    def _score_input(self, heavy, sum_terms):
         track = sum_terms and torch.is_grad_enabled() and heavy.requires_grad
+        # A compact coordinate gradient cannot carry the weight derivative.
+        # Keep the whole computation on the caller's graph for joint training.
+        if track and self.scorer.weights.requires_grad:
+            return heavy
         return heavy.detach().requires_grad_(track)
 
     def _score_pose_unchecked(
@@ -602,7 +603,7 @@ class BoundEnergyTensors(_BoundCoordinates):
         if live.dtype == heavy.dtype == torch.float64:
             live[0, self.source_heavy_to_packed] = heavy
         energy = self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights)
-        if not heavy.requires_grad:
+        if not heavy.requires_grad or self.scorer.weights.requires_grad:
             return energy, None
         # WholePosePlan already computes all-atom gradients. Let the leaf
         # backward accumulate each hydrogen's contribution on its frame.
@@ -619,8 +620,10 @@ class BoundEnergyTensors(_BoundCoordinates):
     ) -> torch.Tensor:
         """Score float32 or float64 heavy coordinates [n_heavy, 3] in angstroms.
 
-        Returns [1] with coordinate gradients for the total score. Use
-        ``sum_terms=False`` for [n_score_types, 1] diagnostics without gradients.
+        Returns [1] with coordinate gradients for the total score. Enable
+        gradients on ``self.scorer.weights`` to train the weights too. Use
+        ``sum_terms=False`` for [n_score_types, 1] diagnostics without coordinate
+        gradients.
         """
         h = self.heavy_coords(heavy_coords)
         e, g = self._score_pose_unchecked(

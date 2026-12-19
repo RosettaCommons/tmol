@@ -86,6 +86,10 @@ when x64 is enabled and float32 otherwise. After `bound = plan.bind(...)`:
   reconstruction, optional OptH and conversion to the scoring precision.
 - `bound.scorer(full)` scores a complete pose directly. Use the shape of
   `pose.coords` and the dtype and device you selected when binding.
+- In PyTorch, call `bound.scorer.weights.requires_grad_(True)` to train the
+  score weights and coordinates together. The total score then keeps the
+  reconstruction graph until backward. With fixed weights, the plan saves
+  only the heavy-atom gradient. JAX uses the weights fixed at export.
 
 ## Score a batch
 
