@@ -363,7 +363,7 @@ def _validate_filtered_covalent_partners(
     # A residue whose covalent bond ligand preparation already cut, because the
     # caller passed strict_ligands=False, is a partner it was told to drop.
     removed = ~valid_res & ~numpy.isin(
-        res_names, list(_SOLVENT_RESIDUE_NAMES | cut_partners)
+        res_names, list(_SOLVENT_RESIDUE_NAMES.union(cut_partners))
     )
     if not numpy.any(removed):
         return

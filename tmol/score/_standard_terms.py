@@ -1176,6 +1176,7 @@ class DunbrackEnergyTerm(EnergyTerm):
     _term_key = "dunbrack"
     score_only_in_no_grad = True
     device: torch.device
+    get_torsion = staticmethod(dunbrack_torsion)
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
@@ -1485,10 +1486,10 @@ def _eval_residue_energy_for_rotamers(*args):
 # ---------------------------------------------------------------------------
 
 
-def _constraint_torsion(atoms):
+def _constraint_torsion(tensor):
     from tmol.score.constraint.potentials._compiled import _get_torsion_angle
 
-    return _get_torsion_angle(atoms)
+    return _get_torsion_angle(tensor)
 
 
 _CONSTRAINT_OPS = _cphys.ConstraintOps(
@@ -1592,7 +1593,7 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         n_rots_for_pose: torch.Tensor,
         rot_offset_for_pose: torch.Tensor,
         n_rots_for_block: torch.Tensor,
-        rot_offset_for_block_2: torch.Tensor,
+        rot_offset_for_block______2: torch.Tensor,
         max_n_rots_per_pose: int,
         constraint_set: ConstraintSet | None,
         plan: _ConstraintScoringPlan | None,

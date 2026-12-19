@@ -25,9 +25,13 @@ MAX_N_CONN = 12
 
 @attrs.frozen(eq=False)
 class _ResidueContext:
-    """Identity-preserving wrapper for residue collections carrying NumPy arrays."""
+    """Keep array-valued collections and indexes comparable by identity in JAX."""
 
     value: Any
+
+    @classmethod
+    def wrap(cls, value):
+        return value if value is None or isinstance(value, cls) else cls(value)
 
 
 class _HostArray:
@@ -81,7 +85,6 @@ _META_FIELDS = (
     "max_n_torsions",
     "max_n_bonds",
     "max_n_conn",
-    "_restype_context",
 )
 
 
@@ -92,7 +95,13 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     _default_backend: ClassVar[str | None] = None
 
     chem_db: Any
+    _restype_context: Any = attrs.field(
+        alias="restype_set", converter=_ResidueContext.wrap, repr=False
+    )
     active_block_types: Sequence[Any]
+    _restype_index: Any = attrs.field(
+        alias="restype_index", converter=_ResidueContext.wrap, repr=False
+    )
     max_n_atoms: int
     n_atoms: Array
     atom_is_real: Array
@@ -124,9 +133,6 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     polymeric_conn_inds: Array
     default_jump_connection_atom_inds: Array
     device: Device | None = attrs.field(default=None, kw_only=True)
-    _restype_context: Any = attrs.field(
-        default=None, alias="_restype_context", kw_only=True, repr=False
-    )
     _host_data: Any = attrs.field(
         default=None, alias="_host_data", kw_only=True, repr=False
     )
@@ -160,6 +166,8 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     @cached_property
     def restype_index(self) -> Any:
+        if self._restype_index is not None:
+            return self._restype_index.value
         import pandas
 
         return pandas.Index([rt.name for rt in self.active_block_types])
@@ -249,15 +257,14 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
             values[name] = b.from_numpy(arr, device=dev)
         return cls(
             chem_db=chem_db,
+            restype_set=restype_set,
             active_block_types=active_seq,
+            restype_index=None,
             max_n_atoms=host.max_n_atoms,
             max_n_bonds=host.max_n_bonds,
             max_n_conn=host.max_n_conn,
             max_n_torsions=host.max_n_torsions,
             device=dev,
-            _restype_context=(
-                None if restype_set is None else _ResidueContext(restype_set)
-            ),
             _host_data=host,
             **values,
         )
@@ -272,8 +279,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     def default(
         cls, chem_db: Any | None = None, *, device: Device | None = None
     ) -> PackedBlockTypes:
-        """Build the shared default molecular palette."""
-        from tmol_core.chemical.default import default_patched_chemical_database
+        """Build a palette from the supplied chemistry or the frontend's default."""
         from tmol_core.chemical.restypes import (
             RefinedResidueType,
             ResidueTypeSet,
@@ -281,7 +287,8 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         )
         from tmol_core.io.canonical_ordering import only_coordinates_a_metal
 
-        chem_db = default_patched_chemical_database() if chem_db is None else chem_db
+        if chem_db is None:
+            chem_db = cls._class_backend(device).default_param_db().chemical
         # Contexts need the full set, including metal-only types outside the
         # default palette. Refine each residue once for both views.
         restypes = ResidueTypeSet.from_restype_list(
@@ -384,10 +391,18 @@ register_pytree_class(
     PackedBlockTypes,
     lambda p: (
         tuple(getattr(p, k) for k in _ARRAY_FIELDS),
-        (type(p), *(getattr(p, k) for k in _META_FIELDS)),
+        (
+            type(p),
+            p._restype_context,
+            p._restype_index,
+            *(getattr(p, k) for k in _META_FIELDS),
+        ),
     ),
     lambda aux, leaves: aux[0](
-        **dict(zip(_META_FIELDS, aux[1:])), **dict(zip(_ARRAY_FIELDS, leaves))
+        restype_set=aux[1],
+        restype_index=aux[2],
+        **dict(zip(_META_FIELDS, aux[3:])),
+        **dict(zip(_ARRAY_FIELDS, leaves)),
     ),
 )
 

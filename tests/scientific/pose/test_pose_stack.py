@@ -1,5 +1,7 @@
 """Pose layout, coordinate expansion, slicing and packed residue metadata."""
 
+from inspect import Parameter, signature
+
 import numpy as np
 import pytest
 
@@ -142,8 +144,55 @@ def test_round_trip_irregular_pose_stack_and_split(irregular_poses, backend):
         )
 
 
-def test_load_packed_residue_types(pbt):
-    assert pbt
+def test_pose_constructor_preserves_supplied_index_views(api, backend, ragged):
+    with backend.double_precision():
+        pose = api.PoseStack(
+            ragged.packed_block_types,
+            ragged.coords,
+            ragged.block_coord_offset,
+            ragged.block_coord_offset64,
+            ragged.inter_residue_connections,
+            ragged.inter_residue_connections64,
+            ragged.inter_block_bondsep,
+            ragged.block_type_ind,
+            ragged.block_type_ind64,
+            ragged.chain_id,
+            ragged.chain_id64,
+            ragged.pdb_info,
+            ragged.constraint_set,
+        )
+        for field in (
+            "block_coord_offset",
+            "inter_residue_connections",
+            "block_type_ind",
+            "chain_id",
+        ):
+            assert getattr(pose, field) is getattr(ragged, field)
+            assert getattr(pose, field + "64") is getattr(ragged, field + "64")
+        new_ids = pose.replace(chain_id=pose.chain_id + 1)
+        np.testing.assert_array_equal(
+            to_numpy(new_ids.chain_id64), to_numpy(ragged.chain_id64) + 1
+        )
+
+
+def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
+    fields = [
+        p.name
+        for p in signature(api.PackedBlockTypes).parameters.values()
+        if p.kind is Parameter.POSITIONAL_OR_KEYWORD
+    ]
+    assert fields[:4] == [
+        "chem_db",
+        "restype_set",
+        "active_block_types",
+        "restype_index",
+    ]
+    copied = api.PackedBlockTypes(*(getattr(pbt, name) for name in fields))
+    if backend.framework == "jax":
+        copied = backend.module.tree.map(lambda x: x, copied)
+    assert copied.restype_set is pbt.restype_set
+    assert copied.restype_index is pbt.restype_index
+    assert copied.n_atoms is pbt.n_atoms
 
 
 def test_determine_real_atoms(pbt):
