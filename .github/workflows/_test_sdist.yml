@@ -7,6 +7,9 @@ on:
         type: string
         default: ""
         description: Verified release commit; empty uses current tools for candidate recovery.
+      source-revision:
+        type: string
+        description: Expected package revision, including during candidate recovery.
       candidate-run-id:
         type: string
         default: ""
@@ -49,8 +52,11 @@ jobs:
           python -m build --sdist --no-isolation --skip-dependency-check --outdir dist
           python scripts/build_packages.py core --no-isolation --outdir core-dist
       - name: Validate source metadata
+        env:
+          SOURCE_REVISION: ${{ inputs.source-revision || github.sha }}
         run: |
-          python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz
+          python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz \
+            --revision "$SOURCE_REVISION"
           python scripts/validate_pypi_sdist.py dist/*.tar.gz
       - name: Resolve, build, install and score from the source index
         run: |

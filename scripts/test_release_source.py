@@ -290,10 +290,9 @@ def test_all_release_builds_checkout_verified_source():
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())
     jobs = workflow["jobs"]
-    assert (
-        jobs["verify_release_version"]["outputs"]["build_sha"]
-        == "${{ steps.source.outputs.build_sha }}"
-    )
+    outputs = jobs["verify_release_version"]["outputs"]
+    for key in ("build_sha", "source_sha"):
+        assert outputs[key] == "${{ steps.source.outputs." + key + " }}"
     for name in (
         "build_wheels",
         "build_cpu_wheel",
@@ -319,6 +318,10 @@ def test_all_release_builds_checkout_verified_source():
 def test_install_and_publication_reuse_the_core_candidate():
     root = Path(__file__).resolve().parents[1]
     jobs = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())["jobs"]
+    assert (
+        jobs["build_sdist"]["with"]["source-revision"]
+        == "${{ needs.verify_release_version.outputs.source_sha }}"
+    )
     for name in ("build_sdist", "test_wheels", "test_gpu_runtime", "upload"):
         job = jobs[name]
         if name == "upload":

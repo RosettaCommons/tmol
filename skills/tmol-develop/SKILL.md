@@ -25,7 +25,7 @@ matching core wheel. Include test-only native extensions when the affected
 tests need them.
 
 ```bash
-TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install --no-build-isolation -e ".[dev]" \
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 

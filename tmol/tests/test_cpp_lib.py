@@ -1,6 +1,13 @@
 """Tests for precompiled extension load error messages."""
 
-from tmol._cpp_lib import _extension_load_error_details
+from tmol._cpp_lib import TmolExtensionNotBuiltError, _extension_load_error_details
+
+
+def test_missing_extension_explains_both_installation_paths():
+    details = str(TmolExtensionNotBuiltError())
+    assert "pip install tmol" in details
+    assert "tmol-core" in details
+    assert "installation.html#build-from-source" in details
 
 
 def test_glibcxx_error_mentions_libstdc():
@@ -9,7 +16,7 @@ def test_glibcxx_error_mentions_libstdc():
     )
     details = _extension_load_error_details(exc)
     assert "libstdc++" in details
-    assert "TMOL_DISABLE_WHEEL_FETCH" in details
+    assert "installation.html#build-from-source" in details
     assert "TMOL_JIT_FALLBACK" in details
     assert "PyTorch/CUDA" not in details
 
@@ -18,7 +25,7 @@ def test_glibc_error_mentions_build_from_source():
     exc = OSError("/lib64/libc.so.6: version `GLIBC_2.32' not found")
     details = _extension_load_error_details(exc)
     assert "glibc" in details.lower()
-    assert "TMOL_DISABLE_WHEEL_FETCH" in details
+    assert "installation.html#build-from-source" in details
 
 
 def test_generic_error_mentions_wheel_tags():
