@@ -1601,6 +1601,12 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     _constraint_ops = _CONSTRAINT_OPS
     get_torsion_angle_test = staticmethod(_constraint_torsion)
 
+    def block_pair_score_term_is_invariant_zero_off_diagonal(
+        self, pose_stack: PoseStack
+    ) -> bool:
+        # A distance or angle restraint may connect different blocks.
+        return pose_stack.get_constraint_set() is None
+
     def get_pose_score_term_function(self) -> Callable:
         return self._constraint_pose_scores_positional
 
@@ -1656,20 +1662,22 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         _rotamer_groups: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dev = coords.device
-        empty_idx = torch.zeros((3, 0), dtype=torch.int32, device=dev)
         has_rotamers = _rotamer_groups is not None or (
-            output_block_pair_energies and n_rots_for_block.max().item() > 1
+            output_block_pair_energies
+            and n_rots_for_block.numel()
+            and n_rots_for_block.max().item() > 1
         )
-        if constraint_set is None:
-            if has_rotamers:
-                return torch.zeros((1, 0), dtype=coords.dtype, device=dev), empty_idx
+        if constraint_set is None or constraint_set.n_constraints == 0:
             n_poses, max_b = first_rot_block_type.shape
-            shape = (
-                (1, n_poses, max_b, max_b)
-                if output_block_pair_energies
-                else (1, n_poses)
+            shape = (1, 0) if has_rotamers else (1, n_poses)
+            if output_block_pair_energies and not has_rotamers:
+                shape += (max_b, max_b)
+            return (
+                _coordinate_independent_score(
+                    coords, coords.new_zeros(shape), materialize=True
+                ),
+                torch.empty((3, 0), dtype=torch.int32, device=dev),
             )
-            return torch.zeros(shape, dtype=coords.dtype, device=dev), empty_idx
 
         from tmol.score.constraint.potentials._compiled import (
             _expand_constraint_candidates,

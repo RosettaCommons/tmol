@@ -110,6 +110,40 @@ def repacked_valines(api, device, default_database):
     return repack_rotamers(api, pose, default_database)
 
 
+def test_empty_constraint_gradients(backend, default_database, repacked_valines, score):
+    pose, rots = repacked_valines
+    for render in (
+        score.render_whole_pose_scoring_module,
+        score.render_block_pair_scoring_module,
+    ):
+        values, grad = backend.scorer_value_and_grad(render(pose), pose.coords)
+        np.testing.assert_array_equal(values, 0)
+        np.testing.assert_array_equal(grad, 0)
+    module = backend.term_renderer(
+        "constraint", default_database, pose, rotamers=rots
+    )()
+    values, _, grad, _ = backend.rotamer_value_and_grad(module, rots.coords)
+    assert values.size == 0
+    np.testing.assert_array_equal(grad, 0)
+
+
+def test_interaction_only_keeps_cross_block_restraints(
+    backend, repacked_valines, score
+):
+    pose, _ = repacked_valines
+    cs, _ = _adjacent(backend, pose, score, 0, [0], distance=0.0)
+    pose = pose.replace(constraint_set=cs)
+    expected, grad = backend.score_and_grad(pose, score)
+    assert expected[0] > 0
+    pairs = backend.array([[0, 1], [1, 0]], np.int32)
+    scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
+    actual, pair_grad = backend.scorer_value_and_grad(
+        lambda x: scorer.score_interactions(x, pairs), pose.coords
+    )
+    np.testing.assert_allclose(actual, expected)
+    np.testing.assert_allclose(pair_grad, grad, rtol=1e-5, atol=1e-5)
+
+
 def test_single_coordinate_constraint_scores_each_rotamer(
     api, backend, device, repacked_valines, score
 ):
