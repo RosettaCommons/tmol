@@ -16,18 +16,12 @@ from tmol_core.io.tensor_plan import (
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.task import SetPackerTask
-from tmol_core.scoring.channels import (
-    NATIVE_SCORES,
-    RESIDUE_SCORES,
-    TERM_CHANNELS,
-    term_name,
-)
+from tmol_core.scoring.channels import RESIDUE_SCORES, TERM_CHANNELS
 from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import archive_hbond_blocks
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.score_record import ScoreRecord, score_term_classes
-from tmol_jax.score import terms
+from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
@@ -36,8 +30,6 @@ from tmol_jax.score.terms import (
     prepare_dunbrack_parameters,
     prepare_hbond,
 )
-
-_TERM_CLASSES = score_term_classes(terms)
 
 
 def _as_host_i32(x):
@@ -53,14 +45,11 @@ def _export_term_numpy(  # noqa: C901
     common,
     topology,
 ) -> dict[str, Any]:
-    key = getattr(term, "_term_key", None)
-    cname = term_name(key) if key in TERM_CHANNELS else None
-    # A subclass can inherit a registered key but override the energy or gradient.
-    if type(term) is not _TERM_CLASSES.get(cname):
+    if not getattr(term, "_is_stock", False):
         raise ValueError(
             f"Cannot export {type(term).__name__}. Use the live scorer for this term."
         )
-    native = NATIVE_SCORES.get(key)
+    key, cname, native = term._term_key, term.class_name(), term._native
     db = term.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device

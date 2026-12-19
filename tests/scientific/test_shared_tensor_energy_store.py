@@ -440,6 +440,20 @@ def test_scalar_and_vector_parameters_keep_distinct_shapes(
     assert loaded._tables[vector_key].shape == (1,)
 
 
+def test_score_record_requires_registered_channel_counts(api, default_database, pose):
+    score = api.ScoreFunction(default_database, device=pose.coords.device)
+    score.set_weight(api.ScoreType.fa_ljatr, 1.0)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, scorer=score, optimize_hydrogens=False
+    )
+    ljlk, elec = plan._state["scoring"]["terms"]
+    # The total weight count still matches, but the boundary moved by one.
+    ljlk["n_score_types"] = elec["n_score_types"] = 2
+    with pytest.raises(ValueError, match="LJLK.*channels"):
+        plan.bind()
+
+
 def test_invalid_tensor_records_fail_before_device_transfer(api, device, tmp_path):
     plan = api.score.EnergyTensorPlan
     path = tmp_path / "malformed.bin"

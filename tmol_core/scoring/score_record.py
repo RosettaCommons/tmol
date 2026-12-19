@@ -5,7 +5,7 @@ from tmol_core.scoring.channels import (
     NATIVE_SCORES,
     PAIR_LAYOUTS,
     RESIDUE_SCORES,
-    TERM_CLASSES,
+    TERM_CHANNELS,
     term_name,
 )
 from tmol_core.scoring.na_torsion_params import (
@@ -28,7 +28,9 @@ def _check_na_arguments(count):
         )
 
 
-_NATIVE_BY_NAME = {term_name(key): spec for key, spec in NATIVE_SCORES.items()}
+_TERM_KEYS = {
+    term_name(key): key for key in (*NATIVE_SCORES, *RESIDUE_SCORES, "na_torsion")
+}
 PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
 RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
 MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
@@ -51,7 +53,7 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
         return frozenset(NA_PARAMETER_SLOTS)
     if name in RESIDUE_NAMES:
         return frozenset((2,)) if share_blocks else frozenset()
-    spec = _NATIVE_BY_NAME.get(name)
+    spec = NATIVE_SCORES.get(_TERM_KEYS.get(name))
     if spec is None:
         return frozenset()
     if spec.family in ("bonded", "connection", "dunbrack"):
@@ -65,16 +67,26 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     return frozenset((*global_args, *block_args) if share_blocks else global_args)
 
 
-def score_term_classes(module, keys=(*NATIVE_SCORES, *RESIDUE_SCORES, "na_torsion")):
-    """Resolve portable term names against the selected frontend's registry."""
-    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in keys}
+def _term_key(name):
+    if name not in _TERM_KEYS:
+        raise ValueError(f"Unsupported score kernel: {name}")
+    return _TERM_KEYS[name]
+
+
+def score_term_class(base, name):
+    """Resolve a saved name through the same factory as a live score function."""
+    return base._registered_term_class(_term_key(name))
+
+
+def term_channel_count(term):
+    return term["shape"][0] if term["zero"] else term["n_score_types"]
 
 
 def score_topology(terms, decode):
     """Find the shared connection and neighbor tables in either backend's record."""
     conn = sep = None
     for term in terms:
-        spec = _NATIVE_BY_NAME.get(term["name"])
+        spec = NATIVE_SCORES.get(_term_key(term["name"]))
         if term["zero"] or spec is None:
             continue
         args = term["arguments"]
@@ -108,7 +120,11 @@ class ScoreRecord:
         ):
             raise ValueError("Incompatible tensor scoring schema or runtime")
         for term in state["terms"]:
-            if term["name"] == "NaTorsion" and not term["zero"]:
+            name = term["name"]
+            width = len(TERM_CHANNELS[_term_key(name)])
+            if term_channel_count(term) != width:
+                raise ValueError(f"{name} requires {width} score channels")
+            if name == "NaTorsion" and not term["zero"]:
                 _check_na_arguments(len(term["arguments"]))
 
     def _encode(self, value, shared=False, *, slot=None):

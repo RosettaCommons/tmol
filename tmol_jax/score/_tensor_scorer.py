@@ -12,7 +12,7 @@ import numpy as np
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import RotamerScoreInputs
 from tmol_core.pose.bond_separation import InterBlockBondsepData
-from tmol_core.scoring.channels import NATIVE_SCORES, term_name
+from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     FUSED_PAIR_NAMES,
@@ -35,8 +35,9 @@ from tmol_core.scoring.score_record import (
     NA_PARAMETER_SLOTS,
     PAIR_LAYOUT,
     RESIDUE_NAMES,
-    score_term_classes,
+    score_term_class,
     score_topology,
+    term_channel_count,
 )
 from tmol_core.scoring.tensor_energy import validate_pose_coords
 from tmol_jax._dlpack import dlpack_call_ffi
@@ -66,22 +67,15 @@ from tmol_jax.score._native import (
     whole_pose_plan_energy,
     whole_pose_plan_options,
 )
-from tmol_jax.score import terms
+from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.terms import (
     NonbondedState,
-    NaTorsionEnergyTerm,
     NaTorsionTermState,
     pose_block_neighbors,
 )
 
 if TYPE_CHECKING:
     from tmol_jax.score.tensor_energy import ScoringTensorParameters
-
-_NATIVE_TERMS = score_term_classes(terms, NATIVE_SCORES)
-
-
-def _term_lanes(term: dict[str, Any]) -> int:
-    return int(term["shape"][0]) if term.get("zero") else int(term["n_score_types"])
 
 
 def _convert_mode(raw: np.ndarray, mode: str) -> np.ndarray:
@@ -112,7 +106,7 @@ class _RefDecoder:
         self.fmode = fmode
         self.local_arrays: dict[tuple[str, str], jax.Array] = {}
         self.weights = np.asarray(self.raw(state["weights"]))
-        if self.weights.shape != (sum(map(_term_lanes, state["terms"])),):
+        if self.weights.shape != (sum(map(term_channel_count, state["terms"])),):
             raise ValueError("Incompatible scoring weights")
 
     def _tables(self, kind):
@@ -219,7 +213,7 @@ class _RefDecoder:
     def native(self, name, p, *, fused=False):
         # Both exporters store the prepared tables in native order. Only
         # floating parameters follow scoring precision. Preserve masks and indices.
-        spec = _NATIVE_TERMS[name]._native
+        spec = score_term_class(EnergyTerm, name)._native
         if not self.rotamers and spec.movable:
             p = p[:-1]
         # The fused header already contains the connections.
@@ -269,7 +263,7 @@ class _JaxRotamerScorer:
         by_name: dict[str, tuple[dict[str, Any], tuple[float, ...]]] = {}
         row = 0
         for term in st["terms"]:
-            n_st = _term_lanes(term)
+            n_st = term_channel_count(term)
             tw = tuple(float(x) for x in dec.weights[row : row + n_st])
             row += n_st
             if not term.get("zero") and any(tw):
@@ -300,8 +294,8 @@ class _JaxRotamerScorer:
 
         for cname, (term, tw) in by_name.items():
             p = term["arguments"]
-            cls = _NATIVE_TERMS.get(cname)
-            family = cls._native.family if cls is not None else None
+            cls = score_term_class(EnergyTerm, cname)
+            family = cls._execution_family
             if fuse_nb and cname in FUSED_PAIR_NAMES:
                 if cname != FUSED_PAIR_NAMES[0]:
                     continue
@@ -393,13 +387,13 @@ def _eval_single_pose_term_jax(  # noqa: C901
     is_gpu: bool,
     shared_nb: jax.Array | None = None,
 ) -> list[jax.Array]:
-    n_st = _term_lanes(term)
+    n_st = term_channel_count(term)
     if term.get("zero"):
         z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
         return [z for _ in range(n_st)]
     cname, cp, p = term["name"], term["common"], term["arguments"]
-    cls = _NATIVE_TERMS.get(cname)
-    if cls is not None:
+    cls = score_term_class(EnergyTerm, cname)
+    if cls._native is not None:
         register(cls._target)
     layout = PAIR_LAYOUT.get(cname)
     if layout:
@@ -411,7 +405,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
                 params, float(term["cutoff"]), is_gpu and layout != "elec"
             )
         return list(cls.evaluate(state, coords, neighbors=shared_nb).values())
-    if cls is not None:
+    if cls._native is not None:
         state = (*dec.many(cp, (0, 2, 3), "i32"), *dec.native(cname, p))
         if cls._native.family != "connection":
             state = PreciseTermState(state, is_gpu)
@@ -422,7 +416,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
             return [z, z]
         register("tmol_na_torsion")
         na_s = dec.na_torsion(p)
-        return list(NaTorsionEnergyTerm.evaluate(na_s, coords).values())
+        return list(cls.evaluate(na_s, coords).values())
     if cname in RESIDUE_NAMES:
         return [dec.flat_float(p[1])]
     raise ValueError(f"Unsupported whole-pose term {cname}")
@@ -501,7 +495,7 @@ class _JaxWholePoseScorer:
         self._raw_terms = list(st["terms"])
 
         by_key, self._extra_specs = split_plan_terms(
-            (t["name"], None if t["zero"] else t, _term_lanes(t))
+            (t["name"], None if t["zero"] else t, term_channel_count(t))
             for t in self._raw_terms
         )
         term_mask, shared_reach, count = compute_plan_mask_and_reach(

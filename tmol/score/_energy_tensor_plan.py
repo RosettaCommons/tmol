@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +10,7 @@ import numpy as np
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
+from tmol.score._energy_term import EnergyTerm
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -30,7 +30,7 @@ from tmol.utility import resolve_device
 from tmol_core.scoring.score_record import (
     MOVABLE_NAMES,
     ScoreRecord,
-    score_term_classes,
+    score_term_class,
     score_topology,
 )
 from tmol_core.scoring.tensor_energy import (
@@ -100,14 +100,6 @@ def _materialize_record(
     return _decode_tree(tree, views), (int(buf.nbytes) if target.type == "cuda" else 0)
 
 
-@cache
-def _term_classes():
-    """Resolve the same stock kernels used by ordinary rendered modules."""
-    import tmol.score as score
-
-    return score_term_classes(score)
-
-
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per device."""
 
@@ -174,15 +166,16 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
 
 
 def _export_one_term(term, record):
-    specs, rotamers = _term_classes(), record.rotamers
-    if _score_module_has_custom_call(term) or term.classname not in specs:
-        raise ValueError(f"Unsupported custom scoring term: {term.classname}")
+    name = getattr(term, "classname", type(term).__name__)
+    if _score_module_has_custom_call(term):
+        raise ValueError(f"Unsupported custom scoring term: {name}")
+    cls = score_term_class(EnergyTerm, name)
     if type(term) is ZeroTermPoseScoringModule:
-        return {"name": term.classname, "zero": True, "shape": term.shape}
+        return {"name": name, "zero": True, "shape": term.shape}
+    rotamers = record.rotamers
     expected_cls = TermRotamerScoringModule if rotamers else TermWholePoseScoringModule
     if type(term) is not expected_cls:
         raise ValueError(f"Unsupported scoring module: {type(term).__name__}")
-    cls = specs[term.classname]
     kernel = (
         cls.get_rotamer_score_term_function()
         if rotamers
@@ -192,14 +185,14 @@ def _export_one_term(term, record):
         type(term.term_score_poses) is not type(kernel)
         or term.term_score_poses != kernel
     ):
-        raise ValueError(f"Unsupported score kernel: {term.classname}")
+        raise ValueError(f"Unsupported score kernel: {name}")
     if (
         rotamers
         and term.packing_score_iterator != cls.get_packing_rotamer_score_term_function()
     ):
         raise ValueError("Unsupported packing iterator")
     return record.term(
-        term.classname,
+        name,
         term.n_score_types,
         term.common_parameters,
         term.term_parameters,
@@ -244,19 +237,16 @@ def _bind_one_term(
     cshape: tuple[int, ...],
     device: torch.device,
     dtype: torch.dtype,
-    specs: dict[str, Any],
     topology,
     decode: Any,
 ) -> Any:
     name = term["name"]
-    if name not in specs:
-        raise ValueError(f"Unsupported score kernel: {name}")
-    cls = specs[name]
     if term["zero"]:
         lanes, poses = term["shape"]
         mod = ZeroTermPoseScoringModule(name, lanes, poses, device)
         mod.n_score_types = lanes
         return mod
+    cls = score_term_class(EnergyTerm, name)
     common = tuple(decode(p) for p in term["common"])
     if len(common) != (13 if rotamers else 12):
         raise ValueError("Incompatible common scoring layout")
@@ -338,7 +328,7 @@ def _bind_scorer(
             return item
         raise ValueError("Invalid scoring tensor reference")
 
-    specs, cshape = _term_classes(), tuple(st["coordinate_shape"])
+    cshape = tuple(st["coordinate_shape"])
     topology = None
     if not rotamers:
         from tmol_core.pose.bond_separation import InterBlockBondsep
@@ -356,7 +346,6 @@ def _bind_scorer(
             cshape=cshape,
             device=device,
             dtype=dtype,
-            specs=specs,
             topology=topology,
             decode=decode,
         )
