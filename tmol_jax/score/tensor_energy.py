@@ -120,15 +120,6 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
             raise ValueError("Corrupt shared scoring tensor")
         return np.asarray(raw, order="C")
 
-    def _resolve(self, key: str, mode: str = "raw") -> jax.Array:
-        ck = (mode, key)
-        if (hit := self._derived.get(ck)) is not None:
-            return hit
-        arr = _convert_mode(self._tables[key], mode)
-        dev_arr = jax.device_put(np.asarray(arr, order="C"), self.device)
-        self._derived[ck] = dev_arr
-        return dev_arr
-
     @staticmethod
     def _read(path, max_bytes):
         if not is_zstd_tensor_record(path):

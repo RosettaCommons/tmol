@@ -99,7 +99,7 @@ def _convert_mode(raw: np.ndarray, mode: str) -> np.ndarray:
 
 
 class _RefDecoder:
-    """Compact decoder for ('local'|'shared'|'scalar', key) plan operand tables."""
+    """Resolve local and shared score tables once per device representation."""
 
     def __init__(self, state, parameters, *, rotamers, fmode="f32"):
         ScoreRecord.validate(state, parameters, rotamers=rotamers)
@@ -108,37 +108,35 @@ class _RefDecoder:
         self.parameters = parameters
         self.device = parameters.device
         self.fmode = fmode
-        self.lcache: dict[tuple[str, str], jax.Array] = {}
+        self.local_arrays: dict[tuple[str, str], jax.Array] = {}
         self.weights = np.asarray(self.raw(state["weights"]))
         if self.weights.shape != (sum(map(_term_lanes, state["terms"])),):
             raise ValueError("Incompatible scoring weights")
+
+    def _tables(self, kind):
+        if kind == "local":
+            return self.local_np, self.local_arrays
+        if kind == "shared":
+            return self.parameters._tables, self.parameters._derived
+        raise ValueError("Invalid scoring tensor reference")
 
     def raw(self, ref: tuple[str, Any]) -> Any:
         kind, item = ref
         if kind == "scalar":
             return item
-        if kind == "local":
-            return self.local_np[item]
-        if kind == "shared":
-            return self.parameters._tables[item]
-        raise ValueError("Invalid scoring tensor reference")
+        tables, _ = self._tables(kind)
+        return tables[item]
 
     def __call__(self, ref: tuple[str, Any], mode: str = "raw") -> Any:
         kind, item = ref
         if kind == "scalar":
             return item
-        if kind == "shared":
-            return self.parameters._resolve(item, mode)
-        if kind != "local":
-            raise ValueError("Invalid scoring tensor reference")
-        ck = (mode, item)
-        if (hit := self.lcache.get(ck)) is not None:
-            return hit
-        dev_arr = jax.device_put(
-            np.asarray(_convert_mode(self.local_np[item], mode), order="C"), self.device
-        )
-        self.lcache[ck] = dev_arr
-        return dev_arr
+        tables, cache = self._tables(kind)
+        key = (mode, item)
+        if key not in cache:
+            array = _convert_mode(tables[item], mode)
+            cache[key] = jax.device_put(np.asarray(array, order="C"), self.device)
+        return cache[key]
 
     def many(
         self, refs: Sequence[tuple[str, Any]], idxs: Sequence[int], mode: str
@@ -545,7 +543,9 @@ class _JaxWholePoseScorer:
     @property
     def _local_gpu_bytes(self) -> int:
         return (
-            sum(int(a.nbytes) for a in self._dec.lcache.values()) if self.is_gpu else 0
+            sum(int(a.nbytes) for a in self._dec.local_arrays.values())
+            if self.is_gpu
+            else 0
         )
 
     def _eval_extra(self, coords: jax.Array) -> jax.Array:
