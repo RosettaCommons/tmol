@@ -134,6 +134,13 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 - Supports PDB, mmCIF/BCIF, MOL2, SDF, AtomWorks/Biotite `AtomArray`,
   noncanonical residues, D-amino acids, nucleic acids, metals, disulfides,
   cyclic peptides, and automatic/fragmented ligands via `tmol_core`.
+- Public readers (`pose_stack_from_file`, `pose_stack_from_atom_array`,
+  `pose_stack_from_pdb`, `io.pose_stack_from_biotite`,
+  `io.canonical_form_from_biotite`, `io.canonical_form_from_pdb`) share
+  PyTorch's `unknown_residues` policy: `"drop"` (default) omits unrecognized
+  non-solvent residues with a `UserWarning` and `Unrecognized 3lc` log naming
+  every omitted residue, while `"raise"` raises `ValueError`. Pass
+  `prepare_ligands=True` or supplied residue parameters to retain them.
 - `tmol_jax.ligand` exposes the shared SMILES/MOL2/structure ligand preparation
   pipeline. Pass the returned `context.parameter_database` into
   `ScoreFunction` / `beta2016_score_function`.
