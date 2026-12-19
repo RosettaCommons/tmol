@@ -68,7 +68,6 @@ def test_inter_residue_hbond_exclusions(
     other_bonds,
     default_database,
     torch_device,
-    monkeypatch,
 ):
     """Both paths span at least five bonds, in opposite donor directions."""
     second = first + 1
@@ -98,14 +97,15 @@ def test_inter_residue_hbond_exclusions(
     types = pose.packed_block_types
     index = int(pose.block_type_ind[0, acceptor])
     atoms = types.active_block_types[index].atom_to_idx
-    paths = types.bond_separation.clone()
-    monkeypatch.setattr(types, "bond_separation", paths)
-    for bonds in (4, 5):
-        paths[index, atoms[connection], atoms[oxygen]] = bonds - other_bonds
-        actual = score(coords.detach())[0, 0, first, second]
-        torch.testing.assert_close(
-            actual, energy.detach() if bonds == 5 else energy.new_zeros(())
-        )
+    path = types.bond_separation[index, atoms[connection], atoms[oxygen]]
+    original = path.item()
+    try:
+        for bonds, expected in ((4, energy.new_zeros(())), (5, energy.detach())):
+            path.fill_(bonds - other_bonds)
+            actual = score(coords.detach())[0, 0, first, second]
+            torch.testing.assert_close(actual, expected)
+    finally:
+        path.fill_(original)
 
 
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
