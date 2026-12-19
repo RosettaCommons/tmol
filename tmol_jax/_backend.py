@@ -71,7 +71,6 @@ class JaxBackend(Backend):
     cross = staticmethod(jnp.cross)
     vector_norm = staticmethod(lambda x: jnp.linalg.norm(x, axis=-1))
     double_precision = staticmethod(jax.enable_x64)
-    array_version = staticmethod(lambda x: 0)  # Immutable arrays never change in place.
     atan2 = staticmethod(jnp.arctan2)
     sin = staticmethod(jnp.sin)
     sqrt = staticmethod(jnp.sqrt)
@@ -93,6 +92,10 @@ class JaxBackend(Backend):
     scatter_set = staticmethod(lambda arr, indices, values: arr.at[indices].set(values))
     scatter_add = staticmethod(lambda arr, indices, values: arr.at[indices].add(values))
     cumsum = staticmethod(lambda arr, axis=0: jnp.cumsum(arr, axis=axis))
+
+    def array_version(self, arr: Any) -> int | None:
+        """Only eager JAX arrays are immutable and safe to retain."""
+        return 0 if self.is_array(arr) and not self.is_tracer(arr) else None
 
     def device_of(self, arr: Any) -> jax.Device:
         if isinstance(arr, jax.Array) and not isinstance(arr, jax.core.Tracer):

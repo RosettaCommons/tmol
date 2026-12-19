@@ -60,7 +60,6 @@ class TorchBackend(Backend):
     cross = staticmethod(torch.linalg.cross)
     vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
     double_precision = staticmethod(nullcontext)
-    array_version = staticmethod(lambda x: None if x.is_inference() else x._version)
     atan2 = staticmethod(torch.atan2)
     sin = staticmethod(torch.sin)
     sqrt = staticmethod(torch.sqrt)
@@ -87,6 +86,10 @@ class TorchBackend(Backend):
     )
     nonzero_tuple = staticmethod(lambda mask: torch.nonzero(mask, as_tuple=True))
     cumsum = staticmethod(lambda arr, axis=0: torch.cumsum(arr, dim=axis))
+
+    def array_version(self, arr: Any) -> int | None:
+        """Only regular Torch tensors track in-place writes."""
+        return arr._version if self.is_array(arr) and not arr.is_inference() else None
 
     def device_kind(self, device: Any) -> str:
         return self.resolve_device(device).type

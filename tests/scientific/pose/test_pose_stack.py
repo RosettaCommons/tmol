@@ -32,6 +32,46 @@ def test_dense_host_distances_refresh_after_edit(ragged, backend):
     )
 
 
+def test_derived_indices_follow_in_place_edits(api, device, backend):
+    pose = api.extended_pose_stack_from_sequences("AALA", device=device)
+    smaller = api.extended_pose_stack_from_sequences("AAAA", device=device)
+
+    def mutable(array):
+        return array.clone() if backend.framework == "torch" else np.array(array)
+
+    pose = pose.replace(
+        block_type_ind=mutable(pose.block_type_ind),
+        block_coord_offset=mutable(pose.block_coord_offset),
+        inter_residue_connections=mutable(pose.inter_residue_connections),
+        inter_block_bondsep=mutable(pose.inter_block_bondsep.to_dense()),
+        chain_id=None,
+    )
+    fields = (
+        "block_type_ind64",
+        "block_coord_offset64",
+        "inter_residue_connections64",
+        "chain_id64",
+        "real_atoms",
+        "rot_coord_offset",
+        "near_blocks",
+        "bondsep",
+    )
+    with backend.double_precision():
+        for field in fields:
+            getattr(pose, field)
+        pose.block_type_ind[...] = smaller.block_type_ind
+        pose.block_coord_offset[...] = smaller.block_coord_offset
+        pose.inter_residue_connections[...] = -1
+        pose.inter_block_bondsep[...] = MAX_SIG_BOND_SEPARATION
+        fresh = pose.replace()
+        for field in fields:
+            np.testing.assert_array_equal(
+                to_numpy(getattr(pose, field)),
+                to_numpy(getattr(fresh, field)),
+                err_msg=field,
+            )
+
+
 def test_max_n_blocks(ragged):
     assert ragged.max_n_blocks == 60
 
@@ -61,6 +101,14 @@ def test_real_atoms(ragged):
     counts = to_numpy(ragged.n_ats_per_block).sum(axis=1)
     expected = np.arange(ragged.max_n_pose_atoms) < counts[:, None]
     np.testing.assert_array_equal(to_numpy(ragged.real_atoms), expected, strict=True)
+
+
+def test_real_atoms_tracks_palette_counts(ragged, monkeypatch, backend):
+    pbt = ragged.packed_block_types
+    before = ragged.real_atoms
+    monkeypatch.setattr(pbt, "n_atoms", pbt.n_atoms - 1)
+    assert not np.array_equal(to_numpy(before), to_numpy(ragged.real_atoms))
+    backend.assert_close(ragged.real_atoms, ragged.replace().real_atoms)
 
 
 @pytest.mark.parametrize("dtype", [np.dtype("float32"), np.dtype("float64")])
@@ -186,6 +234,28 @@ def test_pose_constructor_preserves_supplied_index_views(api, backend, ragged):
         np.testing.assert_array_equal(
             to_numpy(new_ids.chain_id64), to_numpy(ragged.chain_id64) + 1
         )
+
+
+@pytest.mark.jax_only
+def test_wide_index_views_preserve_precision_across_contexts(backend, ragged):
+    pose = ragged.replace()
+    with backend.module.enable_x64(False):
+        views = {
+            name: getattr(pose, name)
+            for name in (
+                "block_type_ind64",
+                "block_coord_offset64",
+                "inter_residue_connections64",
+                "chain_id64",
+            )
+        }
+        assert not backend.module.config.x64_enabled
+    with backend.double_precision():
+        fresh = pose.replace()
+        for name, view in views.items():
+            assert view.dtype == np.int64
+            backend.assert_close(view, getattr(fresh, name))
+            assert view is getattr(pose, name)
 
 
 def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
@@ -323,7 +393,7 @@ def test_select_blocks_keeps_selected_atoms_and_clears_dropped_links(
             single.coords[0, old_start : old_start + n_atoms],
         )
 
-    partners = selected.inter_residue_connections64[0, :, :, 0]
+    partners = to_numpy(selected.inter_residue_connections64)[0, :, :, 0]
     # blocks 3 and 4 stay bonded to each other; the link 4-5 and 9's links go away
     assert set(partners.flatten().tolist()) <= {-1, 0, 1}
     assert (partners[0] == 1).any() and (partners[1] == 0).any()
@@ -342,7 +412,7 @@ def test_select_then_replace_poses_round_trips(ragged, api, backend):
     stack = api.pose.repeat_pose_stack(ragged.split(0), 4)
     offsets = backend.array(np.arange(4, dtype=np.float32))
     stack = stack.replace(coords=stack.coords + offsets[:, None, None])
-    poses = backend.array([3, 1])
+    poses = backend.array([3, 1], np.int32)
     subset = api.pose.select_poses(stack, poses)
     assert subset.n_poses == 2
     backend.assert_close(subset.coords, stack.coords[poses])
@@ -350,7 +420,7 @@ def test_select_then_replace_poses_round_trips(ragged, api, backend):
     edited = subset.coords + 10.0
     merged = api.pose.replace_poses(stack, poses, subset.replace(coords=edited))
     backend.assert_close(merged.coords[poses], edited)
-    unchanged = backend.array([0, 2])
+    unchanged = backend.array([0, 2], np.int32)
     backend.assert_close(merged.coords[unchanged], stack.coords[unchanged])
     for name in ("block_type_ind64", "inter_residue_connections64", "chain_id64"):
         backend.assert_close(getattr(merged, name), getattr(stack, name))
