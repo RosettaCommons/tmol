@@ -202,6 +202,29 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         _export_scorer(live, tuple(x.shape), params)
 
 
+def test_cpu_export_owns_pose_and_term_tables(tmp_path):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device="cpu")
+    score = tmol.ScoreFunction(tmol.ParameterDatabase.get_default(), device="cpu")
+    score.set_weight(tmol.ScoreType.ref, 1.0)
+    live = score.render_whole_pose_scoring_module(pose)
+    expected = live(pose.coords).clone()
+    portable = tmol.score.render_scoring_module(pose, live)
+    plan = EnergyTensorPlan.from_pose(pose, scorer=live, optimize_hydrogens=False)
+    path = tmp_path / "plan.bin"
+    before = plan.save(path)
+
+    # A later edit to the source module must not change an earlier export.
+    live.term_modules[0].term_parameters[1].add_(9)
+    torch.testing.assert_close(portable(pose.coords), expected)
+    bound = plan.bind(dtype=torch.float32)
+    torch.testing.assert_close(bound.scorer(pose.coords), expected)
+
+    pose.block_coord_offset.zero_()
+    pose.inter_residue_connections.fill_(-1)
+    pose.block_type_ind.zero_()
+    assert plan.save(path) == before
+
+
 def test_export_checks_rendered_pose_topology(torch_device):
     a, b = (
         tmol.extended_pose_stack_from_sequences(seq, device=torch_device)

@@ -464,6 +464,14 @@ def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypa
     (dst / "chemical.yaml").write_text("version: 2")
     assert compute() != source_id
 
+    # Pose and rotamer argument order also determines how replay reads a record.
+    (core / "io").mkdir()
+    layout = core / "io" / "tensor_plan.py"
+    layout.write_text("fields = ('a', 'b')")
+    layout_id = compute()
+    layout.write_text("fields = ('b', 'a')")
+    assert compute() != layout_id
+
 
 def test_empty_and_mixed_conformer_scans():
     from types import SimpleNamespace

@@ -329,9 +329,9 @@ def prepare_tensor_leaf_plan_numpy(
     args = (
         targets,
         mask,
-        offsets,
+        offsets.copy(),
         local,
-        conns,
+        conns.copy(),
         *(t[used] for t in tables),
         np.empty((0, 0), dtype=np.float32),
     )

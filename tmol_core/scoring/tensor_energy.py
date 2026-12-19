@@ -96,6 +96,7 @@ def tensor_runtime_id() -> str:
         "methyl_branches.py",
         "metal_geometry.py",
         "context.py",
+        "tensor_plan.py",
     ):
         p = core_root / "io" / io_name
         if p.is_file():
