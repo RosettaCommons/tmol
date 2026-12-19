@@ -103,8 +103,6 @@ def _materialize_record(
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per device."""
 
-    _move = staticmethod(torch.Tensor.to)
-
     @property
     def nbytes(self) -> int:
         return sum(
@@ -133,6 +131,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
         return target
 
     @staticmethod
+    @_reusable_setup
     def _table(raw, device):
         if isinstance(raw, np.ndarray):
             raw = torch.from_numpy(np.asarray(raw, order="C"))
@@ -140,6 +139,9 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
             raise ValueError("Corrupt shared scoring tensor")
         return raw.to(device)
 
+    _move = _table
+
+    @_reusable_setup
     def _resolve(self, key: str, dtype: torch.dtype) -> torch.Tensor:
         table = self._tables[key]
         if dtype == torch.float64 and table.dtype == torch.float32:
@@ -158,6 +160,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
         return super()._write(target, payload)
 
     @staticmethod
+    @_reusable_setup
     def _read(path, max_bytes):
         if not is_zstd_tensor_record(path):
             return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
@@ -299,6 +302,7 @@ class _BoundWholePoseScorer(WholePoseScoringModule):
         return super().__call__(coords, sum_terms, apply_weights)
 
 
+@_reusable_setup
 def _bind_scorer(
     st: dict[str, Any], parameters: ScoringTensorParameters, dtype: torch.dtype
 ) -> tuple[WholePoseScoringModule | RotamerScoringModule, tuple[int, ...], int]:
@@ -426,6 +430,12 @@ class TensorModule(BaseTensorModule):
     _param_cls = ScoringTensorParameters
     _coordinates_cls = _BoundCoordinates
     _prepare_leaf = staticmethod(_TensorLeafPlan.prepare)
+
+    @staticmethod
+    @_reusable_setup
+    def _prepare_pose(pose):
+        # PreparedOptHTask tracks in-place edits using tensor version counters.
+        return pose._snapshot_host_topology(versioned=True)
 
     @staticmethod
     @_reusable_setup

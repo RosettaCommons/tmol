@@ -460,6 +460,10 @@ def validate_pose_coords(coords, shape, device, dtype, *, tracers=()):
 class BaseTensorModule(_TensorRecord):
     """A portable, callable stage of a fixed-topology energy calculation."""
 
+    @staticmethod
+    def _prepare_pose(pose):
+        return pose._snapshot_host_topology()
+
     @classmethod
     def _prepare_packing(
         cls, pose, orientation_score, parameters, share_blocks, scorer=None
@@ -482,6 +486,7 @@ class BaseTensorModule(_TensorRecord):
         cls, pose_stack: PoseStack, source_heavy_to_packed: Array | None = None
     ) -> Self:
         """Build full float32 coordinates from one pose's heavy atoms in source order."""
+        pose_stack = cls._prepare_pose(pose_stack)
         leaf, _ = cls._prepare_leaf(pose_stack, source_heavy_to_packed)
         return cls._render(pose_stack, "leaf", cls._param_cls(), leaf=leaf)
 
@@ -496,6 +501,7 @@ class BaseTensorModule(_TensorRecord):
         """Orient hydrogens in complete float32 coordinates, preserving heavy atoms."""
         if flip_NHQ:
             raise ValueError("Fixed-topology OptH requires flip_NHQ=False")
+        pose_stack = cls._prepare_pose(pose_stack)
         parameters = cls._param_cls()
         leaf, hydrogen = cls._prepare_leaf(pose_stack, None)
         packing = cls._prepare_packing(pose_stack, orientation_score, parameters, False)
@@ -511,6 +517,7 @@ class BaseTensorModule(_TensorRecord):
     @classmethod
     def render_scoring_module(cls, pose_stack: PoseStack, scorer: Any) -> Self:
         """Render a portable whole-pose scorer for complete float32 coordinates."""
+        pose_stack = cls._prepare_pose(pose_stack)
         parameters = cls._param_cls()
         scoring = cls._prepare_scorer(scorer, pose_stack, parameters)
         return cls._render(pose_stack, "scoring", parameters, scoring=scoring)
@@ -645,6 +652,7 @@ class BaseEnergyTensorPlan(_TensorRecord):
                 param_db=getattr(orientation_score, "param_db", None), device=device
             )
         modules = cls._module_cls
+        pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
         packing = None
         if optimize_hydrogens:

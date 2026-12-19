@@ -64,7 +64,8 @@ def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
     params.save(tables)
     with pytest.raises(ValueError, match="runtime"):
         EnergyTensorPlan.load(path, ScoringTensorParameters("different"))
-    loaded = ScoringTensorParameters.load(tables, "custom", device=torch_device)
+    with torch.inference_mode():
+        loaded = ScoringTensorParameters.load(tables, "custom", device=torch_device)
     bound = EnergyTensorPlan.load(path, loaded)
     h = bound.heavy_coords(pose)
     with pytest.raises(ValueError, match="layout|shape"):
@@ -107,7 +108,7 @@ def test_coordinate_modules_survive_inference_mode(tmp_path, torch_device):
     x = reference.heavy_coords(pose).detach().requires_grad_()
     with torch.inference_mode():
         leaf = tmol.score.render_leaf_atom_module(pose)
-        opth = tmol.score.render_opt_h_module(pose)
+        opth = tmol.score.render_opt_h_module(pose.clone())
         opth.save(tmp_path / "opth.bin")
         restored = tmol.score.TensorModule.load(
             tmp_path / "opth.bin", device=torch_device
@@ -128,12 +129,14 @@ def test_coordinate_modules_survive_inference_mode(tmp_path, torch_device):
 
 def test_inference_then_training(tmp_path, torch_device, monkeypatch):
     source = DATA / "pdb/bysize_015_res_1lu6.pdb"
-    root = EnergyTensorStore.from_files(
-        tmp_path / "store", {"a": source}, device=torch_device
-    )
     EnergyTensorPlan.from_file(source, device=torch_device).save(tmp_path / "one.bin")
     direct = EnergyTensorPlan.load(tmp_path / "one.bin", device=torch_device)
-    with EnergyTensorStore(root, device=torch_device, max_cached_gpu_bytes=0) as store:
+    with torch.inference_mode():
+        root = EnergyTensorStore.from_files(
+            tmp_path / "store", {"a": source}, device=torch_device
+        )
+        store = EnergyTensorStore(root, device=torch_device, max_cached_gpu_bytes=0)
+    with store:
         with torch.inference_mode():
             bound = store["a"]
         h = bound.heavy_coords(pdb_fragment(tmol, source, torch_device))
@@ -202,7 +205,7 @@ def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
         _export_scorer(live, tuple(x.shape), params)
 
 
-def test_cpu_export_owns_term_tables():
+def test_cpu_export_owns_term_tables(tmp_path):
     pose = tmol.extended_pose_stack_from_sequences("LSVL", device="cpu")
     score = tmol.ScoreFunction(tmol.ParameterDatabase.get_default(), device="cpu")
     score.set_weight(tmol.ScoreType.ref, 1.0)
@@ -210,9 +213,14 @@ def test_cpu_export_owns_term_tables():
     expected = live(pose.coords).clone()
     portable = tmol.score.render_scoring_module(pose, live)
     plan = EnergyTensorPlan.from_pose(pose, scorer=live, optimize_hydrogens=False)
+    before = plan.save(tmp_path / "plan.bin")
 
-    # A later edit to the source module must not change an earlier export.
+    # Neither the source module nor the pose should alias the exported tables.
     live.term_modules[0].term_parameters[1].add_(9)
+    pose.block_coord_offset.zero_()
+    pose.inter_residue_connections.fill_(-1)
+    pose.block_type_ind.zero_()
+    assert plan.save(tmp_path / "plan.bin") == before
     torch.testing.assert_close(portable(pose.coords), expected)
     bound = plan.bind(dtype=torch.float32)
     torch.testing.assert_close(bound.scorer(pose.coords), expected)

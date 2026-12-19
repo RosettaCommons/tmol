@@ -363,22 +363,35 @@ def test_individual_native_module(
 
 def test_export_owns_pose_topology(backend, api, device, default_database, tmp_path):
     pose = api.extended_pose_stack_from_sequences("LSVL", device=device)
-    if backend.framework == "jax":
-        # JAX also accepts mutable host arrays for a fixed topology.
-        pose.block_type_ind = np.array(pose.block_type_ind)
-        pose.inter_residue_connections = np.array(pose.inter_residue_connections)
-        pose.block_coord_offset = np.array(pose.block_coord_offset)
-    score = api.ScoreFunction(default_database, device=device)
-    score.set_weight(api.ScoreType.ref, 1.0)
-    plan = api.score.EnergyTensorPlan.from_pose(
-        pose, scorer=score, optimize_hydrogens=False
+    fields = (
+        "block_type_ind",
+        "inter_residue_connections",
+        "block_coord_offset",
+        "chain_id",
     )
+    buffers = {name: backend.numpy(getattr(pose, name)).copy() for name in fields}
+    buffers["inter_block_bondsep"] = backend.numpy(
+        pose.inter_block_bondsep.to_dense()
+    ).copy()
+    staged = pose.replace(**buffers)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    live = score.render_whole_pose_scoring_module(staged)
+    scorer = live if backend.framework == "torch" else score
+    plan = api.score.EnergyTensorPlan.from_pose(staged, scorer=scorer)
     path = tmp_path / "plan.bin"
     before = plan.save(path)
-    pose.block_coord_offset[...] = 0
-    pose.inter_residue_connections[...] = -1
-    pose.block_type_ind[...] = 0
+    for array in buffers.values():
+        array.fill(0)
     assert plan.save(path) == before
+    bound = plan.bind(dtype=pose.coords.dtype)
+    _compare(
+        backend.scorer_value_and_grad(bound.scorer, pose.coords),
+        backend.scorer_value_and_grad(live, pose.coords),
+    )
+    if backend.framework == "torch":
+        with pytest.raises(ValueError, match="topology"):
+            api.score.render_scoring_module(staged, live)
 
 
 def test_portable_charge_snapshot(
