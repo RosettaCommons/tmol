@@ -230,6 +230,20 @@ def repacking_case(default_database, ubq_pdb, dun_sampler):
     return stack, task, rotamer_set
 
 
+def test_trainable_term_tables_stay_on_host(offload, default_database, repacking_case):
+    stack, _, rots = repacking_case
+    score = ScoreFunction(default_database, device=CPU)
+    score.set_weight(ScoreType.fa_elec, 1.0)
+    term = score.all_terms()[0]
+    score.pre_work_initialization(stack)
+    term.get_score_term_attributes(stack)
+    table = term._scoring_global_params.requires_grad_()
+    pose = score.render_whole_pose_scoring_module(stack)
+    rotamer = score.render_rotamer_scoring_module(stack, rots)
+    for scorer in (pose, rotamer):
+        assert any(p is table for p in scorer.term_modules[0].term_parameters)
+
+
 @pytest.mark.parametrize("radius_scale", [1.0, 1.07])
 def test_rotamer_pair_energies_match_host(
     offload, default_database, repacking_case, radius_scale

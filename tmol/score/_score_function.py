@@ -623,7 +623,7 @@ class ScoreFunction(ScoreTermLifecycle):
         scoring_module = _whole_pose_module(
             self.weights_tensor(), modules, pose_stack, mask, include_frozen_energy
         )
-        if plan is not None:
+        if plan is not None and not scoring_module._has_trainable_term_parameters:
             return _offload_whole_pose(plan, terms, scoring_module)
         if cuda_graph:
             scoring_module.enable_cuda_graphs(
@@ -691,7 +691,7 @@ class ScoreFunction(ScoreTermLifecycle):
         )
         weights = self.weights_tensor()
         cpu = RotamerScoringModule(weights, modules)
-        if plan is None:
+        if plan is None or cpu._has_trainable_term_parameters:
             return cpu
         host, gpu = plan.split_modules(terms, modules)
         return OffloadedRotamerScoringModule(
@@ -1914,14 +1914,6 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         return (
             self.ljlk_module.block_neighbor_cutoff == 6.0
             and self.elec_module.block_neighbor_cutoff == 5.5
-            and not _global_score_hooks()
-            and not _score_module_has_custom_call(self.ljlk_module)
-            and not _score_module_has_custom_call(self.elec_module)
-            and not any(
-                p.requires_grad
-                for t in (self.ljlk_module, self.elec_module)
-                for p in t.parameters()
-            )
         )
 
     def _native_arguments(self, coords):
@@ -2034,6 +2026,7 @@ class RotamerScoringModule(_RenderedTerms):
             self._fused_ljlk_elec is None
             or not self._fused_ljlk_elec.is_compatible()
             or self.weights.requires_grad
+            or self._requires_eager_terms()
         ):
             return False
         return coords.device.type != "mps" or not (

@@ -44,6 +44,16 @@ def test_float64_static_parameters_are_built_lazily() -> None:
     assert module._static_tail_for_coords(coords)[0].item() == 4
 
 
+def test_render_keeps_trainable_tensor_connected():
+    scale = torch.tensor([2.0], requires_grad=True)
+    module = TermScoringModule("test", [3 * scale], lambda *args: args)
+    module.common_parameters = []
+    module._build_static_tails(False)
+    value = module._static_tail_for_coords(torch.zeros(1, dtype=torch.float64))[0]
+    (grad,) = torch.autograd.grad(value.sum(), scale)
+    torch.testing.assert_close(grad, torch.full_like(scale, 3.0))
+
+
 def test_custom_scorer_can_enable_grad_in_no_grad(ubq_pdb, torch_device):
     pose = pose_stack_from_file(
         ubq_pdb,

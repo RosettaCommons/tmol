@@ -121,9 +121,14 @@ class TermScoringModule(torch.nn.Module):
     ):
         super().__init__()
         self.classname = classname
-        # Gradient settings on a rendered term must stay local to that scorer.
+        # Give fixed tables local gradient settings. Keep an existing autograd
+        # edge when a caller supplies a trainable tensor.
         self.term_parameters = [
-            torch.nn.Parameter(t, requires_grad=False) if type(t) is torch.Tensor else t
+            (
+                torch.nn.Parameter(t, requires_grad=False)
+                if type(t) is torch.Tensor and not t.requires_grad
+                else t
+            )
             for t in term_parameters
         ]
         self.term_score_poses = term_score_poses
