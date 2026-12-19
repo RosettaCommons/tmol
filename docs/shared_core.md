@@ -184,6 +184,9 @@ works alongside fused terms. Only a change to fusion requires updating the
 fixed layout in `tmol_core/scoring/plan.py`. The shared `test_individual_native_module`
 in `tests/scientific/test_shared_tensor_energy_store.py` compares each registered
 native term's energy and coordinate gradient with its portable module.
+It selects a test structure by preparation class. If your new preparation
+needs chemistry absent from the default ubiquitin fragment, add a case
+that exercises the term.
 
 Rebuild both native extensions and run the stock term contract in
 `tests/scientific/test_scoring_and_ad.py` on both frontends. Check the

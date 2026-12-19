@@ -470,11 +470,12 @@ def test_individual_native_module(
     backend, api, device, default_database, ubiquitin, key
 ):
     """Each native pattern must also work outside the fused scorer."""
+    # Choose a pose by chemistry, independent of the kernel's argument layout.
     case = {
-        NATIVE_SCORES["disulfide"]: DISULFIDE_CASES["ll"],
-        NATIVE_SCORES["metal"]: METAL_CASES["zinc_site"],
-        NATIVE_SCORES["genbonded"]: DOMAIN_CASES["connected_noncanonical"],
-    }.get(NATIVE_SCORES[key])
+        NATIVE_SCORES["disulfide"].preparation: DISULFIDE_CASES["ll"],
+        NATIVE_SCORES["metal"].preparation: METAL_CASES["zinc_site"],
+        NATIVE_SCORES["genbonded"].preparation: DOMAIN_CASES["connected_noncanonical"],
+    }.get(NATIVE_SCORES[key].preparation)
     if case is None:
         pose = ubiquitin(10)
         score = api.ScoreFunction(default_database, device=device)
