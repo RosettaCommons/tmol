@@ -32,7 +32,7 @@ def candidate():
                 "head_repository_id": 1,
             },
         }
-        for name in ("sdist", "wheel-cp312-cu132torch2.14-aarch64")
+        for name in ("sdist", "core-dist", "wheel-cp312-cu132torch2.14-aarch64")
     ]
     jobs = [
         {
@@ -48,7 +48,7 @@ def validate(candidate):
         *candidate,
         tag="v0.1.60",
         sha="abc",
-        expected_names={"sdist", "wheel-cp312-cu132torch2.14-aarch64"},
+        expected_names={"sdist", "core-dist", "wheel-cp312-cu132torch2.14-aarch64"},
     )
 
 
@@ -133,8 +133,8 @@ def release_checkout(tmp_path, monkeypatch):
     remote.mkdir()
     git(remote, "init")
     (remote / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
-    for major in (12, 13):
-        package = remote / f"packages/cu{major}"
+    for name in ("core", "cu12", "cu13"):
+        package = remote / "packages" / name
         package.mkdir(parents=True)
         (package / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
     (remote / "scripts").mkdir()
@@ -209,6 +209,7 @@ def test_manual_fresh_build_pins_tag_not_workflow_head(
     "path",
     [
         "pyproject.toml",
+        "packages/core/pyproject.toml",
         "packages/cu12/pyproject.toml",
         "packages/cu13/pyproject.toml",
         "scripts/release_matrix.py",
@@ -234,7 +235,7 @@ def test_tag_push_rejects_a_different_checkout(release_checkout):
     assert not outputs.exists()
 
 
-@pytest.mark.parametrize("missing_artifact", [False, True])
+@pytest.mark.parametrize("missing_artifact", [None, "sdist", "core-dist"])
 def test_candidate_recovery_still_validates_artifacts_without_rebuilding(
     release_checkout, candidate, monkeypatch, missing_artifact
 ):
@@ -251,10 +252,10 @@ def test_candidate_recovery_still_validates_artifacts_without_rebuilding(
         f"wheel-cp{row['python-tag']}-{row['local-tag']}-{row['arch']}"
         for row in verify_release_source.linux_wheel_rows()
         + verify_release_source.macos_wheel_rows()
-    } | {"sdist"}
-    artifacts = [dict(deepcopy(original), name=name) for name in names]
+    } | {"sdist", "core-dist"}
     if missing_artifact:
-        artifacts.pop()
+        names.remove(missing_artifact)
+    artifacts = [dict(deepcopy(original), name=name) for name in names]
     monkeypatch.setattr(
         verify_release_source,
         "api",
@@ -313,3 +314,33 @@ def test_all_release_builds_checkout_verified_source():
             ]
             assert len(checkouts) == 1
             assert checkouts[0]["with"]["ref"] == "${{ inputs.source-ref }}"
+
+
+def test_install_and_publication_reuse_the_core_candidate():
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())["jobs"]
+    for name in ("build_sdist", "test_wheels", "test_gpu_runtime", "upload"):
+        job = jobs[name]
+        if name == "upload":
+            steps = job["steps"]
+            run = "needs.verify_release_version.outputs.candidate_run_id"
+        else:
+            template = yaml.safe_load((root / job["uses"]).read_text())
+            steps = template["jobs"]["install"]["steps"]
+            run = "inputs.candidate-run-id"
+        (download,) = [
+            step
+            for step in steps
+            if step.get("uses", "").startswith("actions/download-artifact@")
+            and step["with"].get("name") == "core-dist"
+        ]
+        builds = [s for s in steps if "build_packages.py core" in s.get("run", "")]
+        if name == "build_sdist":
+            assert download["if"] == "inputs.candidate-run-id != ''"
+            (build,) = builds
+            assert build["if"] == "inputs.candidate-run-id == ''"
+        else:
+            assert "build_sdist" in job["needs"]
+            assert not builds
+            run += " || github.run_id"
+        assert download["with"]["run-id"] == "${{ " + run + " }}"
