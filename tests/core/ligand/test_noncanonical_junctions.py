@@ -11,7 +11,7 @@ from tmol_core.ligand._polymer_profile import (
 )
 
 
-def _substitutions(array, profile, connections, present=None):
+def _substitutions(array, profile, connections, present=None, *, numeric=False):
     if present is not None:
         array = array[numpy.isin(array.atom_name, list(present))]
     residue = SimpleNamespace(
@@ -20,7 +20,11 @@ def _substitutions(array, profile, connections, present=None):
             for n, e in zip(array.atom_name, array.element)
         ],
         bonds=[
-            (array.atom_name[i], array.atom_name[j], struc.BondType(int(order)).name)
+            (
+                array.atom_name[i],
+                array.atom_name[j],
+                int(order) if numeric else struc.BondType(int(order)).name,
+            )
             for i, j, order in array.bonds.as_array()
         ],
         connections=[
@@ -59,7 +63,8 @@ def test_carbonyl_oxygen_is_selected_by_bond_order(reverse):
 
 
 @pytest.mark.parametrize("which", ["upper", "lower"])
-def test_frame_is_substituted_when_only_the_neighbor_is_renamed(which):
+@pytest.mark.parametrize("numeric", [False, True])
+def test_frame_is_substituted_when_only_the_neighbor_is_renamed(which, numeric):
     names = ("N", "CB", "CG", "C", "OX", "O", "H")
     array, profile = _chain(names)
     connection = {"upper": "C", "lower": "N"}[which]
@@ -67,7 +72,7 @@ def test_frame_is_substituted_when_only_the_neighbor_is_renamed(which):
         "upper": {"C": "C", "CA": "CG", "O": "O"},
         "lower": {"N": "N", "CA": "CB", "H": "H"},
     }[which]
-    assert _substitutions(array, profile, {connection}) == [expected]
+    assert _substitutions(array, profile, {connection}, numeric=numeric) == [expected]
 
 
 @pytest.mark.parametrize("side", ["upper", "lower"])

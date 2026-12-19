@@ -779,3 +779,48 @@ def test_fragment_partner_reduction_benchmark(benchmark, backend):
 
     run()
     assert benchmark(run).shape == (22, 8, 7)
+
+
+def test_fragment_cut_at_linear_centre_preserves_torsions(
+    tmp_path, api, backend, device
+):
+    """Split 4-octyne across the triple bond and across either adjacent bond."""
+    from tests.scientific.score import single_term
+
+    info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
+        "CCCC#CCCC", res_name=LIGAND_RES_NAME, protonate=False, seed=1
+    )
+    prep = api.ligand.prepare_single_ligand(info)
+    path = tmp_path / "octyne.tmol"
+    api.ligand.write_params_file(prep, path)
+    structure = info.atom_array[info.atom_array.element != "H"]
+    structure.chain_id[:] = "A"
+    whole, ctx, _ = build_complex(structure, path, device)
+    source = whole.packed_block_types.active_block_types[
+        int(whole.block_type_ind[0, 0])
+    ]
+
+    def evaluate(pose, context, order):
+        sfxn = single_term(api, context.parameter_database, device, "genbonded")
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        # Differentiate the gather so the gradient stays in source atom order.
+        with backend.double_precision():
+            coords = backend.array(to_numpy(whole.coords), np.float64)
+            return backend.scorer_value_and_grad(lambda x: scorer(x[:, order]), coords)
+
+    expected = evaluate(whole, ctx, slice(None))
+    assert np.linalg.norm(expected[1]) > 0
+    for cut in [("C3", "C4"), ("C4", "C5"), ("C5", "C6")]:
+        annotated = annotate_at_cuts(structure, prep, [cut])
+        pose, context, mapping = build_complex(annotated, path, device)
+        assert len(mapping.entries) == 2
+        order = [
+            source.atom_to_idx[atom.name]
+            for idx in pose.block_type_ind[0].tolist()
+            for atom in pose.packed_block_types.active_block_types[idx].atoms
+        ]
+        actual = evaluate(pose, context, backend.array(order))
+        for value, reference in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(
+                value, reference, rtol=1e-6, atol=1e-6, equal_nan=False
+            )

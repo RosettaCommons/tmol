@@ -1,10 +1,11 @@
-"""Repairs for source files whose charges and bond orders are incomplete.
+"""Repairs for source files with incomplete coordinates, charges or bond orders.
 An input-cleanup policy for the formats TMol reads, not general bond perception."""
 
 import logging
 from itertools import combinations
 
 import biotite.structure as struc
+import networkx as nx
 import numpy as np
 from atomworks.constants import HYDROGEN_LIKE_SYMBOLS
 from rdkit import Chem
@@ -12,6 +13,50 @@ from rdkit import Chem
 from tmol_core.chemical.icoor_tree import _vertex_angle
 
 logger = logging.getLogger(__name__)
+
+
+def _fit_missing_coordinates(graph, missing, ideal, observed):
+    """Fit each missing fragment to nearby atoms, leaving supplied positions alone."""
+    if not missing <= ideal.keys():
+        return None
+    placed = {}
+    for group in nx.connected_components(graph.subgraph(missing)):
+        fitted = _fit_fragment(graph, group, ideal, observed)
+        if fitted is None:
+            return None
+        placed.update(fitted)
+    return placed
+
+
+def _fit_fragment(graph, group, ideal, observed):
+    """Expand by bond distance until the anchors determine a proper rotation."""
+    attachments = nx.node_boundary(graph, group)
+    available = ideal.keys() & observed.keys()
+    if not attachments <= available:
+        return None
+    anchors = []
+    for layer in nx.bfs_layers(graph, group):
+        anchors.extend(sorted(available.intersection(layer)))
+        if len(anchors) < 3:
+            continue
+        source = np.array([ideal[n] for n in anchors])
+        target = np.array([observed[n] for n in anchors])
+        if not np.isfinite(target).all():
+            return None
+        # Pin a single attachment so differences in the observed geometry
+        # cannot stretch the new bond. Otherwise fit by least squares.
+        if len(attachments) == 1:
+            src, dst = source[0], target[0]
+        else:
+            src, dst = source.mean(0), target.mean(0)
+        u, s, vt = np.linalg.svd((source - src).T @ (target - dst))
+        if s[1] <= s[0] * np.finfo(s.dtype).eps:
+            continue
+        d = np.sign(np.linalg.det(vt.T @ u.T))
+        rotation = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+        return {n: (ideal[n] - src) @ rotation.T + dst for n in group}
+    return None
+
 
 # Below this, a C-O bond reads as double/delocalized rather than a hydroxyl
 # single bond (carboxylate ~1.25 A, C=O ~1.21, C-OH ~1.31, diol C-O ~1.41).

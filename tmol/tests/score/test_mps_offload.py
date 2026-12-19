@@ -250,3 +250,31 @@ def test_packer_energy_tables_match_host(
         torch.testing.assert_close(
             getattr(offloaded, name).cpu(), getattr(host, name), rtol=1e-4, atol=1e-3
         )
+
+
+def test_explicit_offload_exports_live_weights_in_score_order(offload, ubq_pdb):
+    from tmol.score import EnergyTensorPlan
+
+    pose = pose_stack_from_file(
+        ubq_pdb, residue_end=12, device=CPU, optimize_hydrogens=False
+    )
+    score = beta2016_score_function(device=CPU)
+    host, split = _host_and_offloaded(
+        lambda: score.render_whole_pose_scoring_module(pose)
+    )
+    assert type(split) is OffloadedWholePoseScoringModule
+    split.weights.mul_(torch.linspace(0.25, 1, split.weights.numel())[:, None])
+    host.weights.copy_(split.weights)
+    plan = EnergyTensorPlan.from_pose(pose, scorer=split, optimize_hydrogens=False)
+    bound = plan.bind(device=CPU, dtype=torch.float64)
+    coords = pose.coords.double().requires_grad_()
+    reference = host(coords, sum_terms=False)
+    actual = bound.scorer(coords, sum_terms=False)
+    torch.testing.assert_close(actual, reference)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), coords)[0],
+        torch.autograd.grad(reference.sum(), coords)[0],
+    )
+    split.weights.requires_grad_(True)
+    with pytest.raises(ValueError, match="trainable"):
+        EnergyTensorPlan.from_pose(pose, scorer=split, optimize_hydrogens=False)

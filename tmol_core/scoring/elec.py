@@ -9,6 +9,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from .count_pair import electrostatic_distances
 from typing import TypeAlias
@@ -71,7 +72,7 @@ def lookup_order(name: str) -> tuple[str, tuple[str, ...]]:
         ":".join(tags[i : i + 2])
         for i in range(len(tags) - 1)
         if "nterm" in tags[i : i + 2]
-        and any(tag.startswith("conj_") for tag in tags[i : i + 2])
+        and any(tag.startswith(CONJUGATION_PREFIX) for tag in tags[i : i + 2])
     )
     return base, tuple(dict.fromkeys((patches, *terminal_conjugations, *tags, "")))
 

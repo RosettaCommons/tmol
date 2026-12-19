@@ -17,6 +17,14 @@ from tmol_core.scoring.tensor_leaf import (
 )
 
 
+def _hydrogen_sqrt(squared: torch.Tensor) -> torch.Tensor:
+    # Some x86 vector kernels round float32 sqrt differently from XLA.
+    # Promote only the CPU square root, keeping the XYZ sum in its input dtype.
+    if squared.device.type == "cpu" and squared.dtype == torch.float32:
+        return squared.double().sqrt().float()
+    return squared.sqrt()
+
+
 def _move_tensor_state(value: Any, device: torch.device) -> Any:
     if isinstance(value, torch.Tensor):
         return value.detach().to(device)
@@ -106,7 +114,9 @@ class _TensorLeafPlan:
             else:
                 place_context_frames(built, payload, torch)
         if self.hydrogen_frames:
-            pose, target, xyz = hydrogen_positions(built, self.hydrogen_frames, torch)
+            pose, target, xyz = hydrogen_positions(
+                built, self.hydrogen_frames, torch, sqrt=_hydrogen_sqrt
+            )
             built[pose, target] = xyz
         result = _place_free_ions(built, self.metal_frames)
         if _check_finite and not bool(torch.isfinite(result).all()):

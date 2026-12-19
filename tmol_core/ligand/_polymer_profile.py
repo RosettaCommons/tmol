@@ -16,6 +16,7 @@ from collections import Counter, deque
 from typing import Optional, Tuple
 
 import attr
+import networkx as nx
 import numpy
 import biotite.structure as struc
 from rdkit import Chem
@@ -23,6 +24,9 @@ from rdkit.Chem import rdFMCS
 from atomworks.io.utils.atom_array_plus import concatenate_atom_array_plus
 from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
+from tmol_core.chemical.bond_orders import _chemical_bond_orders, _order_name
+from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.ligand._input_repair import _fit_missing_coordinates
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 logger = logging.getLogger(__name__)
@@ -902,6 +906,17 @@ def _generic_polymer_profile(path, element=None, chemdb=None) -> PolymerProfile:
 _CANONICAL_ALPHA_BACKBONE = ("N", "CA", "C", "O")
 
 
+def _backbone_graph(profile, reference):
+    """Heavy bonds within the reference backbone, before polymer connections."""
+    graph = nx.Graph()
+    graph.add_nodes_from(profile.required_atoms())
+    graph.add_nodes_from(name for name, _ in profile.backbone_types)
+    for a, b, order, *_ in reference.bonds:
+        if a in graph and b in graph:
+            graph.add_edge(a, b, order=_order_name(order))
+    return graph
+
+
 def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=None):
     """Resolve declared backbone aliases before donating missing reference atoms."""
     if profile.backbone_type == "alpha_aa":
@@ -938,6 +953,11 @@ def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=No
                         f"{atom_array.res_name[0]}: multiple atoms map to phosphate {phosphate}"
                     )
                 renames[path[0]] = phosphate
+            neighbors = set(_backbone_graph(profile, reference)[phosphate])
+            # At a free terminus the extra oxygen must remain available
+            # to leave during capping, even when a substituent has a new name.
+            if len(adjacency[path[0]]) > len(neighbors):
+                return renames
             source_oxygens = sorted(
                 (
                     n
@@ -949,13 +969,8 @@ def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=No
                 ),
                 key=lambda n: (n not in double.get(path[0], ()), n),
             )
-            available = (
-                backbone - set(profile.mainchain_atoms) - names - set(renames.values())
-            )
             target_oxygens = sorted(
-                b if a == phosphate else a
-                for a, b, *_ in reference.bonds
-                if phosphate in (a, b) and (b if a == phosphate else a) in available
+                neighbors - set(profile.mainchain_atoms) - names - set(renames.values())
             )
             if len(source_oxygens) == len(target_oxygens):
                 renames.update(zip(source_oxygens, target_oxygens))
@@ -1117,7 +1132,7 @@ def _noncanonical_junction_substitutions(residue_type, atom_type_index, source=N
     )
     neighbors = {name: {} for name in elements}
     for a, b, order, *_ in residue_type.bonds:
-        order = source_orders.get(frozenset((a, b)), order)
+        order = source_orders.get(frozenset((a, b)), _order_name(order))
         neighbors[a][b] = order
         neighbors[b][a] = order
 
@@ -1488,7 +1503,9 @@ def _declared_if_tied(atom_array, anchor, leaving):
     return declared if len(declared) == 1 else leaving
 
 
-def _cap_residue(atom_array, profile: PolymerProfile, *, include_coordinates=True):
+def _cap_residue(
+    atom_array, profile: PolymerProfile, *, include_coordinates=True, rebuilt=()
+):
     """Return (capped heavy-atom AtomArray, cap name mapping).
 
     Hydrogens are dropped: the pipeline derives a SMILES from heavy atoms and the
@@ -1607,7 +1624,32 @@ def _cap_residue(atom_array, profile: PolymerProfile, *, include_coordinates=Tru
         dtype=numpy.int64,
     ).reshape(-1, 3)
     out.bonds = struc.BondList(len(out), numpy.concatenate((bonds, cap_bonds)))
+    if include_coordinates and rebuilt:
+        _orient_rebuilt_leaves(out, cap_bonds, rebuilt)
     return out, cap_names
+
+
+def _orient_rebuilt_leaves(capped, cap_bonds, rebuilt):
+    """Keep the fourth substituent opposite the cap at a tetrahedral junction.
+
+    The free component and the linked residue can use different leaving atoms.
+    Reflect only a rebuilt leaf across the two observed bonds. This preserves
+    its length and both measured-frame angles without moving any input atom.
+    """
+    xyz = capped.coord
+    for cap, center, _ in cap_bonds:
+        neighbors, _ = capped.bonds.get_bonds(center)
+        if len(neighbors) != 4 or capped.atom_name[center] in rebuilt:
+            continue
+        missing = [i for i in neighbors if capped.atom_name[i] in rebuilt]
+        if len(missing) != 1 or len(capped.bonds.get_bonds(missing[0])[0]) != 1:
+            continue
+        leaf = missing[0]
+        a, b = [i for i in neighbors if i not in (cap, leaf)]
+        normal = numpy.cross(xyz[a] - xyz[center], xyz[b] - xyz[center])
+        height = numpy.dot(xyz[leaf] - xyz[center], normal)
+        if height * numpy.dot(xyz[cap] - xyz[center], normal) > 0:
+            xyz[leaf] -= 2 * height * normal / numpy.dot(normal, normal)
 
 
 # --------------------------------------------------------------------------- #
@@ -1985,14 +2027,37 @@ def _generic_na_profile(path, chemdb) -> PolymerProfile:
     )
 
 
+def _backbone_substitutions(atom_array, graph, optional):
+    """Match occupied terminal sites without replacing required backbone atoms."""
+    if not optional or atom_array.bonds is None:
+        return {}
+    observed, double, _ = _heavy_adjacency(atom_array)
+    substitutions = {}
+    # Keep the first canonical name when equivalent sites are missing.
+    for leaf in sorted(optional, reverse=True):
+        if graph.degree[leaf] != 1:
+            continue
+        (parent,) = graph[leaf]
+        extra = observed.get(parent, set()) - graph.nodes - substitutions.keys()
+        # A localized resonance site accepts either order. A terminal hydroxyl
+        # cannot stand in for a missing carbonyl oxygen.
+        order = graph[parent][leaf]["order"]
+        for name in sorted(extra):
+            is_double = name in double.get(parent, ())
+            if order == "AROMATIC" or is_double == (order == "DOUBLE"):
+                substitutions[name] = leaf
+                break
+    return substitutions
+
+
 def _complete_backbone_from_reference(atom_array, profile, param_db):
     """Backbone atoms the residue is missing, donated by a canonical one.
 
     A residue seen only at a chain end lacks whatever that end does not carry:
     a nucleotide at a 5' terminus has no phosphate at all. The residue type has
     to describe it in a chain, so the missing atoms come from the canonical
-    residue of its own class, placed by superimposing that residue's backbone
-    on this one's.
+    residue of its own class. Fit each missing group locally so distant
+    conformational differences cannot pull it away from its attachment.
 
     The donor is a canonical residue of the same class, so the graft needs
     no component definition for this residue and works under a code nothing
@@ -2011,23 +2076,32 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
     )
     if donor_type is None:
         return atom_array
-    from tmol_core.ligand._preparation import _ideal_coords_by_name
 
-    coords = _ideal_coords_by_name(donor_type)
-    shared = sorted(present & set(coords))
-    if len(shared) < 3 or not wanted <= set(coords):
+    graph = _backbone_graph(profile, donor_type)
+    substitutions = _backbone_substitutions(
+        atom_array, graph, wanted - profile.required_atoms()
+    )
+    wanted.difference_update(substitutions.values())
+    if not wanted:
         return atom_array
 
-    observed = {str(n): c for n, c in zip(atom_array.atom_name, atom_array.coord)}
-    rotation, offset = _superposition(
-        numpy.array([coords[n] for n in shared]),
-        numpy.array([observed[n] for n in shared]),
-    )
+    # Keep source names on the residue. Match the donor only for fitting
+    # and localizing bond orders (e.g. P=S already supplies the double bond).
+    coords = full_ideal_coords(donor_type, dtype=numpy.float32)
+    names = [substitutions.get(n, n) for n in atom_array.atom_name]
+    observed = dict(zip(names, atom_array.coord))
+    placed = _fit_missing_coordinates(graph, wanted, coords, observed)
+    if placed is None:
+        return atom_array
+
     added = struc.AtomArray(len(wanted))
+    added.bonds = struc.BondList(len(added))
+    elements = {a.name: a.element for a in param_db.chemical.atom_types}
+    types = {a.name: a.atom_type for a in donor_type.atoms}
     for i, name in enumerate(sorted(wanted)):
-        added.coord[i] = coords[name] @ rotation.T + offset
+        added.coord[i] = placed[name]
         added.atom_name[i] = name
-        added.element[i] = _element_of(donor_type, name)
+        added.element[i] = elements.get(types.get(name), name[0])
     for field in _RESIDUE_IDENTITY:
         if field in atom_array.get_annotation_categories():
             source = atom_array.get_annotation(field)
@@ -2039,82 +2113,18 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
         [atom_array, added], on_annotation_mismatch_policy="drop"
     )
     index = {str(n): i for i, n in enumerate(combined.atom_name)}
-    bonds = struc.BondList(combined.array_length())
-    if atom_array.bonds is not None:
-        for i, j, order in atom_array.bonds.as_array():
-            bonds.add_bond(int(i), int(j), int(order))
-    existing_orders = (
-        {
-            frozenset(
-                (str(atom_array.atom_name[i]), str(atom_array.atom_name[j]))
-            ): int(order)
-            for i, j, order in atom_array.bonds.as_array()
-        }
-        if atom_array.bonds is not None
-        else {}
+    known_orders = (
+        (names[i], names[j], struc.BondType(order).name)
+        for i, j, order in combined.bonds.as_array()
+        if graph.has_edge(names[i], names[j])
     )
-    for a, b, bond_order, *_ in _localized_bonds(donor_type, existing_orders):
+    orders = _chemical_bond_orders(
+        donor_type, param_db.chemical, known_orders=known_orders
+    )
+    for (a, b), order in orders.items():
         if a in index and b in index and (a in wanted or b in wanted):
-            bonds.add_bond(index[a], index[b], bond_order)
-    combined.bonds = bonds
+            combined.bonds.add_bond(index[a], index[b], struc.BondType[order])
     return combined
-
-
-def _localized_bonds(residue_type, existing_orders=None):
-    """The residue's bonds as a structure writes them, not as tmol stores them.
-
-    A delocalized group -- a phosphate's two free oxygens, a carboxylate's --
-    is stored as a pair of equivalent bonds, which is not a bond order a
-    molecule can be built from. One of each such group becomes the double bond
-    and the rest single, which is how a structure file carries it.
-    """
-    existing_orders = existing_orders or {}
-    delocalized = {}
-    localized = []
-    for a, b, bond_order, *_ in residue_type.bonds:
-        if bond_order == "AROMATIC":
-            delocalized.setdefault(a, list()).append((a, b))
-            delocalized.setdefault(b, list()).append((a, b))
-        else:
-            localized.append((a, b, 2 if bond_order == "DOUBLE" else 1))
-
-    doubled = set()
-    for _centre, group in sorted(delocalized.items()):
-        # a ring's bonds are delocalized too and are shared by two atoms each;
-        #    only a group all on one centre is a resonance pair to localize
-        if len(group) < 2 or any(len(delocalized[b]) > 2 for _a, b in group):
-            continue
-        # Complete a partially observed resonance group without adding a
-        # second double bond beside one the input already supplied.
-        already_double = [b for b in group if existing_orders.get(frozenset(b)) == 2]
-        unassigned = [b for b in group if frozenset(b) not in existing_orders]
-        doubled.add((already_double or unassigned or group)[0])
-    seen = set()
-    for centre_bonds in delocalized.values():
-        for bond in centre_bonds:
-            if bond in seen:
-                continue
-            seen.add(bond)
-            localized.append((bond[0], bond[1], 2 if bond in doubled else 1))
-    return localized
-
-
-def _element_of(residue_type, name):
-    """The element of one of a canonical residue's atoms, from its type."""
-    types = {a.name: a.atom_type for a in residue_type.atoms}
-    elements = {
-        a.name: a.element for a in default_patched_chemical_database().atom_types
-    }
-    return elements.get(types.get(name, ""), name[0])
-
-
-def _superposition(source, target):
-    """Rotation and offset carrying ``source`` onto ``target`` (Kabsch)."""
-    source_mean, target_mean = source.mean(0), target.mean(0)
-    u, _s, vt = numpy.linalg.svd((source - source_mean).T @ (target - target_mean))
-    d = numpy.sign(numpy.linalg.det(vt.T @ u.T))
-    rotation = vt.T @ numpy.diag([1.0, 1.0, d]) @ u.T
-    return rotation, target_mean - source_mean @ rotation.T
 
 
 def _reference_icoor_root(residue_type, mainchain):

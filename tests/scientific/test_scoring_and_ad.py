@@ -493,6 +493,59 @@ def test_cross_backend_torch_jax_scoring_and_grad_parity(pytestconfig):
         )
 
 
+@pytest.mark.cross_backend
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "covalent_fixtures/nglycan_tree_1ax2.cif",
+        "covalent_fixtures/oglycan_sia_1g1s.cif",
+        "covalent_fixtures/lys_biotin_1bdo.cif",
+        "covalent_fixtures/peptide_inhibitor_7zv5.cif",
+        "atomworks_regressions/isopeptide_2rm9.cif.zst",
+    ],
+)
+def test_cross_backend_conjugate_torsions(fixture, tmp_path, pytestconfig):
+    """Check generic torsion energies and gradients after JAX loads a Torch bundle."""
+    torch, tm, t_dev, jax, tj, j_dev = both_backends(pytestconfig.getoption("backend"))
+    bundle = str(tmp_path / "conjugate.tmol")
+
+    def prepare(api, device, **kwargs):
+        pose, ctx = api.pose_stack_from_file(
+            str(DATA / fixture),
+            device=device,
+            prepare_ligands=True,
+            optimize_hydrogens=False,
+            packer_seed=2701,
+            return_context=True,
+            **kwargs,
+        )
+        score = api.ScoreFunction(ctx.parameter_database, device=device)
+        score.set_weight(api.ScoreType.gen_torsions, 1.0)
+        return pose.coords, score.render_whole_pose_scoring_module(pose)
+
+    # Independent conformer refinement can change the positions of missing atoms.
+    xyz, torch_score = prepare(tm, t_dev, ligand_seed=2701, ligand_params_output=bundle)
+    # Move off the planar minimum to exercise the restoring gradient.
+    phase = torch.arange(xyz.numel(), device=t_dev, dtype=torch.float64)
+    coords = xyz.double() + 0.1 * phase.sin().reshape_as(xyz)
+    value = torch_score(coords.requires_grad_())
+    (grad,) = torch.autograd.grad(value.sum(), coords)
+    assert torch.isfinite(value).all() and torch.isfinite(grad).all()
+    assert grad.abs().max() > 1e-5
+    with jax.default_device(j_dev), jax.enable_x64():
+        j_xyz, jax_score = prepare(tj, j_dev, ligand_params_files=[bundle])
+        np.testing.assert_allclose(
+            np.asarray(j_xyz), xyz.cpu().numpy(), rtol=1e-5, atol=1e-4
+        )
+        j_value, j_grad = jax_score.value_and_grad()(
+            jax.device_put(coords.detach().cpu().numpy(), j_dev)
+        )
+    np.testing.assert_allclose(
+        j_value, value.detach().cpu().numpy(), rtol=2e-5, atol=2e-5
+    )
+    np.testing.assert_allclose(j_grad, grad.cpu().numpy(), rtol=2e-5, atol=2e-5)
+
+
 def test_redteam_scoring_edges_and_live_weights(backend):
     """Cover single-term plans, float64 coords, zero-movable blocks, and live weight edits."""
     mod = backend.api()

@@ -8,6 +8,11 @@ from tmol_core.chemical.default import default_patched_chemical_database
 
 from typing import Any
 
+# Generic lookup types shared by preparation and saved-parameter validation.
+AMIDE_N_TYPES = frozenset({"Nad", "Nad3"})
+PLANAR_N_TYPES = AMIDE_N_TYPES | {"Ngu1", "Ngu2"}
+
+
 _LEGACY_POLAR_CLASSES = frozenset(
     {
         "Oat",

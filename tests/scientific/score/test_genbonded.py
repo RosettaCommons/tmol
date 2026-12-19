@@ -10,8 +10,10 @@ from tests.core.ligand._components import ncaa_structure
 from tests.data import data_path
 from tests.scientific.ligand.preparation import conjugate_array
 from tests.scientific.pack.groups import group_task
+from tmol_core.chemical.restypes import BondType
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.genbonded import GenBondedPreparation
 from . import pdb_pose, perturb_coords, repack_rotamers, scaled_genbonded, single_term
 
 _CONFORMER_SEED = 20250828
@@ -168,15 +170,19 @@ def _attachment(pose):
 def _improper(xp, x, local, remote, atoms):
     n, carbon, ce, h = atoms
     a, b, c, d = x[local + n], x[remote + carbon], x[local + ce], x[local + h]
+    return 80 * _plane_angle(xp, a, b, c, d) ** 2
+
+
+def _plane_angle(xp, a, b, c, d):
     first = xp.linalg.cross(b - a, c - b)
     second = xp.linalg.cross(c - b, d - c)
     denom = ((first * first).sum(-1) * (second * second).sum(-1)) ** 0.5
-    return 80 * xp.acos((first * second).sum(-1) / denom) ** 2
+    return xp.acos((first * second).sum(-1) / denom)
 
 
-def _check_gradient(actual, expected):
+def _assert_close(actual, expected, *, rtol=2e-6):
     np.testing.assert_allclose(
-        actual, expected, rtol=2e-6, atol=2e-5, equal_nan=False, strict=True
+        actual, expected, rtol=rtol, atol=2e-5, equal_nan=False, strict=True
     )
 
 
@@ -230,7 +236,7 @@ def test_attached_amide_reference_energy_and_gradient(
         np.testing.assert_allclose(
             total, expected, rtol=1e-7, atol=1e-7, strict=True, equal_nan=False
         )
-        _check_gradient(gradient, ref_grad)
+        _assert_close(gradient, ref_grad)
         for axis in range(3):
             _check_axis(
                 backend, score, coords, gradient, hydrogen, axis, 1e-5, 2e-6, 2e-5
@@ -281,8 +287,8 @@ def test_rotamer_attachment_improper_reference(
         expected, ref_grad = backend.scorer_value_and_grad(
             reference, coords, weights=backend.array(weights[0, mask], np.float64)
         )
-        _check_gradient(values[0, mask], expected)
-        _check_gradient(grad, ref_grad)
+        _assert_close(values[0, mask], expected)
+        _assert_close(grad, ref_grad)
 
 
 def _check_scaled(first, second, factor):
@@ -394,3 +400,132 @@ def test_invalid_reference_is_rejected(
         with pytest.raises(ValueError, match="LYS atom CE: invalid genbonded_type"):
             prepare()
         assert not hasattr(bt, "genbonded_intra_subgraphs")
+
+
+def _without_local_paths(backend, database, pose, module, coords, ports, monkeypatch):
+    """Disable only the 3+1 paths, retaining 2+2, partner paths and impropers."""
+
+    def disable(bins):
+        for index, port in ports:
+            bins[index, port, 1:] = 0
+
+    if backend.framework == "torch":
+        # The rendered module must follow edits to live packed annotations.
+        bins = pose.packed_block_types.genbonded_connection_bond_bins
+        original = bins.clone()
+        try:
+            disable(bins)
+            return backend.scorer_value_and_grad(module, coords)
+        finally:
+            bins.copy_(original)
+
+    # JAX snapshots the palette. Build a fresh one with the same exclusions.
+    prepare = GenBondedPreparation.prepare_packed
+
+    def without_paths(self, *args, **kwargs):
+        packed = prepare(self, *args, **kwargs)
+        disable(packed.connection_bond_bins)
+        return packed
+
+    monkeypatch.setattr(GenBondedPreparation, "prepare_packed", without_paths)
+    baseline = backend.term_renderer(
+        "genbonded", attr.evolve(database), pose, block_pairs=True
+    )()
+    return backend.scorer_value_and_grad(baseline, coords)
+
+
+@pytest.mark.parametrize(
+    "fixture,residue,starts,axis,order",
+    [
+        ("nglycan_tree_1ax2", "ASN", ("CB", "OD1"), ("CG", "ND2"), BondType.AROMATIC),
+        (
+            "oglycan_sia_1g1s",
+            "THR",
+            ("CA", "CG2", "HB"),
+            ("CB", "OG1"),
+            BondType.SINGLE,
+        ),
+        ("lys_biotin_1bdo", "LYS", ("CD", "HE2", "HE3"), ("CE", "NZ"), BondType.SINGLE),
+        (
+            "peptide_inhibitor_7zv5",
+            "CYS",
+            ("CA", "HB2", "HB3"),
+            ("CB", "SG"),
+            BondType.SINGLE,
+        ),
+    ],
+)
+def test_conjugate_torsions(
+    api, backend, device, monkeypatch, fixture, residue, starts, axis, order
+):
+    """Check added 3+1 paths against independent database lookups and autodiff."""
+    pose, ctx = api.pose_stack_from_file(
+        data_path("covalent_fixtures", fixture + ".cif"),
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+        ligand_seed=2701,
+        return_context=True,
+    )
+    database = ctx.parameter_database
+    module = backend.term_renderer("genbonded", database, pose, block_pairs=True)()
+    indices = to_numpy(pose.block_type_ind)[0]
+    types = [pose.packed_block_types.active_block_types[i] for i in indices]
+    offsets = to_numpy(pose.block_coord_offset)[0]
+    connections = to_numpy(pose.inter_residue_connections)[0]
+    ports, paths = set(), []
+    for i, bt in enumerate(types):
+        if bt.base_name != residue:
+            continue
+        for ci, conn in enumerate(bt.connections):
+            if conn.atom != axis[1]:
+                continue
+            j, cj = connections[i, ci]
+            assert j >= 0
+            ports.add((int(indices[i]), ci))
+            partner = types[j]
+            remote = partner.atom_to_idx[partner.connections[cj].atom]
+            for start in starts:
+                local = [bt.atom_to_idx[name] for name in (start, *axis)]
+                atoms = [bt.atoms[k] for k in local] + [partner.atoms[remote]]
+                refs = [
+                    a.atom_type if a.genbonded_type is None else a.genbonded_type
+                    for a in atoms
+                ]
+                row = database.scoring.genbonded.find_torsion_params(
+                    *refs, int(order), False
+                )
+                if residue == "ASN":
+                    assert row.k2 < 0 and row.k1 == row.k3 == row.k4 == 0
+                quad = [int(offsets[i]) + k for k in local] + [int(offsets[j]) + remote]
+                paths.append((quad, row))
+    assert paths
+
+    def reference(x):
+        xp = backend.xp
+        energy = 0
+        for quad, row in paths:
+            theta = _plane_angle(xp, *(x[0, k] for k in quad))
+            energy = energy + row.offset
+            for n, k in enumerate((row.k1, row.k2, row.k3, row.k4), 1):
+                energy = energy + abs(k) + k * xp.cos(n * theta)
+        return energy
+
+    with backend.double_precision():
+        coords = perturb_coords(backend, pose.coords, 0.1)
+        expected, expected_grad = backend.scorer_value_and_grad(reference, coords)
+        assert abs(expected) > 1e-5
+        actual, grad = backend.scorer_value_and_grad(module, coords)
+        baseline, base_grad = _without_local_paths(
+            backend, database, pose, module, coords, ports, monkeypatch
+        )
+        _assert_close(actual.sum() - baseline.sum(), expected, rtol=2e-5)
+        _assert_close(grad - base_grad, expected_grad, rtol=2e-5)
+
+        if residue == "ASN":
+            # The explicit Cartesian connection contributes lengths and angles only.
+            cart = backend.term_renderer(
+                "cartbonded", database, pose, block_pairs=True
+            )()
+            pairs = to_numpy(cart(coords))[2, 0]
+            assert np.count_nonzero(pairs - np.diag(pairs.diagonal())) == 0

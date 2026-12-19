@@ -5,17 +5,18 @@ backbone and nucleic acid terms use named torsions. Several genbonded
 dihedrals can describe the same bond, so compare owners by central bond.
 """
 
+import attr
 import numpy as np
 import pytest
 
 from tests.data import data_path
-from tmol_core.chemical.restypes import BondType
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded import CartBondedPreparation
 from tmol_core.scoring.dunbrack_topology import prepare_dunbrack_block
 from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
 from . import pdb_pose
+from .dunbrack import with_library
 
 
 def _adjacency(block_type):
@@ -48,32 +49,19 @@ def _named_bonds(block_type):
     return named
 
 
-def claiming_terms(block_type, param_db, cartbonded, dunbrack):
+def claiming_terms(block_type, param_db, cartbonded, dunbrack, genbonded):
     """Which terms score each intra-block rotatable bond, keyed by bond."""
-    gen_db = param_db.scoring.genbonded
-    rosetta_typed = gen_db.rosetta_typed
     element_for_atom_type = {a.name: a.element for a in param_db.chemical.atom_types}
 
     claims = {}
     names = [a.name for a in block_type.atoms]
-    types = [a.atom_type for a in block_type.atoms]
     torsions = _torsions(_adjacency(block_type))
     na_bonds = _scored_torsion_bonds(block_type, element_for_atom_type)
 
-    # genbonded: its own two skip rules, then a hit in the generic database
-    for i, j, k, l in torsions:
-        if types[j] in rosetta_typed and types[k] in rosetta_typed:
-            continue
-        if frozenset((j, k)) in na_bonds:
-            continue
-        bond_type = block_type.bond_to_type.get((j, k), int(BondType.SINGLE))
-        in_ring = block_type.bond_to_ringness.get((j, k), False)
-        if (
-            gen_db.find_torsion_params(
-                types[i], types[j], types[k], types[l], bond_type, in_ring
-            )
-            is not None
-        ):
+    # Inspect the rows sent to the scorer, including any generic type references.
+    graphs, _, _ = genbonded.prepare_block(block_type)
+    for tag, _, j, k, _ in graphs:
+        if tag == 0:
             claims.setdefault(frozenset((j, k)), set()).add("genbonded")
 
     # cartbonded: a residue-specific or wildcard parameter under the atom names
@@ -114,13 +102,28 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
     return claims
 
 
-def test_no_bond_is_constrained_twice(default_database, default_restype_set, backend):
+@pytest.fixture
+def genbonded(default_database, backend):
+    return _genbonded(backend, default_database)
+
+
+def _genbonded(backend, database):
+    if backend.framework == "torch":
+        return backend.term_classes().GenBondedEnergyTerm(
+            database, device=backend.device
+        )
+    scoring = database.scoring
+    return GenBondedPreparation(database.chemical, scoring.genbonded, scoring.dun)
+
+
+def test_no_bond_is_constrained_twice(
+    default_database, default_restype_set, backend, genbonded
+):
     """No rotatable bond is scored by two terms at once."""
     if backend.framework == "torch":
-        from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
-
-        cartbonded = CartBondedEnergyTerm(default_database, device=backend.device)
-        term = DunbrackEnergyTerm(default_database, device=backend.device)
+        terms = backend.term_classes()
+        cartbonded = terms.CartBondedEnergyTerm(default_database, device=backend.device)
+        term = terms.DunbrackEnergyTerm(default_database, device=backend.device)
 
         def dunbrack(bt):
             term.setup_block_type(bt)
@@ -139,7 +142,9 @@ def test_no_bond_is_constrained_twice(default_database, default_restype_set, bac
     conflicts = []
     for block_type in default_restype_set.residue_types:
         names = [a.name for a in block_type.atoms]
-        claims = claiming_terms(block_type, default_database, cartbonded, dunbrack)
+        claims = claiming_terms(
+            block_type, default_database, cartbonded, dunbrack, genbonded
+        )
         for bond, terms in claims.items():
             if len(terms) > 1:
                 atoms = tuple(names[i] for i in sorted(bond))
@@ -199,7 +204,9 @@ def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, backend,
     assert moved["cart_impropers"] == pytest.approx(base["cart_impropers"], abs=1e-2)
 
 
-def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, api, backend):
+def test_modified_nucleotide_chi_is_left_to_na_torsion(
+    default_database, api, genbonded
+):
     """na_torsion scores the glycosidic torsion of a modified base by name.
 
     Only the base nitrogen has a ligand atom type. That would make
@@ -209,15 +216,6 @@ def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, api, ba
         a.name: a.element for a in default_database.chemical.atom_types
     }
     rosetta_typed = default_database.scoring.genbonded.rosetta_typed
-    if backend.framework == "torch":
-        from tmol.score import GenBondedEnergyTerm
-
-        genbonded = GenBondedEnergyTerm(default_database, device=backend.device)
-    else:
-        genbonded = GenBondedPreparation(
-            default_database.chemical, default_database.scoring.genbonded
-        )
-
     exercised = []
     for path in sorted(data_path("ncaa_fixtures").glob("na_*.cif")):
         prepared, _ = api.ligand.prepare_ligands(
@@ -244,3 +242,65 @@ def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, api, ba
             exercised.append(block_type.base_name)
 
     assert exercised, "no modified nucleotide exercised the na_torsion exclusion"
+
+
+def test_scored_axes_exclude_sampling_only_chis(default_database, genbonded):
+    from tests.core.database import lysine
+
+    block = lysine(default_database.chemical, {})
+    claimed = genbonded._claimed_local_bonds(block)
+
+    def axis(a, b):
+        return frozenset((block.atom_to_idx[a], block.atom_to_idx[b]))
+
+    assert axis("N", "CA") in claimed
+    assert axis("CA", "C") in claimed
+    assert axis("CD", "CE") in claimed  # Dunbrack chi4
+    assert axis("CE", "NZ") not in claimed
+
+
+def test_isopeptide_chi_follows_dunbrack_lookup(api, backend, device):
+    """2RM9 GLU chi3 has one generic central atom after attachment to Lys."""
+    pose, ctx = api.pose_stack_from_file(
+        data_path("atomworks_regressions", "isopeptide_2rm9.cif.zst"),
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+        ligand_seed=2701,
+        return_context=True,
+    )
+    pbt = pose.packed_block_types
+    index, glu = next(
+        (i, bt)
+        for i, bt in enumerate(pbt.active_block_types)
+        if bt.base_name == "GLU" and "conj_CD" in bt.connection_to_cidx
+    )
+    conn = glu.connection_to_cidx["conj_CD"]
+    axis = {glu.atom_to_idx["CG"], glu.atom_to_idx["CD"]}
+    paths = [
+        i + 1
+        for i, (a, b, c) in enumerate(glu.atom_paths_from_conn[conn])
+        if c >= 0 and {a, b} == axis
+    ]
+    assert len(paths) == 3
+    db = ctx.parameter_database
+    dun = db.scoring.dun
+    no_glu = attr.evolve(
+        dun, dun_lookup=tuple(r for r in dun.dun_lookup if r.residue_name != "GLU")
+    )
+    # Reuse the same residue and packed annotations with and without a library.
+    for lookup, expected in ((dun, 0), (no_glu, 3), (dun, 0)):
+        term = _genbonded(backend, with_library(db, lookup))
+        if backend.framework == "torch":
+            term.setup_packed_block_types(pbt)
+            local = glu.genbonded_intra_subgraphs
+            bins = to_numpy(pbt.genbonded_connection_bond_bins)[index, conn]
+        else:
+            local, _, _ = term.prepare_block(glu)
+            packed = term.prepare_packed(
+                pbt.active_block_types, max_n_conn=pbt.max_n_conn
+            )
+            bins = packed.connection_bond_bins[index, conn]
+        assert sum(tag == 0 and {j, k} == axis for tag, _, j, k, _ in local) == expected
+        assert bins[0] != 0  # CD–NZ itself remains a generic amide torsion.
+        assert np.count_nonzero(bins[paths]) == expected

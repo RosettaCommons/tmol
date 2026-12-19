@@ -3,6 +3,7 @@
 import attr
 import numpy
 from tmol_core.chemical import _site_connections
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -193,7 +194,7 @@ def prepare_covalent_connections(  # noqa: C901
                         for choice in choices
                         if active_block_types[block_types[pose_ind][res]]
                         .connections[choice]
-                        .name.startswith("conj_")
+                        .name.startswith(CONJUGATION_PREFIX)
                     ),
                     choices[0],
                 )
