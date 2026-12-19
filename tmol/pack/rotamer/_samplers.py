@@ -468,7 +468,11 @@ class DunbrackChiSampler(ChiSampler):
             attr="dun_sampler_cache",
         )
 
-    def annotate_packed_block_types(self, pbt: PackedBlockTypes) -> DunSamplerPBTCache:
+    def annotate_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> DunSamplerPBTCache:
+        pbt = packed_block_types
+
         def build():
             bts = pbt.active_block_types
             for rt in bts:
@@ -618,7 +622,18 @@ class DunbrackChiSampler(ChiSampler):
         )
 
     def launch_rotamer_building(
-        self, coords: torch.Tensor, *args: Any, max_samples_per_restype: int = 0
+        self,
+        coords: torch.Tensor,
+        ndihe_for_res: torch.Tensor,
+        dihedral_offset_for_res: torch.Tensor,
+        dihedral_atom_inds: torch.Tensor,
+        bubl_and_rottable_set_for_buildable_restype: torch.Tensor,
+        chi_expansion_for_buildable_restype: torch.Tensor,
+        non_dunbrack_expansion_for_buildable_restype: torch.Tensor,
+        non_dunbrack_expansion_counts_for_buildable_restype: torch.Tensor,
+        prob_cumsum_limit_for_buildable_restype: torch.Tensor,
+        nchi_for_buildable_restype: torch.Tensor,
+        max_samples_per_restype: int = 0,
     ) -> list[torch.Tensor]:
         from .dunbrack._compiled import _dun_sample_chi
 
@@ -626,7 +641,15 @@ class DunbrackChiSampler(ChiSampler):
         return _dun_sample_chi(
             coords,
             *(getattr(db, n) for n in DUNBRACK_SAMPLING_TABLE_ARGUMENTS),
-            *args,
+            ndihe_for_res,
+            dihedral_offset_for_res,
+            dihedral_atom_inds,
+            bubl_and_rottable_set_for_buildable_restype,
+            chi_expansion_for_buildable_restype,
+            non_dunbrack_expansion_for_buildable_restype,
+            non_dunbrack_expansion_counts_for_buildable_restype,
+            prob_cumsum_limit_for_buildable_restype,
+            nchi_for_buildable_restype,
             max_samples_per_restype,
         )
 
@@ -758,29 +781,29 @@ class OptHSampler(OptHSamplerBase):
         pose_stack: PoseStack,
         task: SetPackerTask,
         orig_kinforest: Any,
-        orig_dofs: Tensor[torch.float32][:, 9],
-        gbt: Tensor[torch.int64][:],
-        block_type: Tensor[torch.int64][:],
-        off: Tensor[torch.int64][:],
-        built: Tensor[torch.bool][:],
-        conf_inds: Tensor[torch.int64][:],
-        n_rots: Tensor[torch.int32][:],
-        gbt_rot: Tensor[torch.int32][:],
+        orig_dofs_kto: Tensor[torch.float32][:, 9],
+        gbt_for_conformer: Tensor[torch.int64][:],
+        block_type_ind_for_conformer: Tensor[torch.int64][:],
+        n_dof_atoms_offset_for_conformer: Tensor[torch.int64][:],
+        conformer_built_by_sampler: Tensor[torch.bool][:],
+        conf_inds_for_sampler: Tensor[torch.int64][:],
+        sampler_n_rots_for_gbt: Tensor[torch.int32][:],
+        sampler_gbt_for_rotamer: Tensor[torch.int32][:],
         sample_dict: dict[str, Any],
-        conf_dofs: Tensor[torch.float32][:, 9],
+        conf_dofs_kto: Tensor[torch.float32][:, 9],
     ) -> None:
-        if gbt_rot.shape[0] != 0:
+        if sampler_gbt_for_rotamer.shape[0] != 0:
             _opth_fill_dofs(
                 pose_stack,
                 task,
-                gbt,
-                block_type,
-                off,
-                conf_inds,
-                orig_dofs,
+                gbt_for_conformer,
+                block_type_ind_for_conformer,
+                n_dof_atoms_offset_for_conformer,
+                conf_inds_for_sampler,
+                orig_dofs_kto,
                 sample_dict["chi_defining_atom_for_rotamer"],
                 sample_dict["chi_for_rotamers"],
-                conf_dofs,
+                conf_dofs_kto,
                 self.flip_NHQ,
             )
 

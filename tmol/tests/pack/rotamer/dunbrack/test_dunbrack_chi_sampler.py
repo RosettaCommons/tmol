@@ -590,7 +590,7 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
         non_dunbrack_expansion_for_bbt,
         non_dunbrack_expansion_counts_for_bbt,
         prob_cumsum_limit_for_bbt,
-        n_chi_for_bbt,
+        nchi_for_buildable_restype=n_chi_for_bbt,
     )
 
     n_rots_for_bbt = sampled_chi[0]

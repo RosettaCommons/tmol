@@ -198,11 +198,11 @@ class DunbrackChiSampler(ChiSampler):
     def _annotation_key(self):
         return self.metadata, self.expanded_limit, self.limit
 
-    def annotate_packed_block_types(self, pbt):
-        types = pbt.active_block_types
+    def annotate_packed_block_types(self, packed_block_types):
+        types = packed_block_types.active_block_types
         key = AnnotationKey.from_sources(
             self.metadata,
-            pbt.chem_db,
+            packed_block_types.chem_db,
             *types,
             settings=(self.expanded_limit, self.limit),
         )
