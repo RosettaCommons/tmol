@@ -24,7 +24,9 @@ def geom(tmp_path_factory):
         "_geometry",
         ROOT / "tmol/tests/score/common/geom/geom.pybind.cpp",
     )
-    return vectorized_geometry(module)
+    geom = vectorized_geometry(module)
+    geom.single = vectorized_geometry(module.single)
+    return geom
 
 
 def test_distance_values(geom):
@@ -52,6 +54,21 @@ def test_interior_angle_values(geom):
 
         assert geom.interior_angle_V(v1 @ rot, v2 @ rot) == approx(theta)
         assert geom.interior_angle_V_dV(v1 @ rot, v2 @ rot)[0] == approx(theta)
+
+
+@pytest.mark.parametrize("dy", [0.0, 1e-5, -1e-5])
+def test_nearly_opposite_vectors(geom, dy):
+    # In float32, both the dot product and the product of lengths round
+    # to unit magnitude. The cross product still resolves the small bend.
+    a, b = [1.0, 0.0, 0.0], [-1.0, dy, 0.0]
+    expected = pi - abs(dy)
+    angle, da, db = geom.single.interior_angle_V_dV(a, b)
+    assert geom.single.interior_angle_V(a, b) == approx(expected, abs=2e-7)
+    assert angle == approx(expected, abs=2e-7)
+    # At exact collinearity there is no preferred bending direction.
+    sign = (dy > 0) - (dy < 0)
+    assert da == approx([0, -sign, 0], abs=2e-7)
+    assert db == approx([-abs(dy), -sign, 0], abs=2e-7)
 
 
 def test_cos_interior_angle_values(geom):
