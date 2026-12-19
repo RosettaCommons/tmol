@@ -318,7 +318,9 @@ class Atom37BiotiteTopology:
     has_metals: bool
 
 
-def prepare_atom37_biotite_topology(structure, context) -> Atom37BiotiteTopology:
+def prepare_atom37_biotite_topology(
+    structure, context, *, unknown_residues="drop"
+) -> Atom37BiotiteTopology:
     """Resolve fragment expansion, canonical atom-array plan, and Atom37 routing."""
     from tmol_core.io.atom_array import is_metal
     from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
@@ -338,6 +340,7 @@ def prepare_atom37_biotite_topology(structure, context) -> Atom37BiotiteTopology
         filter_missing_mainchain=False,
         chemical_database=context.parameter_database.chemical,
         cut_partners=context.cut_covalent_partners,
+        unknown_residues=unknown_residues,
     )
     filtered = plan.structure
     routing = atom37_mapping(
