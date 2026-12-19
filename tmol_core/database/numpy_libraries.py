@@ -22,7 +22,7 @@ from .cartbonded import CartBondedDatabase
 from .disulfide import DisulfideDatabase
 from .elec import ElecDatabase
 from .genbonded import GenBondedDatabase
-from .hbond import HBondDatabaseRaw as HBondDatabase
+from .hbond import HBondDatabase
 from .ljlk import LJLKDatabase
 from .ref import RefDatabase
 from .metal_coordination import MetalCoordinationDatabase

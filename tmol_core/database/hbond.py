@@ -1,8 +1,10 @@
+from functools import cached_property
+from os import PathLike
+from typing import Any, Tuple
+
 import attr
 import cattr
 from tmol_core._yaml import _load_yaml
-
-from typing import Any, Tuple
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -82,40 +84,61 @@ class HBondDatabaseRaw:
 
     pair_parameters: Tuple[PairParameters, ...]
     polynomial_parameters: Tuple[PolynomialParameters, ...]
-    donor_type_mapper: Any = attr.ib(default=None, repr=False, eq=False, hash=False)
-    acceptor_type_mapper: Any = attr.ib(default=None, repr=False, eq=False, hash=False)
-
-    def __getattribute__(self, name: str):
-        val = super().__getattribute__(name)
-        if val is None and name in ("donor_type_mapper", "acceptor_type_mapper"):
-            try:
-                import pandas
-            except ImportError:
-                return None
-            if name == "donor_type_mapper":
-                rows = super().__getattribute__("donor_atom_types")
-                return pandas.DataFrame(
-                    {
-                        "d": [x.d for x in rows],
-                        "don_type": [x.donor_type for x in rows],
-                    },
-                    index=pandas.Index([x.d for x in rows]),
-                )
-            rows = super().__getattribute__("acceptor_atom_types")
-            return pandas.DataFrame(
-                {"a": [x.a for x in rows], "acc_type": [x.acceptor_type for x in rows]},
-                index=pandas.Index([x.a for x in rows]),
-            )
-        return val
 
     @classmethod
-    def from_raw_hbond_db(cls, hbr: "HBondDatabaseRaw") -> "HBondDatabaseRaw":
-        return hbr
-
-    @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | PathLike[str]) -> "HBondDatabaseRaw":
         return cattr.structure(_load_yaml(path), cls)
 
 
+@attr.s(auto_attribs=True, frozen=True, slots=True)
+class HBondDatabase:
+    """Keep the original mapper arguments, building lookup frames only on demand."""
+
+    global_parameters: GlobalParams
+    donor_atom_types: Tuple[DonorAtomType, ...]
+    donor_type_params: Tuple[DonorTypeParam, ...]
+    _donor_type_mapper: Any = attr.ib(repr=False, eq=False)
+    acceptor_atom_types: Tuple[AcceptorAtomType, ...]
+    acceptor_type_params: Tuple[AcceptorTypeParam, ...]
+    _acceptor_type_mapper: Any = attr.ib(repr=False, eq=False)
+    pair_parameters: Tuple[PairParameters, ...]
+    polynomial_parameters: Tuple[PolynomialParameters, ...]
+
+    @cached_property
+    def donor_type_mapper(self) -> Any:
+        if self._donor_type_mapper is not None:
+            return self._donor_type_mapper
+        import pandas
+
+        rows = self.donor_atom_types
+        names = [row.d for row in rows]
+        return pandas.DataFrame(
+            {"d": names, "don_type": [row.donor_type for row in rows]}, index=names
+        )
+
+    @cached_property
+    def acceptor_type_mapper(self) -> Any:
+        if self._acceptor_type_mapper is not None:
+            return self._acceptor_type_mapper
+        import pandas
+
+        rows = self.acceptor_atom_types
+        names = [row.a for row in rows]
+        return pandas.DataFrame(
+            {"a": names, "acc_type": [row.acceptor_type for row in rows]}, index=names
+        )
+
+    @classmethod
+    def from_raw_hbond_db(cls, hbr: HBondDatabaseRaw) -> "HBondDatabase":
+        return cls(
+            **attr.asdict(hbr, recurse=False),
+            donor_type_mapper=None,
+            acceptor_type_mapper=None,
+        )
+
+    @classmethod
+    def from_file(cls, path: str | PathLike[str]) -> "HBondDatabase":
+        return cls.from_raw_hbond_db(HBondDatabaseRaw.from_file(path))
+
+
 HBondGlobalParams = GlobalParams
-HBondDatabase = HBondDatabaseRaw

@@ -6,7 +6,7 @@ from .cartbonded import CartBondedDatabase
 from .disulfide import DisulfideDatabase
 from .elec import ElecDatabase
 from .genbonded import GenBondedDatabase
-from .hbond import HBondDatabaseRaw
+from .hbond import HBondDatabase
 from .ljlk import LJLKDatabase
 from .metal_coordination import MetalCoordinationDatabase
 from .na_torsion import NaTorsionDatabase
@@ -45,7 +45,7 @@ def load_scoring_parameters(path, *, dun_loader, rama_loader, omega_loader):
             filename("elec.yaml"),
             generated=[filename(f) for f in GENERATED_ELEC_FILES],
         ),
-        hbond=HBondDatabaseRaw.from_file(filename("hbond.yaml")),
+        hbond=HBondDatabase.from_file(filename("hbond.yaml")),
         ljlk=LJLKDatabase.from_file(filename("ljlk.yaml")),
         omega_bbdep=omega_loader(path),
         rama=rama_loader(path),

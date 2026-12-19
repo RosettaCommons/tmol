@@ -11,7 +11,7 @@ license = "Apache-2.0 AND BSD-3-Clause"
 requires-python = ">=3.12"
 dependencies = [
     # Independent JAX frontend: do not add tmol or torch as runtime dependencies.
-    "tmol-core==1.1.0", "jax>=0.11.2", "numpy>=2.1", "scipy>=1.13.1", "attrs>=21",
+    "tmol-core==1.1.0", "jax>=0.11.2", "numpy>=2.1", "scipy>=1.13.1", "attrs>=23.2",
     "pyyaml>=6", "networkx>=3", "pandas>=2.2", "biotite==2.0.0",
 ]
 

@@ -192,7 +192,7 @@ def select_blocks(pose_stack: PoseStack, blocks: Sequence[int]) -> PoseStack:
         chains, coords = pose_stack.chain_id[:, keep], pose_stack.coords[:, src_atoms]
         if b.is_mutable:
             chains, coords = b.clone(chains), b.clone(coords)
-        return PoseStack(
+        return PoseStack._from_layout(
             packed_block_types=pbt,
             coords=coords,
             block_coord_offset=b.from_numpy(plan.offsets, device=dev, dtype=i32),

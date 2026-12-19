@@ -196,7 +196,7 @@ class PoseStackBuilder:
                 if present_cs
                 else None
             )
-            return PoseStack(
+            return PoseStack._from_layout(
                 packed_block_types=pbt,
                 coords=_pad_stack_arrays(
                     b,
@@ -442,7 +442,7 @@ class PoseStackBuilder:
         )
         i32 = b.dtype("int32")
         with b.device_scope(dev):
-            return PoseStack(
+            return PoseStack._from_layout(
                 packed_block_types=pbt,
                 coords=b.from_numpy(coords, device=dev),
                 block_coord_offset=b.from_numpy(offsets, device=dev, dtype=i32),
@@ -453,6 +453,7 @@ class PoseStackBuilder:
                 ),
                 block_type_ind=b.from_numpy(block_types, device=dev, dtype=i32),
                 pdb_info=pdb_info,
+                constraint_set=None,
                 chain_id=(
                     None
                     if _logical_chain_ids is None

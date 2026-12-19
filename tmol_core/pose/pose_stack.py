@@ -58,37 +58,46 @@ def _reset_layout(pose, field, value):
 
 @attr.s(auto_attribs=True)
 class PoseStack:
-    """Batch of molecular systems with shared residue-type definitions."""
+    """Batch of molecular systems with shared residue-type definitions.
+
+    The public constructor retains the positional order of the Torch arrays.
+    Pass ``None`` for 64-bit index views to materialize them on first use.
+    """
 
     packed_block_types: PackedBlockTypes = attr.ib(on_setattr=_reset_layout)
     coords: Array = attr.ib(on_setattr=_reset_layout)
     block_coord_offset: Array = attr.ib(on_setattr=_reset_layout)
+    _block_coord_offset64: Array | None = attr.ib(
+        alias="block_coord_offset64", repr=False
+    )
     inter_residue_connections: Array = attr.ib(on_setattr=_reset_layout)
+    _inter_residue_connections64: Array | None = attr.ib(
+        alias="inter_residue_connections64", repr=False
+    )
     inter_block_bondsep: Any = attr.ib(on_setattr=_reset_layout)
     block_type_ind: Array = attr.ib(on_setattr=_reset_layout)
-    pdb_info: PDBInfo | None = attr.ib(default=None, kw_only=True)
-    constraint_set: ConstraintSet | None = attr.ib(default=None, kw_only=True)
-    _chain_id: Array | None = attr.ib(default=None, alias="chain_id", kw_only=True)
+    _block_type_ind64: Array | None = attr.ib(alias="block_type_ind64", repr=False)
+    _chain_id: Array | None = attr.ib(alias="chain_id")
+    _chain_id64: Array | None = attr.ib(alias="chain_id64", repr=False)
+    pdb_info: PDBInfo | None
+    constraint_set: ConstraintSet | None
     split_block_mapping: SplitBlockMapping | None = attr.ib(default=None, kw_only=True)
     device: Device | None = attr.ib(default=None, kw_only=True)
-
-    # Legacy compat kwargs; normalized & cleared in __attrs_post_init__ for clean evolve.
-    _block_coord_offset64: Any = attr.ib(
-        default=None, alias="block_coord_offset64", kw_only=True, repr=False
-    )
-    _inter_residue_connections64: Any = attr.ib(
-        default=None, alias="inter_residue_connections64", kw_only=True, repr=False
-    )
-    _block_type_ind64: Any = attr.ib(
-        default=None, alias="block_type_ind64", kw_only=True, repr=False
-    )
-    _chain_id64: Any = attr.ib(
-        default=None, alias="chain_id64", kw_only=True, repr=False
-    )
     _near_blocks_in: Any = attr.ib(
         default=None, alias="near_blocks", kw_only=True, repr=False
     )
     _bondsep_in: Any = attr.ib(default=None, alias="bondsep", kw_only=True, repr=False)
+
+    @classmethod
+    def _from_layout(cls, **fields):
+        """Construct from the native indices alone, without wide copies."""
+        return cls(
+            block_coord_offset64=None,
+            inter_residue_connections64=None,
+            block_type_ind64=None,
+            chain_id64=None,
+            **fields,
+        )
 
     def __attrs_post_init__(self) -> None:
         self.device = self._backend().same_device(
@@ -519,7 +528,7 @@ register_pytree_class(
         ),
         (type(p), p.pdb_info, p.split_block_mapping),
     ),
-    lambda aux, c: aux[0](
+    lambda aux, c: aux[0]._from_layout(
         packed_block_types=c[0],
         coords=c[1],
         block_coord_offset=c[2],

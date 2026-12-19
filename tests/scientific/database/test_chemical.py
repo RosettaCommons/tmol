@@ -6,6 +6,17 @@ def test_get_default(api):
     assert database is api.ParameterDatabase.get_default()
 
 
+def test_default_palette_uses_frontend_chemistry(
+    api, default_database, device, monkeypatch
+):
+    # A source checkout can point TMOL_JAX_DATABASE at separately exported tables.
+    database = default_database.create_stable_subset(["ALA"], ["nterm", "cterm"])
+    monkeypatch.setattr(api.ParameterDatabase, "get_default", lambda: database)
+    palette = api.PackedBlockTypes.default(device=device)
+    assert palette.chem_db is database.chemical
+    assert {rt.name3 for rt in palette.active_block_types} == {"ALA"}
+
+
 def test_create_stable_subset(default_database):
     subset = default_database.create_stable_subset(
         ["ALA", "ASN", "ARG", "PHE"], ["nterm", "cterm"]
