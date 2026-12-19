@@ -10,12 +10,14 @@ import torch
 
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
 from tmol.pack.rotamer._samplers import OptHSampler
+from tmol.score._score_function import _reusable_setup
 from tmol.utility.weak_identity_cache import (
     _cuda_devices,
     _record_cuda_readiness,
     _wait_for_cuda_readiness,
 )
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pose.bond_separation import InterBlockBondsep
 
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
@@ -70,6 +72,7 @@ class PreparedOptHTask:
     device: torch.device
     enabled: bool
 
+    @_reusable_setup
     def __init__(
         self,
         pose_stack: PoseStack,
@@ -79,14 +82,28 @@ class PreparedOptHTask:
     ) -> None:
         self._pbt = pose_stack.packed_block_types
         self._chem_db = self._pbt.chem_db
+        backend = pose_stack._backend()
+
+        def track(name, tensor):
+            version = backend.array_version(tensor)
+            if version is None:
+                raise ValueError(
+                    f"Prepared OptH requires {name} to be a PyTorch tensor "
+                    "created outside torch.inference_mode()"
+                )
+            return name, tensor, version
+
         self._topology = tuple(
-            (name, getattr(pose_stack, name), getattr(pose_stack, name)._version)
-            for name in self._pose_fields
+            track(name, getattr(pose_stack, name)) for name in self._pose_fields
         )
-        self._bondsep = pose_stack.inter_block_bondsep
-        self._bondsep_versions = (
-            self._bondsep.near_blocks._version,
-            self._bondsep.bondsep._version,
+        self._bondsep = sep = pose_stack.inter_block_bondsep
+        distances = (
+            (sep.near_blocks, sep.bondsep)
+            if isinstance(sep, InterBlockBondsep)
+            else (sep,)
+        )
+        self._bondsep_versions = tuple(
+            track("inter_block_bondsep", t) for t in distances
         )
         self._shape = tuple(pose_stack.coords.shape)
         self.device = pose_stack.device
@@ -145,12 +162,7 @@ class PreparedOptHTask:
         )
 
     def _check_topology_versions(self) -> None:
-        if self._bondsep_versions != (
-            self._bondsep.near_blocks._version,
-            self._bondsep.bondsep._version,
-        ):
-            raise ValueError("Prepared OptH topology changed: inter_block_bondsep")
-        for name, tensor, version in self._topology:
+        for name, tensor, version in self._topology + self._bondsep_versions:
             if tensor._version != version:
                 raise ValueError(f"Prepared OptH topology changed: {name}")
 
