@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/connection.hh>
 #include <tmol/score/common/counting.hh>
@@ -140,6 +141,13 @@ TMOL_DEVICE_FUNC void score_bonded(
   if constexpr (!Backward) out.template reduce<Ops>();
 }
 
+template <typename T, typename = void>
+struct has_cpu_connection_cache : std::false_type {};
+
+template <typename T>
+struct has_cpu_connection_cache<T, std::void_t<typename T::ConnectionCache>>
+    : std::true_type {};
+
 }  // namespace detail
 
 template <
@@ -274,6 +282,48 @@ void bonded_rotamer(
         compute_derivs);
   };
   LAUNCH_BOX_32;
+#ifndef __NVCC__
+  if constexpr (
+      !Backward && D == Device::CPU
+      && detail::has_cpu_connection_cache<Tables>::value) {
+    if (block_pairs && !compute_derivs) {
+      Ops<D>::foreach_independent_range(
+          indices.size(1), [&](int begin, int end) {
+            typename Tables::ConnectionCache cache;
+            for (int entry = begin; entry < end; ++entry) {
+              int const owner = owners[entry];
+              int const i = owner / (ports + 1);
+              int const conn = owner % (ports + 1);
+              if (movable.size(0)
+                  && detail::bonded_pair_is_frozen<Tables>(
+                      movable,
+                      connections,
+                      poses[i],
+                      blocks[i],
+                      blocks[indices[2][entry]]))
+                continue;
+              BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
+              BondedBlock b{};
+              if (conn != ports) {
+                int const j = indices[2][entry];
+                b = {
+                    types[j],
+                    connections[poses[i]][blocks[i]][conn][1],
+                    offsets[j]};
+              }
+              detail::BondedOutput<false, Tables::channels, D, Real, Real, Real>
+                  out{&values[0][entry], values.stride(0), gradient, {}, false};
+              tables.evaluate_cpu_cached(coords, a, b, out, cache);
+              for (int ch = 0; ch < Tables::channels; ++ch) {
+                if (out.scores[ch] != 0)
+                  values[0][entry + ch * values.stride(0)] += out.scores[ch];
+              }
+            }
+          });
+      return;
+    }
+  }
+#endif
   if (!Backward && block_pairs)
     Ops<D>::template foreach_independent_workgroup<launch_t>(
         mgr, indices.size(1), score);

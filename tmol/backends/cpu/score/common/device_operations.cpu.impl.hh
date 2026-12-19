@@ -29,6 +29,12 @@ struct DeviceOperations<tmol::Device::CPU>
     Base::template forall_grouped<launch_t>(mgr, n_groups, items_per_group, f);
   }
 
+  template <typename Func>
+  static void foreach_independent_range(int n_workgroups, Func f) {
+    tmol::torch_bridge::TorchParallelScope scope;
+    Base::foreach_independent_range(n_workgroups, f);
+  }
+
   template <typename launch_t, typename Func>
   static void foreach_independent_workgroup(
       ContextManager& mgr, int n_workgroups, Func f) {

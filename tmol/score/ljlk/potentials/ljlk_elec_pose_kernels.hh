@@ -337,7 +337,7 @@ auto ljlk_elec_native_forward(
                          int,
                          int start,
                          int count,
-                         LJLKElecSingleResData<Real, int32_t> const& res,
+                         LJLKElecSingleResData<Real, int32_t>& res,
                          int const* conn_ats) {
       load_ljlk_elec_tile<DeviceOperations, D, score_nt, tile_size>(
           res,
