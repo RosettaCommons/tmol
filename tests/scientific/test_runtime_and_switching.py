@@ -226,10 +226,12 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
         )
         code = (
-            "import sys, tmol\nassert tmol.active_backend() == 'jax' and 'torch' not in sys.modules\n"
+            "import math, sys, tmol\nassert tmol.active_backend() == 'jax' and 'torch' not in sys.modules\n"
             f"p = tmol.pose_stack_from_pdb({str(UBIQUITIN)!r})\n"
+            "assert p.packed_block_types.chem_db is tmol.ParameterDatabase.get_default().chemical\n"
             "e = tmol.beta2016_score_function().render_whole_pose_scoring_module(p)(p.coords)\n"
-            "assert 'torch' not in sys.modules and float(e.sum()) == float(e.sum())\n"
+            "assert {'torch', 'atomworks'}.isdisjoint(sys.modules)\n"
+            "assert math.isfinite(float(e.sum()))\n"
         )
     elif mode == "lazy_import":
         code = textwrap.dedent("""

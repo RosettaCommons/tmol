@@ -289,6 +289,7 @@ def test_direct_canonical_reader_keeps_incomplete_primary_alternate(api):
     atoms.set_annotation("altloc_id", np.array(["A", "B"]))
     fields = api.io.canonical_form_from_biotite(struc.stack([atoms, atoms]))
     assert fields["res_types"].shape == (2, 1)
+    assert fields["res_num"].dtype == np.int32
     assert fields["atom_b_factor"] is fields["atom_occupancy"] is None
     np.testing.assert_array_equal(
         fields["coords"][fields["atom_is_present"]], [[1, 2, 3], [1, 2, 3]]
@@ -296,6 +297,14 @@ def test_direct_canonical_reader_keeps_incomplete_primary_alternate(api):
     assert atoms.atom_name[0] == " CA "
     atoms.atom_name[0], atoms.element[0] = "HX", "H"
     with pytest.raises(ValueError, match="ALA atom HX"):
+        api.io.canonical_form_from_biotite(atoms)
+
+
+@pytest.mark.jax_only
+def test_canonical_reader_rejects_residue_number_overflow(api, biotite_1ubq):
+    atoms = biotite_1ubq[biotite_1ubq.res_id == 1]
+    atoms.res_id[:] = 2**31
+    with pytest.raises(ValueError, match="residue numbers must fit in int32"):
         api.io.canonical_form_from_biotite(atoms)
 
 

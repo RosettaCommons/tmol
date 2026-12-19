@@ -2,7 +2,32 @@
 
 import itertools
 
+import attr
+
 from tmol_core.scoring.cartbonded import CROSS_RES_PREFIX
+
+
+def test_hbond_mapper_arguments_and_lazy_defaults(api, default_database):
+    db = default_database.scoring.hbond
+    donors, acceptors = db.donor_type_mapper, db.acceptor_type_mapper
+    copy = api.database.scoring.HBondDatabase(
+        db.global_parameters,
+        db.donor_atom_types,
+        db.donor_type_params,
+        donors,
+        db.acceptor_atom_types,
+        db.acceptor_type_params,
+        acceptors,
+        db.pair_parameters,
+        db.polynomial_parameters,
+    )
+    assert copy.donor_type_mapper is donors is db.donor_type_mapper
+    assert copy.acceptor_type_mapper is acceptors is db.acceptor_type_mapper
+    assert copy.pair_parameters is db.pair_parameters
+    # A changed table must not inherit the automatically derived lookup.
+    changed = attr.evolve(db, donor_atom_types=(), acceptor_atom_types=())
+    assert changed.donor_type_mapper.empty and changed.acceptor_type_mapper.empty
+    assert not donors.empty and not acceptors.empty
 
 
 def test_hbond_defs(default_database):

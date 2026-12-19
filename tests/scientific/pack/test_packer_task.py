@@ -234,9 +234,19 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
     """A block that already had no allowed block type is not reported."""
     task = PackerTask(ubiquitin(5), PackerPalette())
     mask = _mask(task, 0, 2)
-    task.disable_packing_by_block_mask(mask)
+    task.disable_packing_by_block_mask(block_type_mask=mask)
     task.restrict_absent_name3s({"DA"}, mask)
     assert not bool(task.per_block_is_block_type_allowed[0, 2].any())
+
+
+def test_invalid_block_masks_leave_the_task_unchanged(backend, ubiquitin):
+    task = PackerTask(ubiquitin(5), PackerPalette())
+    allowed = task.per_block_is_block_type_allowed
+    for mask in (np.ones((1, 5), dtype=np.int32), np.ones(5, dtype=bool)):
+        for value in (mask, backend.array(mask)):
+            with pytest.raises(ValueError, match=r"block_type_mask.*boolean.*\(1, 5\)"):
+                task.disable_packing_by_block_mask(block_type_mask=value)
+            assert task.per_block_is_block_type_allowed is allowed
 
 
 @pytest.fixture
@@ -290,7 +300,7 @@ def test_registration_samples_each_enabled_residue_once(
     first = _mask(task, 0, slice(2))
     second = _mask(task, 1, slice(1, 4))
     if registration != "defaults":
-        task.add_conformer_sampler_by_block_mask(sampler, first)
+        task.add_conformer_sampler_by_block_mask(sampler, block_type_mask=first)
         if registration == "all":
             task.add_conformer_sampler(sampler)
         elif registration == "distinct":

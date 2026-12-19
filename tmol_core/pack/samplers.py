@@ -192,11 +192,11 @@ class ConformerSampler:
         raise NotImplementedError()
 
     def defines_rotamers_for_block_types(
-        self, packed_block_types: PackedBlockTypes, block_type_inds: Array
+        self, pbt: PackedBlockTypes, block_type_inds: Array
     ) -> Array:
-        be = backend_for_array(packed_block_types.n_atoms)
+        be = backend_for_array(pbt.n_atoms)
         indices = be.to_numpy(block_type_inds)
-        size = len(packed_block_types.active_block_types)
+        size = len(pbt.active_block_types)
         if not np.issubdtype(indices.dtype, np.integer):
             raise TypeError("block type indices must be integers")
         if np.any((indices < -size) | (indices >= size)):
@@ -204,15 +204,15 @@ class ConformerSampler:
         supported = be.from_numpy(
             [
                 self.defines_rotamers_for_residue_type(rt)
-                for rt in packed_block_types.active_block_types
+                for rt in pbt.active_block_types
             ],
-            device=packed_block_types.device,
+            device=pbt.device,
             dtype=be.dtype("bool"),
         )
         idx = (
             block_type_inds
             if be.is_array(block_type_inds)
-            else be.from_numpy(indices, device=packed_block_types.device)
+            else be.from_numpy(indices, device=pbt.device)
         )
         return supported[idx]
 
@@ -302,18 +302,12 @@ class IncludeCurrentSampler(ConformerSampler):
         return True
 
     def defines_rotamers_for_block_types(
-        self, packed_block_types: PackedBlockTypes, block_type_inds: Array
+        self, pbt: PackedBlockTypes, block_type_inds: Array
     ) -> Array:
-        be = backend_for_array(packed_block_types.n_atoms)
+        be = backend_for_array(pbt.n_atoms)
         if be.name == "jax":
-            return super().defines_rotamers_for_block_types(
-                packed_block_types, block_type_inds
-            )
-        return be.ones(
-            block_type_inds.shape,
-            dtype=be.dtype("bool"),
-            device=packed_block_types.device,
-        )
+            return super().defines_rotamers_for_block_types(pbt, block_type_inds)
+        return be.ones(block_type_inds.shape, dtype=be.dtype("bool"), device=pbt.device)
 
     def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
@@ -445,42 +439,33 @@ class FixedAAChiSampler(ChiSampler):
         return is_fixed_amino_acid(residue_type)
 
     def defines_rotamers_for_block_types(
-        self, packed_block_types: PackedBlockTypes, block_type_inds: Array
+        self, pbt: PackedBlockTypes, block_type_inds: Array
     ) -> Array:
-        be = backend_for_array(packed_block_types.n_atoms)
+        be = backend_for_array(pbt.n_atoms)
         if be.name == "jax":
-            return super().defines_rotamers_for_block_types(
-                packed_block_types, block_type_inds
-            )
-        if not hasattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt"):
-            self.annotate_packed_block_types(packed_block_types)
-        return packed_block_types.fixed_aa_chi_sampler_builds_bt[block_type_inds]
+            return super().defines_rotamers_for_block_types(pbt, block_type_inds)
+        if not hasattr(pbt, "fixed_aa_chi_sampler_builds_bt"):
+            self.annotate_packed_block_types(pbt)
+        return pbt.fixed_aa_chi_sampler_builds_bt[block_type_inds]
 
     def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> tuple[str, ...]:
         return fixed_amino_acid_roots(residue_type)
 
-    def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
-        if not hasattr(residue_type, "fixed_aa_chi_sampler_builds_bt"):
-            setattr(
-                residue_type,
-                "fixed_aa_chi_sampler_builds_bt",
-                is_fixed_amino_acid(residue_type),
-            )
+    def annotate_residue_type(self, block_type: RefinedResidueType) -> None:
+        if not hasattr(block_type, "fixed_aa_chi_sampler_builds_bt"):
+            block_type.fixed_aa_chi_sampler_builds_bt = is_fixed_amino_acid(block_type)
 
-    def annotate_packed_block_types(self, pbt: PackedBlockTypes) -> None:
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
+        pbt = packed_block_types
         if hasattr(pbt, "fixed_aa_chi_sampler_builds_bt"):
             return
         be = backend_for_array(pbt.n_atoms)
-        setattr(
-            pbt,
-            "fixed_aa_chi_sampler_builds_bt",
-            be.from_numpy(
-                [is_fixed_amino_acid(bt) for bt in pbt.active_block_types],
-                dtype=be.dtype("bool"),
-                device=pbt.device,
-            ),
+        pbt.fixed_aa_chi_sampler_builds_bt = be.from_numpy(
+            [is_fixed_amino_acid(bt) for bt in pbt.active_block_types],
+            dtype=be.dtype("bool"),
+            device=pbt.device,
         )
 
     def sample_chi_for_poses(
@@ -865,9 +850,12 @@ class NaChiSamplerBase(ChiSampler):
         residue_type.na_chi_sampler_params, residue_type._na_chi_sampler_key = p, key
         return p
 
-    def annotate_packed_block_types(self, pbt: PackedBlockTypes) -> dict[str, Any]:
+    def annotate_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> dict[str, Any]:
         from tmol_core.pack.na_sampling import pack_na_sampler_params
 
+        pbt = packed_block_types
         key = self._annotation_key()
         if getattr(pbt, "_na_chi_sampler_key", None) == key and hasattr(
             pbt, "na_chi_sampler_cache"
