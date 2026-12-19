@@ -8,7 +8,14 @@ import biotite.structure as struc
 import numpy as np
 
 from tmol_core.chemical.bond_orders import _chemical_bond_orders
-from tmol_core.runtime import Array, Device, backend_for_array, to_numpy
+from tmol_core.runtime import (
+    Array,
+    Device,
+    backend_for_array,
+    backend_name_for_object,
+    get_runtime,
+    to_numpy,
+)
 
 METHYL_NAMING_PROTOCOL = "native_val_leu_equivalent_methyl_naming_fp64_sign_v2"
 _MIN_IDEAL_NORMALIZED_VOLUME = 0.05
@@ -435,9 +442,10 @@ class PreparedMethylBranchIndices:
 
 
 def _packed_indices(mapping):
-    if mapping.ndim != 1:
-        raise ValueError("Invalid source-heavy mapping")
-    packed = tuple(map(int, to_numpy(mapping).tolist()))
+    mapping = to_numpy(mapping)
+    if mapping.ndim != 1 or mapping.dtype.kind not in "iu":
+        raise ValueError("Expected a one-dimensional integer source-heavy mapping")
+    packed = tuple(mapping.tolist())
     if len(set(packed)) != len(packed) or any(p < 0 for p in packed):
         raise ValueError("Invalid source-heavy mapping")
     return packed
@@ -450,7 +458,10 @@ def prepare_methyl_branch_indices(
     device: Device | None = None,
 ) -> PreparedMethylBranchIndices:
     """Resolve packed atom identities once; no coordinate-dependent decisions."""
-    be = backend_for_array(source_heavy_to_packed)
+    be = get_runtime(
+        backend_name_for_object(device)
+        or backend_name_for_object(source_heavy_to_packed)
+    )
     packed = _packed_indices(source_heavy_to_packed)
     plan = tuple(plan)
     lookup = {p: i for i, p in enumerate(packed)}
@@ -486,7 +497,7 @@ def _validate_prepared_indices(
     plan: tuple[MethylBranch, ...],
     n_heavy: int,
 ) -> None:
-    if mapping.ndim != 1 or len(mapping) != n_heavy or prepared.n_heavy != n_heavy:
+    if prepared.n_heavy != n_heavy:
         raise ValueError("Invalid source-heavy mapping")
     plan = tuple(plan)
     if len(prepared.rows) != len(plan) or len(prepared.desired_sign) != len(plan):
@@ -539,14 +550,15 @@ def normalize_methyl_branches(
     be = backend_for_array(heavy)
     device = be.device_of(heavy)
     permutation = be.arange(len(heavy), dtype=be.idx_dtype, device=device)
+    mapping = source_heavy_to_packed
+    if (plan or prepared is not None) and mapping.shape != (len(heavy),):
+        raise ValueError("Expected one source-heavy mapping index per coordinate")
     if prepared is not None:
-        _validate_prepared_indices(prepared, source_heavy_to_packed, plan, len(heavy))
+        _validate_prepared_indices(prepared, mapping, plan, len(heavy))
     if not plan:
         return heavy, permutation
     if prepared is None:
-        prepared = prepare_methyl_branch_indices(
-            source_heavy_to_packed, plan, device=device
-        )
+        prepared = prepare_methyl_branch_indices(mapping, plan, device=device)
     rows = prepared.rows
     if rows.device != device or prepared.desired_sign.device != device:
         raise ValueError("Prepared branch indices must be on the coordinate device")
