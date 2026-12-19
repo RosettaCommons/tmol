@@ -143,6 +143,11 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
+New connection scores start with the connection table. Leave
+`block_type_prefix` at its default. This flag preserves the leading block
+types in two older layouts. The registry supplies the same offset to the
+Python renderer and the generated native dispatch.
+
 For terms that support `movable_blocks`, share the native dependency check
 between whole-pose and block-pair scoring. A torsion can depend on a movable
 neighbor even if both blocks in its output pair are frozen. Compare the sum
