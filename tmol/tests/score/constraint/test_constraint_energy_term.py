@@ -8,8 +8,9 @@ from tmol import ScoreFunction, ScoreType
 from tests.scientific.score.constraints import jagged_constraints
 
 
+@pytest.mark.parametrize("block_pair", [False, True])
 def test_prepared_constraints_reuse_indices_and_read_current_parameters(
-    default_database, torch_device, monkeypatch
+    default_database, torch_device, monkeypatch, block_pair
 ):
     from tmol.score.constraint.potentials import _compiled
 
@@ -19,13 +20,19 @@ def test_prepared_constraints_reuse_indices_and_read_current_parameters(
     def custom(atoms, params):
         return (atoms[:, :, 0] * params).sum(dim=1)
 
+    # Two restraints on the same pair must both contribute.
     cs = tmol.ConstraintSet.create_empty(device=torch_device).add_constraints(
         custom,
-        torch.tensor([[[0, 0, 1], [0, 1, 0]]], device=torch_device),
-        torch.ones((1, 4), device=torch_device),
+        torch.tensor([[[0, 0, 1], [0, 1, 0]]] * 2, device=torch_device),
+        torch.ones((2, 4), device=torch_device),
+    )
+    render = (
+        term.render_block_pair_scoring_module
+        if block_pair
+        else term.render_whole_pose_scoring_module
     )
     with torch.inference_mode():
-        module = term.render_whole_pose_scoring_module(pose.replace(constraint_set=cs))
+        module = render(pose.replace(constraint_set=cs))
     params = cs.constraint_params.requires_grad_()
     x = pose.coords.detach().requires_grad_()
     for step in (0, 1):
@@ -36,7 +43,10 @@ def test_prepared_constraints_reuse_indices_and_read_current_parameters(
         )
         with monkeypatch.context() as m:
             m.setattr(_compiled, "_expand_constraint_candidates", pytest.fail)
+            m.setattr(torch.Tensor, "item", pytest.fail)
             actual = module(x)
+        if block_pair:
+            actual = actual[:, :, 0, 1]
         torch.testing.assert_close(actual, expected)
         torch.testing.assert_close(
             torch.autograd.grad(actual.sum(), (x, params)),

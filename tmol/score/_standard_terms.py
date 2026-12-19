@@ -1563,6 +1563,7 @@ class _ConstraintScoringPlan:
     groups: tuple[tuple[Callable, torch.Tensor], ...]
     atoms: torch.Tensor
     pose_rows: torch.Tensor
+    fixed_counts: torch.Tensor
 
     @classmethod
     def build(cls, pose_stack: PoseStack, cs: ConstraintSet):
@@ -1583,7 +1584,12 @@ class _ConstraintScoringPlan:
         pose_rows[numpy.arange(width) < counts[:, None]] = numpy.argsort(
             poses, kind="stable"
         )
-        return cls(fn_rows, indices, _dev_tensor(pose_rows, pose_stack.device))
+        return cls(
+            fn_rows,
+            indices,
+            _dev_tensor(pose_rows, pose_stack.device),
+            pose_stack.n_rots_for_block,
+        )
 
 
 def _constraint_scores(coords, params, atoms, groups):
@@ -1725,8 +1731,11 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         output_block_pair_energies: bool = False,
         _sparse_rotamers: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        # A rendered pose has exactly one conformer per block. Only direct
+        # calls with a different layout need to inspect the device counts.
         has_rotamers = _sparse_rotamers or (
             output_block_pair_energies
+            and (plan is None or n_rots_for_block is not plan.fixed_counts)
             and n_rots_for_block.numel()
             and n_rots_for_block.max().item() > 1
         )
@@ -1757,9 +1766,9 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         if not output_block_pair_energies and plan is not None:
             scores = torch.cat((scores, scores.new_zeros(1)))[plan.pose_rows].sum(dim=1)
         else:
-            scores = torch.sparse_coo_tensor(
-                indices, scores, size=(n_poses, max_b, max_b)
-            ).to_dense()
+            scores = scores.new_zeros((n_poses, max_b, max_b)).index_put_(
+                indices.unbind(), scores, accumulate=True
+            )
             if not output_block_pair_energies:
                 scores = scores.sum(dim=(1, 2))
         return scores.unsqueeze(0), indices
