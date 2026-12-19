@@ -24,8 +24,12 @@ energy.sum().backward()
 assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 ```
 
-Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
-for the final energy and `orientation_score=` for the OptH search.
+Both backends accept a configured `ScoreFunction` as `scorer=` in `from_pose`.
+OptH uses the same parameter database with its own search weights. Pass
+`orientation_score=` to choose a different search score. If you pass a rendered
+PyTorch scorer, keep its `ScoreFunction` or database alive until preparation
+finishes, or pass `orientation_score=` explicitly.
+
 For custom ligands, load with `prepare_ligands=True, return_context=True` and
 unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
 to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
@@ -38,7 +42,8 @@ scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start f
 
 For a custom loss, render only the stages you need. Both frontends accept
 the same calls. The builder takes heavy coordinates in angstroms. OptH and
-the scorer take complete coordinates shaped `[1, n_atoms, 3]`.
+the scorer take complete coordinates shaped `[1, n_atoms, 3]`. For a custom
+search score, use `render_opt_h_module(pose, orientation_sfxn)`.
 
 ```python
 from tmol import beta2016_score_function

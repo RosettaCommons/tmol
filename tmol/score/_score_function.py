@@ -685,11 +685,14 @@ class ScoreFunction(ScoreTermLifecycle):
                 pose_stack, distances=("near_blocks", "bondsep") if spatial else ()
             )
         if plan is not None and not scoring_module._has_trainable_term_parameters:
-            return _offload_whole_pose(plan, terms, scoring_module)
-        if cuda_graph:
+            scoring_module = _offload_whole_pose(plan, terms, scoring_module)
+        elif cuda_graph:
             scoring_module.enable_cuda_graphs(
                 pose_stack.coords, mode="both" if cuda_graph is True else cuda_graph
             )
+        if mask is None and self._param_db is not None:
+            # OptH can reuse this context at export without extending its lifetime.
+            scoring_module._param_db_ref = weakref.ref(self._param_db)
         return scoring_module
 
     @_reusable_setup

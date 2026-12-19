@@ -472,7 +472,14 @@ class BaseTensorModule(_TensorRecord):
 
         if orientation_score is None:
             backend = backend_for_pose(pose)
-            db = getattr(scorer, "param_db", None)
+            ref = getattr(scorer, "_param_db_ref", None)
+            db = ref() if ref is not None else getattr(scorer, "param_db", None)
+            if ref is not None and db is None:
+                raise ValueError(
+                    "The rendered scorer's parameter database has expired. "
+                    "Pass orientation_score explicitly or keep the ScoreFunction "
+                    "alive until the plan is prepared."
+                )
             orientation_score = backend.opth_score_function(
                 db if db is not None else backend.default_param_db(),
                 device=pose.coords.device,

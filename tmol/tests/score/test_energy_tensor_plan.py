@@ -1,5 +1,6 @@
 """Torch-specific integration with native packing, autograd and legacy tables."""
 
+import gc
 import weakref
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ import torch
 from tests.data import DATA
 from tests.scientific.pose import pdb_fragment
 from tests.scientific.score import repack_rotamers
+from tests.scientific.score.elec import isolated_charge_database
 from tests.scientific.score.masks import block_mask
 import tmol
 from tmol.io.details._missing_atoms import (
@@ -278,6 +280,28 @@ def test_cpu_export_owns_term_tables(tmp_path):
     torch.testing.assert_close(portable(pose.coords), expected)
     bound = plan.bind(dtype=torch.float32)
     torch.testing.assert_close(bound.scorer(pose.coords), expected)
+
+
+def test_rendered_scorer_preserves_opth_database(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 18)
+    db = isolated_charge_database(default_database, 0.5)
+    score = tmol.ScoreFunction(db, device=torch_device)
+    score.set_weight(tmol.ScoreType.ref, 1)
+    live = score.render_whole_pose_scoring_module(pose, _allow_mps_offload=False)
+
+    def orient(scorer):
+        plan = EnergyTensorPlan.from_pose(pose, scorer=scorer)
+        return plan.bind(dtype=torch.float32).optimize_hydrogens(pose.coords, seed=0)
+
+    # Even though the final score uses only ref, OptH needs the custom charges.
+    torch.testing.assert_close(orient(live), orient(score), rtol=0, atol=0)
+    del score, db
+    gc.collect()
+    with pytest.raises(ValueError, match="orientation_score"):
+        EnergyTensorPlan.from_pose(pose, scorer=live)
+    EnergyTensorPlan.from_pose(pose, scorer=live, orientation_score=_orientation(pose))
 
 
 def test_export_checks_rendered_pose_topology(torch_device):
