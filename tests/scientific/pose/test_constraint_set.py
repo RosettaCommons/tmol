@@ -211,6 +211,38 @@ def test_constraint_render_checks_atoms_and_sparse_block_count(
         score.render_rotamer_scoring_module(pose, rots)
 
 
+def test_sparse_constraints_check_each_candidate_atom(
+    api, backend, device, default_database, score
+):
+    pose = api.extended_pose_stack_from_sequences("VVVV", device=device)
+    task = api.PackerTask(pose)
+    task.restrict_absent_name3s({"ALA", "VAL"})
+    task.add_conformer_sampler(api.pack.FixedAAChiSampler())
+    task.add_conformer_sampler(
+        get_runtime().dunbrack_sampler(default_database, device=device)
+    )
+    pose, rots = api.pack.build_rotamers(
+        pose, api.pack.SetPackerTask.from_packer_task(task), default_database.chemical
+    )
+
+    def render(name):
+        atom = pose.block_type(0, 1).atom_to_idx[name]
+        cs = api.ConstraintSet.create_empty(device=device).add_constraints(
+            _one_constraint, backend.array([[[0, 1, atom]]], np.int32)
+        )
+        return score.render_rotamer_scoring_module(
+            pose.replace(constraint_set=cs), rots
+        )
+
+    values, _ = backend.sparse_scores(render("CA"), rots.coords)
+    assert values.size == int(rots.n_rots_for_block[0, 1]) > 1
+    # In alanine the first slot belongs to a different atom and the second
+    # would read coordinates in the next rotamer.
+    for name in ("CG1", "HG23"):
+        with pytest.raises(NotImplementedError, match="constraint atom"):
+            render(name)
+
+
 @pytest.fixture
 def fragments(api, ubq_pdb, device):
     return [pdb_fragment(api, ubq_pdb, device, end) for end in range(20, 24)]

@@ -582,7 +582,7 @@ def _prepare_constraints(pose, rotamers, term):
     )
     if not isinstance(cs, ConstraintSet):
         raise TypeError("sparse constraints require a JAX ConstraintSet")
-    prepare_geometric_constraint_groups(pose, cs, rotamers=True)
+    prepare_geometric_constraint_groups(pose, cs, rotamers=rotamers)
     _, sources, atoms, indices = dlpack_rotamer_candidates(
         4,
         (

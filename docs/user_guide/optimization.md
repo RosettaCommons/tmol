@@ -58,6 +58,11 @@ can span at most two distinct blocks. Jointly sampled blocks contribute one
 entry per shared conformer. Use whole-pose scoring or minimization for a
 restraint spanning three or four blocks.
 
+If a packing task allows a change of residue type, every candidate must
+keep each restrained atom at the same local index with the same name.
+Otherwise, restrict that block to repacking or choose an atom shared by
+all candidates.
+
 ## Missing side chains and hydrogens
 
 `pose_stack_from_atom_array()` automatically rebuilds the missing heavy atoms

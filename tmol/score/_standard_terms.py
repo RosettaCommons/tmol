@@ -1637,7 +1637,7 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     def get_rotamer_score_term_attributes(self, pose_stack, rotamer_set):
         cs = pose_stack.get_constraint_set()
         if cs is not None:
-            prepare_geometric_constraint_groups(pose_stack, cs, rotamers=True)
+            prepare_geometric_constraint_groups(pose_stack, cs, rotamers=rotamer_set)
         return [cs, None]
 
     def constraint_pose_scores(

@@ -189,7 +189,7 @@ def merge_constraint_functions(registries):
     return tuple(functions), remaps
 
 
-def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=False):
+def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
     """Validate geometric constraint topology and resolve flat atom indices per callback."""
     n_poses, max_n_atoms = pose.coords.shape[:2]
     if constraints.n_poses != n_poses:
@@ -228,13 +228,27 @@ def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=False):
         or np.any(a[actual] < 0)
     ):
         raise ValueError("constraint atom index is outside the pose")
-    real_types = to_numpy(pose.block_type_ind)[p[actual], b[actual]]
+    pose_types = to_numpy(pose.block_type_ind)
+    real_types = pose_types[p[actual], b[actual]]
     n_atoms_per_type = to_numpy(pose.packed_block_types.n_atoms)
     if np.any(real_types < 0) or np.any(a[actual] >= n_atoms_per_type[real_types]):
         raise ValueError("constraint atom refers to molecular padding")
-    if rotamers and np.any(to_numpy(constraints.constraint_num_unique_blocks) > 2):
-        raise NotImplementedError(
-            "sparse constraints spanning more than two blocks are not supported"
+    if rotamers is not None and len(atoms):
+        from tmol_core.pack.pose_imposition import validate_constraint_identities
+
+        if np.any(to_numpy(constraints.constraint_num_unique_blocks) > 2):
+            raise NotImplementedError(
+                "sparse constraints spanning more than two blocks are not supported"
+            )
+        validate_constraint_identities(
+            atoms,
+            pose_types,
+            to_numpy(rotamers.block_type_ind_for_rot),
+            pose.packed_block_types.active_block_types,
+            rotamer_ranges=(
+                to_numpy(rotamers.rot_offset_for_block),
+                to_numpy(rotamers.n_rots_for_block),
+            ),
         )
     flat_atoms = np.full(atoms.shape[:2], -1, np.int32)
     flat_atoms[actual] = (
