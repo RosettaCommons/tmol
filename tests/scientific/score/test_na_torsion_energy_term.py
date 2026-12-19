@@ -1,11 +1,12 @@
 """Native nucleotide torsion energies and derivatives against the array reference."""
 
+import attr
 import numpy as np
 import pytest
 
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import to_numpy
-from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER
+from tmol_core.scoring.na_torsion import CHI, N_BASE_PER_POLYMER
 from tmol_core.scoring.na_torsion_reference import (
     _wrap_degrees,
     na_torsion_scores,
@@ -98,6 +99,30 @@ def test_native_scores_and_gradients_match_reference(
     """Use distinct upstream weights to check cross-block and cross-pose indexing."""
     one = pdb_pose(backend, request.getfixturevalue(fixture))
     pose = api.PoseStackBuilder.from_poses([one] * n_poses, device=backend.device)
+    _assert_native_gradients(backend, score, pose, per_block)
+
+
+@pytest.mark.parametrize("per_block", [False, True])
+@pytest.mark.parametrize(
+    "settings", [{"pucker_temperature": 0.001}, {"bin_blend_sdev": 1.0}]
+)
+def test_narrow_bins_match_reference(
+    dna_pdb, api, backend, default_database, settings, per_block
+):
+    scoring = default_database.scoring
+    na = scoring.na_torsion
+    globals_ = {
+        key: attr.evolve(params, **settings)
+        for key, params in na.global_parameters.items()
+    }
+    na = attr.evolve(na, global_parameters=globals_)
+    db = attr.evolve(default_database, scoring=attr.evolve(scoring, na_torsion=na))
+    score = single_term(api, db, backend.device, "na_torsion")
+    _assert_native_gradients(backend, score, pdb_pose(backend, dna_pdb), per_block)
+
+
+def _assert_native_gradients(backend, score, pose, per_block):
+    n_poses = pose.n_poses
     native = _scorer(score, pose, per_block)
     _, parameters = backend.na_torsion_inputs(score, pose)
 
@@ -133,6 +158,45 @@ def test_native_scores_and_gradients_match_reference(
         actual = diagonal
     np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-3, equal_nan=False)
     np.testing.assert_allclose(grad, ref_grad, rtol=5e-4, atol=5e-2, equal_nan=False)
+
+
+def test_chi_gradient_across_zero(dna_pdb, backend, score):
+    """Move the base through zero degrees without moving the sugar ring."""
+    pose = pdb_pose(backend, dna_pdb)
+    native = _scorer(score, pose, False)
+    _, params = backend.na_torsion_inputs(score, pose)
+    _, _, indices, valid, *_ = params
+    assert valid[0, 0, CHI]
+    atoms = to_numpy(indices)[0, 0, CHI]
+    xyz = to_numpy(pose.coords).astype(np.float64)
+    a, b, c, _ = xyz[0, atoms]
+    xyz[0, atoms[3]] = c + (a - b)
+    normal = np.cross(c - b, a - b)
+    direction = np.zeros_like(xyz)
+    direction[0, atoms[3]] = normal / np.linalg.norm(normal)
+
+    with backend.double_precision():
+        coords, delta = backend.array(xyz), backend.array(direction)
+        calculate = backend.compile_reference(na_torsion_scores)
+
+        def reference(x):
+            return calculate(x.reshape(-1, 3), *params).sum(-1)
+
+        np.testing.assert_allclose(
+            to_numpy(native(coords)),
+            to_numpy(reference(coords)),
+            rtol=2e-5,
+            atol=2e-3,
+            equal_nan=False,
+        )
+        # Check each score channel separately so errors cannot cancel.
+        for scorer in (native, reference):
+            for channel in range(2):
+
+                def energy(step):
+                    return scorer(coords + step * delta)[channel, 0]
+
+                backend.gradcheck(energy, 0.0, eps=1e-5, atol=1e-4, rtol=1e-4)
 
 
 @pytest.mark.parametrize("per_block", [False, True])

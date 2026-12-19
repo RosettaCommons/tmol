@@ -154,7 +154,7 @@ _UBQ = {
     "cart_lengths": 38.056973,
     "cart_angles": 183.9738,
     "cart_torsions": 27.477377,
-    "cart_impropers": 15.025976,
+    "cart_impropers": 15.986567,
     "cart_hxltorsions": 47.41971,
     "disulfide": 0.0,
     "metal_coordination": 0.0,
@@ -182,7 +182,7 @@ _PROTEIN_DNA = {
     "cart_lengths": 157.134415,
     "cart_angles": 963.831909,
     "cart_torsions": 24.962364,
-    "cart_impropers": 17.351271,
+    "cart_impropers": 23.081558,
     "cart_hxltorsions": 26.123291,
     "disulfide": 0.0,
     "metal_coordination": 0.0,
@@ -202,8 +202,8 @@ _PROTEIN_DNA = {
     "dunbrack_rotdev": 553.206238,
     "dunbrack_semirot": 175.140625,
     "gen_torsions": 0.0,
-    "na_torsion": 367.353271,
-    "na_torsion_well": 57.982567,
+    "na_torsion": 367.264343,
+    "na_torsion_well": 57.905022,
 }
 
 

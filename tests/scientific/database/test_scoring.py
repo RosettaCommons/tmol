@@ -3,6 +3,7 @@
 import itertools
 
 from tmol_core.scoring.cartbonded import CROSS_RES_PREFIX
+from tmol_core.scoring.elec import count_pair_table, representative_mapping_for_block
 
 
 def test_hbond_defs(default_database):
@@ -85,15 +86,16 @@ _CART_GROUPS = [
     ("hxltorsion_parameters", 4),
 ]
 
-# rows naming atoms that no fullatom residue type has (centroid, proline virtual
-# nitrogen, the other His tautomer's proton, CYD's absent HG)
-INERT_ATOMS = {"CEN", "NV", "HG", "HD1", "HE2", "Vrt", "CN"}
+# Centroid, virtual and connection placeholders.
+INERT_ATOMS = {"CEN", "NV", "Vrt", "CN"}
 
 
 def _cart_rows(cartbonded):
     for res, params in cartbonded.residue_params.items():
         for group, natoms in _CART_GROUPS:
             for row in getattr(params, group):
+                if getattr(row, "K", None) == 0:  # Disulfide placeholders
+                    continue
                 atoms = [
                     getattr(row, f"atm{i}")
                     for i in range(1, natoms + 1)
@@ -152,6 +154,23 @@ def _bond_paths(database):
     }
 
 
+def test_residue_parameters_match_a_bonded_variant(default_database):
+    # Terminal patches can supply atoms. Distinct His tautomers and disulfide
+    # variants cannot borrow each other's hydrogens.
+    bonds = _bond_paths(default_database)
+    variants = {}
+    for residue in default_database.chemical.residues:
+        variants.setdefault(residue.base_name, []).append(bonds[residue.name])
+    for res, group, atoms in _cart_rows(default_database.scoring.cartbonded):
+        if res == "wildcard" or INERT_ATOMS.intersection(atoms):
+            continue
+        if group == "improper_parameters":
+            path = {(atoms[2], atoms[i]) for i in (0, 1, 3)}
+        else:
+            path = set(itertools.pairwise(atoms))
+        assert any(path <= bs for bs in variants[res]), (res, group, atoms)
+
+
 def test_wildcard_intra_rows_are_realizable(default_database):
     bonds = _bond_paths(default_database)
     for res, group, atoms in _cart_rows(default_database.scoring.cartbonded):
@@ -174,3 +193,33 @@ def test_cross_rows_are_not_realizable_intra(default_database):
                 assert (
                     not path <= bs
                 ), f"{res} {group} {atoms} also match an intra path in {name}"
+
+
+def test_default_count_pair_rows_have_unique_charged_atoms(default_database):
+    elec = default_database.scoring.elec
+    charges = {(r.res, r.atom) for r in elec.atom_charge_parameters}
+    outer = {(r.res, r.atm_outer) for r in elec.atom_cp_reps_parameters}
+    assert len(charges) == len(elec.atom_charge_parameters)
+    assert len(outer) == len(elec.atom_cp_reps_parameters)
+    # A tautomer or terminal proton must exist in the same charge table.
+    assert outer <= charges
+
+
+def test_protonated_histidine_count_pair_representatives(default_database):
+    db = default_database
+    reps = count_pair_table(db.scoring.elec)
+    for rt in db.chemical.residues:
+        if rt.base_name not in ("HIS_POS", "DHIS_POS"):
+            continue
+        atoms = [a.name for a in rt.atoms]
+        mapping = representative_mapping_for_block(rt, reps)
+        # Both ring protons are present. Terminal patches change the available
+        # backbone representatives, with ties resolved in atom order.
+        for inner, candidates in (
+            ("ND1", {"HD1"}),
+            ("NE2", {"HE2"}),
+            ("N", {"H", "H1", "H2", "H3"}),
+            ("C", {"O", "OXT"}),
+        ):
+            expected = max(i for i, name in enumerate(atoms) if name in candidates)
+            assert mapping[atoms.index(inner)] == expected, (rt.name, inner)

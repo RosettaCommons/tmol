@@ -38,13 +38,10 @@ def test_beta2016_parameterized_terms_see_dna(dna_pdb, backend, score):
         "lk_ball_iso",
         "cart_lengths",
         "cart_angles",
+        "cart_torsions",
+        "cart_impropers",
     ):
         assert np.abs(scores[name]).sum() > 0, name
-    # The kernel splits base planarity between torsions and impropers.
-    assert (
-        sum(np.abs(scores[name]).sum() for name in ("cart_torsions", "cart_impropers"))
-        > 0
-    )
 
 
 def test_beta2016_unparameterized_terms_are_zero_for_dna(dna_pdb, backend, score):
