@@ -483,7 +483,8 @@ int tmol_dlpack_index_rows(
   namespace dlffi = tmol::jax::dlffi;
   return dlffi::with_inputs(
       in_ptrs, n_in, out_ptrs, err_buf, err_cap, [&](TensorSpan in) {
-        check(n_in == (op == 2 ? 1 : 2), "index_rows input count mismatch");
+        check(
+            op == 2 ? n_in > 0 : n_in == 2, "index_rows input count mismatch");
         dispatch_real(in[0].dtype, [&](auto real) {
           index_rows_typed<dlffi::device, decltype(real)>(
               op, in, out_ptrs, param0, param1);

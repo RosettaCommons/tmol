@@ -1,0 +1,291 @@
+"""Torch-specific integration with native packing, autograd and legacy tables."""
+
+import weakref
+from unittest.mock import patch
+
+import pytest
+import torch
+
+from tests.data import DATA
+from tests.scientific.pose import pdb_fragment
+from tests.scientific.score import repack_rotamers
+from tests.scientific.score.masks import block_mask
+import tmol
+from tmol.io.details._missing_atoms import (
+    _build_missing_leaf_atoms,
+    _optimize_hydrogens,
+)
+from tmol.pack import PreparedOptHTask
+from tmol.pack.rotamer._build_rotamers import build_rotamers
+from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
+from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
+from tmol_core.runtime import backend_for_pose
+from tmol.tests.ligand.complexes import load_target_pose
+
+
+def _orientation(pose):
+    backend = backend_for_pose(pose)
+    return backend.opth_score_function(backend.default_param_db(), device=pose.device)
+
+
+def _check_grad(actual, expected, x):
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), x)[0],
+        torch.autograd.grad(expected.sum(), x)[0],
+        rtol=1e-5,
+        atol=1e-8,
+    )
+
+
+@pytest.mark.parametrize("fixture", ["ubq_pdb", "rna_pdb"])
+def test_plan_against_live_packing(request, fixture, torch_device, tmp_path):
+    pose = pdb_fragment(tmol, request.getfixturevalue(fixture), torch_device, 18)
+    pbt, types = pose.packed_block_types, pose.block_type_ind64
+    _, real = pose.expand_coords()
+    missing = pbt.atom_is_hydrogen[types].bool() & real
+    if fixture == "rna_pdb":
+        missing[0, 1, pose.block_type(0, 1).atom_to_idx["OP1"]] = True
+    source = torch.where(~missing[real])[0].flip(0)
+    with pytest.raises(ValueError, match="mapping"):
+        tmol.score.render_leaf_atom_module(pose, source.repeat(2))
+    params = ScoringTensorParameters("custom")
+    plan = EnergyTensorPlan.from_pose(pose, params, source)
+    path, tables = tmp_path / "pose.bin", tmp_path / "parameters.pt"
+    plan.save(path)
+    params.save(tables)
+    with pytest.raises(ValueError, match="runtime"):
+        EnergyTensorPlan.load(path, ScoringTensorParameters("different"))
+    loaded = ScoringTensorParameters.load(tables, "custom", device=torch_device)
+    bound = EnergyTensorPlan.load(path, loaded)
+    h = bound.heavy_coords(pose)
+    with pytest.raises(ValueError, match="layout|shape"):
+        bound.complete(h[:-1])
+    orientation = _orientation(pose)
+    for step in (0.0, 0.031):
+        x = (h + step * h.sin()).requires_grad_()
+        block = x.new_full((*real.shape, 3), float("nan"))
+        block[real & ~missing] = x.flip(0)
+        built = _build_missing_leaf_atoms(
+            pbt, types, real, block, missing, pose.inter_residue_connections
+        )[0]
+        live = pose.replace(coords=built)
+        expected, _ = _optimize_hydrogens(live, orientation, seed=73)
+        with torch.no_grad():
+            prep = PreparedOptHTask(live, flip_NHQ=False)
+            _, rots = build_rotamers(
+                live, prep.bind(live), pbt.chem_db, _annotation_plan=prep
+            )
+            torch.testing.assert_close(
+                bound._opth.conformers.build(built), rots.coords, rtol=0, atol=0
+            )
+        fresh = bound.complete(x)
+        torch.testing.assert_close(fresh, built, rtol=0, atol=0)
+        actual = bound.optimize_hydrogens(fresh, seed=73)
+        torch.testing.assert_close(actual[0, source], x, rtol=0, atol=0)
+        torch.testing.assert_close(actual, expected.coords, rtol=0, atol=1e-5)
+        probe = actual.detach().sin()
+        torch.testing.assert_close(
+            torch.autograd.grad(actual, x, probe)[0],
+            torch.autograd.grad(expected.coords, x, probe)[0],
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+
+def test_inference_then_training(tmp_path, torch_device, monkeypatch):
+    source = DATA / "pdb/bysize_015_res_1lu6.pdb"
+    root = EnergyTensorStore.from_files(
+        tmp_path / "store", {"a": source}, device=torch_device
+    )
+    EnergyTensorPlan.from_file(source, device=torch_device).save(tmp_path / "one.bin")
+    direct = EnergyTensorPlan.load(tmp_path / "one.bin", device=torch_device)
+    with EnergyTensorStore(root, device=torch_device, max_cached_gpu_bytes=0) as store:
+        with torch.inference_mode():
+            bound = store["a"]
+        h = bound.heavy_coords(pdb_fragment(tmol, source, torch_device))
+        x = (h + 0.01).requires_grad_()
+        y = (h - 0.02).requires_grad_()
+        # No re-rendering or I/O on the hot path. The second call must not
+        # overwrite the first gradient, even if a CUDA reduction rounds differently.
+        for name in (
+            "render_whole_pose_scoring_module",
+            "render_rotamer_scoring_module",
+        ):
+            monkeypatch.setattr(tmol.ScoreFunction, name, pytest.fail)
+        monkeypatch.setattr(torch, "load", pytest.fail)
+        losses, expected = [], []
+        for h_i, weight in ((x, 0.7), (y, 1.3)):
+            loss = weight * bound(h_i, seed=19)
+            expected.append(
+                torch.autograd.grad(loss, h_i, retain_graph=True)[0].clone()
+            )
+            losses.append(loss)
+        torch.testing.assert_close(
+            torch.autograd.grad(losses, (x, y)), tuple(expected), rtol=0, atol=0
+        )
+        torch.testing.assert_close(bound(h), direct(h))
+
+
+def test_mixed_parameter_bundle(dna_pdb, torch_device, tmp_path):
+    params = ScoringTensorParameters()
+    cases = []
+    for path in (
+        dna_pdb,
+        DATA / "disulfide/6dmz_3_47_ld.cif",
+        DATA / "metal_fixtures/fe_rubredoxin_30oh.cif.zst",
+        None,
+    ):
+        if path is None:
+            pose, db = load_target_pose("cdk2", device=torch_device)
+        else:
+            pose, ctx = tmol.pose_stack_from_file(
+                path,
+                device=torch_device,
+                optimize_hydrogens=False,
+                prepare_ligands=True,
+                return_context=True,
+                missing_density_distance_threshold=0.0,
+            )
+            db = ctx.parameter_database
+        score = tmol.beta2016_score_function(
+            db, device=torch_device
+        ).render_whole_pose_scoring_module(pose)
+        x = pose.coords.double()
+        record = _export_scorer(score, tuple(x.shape), params)
+        cases.append((record, score, (x + 0.013 * x.sin()).requires_grad_()))
+    path = tmp_path / "parameters.bin"
+    params.save(path)
+    loaded = ScoringTensorParameters.load(path, device=torch_device)
+    for record, live, x in cases:
+        scorer, _, _ = _bind_scorer(record, loaded, torch.float64)
+        kw = dict(sum_terms=False, apply_weights=False)
+        _check_grad(scorer(x, **kw), live(x, **kw), x)
+    term = next(t for t in live.term_modules if hasattr(t, "term_score_poses"))
+    with (
+        patch.object(term, "term_score_poses", lambda *a: None),
+        pytest.raises(ValueError, match="Unsupported"),
+    ):
+        _export_scorer(live, tuple(x.shape), params)
+
+
+@pytest.mark.parametrize("include_frozen", [False, True])
+def test_export_rejects_masked_scorer(ubq_pdb, torch_device, include_frozen):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
+    sfxn = tmol.beta2016_score_function(device=torch_device)
+    scorer = sfxn.render_whole_pose_scoring_module(
+        pose,
+        movable_blocks=block_mask(pose, [3, 4]),
+        include_frozen_energy=include_frozen,
+        _allow_mps_offload=False,
+    )
+    with pytest.raises(ValueError, match="movable_blocks"):
+        tmol.score.render_scoring_module(pose, scorer)
+    with pytest.raises(ValueError, match="movable_blocks"):
+        EnergyTensorPlan.from_pose(pose, scorer=scorer, optimize_hydrogens=False)
+
+
+def test_cpu_export_matches_live_packing(ubq_pdb, tmp_path, torch_device):
+    pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"), 18)
+    path = tmp_path / "cpu.bin"
+    EnergyTensorPlan.from_pose(pose).save(path)
+    bound = EnergyTensorPlan.load(path, device=torch_device)
+    target = pdb_fragment(tmol, ubq_pdb, torch_device, 18)
+    target.coords = target.coords + 0.029 * target.coords.sin()
+    expected = tmol.pack_rotamers(
+        target,
+        _orientation(target),
+        PreparedOptHTask(target, flip_NHQ=False),
+        seed=42,
+        anneal_device=torch_device,
+    )
+    actual = bound._opth(target.coords, seed=42)
+    torch.testing.assert_close(actual, expected.coords, rtol=0, atol=0)
+    score = tmol.beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(target)
+    live = expected.coords.detach().double().requires_grad_()
+    _check_grad(bound.scorer(live), score(live), live)
+
+
+def test_lk_ball_direct_calls_match_rendered_tables(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 6)
+    pose, rots = repack_rotamers(tmol, pose, default_database)
+    term = tmol.score.LKBallEnergyTerm(default_database, device=torch_device)
+    pbt = pose.packed_block_types
+    lk = term.setup_packed_block_types(pbt)
+    term.setup_poses(pose)
+    # Before portable scoring the last three term arguments were objects.
+    tables = (pose, pbt.hbpbt_params, lk)
+    whole = term.render_whole_pose_scoring_module(pose)
+    sparse = term.render_rotamer_scoring_module(pose, rots)
+    coords = pose.coords.double().requires_grad_()
+    direct, _ = term.pose_score_lk_ball(
+        coords.flatten(0, 1),
+        *whole.common_parameters,
+        *tables,
+        False,
+        whole._empty_block_neighbors,
+    )
+    _check_grad(direct, whole(coords), coords)
+    coords = rots.coords.double().requires_grad_()
+    tail = sparse._static_tail_for_coords(coords)
+    for params in (tables, tail[len(sparse.common_parameters) : -1]):
+        expected, indices = sparse(coords)
+        direct, pairs = term.rotamer_score_lk_ball(
+            coords, *sparse.common_parameters, *params, True, indices
+        )
+        torch.testing.assert_close(pairs, indices)
+        _check_grad(direct, expected, coords)
+
+
+def test_opth_water_cache_lifetime(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch_device)
+    packed = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)._opth
+    term = next(t for t in packed.scorer.term_modules if t.classname == "LKBall")
+    with torch.no_grad():
+        coords = packed.conformers.build(pose.coords)
+        term(coords)
+        waters = weakref.ref(term.term_score_poses._cache[2])
+        term(coords)
+        assert waters() is term.term_score_poses._cache[2]
+        coords.add_(0.01)
+        term(coords)
+        assert waters() is None
+        waters = weakref.ref(term.term_score_poses._cache[2])
+        del coords
+        assert waters() is None
+
+
+def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
+    pose = pdb_fragment(tmol, DATA / "pdb/1ubq.pdb", torch_device, 10)
+    plan = EnergyTensorPlan.from_pose(pose)
+    ref_bound = plan.bind()
+    for term in plan._state["scoring"]["terms"]:
+        if term["name"] == "HBond":
+            assert len(term["arguments"]) == 23
+            term["arguments"] = term["arguments"][:22]
+    legacy_bound = plan.bind()
+    heavy = ref_bound.heavy_coords(pose).double().requires_grad_()
+    _check_grad(legacy_bound(heavy, seed=7), ref_bound(heavy, seed=7), heavy)
+
+
+def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatch):
+    pose = pdb_fragment(tmol, ubq_pdb, torch.device("cpu"), 12)
+
+    monkeypatch.setattr(tmol.ScoreFunction, "_mps_offload_plan", pytest.fail)
+    plan = EnergyTensorPlan.from_pose(pose)
+    assert plan._state["packing"] is not None
+    assert plan.bind().source_heavy_to_packed.device.type == "cpu"
+
+
+def test_batch_stream_ownership():
+    from tmol.score._energy_tensor_store import _pose_streams
+
+    keys = ["idle", "a", "b", "a", "c"]
+    assert _pose_streams(keys, []) == [None] * len(keys)
+    pool = [object(), object(), object()]
+    streams = _pose_streams(keys, pool)
+    assert streams == [pool[0], pool[1], pool[2], pool[1], pool[0]]

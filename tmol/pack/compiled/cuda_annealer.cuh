@@ -487,7 +487,8 @@ void run_cuda_annealer(
     uint64_t const* seeds,
     CudaAnnealerWorkspace workspace,
     TView<float, 2, Device::CUDA> scores_fullquench,
-    TView<int32_t, 3, Device::CUDA> rotamer_assignments_final) {
+    TView<int32_t, 3, Device::CUDA> rotamer_assignments_final,
+    bool independent_pose_seeds) {
   using S = FunnelSchedule;
   int const n_poses = ig.n_poses_cpu(), max_n_res = ig.max_n_res_cpu(),
             max_n_rotamers = ig.max_n_rotamers_per_pose_cpu();
@@ -566,19 +567,31 @@ void run_cuda_annealer(
   };
   mgpu::transform<128, 1>(cache_reverse_offsets, n_poses * max_n_res, context);
 
+  // Per-pose seeds must reproduce the thread sequence of a standalone run.
+  auto init_rng = [=] MGPU_DEVICE(
+                      int phase,
+                      int thread_id,
+                      int pose,
+                      int trajectories,
+                      curandStatePhilox4_32_10_t* state) {
+    if (independent_pose_seeds) {
+      phase += pose * 3;
+      thread_id -= pose * 32 * trajectories;
+    }
+    curand_init(seeds[phase], thread_id, 0, state);
+  };
+
   // Phase 1: run full SA, then score via quench-lite.
   auto hitemp_simulated_annealing = [=] MGPU_DEVICE(
                                         int thread_id, auto cache_tag) {
-    auto seed = seeds[0];
-    curandStatePhilox4_32_10_t state;
-    curand_init(seed, thread_id, 0, &state);
-
     cooperative_groups::thread_block_tile<32> g =
         cooperative_groups::tiled_partition<32>(
             cooperative_groups::this_thread_block());
     int const cta_id = thread_id / 32;
     int const pose = cta_id / n_hitemp_simA_traj;
     int const traj_id = cta_id % n_hitemp_simA_traj;
+    curandStatePhilox4_32_10_t state;
+    init_rng(0, thread_id, pose, n_hitemp_simA_traj, &state);
     int const n_res = ig.n_res(pose);
     int const n_rotamers = ig.n_rotamers(pose);
 
@@ -664,15 +677,13 @@ void run_cuda_annealer(
     cooperative_groups::thread_block_tile<32> g =
         cooperative_groups::tiled_partition<32>(
             cooperative_groups::this_thread_block());
-    curandStatePhilox4_32_10_t state;
-    if (g.thread_rank() == 0) {
-      auto seed = seeds[1];
-      curand_init(seed, thread_id, 0, &state);
-    }
-
     int const cta_id = thread_id / 32;
     int const pose = cta_id / n_lotemp_simA_traj;
     int const traj_id = cta_id % n_lotemp_simA_traj;
+    curandStatePhilox4_32_10_t state;
+    if (g.thread_rank() == 0) {
+      init_rng(1, thread_id, pose, n_lotemp_simA_traj, &state);
+    }
     int const source_traj =
         sorted_hitemp_traj[pose][traj_id / S::lotemp_expansions];
 
@@ -748,14 +759,13 @@ void run_cuda_annealer(
     cooperative_groups::thread_block_tile<32> g =
         cooperative_groups::tiled_partition<32>(
             cooperative_groups::this_thread_block());
-    curandStatePhilox4_32_10_t state;
-    if (g.thread_rank() == 0) {
-      auto seed = seeds[2];
-      curand_init(seed, thread_id, 0, &state);
-    }
     int const cta_id = thread_id / 32;
     int const pose = cta_id / n_fullquench_traj;
     int const traj_id = cta_id % n_fullquench_traj;
+    curandStatePhilox4_32_10_t state;
+    if (g.thread_rank() == 0) {
+      init_rng(2, thread_id, pose, n_fullquench_traj, &state);
+    }
     int const source_traj = sorted_lotemp_traj[pose][traj_id];
 
     int const n_res = ig.n_res(pose);

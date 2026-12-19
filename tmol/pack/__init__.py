@@ -1,6 +1,6 @@
 """Side-chain packing tasks, energy tables, and annealing."""
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.pack.task import SetPackerTask  # noqa: F401
 from . import _pack_rotamers  # noqa: F401
 

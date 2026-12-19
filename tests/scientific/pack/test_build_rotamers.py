@@ -487,7 +487,7 @@ def test_same_sampler_class_can_have_different_ownership_in_one_task(
 
 def test_copy_source_is_union_of_nonnested_regions(device, backend):
     if backend.framework == "torch":
-        from tmol.pack.rotamer._mainchain_fingerprint import (
+        from tmol.pack.rotamer._samplers import (
             _find_unique_fingerprints as pack,
         )
     else:

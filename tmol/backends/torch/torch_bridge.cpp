@@ -857,7 +857,13 @@ std::vector<Tensor> pack_anneal_op(
     int64_t chunk_size,
     int64_t n_hitemp_traj,
     std::vector<Tensor> args) {
-  check_pack_inputs(args, 12, chunk_size);
+  // Tensor plans supply their own seeds instead of advancing the global RNG.
+  bool const seeded = args.size() == 13;
+  check_pack_inputs(args, seeded ? 13 : 12, chunk_size);
+  if (seeded)
+    TORCH_CHECK(
+        args[12].device().is_cpu() || args[12].is_cuda(),
+        "explicit annealer seeds require CPU or CUDA");
   TORCH_CHECK(
       max_n_rots_per_pose >= 0 && max_n_rots_per_pose <= INT32_MAX,
       "annealer rotamer count exceeds int32");

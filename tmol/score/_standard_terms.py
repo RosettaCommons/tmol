@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
 from typing import Any
@@ -34,8 +34,6 @@ from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _iter_rotamer_dispatches,
-    _pose_scoring_parameters,
-    _rotamer_scoring_parameters,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -50,6 +48,7 @@ from tmol.score.lk_ball._params import (
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.chemical.bonds import native_bond_inputs
+from tmol_core.io.tensor_plan import pose_score_inputs, rotamer_score_indices
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring import constraints as _cphys
@@ -98,6 +97,8 @@ from tmol_core.scoring.hbond import (
 )
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
+    LJLK_TILE_SIZE,
+    pack_ljlk_tiles,
     LJLKOptions,
     ljlk_global_columns,
     ljlk_type_columns,
@@ -163,7 +164,7 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
     _rotamer_dispatch_key = "sphere_overlap"
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
-    tile_size: int = 32
+    tile_size: int = LJLK_TILE_SIZE
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
@@ -230,15 +231,8 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
         )
 
         def build():
-            blocks = [self.setup_block_type(bt) for bt in pbt.active_block_types]
-            max_tiles = (pbt.max_n_atoms - 1) // self.tile_size + 1
-            heavy = numpy.full(
-                (pbt.n_types, max_tiles * self.tile_size), -1, dtype=numpy.int32
-            )
-            n_heavy = numpy.zeros((pbt.n_types, max_tiles), dtype=numpy.int32)
-            for i, (h, c) in enumerate(blocks):
-                heavy[i, : c.shape[0] * self.tile_size] = h
-                n_heavy[i, : c.shape[0]] = c
+            blocks = (self.setup_block_type(bt) for bt in pbt.active_block_types)
+            n_heavy, heavy = pack_ljlk_tiles(pbt, self.tile_size, blocks=blocks)
             distances, all_lig = packed_ljlk_distances(
                 pbt.active_block_types, pbt.max_n_atoms, self.rosetta_typed
             )
@@ -493,12 +487,12 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
     if rotamer_set is None:
         common = (
             pose_stack.coords.reshape(-1, 3).contiguous(),
-            *_pose_scoring_parameters(pose_stack),
+            *pose_score_inputs(pose_stack),
         )
     else:
         common = (
             rotamer_set.coords.reshape(-1, 3),
-            *(t.to(torch.int32) for t in _rotamer_scoring_parameters(rotamer_set)),
+            *(t.to(torch.int32) for t in rotamer_score_indices(rotamer_set)),
         )
     with torch.no_grad():
         return _score_bridge("hbond_bases")(
@@ -530,14 +524,17 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
-    def get_pose_score_term_function(self) -> Callable:
-        return self.pose_score_hbond
+    @classmethod
+    def get_pose_score_term_function(cls) -> Callable:
+        return cls.pose_score_hbond
 
-    def get_rotamer_score_term_function(self) -> Callable:
-        return self.rotamer_score_hbond
+    @classmethod
+    def get_rotamer_score_term_function(cls) -> Callable:
+        return cls.rotamer_score_hbond
 
-    def get_packing_rotamer_score_term_function(self) -> Callable:
-        return self.iter_packing_rotamer_scores
+    @classmethod
+    def get_packing_rotamer_score_term_function(cls) -> Callable:
+        return cls.iter_packing_rotamer_scores
 
     def _param_tables(self, coords_dtype):
         tables = self._param_tables_by_dtype.get(coords_dtype)
@@ -560,86 +557,81 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
-    def _hbond_score_args(
-        self, common_args, pose_stack, hb, block_pair_scoring, base_indices
-    ):
-        pair_param, pair_poly, global_param = self._param_tables(common_args[0].dtype)
-        with torch.no_grad():
-            if base_indices is None:
-                derived_coords, derived_atom_inds = _score_bridge("hbond_bases")(
-                    True, _hbond_base_arguments(common_args, pose_stack, hb)
+    @staticmethod
+    def _hbond_score_args(common, params, block_pair):
+        if len(params) > 22 and params[22] is not None:
+            # The native score gathers base coordinates by index.
+            bases = common[0].new_empty((0, 3, 3)), params[22]
+        else:
+            # Older archives predate the base index table.
+            with torch.no_grad():
+                bases = _score_bridge("hbond_bases")(
+                    True,
+                    (
+                        *common[:2],
+                        *common[3:8],
+                        params[0],
+                        *params[3:9],
+                        *hbond_base_tiles(params[10:17]),
+                        params[17],
+                    ),
                 )
-            else:
-                derived_atom_inds = base_indices
-                derived_coords = common_args[0].new_empty((0, 3, 3))
-        pbt = pose_stack.packed_block_types
         return (
-            *common_args,
+            *common,
+            *params[:21],
+            *bases,
+            _score_bridge("hbond_neighbor_reach")(),
+            block_pair,
+        )
+
+    @classmethod
+    def pose_score_hbond(cls, *args):
+        common, params, (pairs, neighbors) = args[:13], args[13:-2], args[-2:]
+        return cls._score_ops.pose(
+            *cls._hbond_score_args(common, params, pairs),
+            neighbors,
+            split_pairs=params[21],
+        )
+
+    @classmethod
+    def rotamer_score_hbond(cls, *args):
+        common, params, (pairs, indices) = args[:14], args[14:-2], args[-2:]
+        return cls._score_ops.rotamer(
+            *cls._hbond_score_args(common, params, pairs), indices
+        )
+
+    @classmethod
+    def iter_packing_rotamer_scores(cls, *args):
+        common, params, (pairs, topology_only) = args[:14], args[14:-2], args[-2:]
+        prep = None if topology_only else cls._hbond_score_args(common, params, pairs)
+        for idx in _iter_rotamer_dispatches(
+            common,
+            params[3],
+            _score_bridge("hbond_neighbor_reach")(),
+            _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
+        ):
+            yield (None, idx) if topology_only else cls._score_ops.rotamer(*prep, idx)
+
+    def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
+        pbt = pose_stack.packed_block_types
+        hb = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
+        if hb is None:
+            self.setup_packed_block_types(pbt)
+            hb = pbt.hbpbt_params
+        sep = pose_stack.inter_block_bondsep
+        return [
             pose_stack.inter_residue_connections,
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
+            sep.near_blocks,
+            sep.bondsep,
             *native_bond_inputs(pbt),
             pbt.bond_separation,
             *_hbond_tiles(hb),
             hb.is_hydrogen,
-            pair_param,
-            pair_poly,
-            global_param,
-            derived_coords,
-            derived_atom_inds,
-            self._max_dis,
-            block_pair_scoring,
-        )
-
-    def pose_score_hbond(self, *args) -> list[torch.Tensor]:
-        common, (pose_stack, hb, base_inds, block_pair, shared_nbrs) = (
-            args[:-5],
-            args[-5:],
-        )
-        return self._score_ops.pose(
-            *self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds),
-            shared_nbrs,
-            split_pairs=getattr(pose_stack, "_hbond_allow_split_pairs", False),
-        )
-
-    def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
-        common, (pose_stack, hb, base_inds, block_pair, shared_idx) = (
-            args[:-5],
-            args[-5:],
-        )
-        sargs = self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
-        return self._score_ops.rotamer(*sargs, shared_idx)
-
-    def iter_packing_rotamer_scores(
-        self, *args
-    ) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]:
-        common = args[:-5]
-        pose_stack, hb, base_inds, block_pair, topology_only = args[-5:]
-        prep = (
-            None
-            if topology_only
-            else self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
-        )
-        for idx in _iter_rotamer_dispatches(
-            common,
-            pose_stack.packed_block_types.n_atoms,
-            self.get_block_neighbor_cutoff(),
-            _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
-        ):
-            yield (
-                (None, idx) if topology_only else self._score_ops.rotamer(*prep, idx)
-            )
-
-    def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
-        pbt = pose_stack.packed_block_types
-        ann = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
-        if ann is None:
-            self.setup_packed_block_types(pbt)
-            ann = pbt.hbpbt_params
-        return [
-            pose_stack,
-            ann,
-            _hbond_base_indices(pose_stack, ann, rotamer_set),
+            *self._param_tables(torch.float32),
+            getattr(pose_stack, "_hbond_allow_split_pairs", False),
+            _hbond_base_indices(pose_stack, hb, rotamer_set)
+            .to(torch.int32)
+            .contiguous(),
         ]
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
@@ -654,6 +646,48 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 # ---------------------------------------------------------------------------
 # LKBall
 # ---------------------------------------------------------------------------
+
+
+def _lk_ball_args(common, params, pairs):
+    # The first 20 parameters generate waters. Scoring reuses their connection tables.
+    return (*common, params[0], *params[20:22], *params[1:4], *params[22:29], pairs)
+
+
+@dataclass
+class _LKBallRotamers:
+    """Reuse waters across packing pages within one rendered scorer."""
+
+    ops: Any
+    _cache = None
+
+    def _discard(self, owner):
+        if self._cache is not None and self._cache[0] is owner:
+            self._cache = None
+
+    def __call__(self, *args):
+        common, params, (pairs, indices) = args[:14], args[14:-2], args[-2:]
+        coords = common[0]
+        keep = not coords.is_inference() and not (
+            torch.is_grad_enabled() and coords.requires_grad
+        )
+        cached = self._cache if keep else None
+        if (
+            cached is not None
+            and cached[0]() is coords
+            and cached[1] == coords._version
+        ):
+            waters = cached[2]
+        else:
+            waters = LKBallEnergyTerm._generate_waters((*common[:-1], *params[:20]))
+            if keep:
+                self._cache = (
+                    weakref.ref(coords, self._discard),
+                    coords._version,
+                    waters,
+                )
+        return self.ops.rotamer(
+            *_lk_ball_args(common, params, pairs), indices, waters=waters
+        )
 
 
 class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -702,11 +736,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
-    def get_pose_score_term_function(self) -> Callable:
-        return self.pose_score_lk_ball
+    @classmethod
+    def get_pose_score_term_function(cls) -> Callable:
+        return cls._score_lk_ball_pose
 
-    def get_rotamer_score_term_function(self) -> Callable:
-        return self.rotamer_score_lk_ball
+    @classmethod
+    def get_rotamer_score_term_function(cls) -> Callable:
+        return _LKBallRotamers(cls._score_ops)
 
     def setup_block_type(self, block_type: RefinedResidueType) -> LKBallBlockTypeParams:
         self.ljlk_param_resolver.validate_block_type(block_type)
@@ -764,13 +800,8 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             and int((pose_stack.block_type_ind >= 0).sum()) >= 512
         )
 
-    def _water_generation_args(
-        self, common_args, pose_stack, hb, *, global_params=None
-    ):
-        gp = self.ljlk_param_resolver.global_params
-        # The last common argument is the scalar max_n_rots_per_pose.
-        args = [
-            *common_args[:-1],
+    def _water_parameters(self, pose_stack, hb, global_params=None):
+        return (
             pose_stack.inter_residue_connections,
             *native_bond_inputs(pose_stack.packed_block_types),
             *_lk_ball_tiles(hb),
@@ -780,7 +811,15 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
                 if global_params is None
                 else global_params
             ),
-            *_water_torsions(gp),
+            *_water_torsions(self.ljlk_param_resolver.global_params),
+        )
+
+    def _water_generation_args(
+        self, common_args, pose_stack, hb, *, global_params=None
+    ):
+        args = [
+            *common_args[:-1],
+            *self._water_parameters(pose_stack, hb, global_params),
         ]
         if common_args[0].dtype == torch.float64:
             _convert_float64(args)
@@ -790,73 +829,37 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def _generate_waters(args):
         return _score_bridge("water_gen")(args[0], args[1:])
 
-    def _score_base_args(self, common_args, pose_stack, lk, block_pair):
-        pbt = pose_stack.packed_block_types
-        args = [
-            *common_args,
-            pose_stack.inter_residue_connections,
-            pose_stack.inter_block_bondsep.near_blocks,
-            pose_stack.inter_block_bondsep.bondsep,
-            pbt.n_atoms,
-            pbt.n_conn,
-            pbt.conn_atom,
-            *_lk_ball_scoring_tiles(lk),
-            pbt.bond_separation,
-            self._lk_ball_global_params,
-            self._max_dis,
-            block_pair,
-        ]
-        if common_args[0].dtype == torch.float64:
-            _convert_float64(args)
-        return args
+    def _direct_lk_ball_args(self, args):
+        """Flatten the original pose and annotation arguments for direct calls."""
+        if not isinstance(args[-5], PoseStack):
+            return args
+        params = self._lk_ball_parameters(*args[-5:-2])
+        if args[0].dtype == torch.float64:
+            _convert_float64(params)
+        return (*args[:-5], *params, *args[-2:])
 
-    def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        common, (pose_stack, hb, lk, block_pair, shared_nbrs) = args[:-5], args[-5:]
-        wargs = self._water_generation_args(
-            (*common[:12], pose_stack._lk_ball_no_lockstep, *common[12:]),
-            pose_stack,
-            hb,
-        )
+    def pose_score_lk_ball(self, *args):
+        return self._score_lk_ball_pose(*self._direct_lk_ball_args(args))
+
+    def rotamer_score_lk_ball(self, *args):
+        return self.get_rotamer_score_term_function()(*self._direct_lk_ball_args(args))
+
+    @classmethod
+    def _score_lk_ball_pose(cls, *args):
+        common, params, (pairs, neighbors) = args[:13], args[13:-2], args[-2:]
+        groups = params[29]
+        if groups is False:
+            groups = torch.full_like(common[4], -1)
+        wargs = (*common[:-1], groups, *params[:20])
         joint = common[0].is_cuda and common[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
-            waters = self._generate_waters(wargs)
-        return self._score_ops.pose(
-            *self._score_base_args(common, pose_stack, lk, block_pair),
-            shared_nbrs,
+            waters = cls._generate_waters(wargs)
+        return cls._score_ops.pose(
+            *_lk_ball_args(common, params, pairs),
+            neighbors,
             waters=waters,
             water_meta=wargs if joint else (),
-            split_pairs=getattr(pose_stack, "_lk_ball_allow_split_backward", False),
-        )
-
-    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
-        common, (pose_stack, hb, lk, block_pair, shared_idx) = args[:-5], args[-5:]
-        coords = common[0]
-        waters = key = None
-        if not coords.is_inference() and not (
-            torch.is_grad_enabled() and coords.requires_grad
-        ):
-            key = (
-                coords.data_ptr(),
-                coords._version,
-                coords.shape,
-                coords.dtype,
-                coords.device,
-                id(pose_stack),
-                id(common[1]),
-            )
-            cached = getattr(self, "_rot_waters_cache", None)
-            if cached is not None and cached[0] == key and cached[1]() is coords:
-                waters = cached[2]
-        if waters is None:
-            waters = self._generate_waters(
-                self._water_generation_args(common, pose_stack, hb)
-            )
-            if key is not None:
-                self._rot_waters_cache = (key, weakref.ref(coords), waters)
-        return self._score_ops.rotamer(
-            *self._score_base_args(common, pose_stack, lk, block_pair),
-            shared_idx,
-            waters=waters,
+            split_pairs=params[30],
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
@@ -866,7 +869,22 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         if hb is None or lk is None:
             lk = self.setup_packed_block_types(pbt)
             hb = pbt.hbpbt_params
-        return [pose_stack, hb, lk]
+        return self._lk_ball_parameters(pose_stack, hb, lk)
+
+    def _lk_ball_parameters(self, pose_stack, hb, lk):
+        pbt = pose_stack.packed_block_types
+        sep = pose_stack.inter_block_bondsep
+        return [
+            *self._water_parameters(pose_stack, hb),
+            sep.near_blocks,
+            sep.bondsep,
+            *_lk_ball_scoring_tiles(lk),
+            pbt.bond_separation,
+            self._lk_ball_global_params,
+            self._max_dis,
+            getattr(pose_stack, "_lk_ball_no_lockstep", False),
+            getattr(pose_stack, "_lk_ball_allow_split_backward", False),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -1428,10 +1446,12 @@ class _ResidueEnergyTerm(EnergyTerm):
             block_fields=(self._field,),
         )
 
-    def get_pose_score_term_function(self) -> Callable:
+    @classmethod
+    def get_pose_score_term_function(cls) -> Callable:
         return _eval_residue_energy_for_pose
 
-    def get_rotamer_score_term_function(self) -> Callable:
+    @classmethod
+    def get_rotamer_score_term_function(cls) -> Callable:
         return _eval_residue_energy_for_rotamers
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:

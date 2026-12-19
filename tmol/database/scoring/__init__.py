@@ -3,18 +3,20 @@
 import os
 import attr
 
-from ._cartbonded import CartBondedDatabase  # noqa: F401
-from ._disulfide import DisulfideDatabase  # noqa: F401
+from tmol_core.database.cartbonded import CartBondedDatabase  # noqa: F401
+from tmol_core.database.disulfide import DisulfideDatabase  # noqa: F401
 from ._dunbrack_libraries import DunbrackRotamerLibrary  # noqa: F401
-from ._elec import ElecDatabase  # noqa: F401
-from ._genbonded import GenBondedDatabase  # noqa: F401
-from ._hbond import HBondDatabase  # noqa: F401
-from ._ljlk import LJLKDatabase  # noqa: F401
-from ._metal_coordination import MetalCoordinationDatabase  # noqa: F401
-from ._na_torsion import NaTorsionDatabase  # noqa: F401
+from tmol_core.database.elec import ElecDatabase  # noqa: F401
+from tmol_core.database.genbonded import GenBondedDatabase  # noqa: F401
+from tmol_core.database.hbond import HBondDatabase  # noqa: F401
+from tmol_core.database.ljlk import LJLKDatabase  # noqa: F401
+from tmol_core.database.metal_coordination import (
+    MetalCoordinationDatabase,
+)  # noqa: F401
+from tmol_core.database.na_torsion import NaTorsionDatabase  # noqa: F401
 from ._omega_bbdep import OmegaBBDepDatabase  # noqa: F401
 from ._rama import RamaDatabase  # noqa: F401
-from ._ref import RefDatabase  # noqa: F401
+from tmol_core.database.ref import RefDatabase  # noqa: F401
 from tmol_core.database.scoring import load_scoring_parameters
 
 __all__ = [

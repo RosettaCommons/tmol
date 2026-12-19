@@ -4,8 +4,8 @@ import numpy
 import pytest
 import torch
 
-from tmol.pack.rotamer._chi_sampler import _assign_chi_dofs_from_samples
-from tmol.pack.rotamer._single_residue_kinforest import (
+from tmol.pack.rotamer._samplers import _assign_chi_dofs_from_samples
+from tmol.pack.rotamer._samplers import (
     _coalesce_single_residue_kinforests,
     _construct_single_residue_kinforest,
 )

@@ -2,7 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.backend import (
     active_backend,
     available_backends,
@@ -80,6 +80,10 @@ _LAZY_ATTRS = {
     "blocks_for_residue_labels": ".pose",
     "atom_for_residue_label": ".pose",
     "constraint_atoms_for_labels": ".pose",
+    "BoundEnergyTensors": ".score",
+    "EnergyTensorPlan": ".score",
+    "EnergyTensorStore": ".score",
+    "ScoringTensorParameters": ".score",
     "ScoreFunction": ".score",
     "ScoreType": ".score",
     "beta2016_score_function": ".score",

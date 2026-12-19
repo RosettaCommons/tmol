@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from tmol import PackedBlockTypes
-from tmol.io.details import _select_from_canonical as selection
+from tmol.io.details import _canonical_details as selection
 from tests.scientific.ligand.fragments import build_fragmented
 
 
@@ -47,7 +47,7 @@ def test_declared_connections_between_repeated_fragment_types(fragment_case):
     assert result == [(0, 0, 0, 3, 0), (0, 2, 0, 1, 0), (1, 0, 0, 1, 0)]
     torch.testing.assert_close(blocks, original)
 
-    from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
+    from tmol.io._canonical import _canonical_form_from_pose_stack
     from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 
     form = _canonical_form_from_pose_stack(co, pose)

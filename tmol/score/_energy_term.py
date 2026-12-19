@@ -112,9 +112,10 @@ class EnergyTerm(ScoreTerm):
     def rotamer_dispatch_key(self) -> Hashable | None:
         return self._rotamer_dispatch_key
 
-    def get_packing_rotamer_score_term_function(self) -> Callable | None:
-        if isinstance(self._score_ops, _ExactScoreOps) and self._score_ops.lockstep:
-            return self._score_ops.packing
+    @classmethod
+    def get_packing_rotamer_score_term_function(cls) -> Callable | None:
+        if isinstance(cls._score_ops, _ExactScoreOps) and cls._score_ops.lockstep:
+            return cls._score_ops.packing
         return None
 
     def setup_block_type(self, block_type: RefinedResidueType) -> None:
@@ -129,15 +130,17 @@ class EnergyTerm(ScoreTerm):
     def get_score_term_attributes(self, pose_stack: PoseStack):
         raise NotImplementedError()
 
-    def get_pose_score_term_function(self):
-        if self._score_ops is None:
+    @classmethod
+    def get_pose_score_term_function(cls):
+        if cls._score_ops is None:
             raise NotImplementedError()
-        return self._score_ops.pose
+        return cls._score_ops.pose
 
-    def get_rotamer_score_term_function(self):
-        if self._score_ops is None:
+    @classmethod
+    def get_rotamer_score_term_function(cls):
+        if cls._score_ops is None:
             raise NotImplementedError()
-        return self._score_ops.rotamer
+        return cls._score_ops.rotamer
 
     def get_block_neighbor_cutoff(self) -> float | None:
         return None

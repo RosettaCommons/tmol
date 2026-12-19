@@ -129,14 +129,14 @@ class NaTorsionEnergyTerm(EnergyTerm):
             fields=("na_torsion_pose_params", "na_torsion_has_na"),
         )
 
-    def get_pose_score_term_function(
-        self,
-    ) -> Callable[..., Sequence[torch.Tensor | None]]:
+    @staticmethod
+    def get_pose_score_term_function() -> Callable[..., Sequence[torch.Tensor | None]]:
         return _eval_na_torsion_for_pose
 
-    def get_rotamer_score_term_function(
-        self,
-    ) -> Callable[..., Sequence[torch.Tensor | None]]:
+    @staticmethod
+    def get_rotamer_score_term_function() -> (
+        Callable[..., Sequence[torch.Tensor | None]]
+    ):
         return _eval_na_torsion_for_rotamers
 
     def _pose_has_na(self, pose_stack: PoseStack):

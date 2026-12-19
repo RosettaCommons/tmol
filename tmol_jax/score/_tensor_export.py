@@ -1,0 +1,302 @@
+"""Torch-free exporter producing the shared cross-backend EnergyTensorPlan schema."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax
+import numpy as np
+
+from tmol_core.io.tensor_plan import (
+    conformer_record,
+    packing_topology,
+    pose_score_inputs,
+    rotamer_score_inputs,
+)
+from tmol_core.pack.rotamer_set import RotamerSet
+from tmol_core.pack.input_completion import prepare_input_completion_task
+from tmol_core.pack.task import SetPackerTask
+from tmol_core.scoring.channels import (
+    NATIVE_SCORES,
+    RESIDUE_SCORES,
+    TERM_CHANNELS,
+    term_name,
+)
+from tmol_core.scoring.ljlk import pack_ljlk_tiles
+from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+from tmol_core.scoring.plan import archive_hbond_blocks
+from tmol_core.scoring.ref import reference_energies
+from tmol_core.scoring.score_record import ScoreRecord
+from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
+from tmol_jax.score.energy_term import prepared_palette
+from tmol_jax.score.terms import (
+    na_block_parameters,
+    prepare_dunbrack_blocks,
+    prepare_dunbrack_parameters,
+    prepare_hbond,
+)
+
+
+def _as_host_i32(x):
+    return np.ascontiguousarray(x, dtype=np.int32)
+
+
+def _export_term_numpy(  # noqa: C901
+    term: Any,
+    pose_stack: Any,
+    *,
+    rotamers: RotamerSet | None,
+    record: ScoreRecord,
+    common,
+    topology,
+) -> dict[str, Any]:
+    key = getattr(term, "_term_key", None)
+    if key not in TERM_CHANNELS:
+        raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
+    cname = term_name(key)
+    native = NATIVE_SCORES.get(key)
+    db = term.param_db
+    pbt = pose_stack.packed_block_types
+    dev = pose_stack.coords.device
+    is_rot = rotamers is not None
+    n_st = len(TERM_CHANNELS[key])
+    bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt = topology
+    layout = native.pair_layout if native else None
+    if layout:
+        near_blocks = _as_host_i32(pose_stack.near_blocks)
+        bondsep = np.ascontiguousarray(pose_stack.bondsep, np.int8)
+    zero = {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
+
+    cutoff: float | None = None
+    args: tuple[Any, ...]
+
+    if layout in ("ljlk", "elec"):
+        # Reuse the live radial term's validated palette, including charge overrides.
+        params, cutoff, _ = term.setup_for_pose_stack(pose_stack)
+        all_lig, *tables, globals_ = jax.device_get(params[-5:])
+        if layout == "ljlk":
+            types, dists, type_p = tables
+            n_hvy, hvy = prepared_palette(
+                pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
+            )
+            prefix = (n_hvy, hvy, _as_host_i32(types))
+            paths = (
+                _as_host_i32(dists),
+                _as_host_i32(all_lig),
+                np.ascontiguousarray(type_p, np.float32),
+            )
+        else:
+            charges, inter, intra = tables
+            prefix = (np.ascontiguousarray(charges, np.float32),)
+            paths = tuple(map(_as_host_i32, (inter, intra, all_lig)))
+        args = (
+            near_blocks,
+            bondsep,
+            n_atoms_bt,
+            *prefix,
+            n_conn_bt,
+            conn_atom_bt,
+            *paths,
+            np.ascontiguousarray(globals_, np.float32),
+            cutoff,
+        )
+    elif layout == "hbond":
+        # The native layout packs the float64 polynomial as bytes even when
+        # JAX x64 is disabled. Restore its original shape for the shared record.
+        hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
+        poly = np.ascontiguousarray(hb[24]).view(np.float64)
+        cutoff = float(hbond_neighbor_reach())
+        args = (
+            conns,
+            near_blocks,
+            bondsep,
+            *map(_as_host_i32, archive_hbond_blocks(hb[8:23])),
+            np.ascontiguousarray(hb[23], np.float32),
+            poly,
+            np.ascontiguousarray(hb[25], np.float32),
+            False,
+            _as_host_i32(hb[26]),
+        )
+    elif layout == "lk_ball":
+        lk_params, lk_reach, _ = term.setup_for_pose_stack(pose_stack)
+        cutoff = float(lk_reach)
+        args = (
+            conns,
+            *map(_as_host_i32, archive_hbond_blocks(lk_params[6:21])),
+            *(np.ascontiguousarray(value, np.float32) for value in lk_params[21:25]),
+            near_blocks,
+            bondsep,
+            _as_host_i32(lk_params[28]),
+            _as_host_i32(lk_params[29]),
+            _as_host_i32(lk_params[30]),
+            np.ascontiguousarray(lk_params[31], np.float32),
+            _as_host_i32(lk_params[27]),
+            np.ascontiguousarray(lk_params[32], np.float32),
+            float(lk_reach),
+            False,
+            False,
+        )
+    elif native and native.family != "dunbrack":
+        # The native states start with four pose arguments. Replace them with
+        # the common record layout, keeping the backend's own term parameters.
+        if native.preparation:
+            state = term.setup_for_pose_stack(pose_stack, include_empty=is_rot)
+            if not state:
+                return zero
+        else:
+            state = term.setup_for_pose_stack(pose_stack)
+        params = state.parameters if native.lockstep else state
+        args = (
+            *native.connection_inputs(bti, conns),
+            *map(np.ascontiguousarray, params[4:]),
+        )
+    elif native and native.family == "dunbrack":
+        tables = prepare_dunbrack_parameters(db, include_sampling=False)
+        blocks = prepare_dunbrack_blocks(pbt, tables)
+        if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
+            return zero
+        args = (
+            conns,
+            _as_host_i32(atom_downstream_of_conn(pbt)),
+            *map(np.ascontiguousarray, tables.scoring_db.values()),
+            *(_as_host_i32(v) for v in blocks.values()),
+        )
+    elif key == "na_torsion":
+        if rotamers is None:
+            params, attrs = term.setup_for_pose_stack(pose_stack)
+            if not params:
+                return zero
+            has_na = True
+        else:
+            from tmol_jax.pack.scoring import _prepare_na_torsion
+
+            base = na_block_parameters(pbt)["base"]
+            has_na = bool(np.any(base[bti[bti >= 0]] >= 0))
+            with jax.default_device(dev):
+                params, attributes, _ = _prepare_na_torsion(pose_stack, rotamers, term)
+            attrs = dict(attributes)
+
+        # The archive stores int64 indices even with JAX x64 disabled. Pose
+        # kernels use int32, while rotamer kernels carry int64 as eight bytes.
+        def index(value):
+            if is_rot:
+                return np.ascontiguousarray(value).view(np.int64).squeeze(-1)
+            return np.ascontiguousarray(value, dtype=np.int64)
+
+        base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *tables = params
+        args = (
+            has_na,
+            index(base),
+            np.asarray(is_na),
+            index(torsions),
+            np.asarray(torsion_ok),
+            index(rings),
+            np.asarray(ring_ok),
+            index(prev),
+            *map(np.ascontiguousarray, tables),
+            *(float(attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS),
+        )
+    elif key in RESIDUE_SCORES:
+        ref_w = term.block_type_values(pbt)
+        block_ref, pose_ref = reference_energies(bti, ref_w)
+        args = (
+            np.ascontiguousarray(block_ref, np.float32),
+            np.ascontiguousarray(pose_ref, np.float32)[None, :],
+            ref_w,
+        )
+    else:
+        raise ValueError(f"Unsupported score term: {cname}")
+
+    if not is_rot and term.takes_movable_blocks():
+        args = (*args, np.empty((0, 0), dtype=np.int32))
+    return record.term(cname, n_st, common, args, cutoff, n_atoms_bt)
+
+
+def _export_sfxn_numpy(
+    sfxn: Any,
+    pose_stack: Any,
+    parameters: Any,
+    *,
+    rotamers: RotamerSet | None = None,
+    share_block_types: bool = False,
+) -> dict[str, Any]:
+    from tmol_jax.score import ScoreFunction
+
+    if not isinstance(sfxn, ScoreFunction):
+        raise TypeError("Expected a JAX ScoreFunction for tensor export")
+    record = ScoreRecord(
+        parameters, rotamers=rotamers is not None, share_blocks=share_block_types
+    )
+    layout = (
+        pose_score_inputs(pose_stack)
+        if rotamers is None
+        else rotamer_score_inputs(rotamers, rotamers.group_for_block)
+    )
+    common = (*map(_as_host_i32, layout[:-1]), int(layout[-1]))
+    pbt = pose_stack.packed_block_types
+    topology = (
+        _as_host_i32(pose_stack.block_type_ind),
+        _as_host_i32(pose_stack.inter_residue_connections),
+        _as_host_i32(pbt.n_atoms),
+        _as_host_i32(pbt.n_conn),
+        _as_host_i32(pbt.conn_atoms),
+    )
+    terms, weights = [], []
+    for term in sfxn.configured_terms():
+        w = [float(sfxn.get_weight(st)) for st in term.score_types()]
+        if any(w):
+            terms.append(
+                _export_term_numpy(
+                    term,
+                    pose_stack,
+                    rotamers=rotamers,
+                    record=record,
+                    common=common,
+                    topology=topology,
+                )
+            )
+            weights.extend(w)
+    shape = (pose_stack if rotamers is None else rotamers).coords.shape
+    return record.finish(shape, terms, np.asarray(weights, dtype=sfxn.weight_dtype))
+
+
+def _export_opth_packing_numpy(
+    pose_stack: Any,
+    orientation_score: Any,
+    parameters: Any,
+    *,
+    share_block_types: bool,
+) -> dict[str, Any] | None:
+    from tmol_jax.pack.rotamers import build_rotamers
+    from tmol_jax.pack.samplers import (
+        OptHSampler,
+        prepare_rotamer_kinematics,
+    )
+
+    pbt = pose_stack.packed_block_types
+    task = prepare_input_completion_task(
+        pose_stack,
+        np.zeros(pose_stack.block_type_ind.shape, dtype=bool),
+        opth=OptHSampler(flip_NHQ=False),
+        has_missing_atoms=False,
+    )
+    if not bool(task.per_block_is_block_type_allowed.any()):
+        return None
+    set_task = SetPackerTask.from_packer_task(task)
+    _, rotamers = build_rotamers(pose_stack, set_task, pbt.chem_db)
+    conformers = conformer_record(
+        pose_stack, set_task, rotamers, prepare_rotamer_kinematics(pbt)
+    )
+    rot_scoring = _export_sfxn_numpy(
+        orientation_score,
+        pose_stack,
+        parameters,
+        rotamers=rotamers,
+        share_block_types=share_block_types,
+    )
+
+    return {
+        "conformers": conformers,
+        "scoring": rot_scoring,
+        "topology": packing_topology(pose_stack),
+    }

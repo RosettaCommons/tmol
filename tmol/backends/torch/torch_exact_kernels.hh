@@ -436,35 +436,50 @@ std::vector<Tensor> exact_rotamer_forward_typed(
   };
   auto bonded = [&](auto spec) -> std::vector<Tensor> {
     using Term = decltype(spec);
-    auto lockstep = tv<I, 2, D>(a.at(11));
-    auto conns = tv<Vec<I, 2>, 3, D>(a.at(12));
-    int const max_intxns = score::common::checked_dispatch_product(
-        n_rots, int(conns.size(2)) + 1, "bonded rotamer count dispatch");
-    auto counts = TPack<int64_t, 1, D>::zeros({max_intxns});
-    auto offsets = TPack<int64_t, 1, D>::zeros({max_intxns});
-    score::common::connected_rotamer_count_native<KernelOps, D, Real, I>(
-        mgr,
-        block_ind_for_rot,
-        pose_ind_for_rot,
-        block_type_ind_for_rot,
-        n_rots_for_block,
-        lockstep,
-        conns,
-        counts.view);
-    int const total = scan_counts(
-        mgr, counts, offsets, max_intxns, "bonded rotamer output dispatch");
-    auto rotconn = dispatch_owners<I>(mgr, offsets, max_intxns, total);
-    auto disp = TPack<I, 2, D>::zeros({3, total});
-    score::common::connected_rotamer_fill_native<KernelOps, D, Real, I>(
-        mgr,
-        first_rot_for_block,
-        block_ind_for_rot,
-        pose_ind_for_rot,
-        lockstep,
-        conns,
-        offsets.view,
-        rotconn.view,
-        disp.view);
+    // Bound plans append the precomputed owner and dispatch tables.
+    constexpr size_t base_n = 12 + 1 + Term::tables;
+    TPack<I, 1, D> rotconn;
+    TPack<I, 2, D> disp;
+    int total;
+    if (a.size() == base_n + 2) {
+      rotconn = a[base_n];
+      disp = a[base_n + 1];
+      TORCH_CHECK(
+          disp.view.size(0) == 3 && disp.view.size(1) == rotconn.view.size(0),
+          "bonded rotamer owners and indices must have matching lengths");
+      total = score::common::checked_dispatch_size(
+          disp.view.size(1), "bonded rotamer output dispatch");
+    } else {
+      auto lockstep = tv<I, 2, D>(a.at(11));
+      auto conns = tv<Vec<I, 2>, 3, D>(a.at(12));
+      int const max_intxns = score::common::checked_dispatch_product(
+          n_rots, int(conns.size(2)) + 1, "bonded rotamer count dispatch");
+      auto counts = TPack<int64_t, 1, D>::zeros({max_intxns});
+      auto offsets = TPack<int64_t, 1, D>::zeros({max_intxns});
+      score::common::connected_rotamer_count_native<KernelOps, D, Real, I>(
+          mgr,
+          block_ind_for_rot,
+          pose_ind_for_rot,
+          block_type_ind_for_rot,
+          n_rots_for_block,
+          lockstep,
+          conns,
+          counts.view);
+      total = scan_counts(
+          mgr, counts, offsets, max_intxns, "bonded rotamer output dispatch");
+      rotconn = dispatch_owners<I>(mgr, offsets, max_intxns, total);
+      disp = TPack<I, 2, D>::zeros({3, total});
+      score::common::connected_rotamer_fill_native<KernelOps, D, Real, I>(
+          mgr,
+          first_rot_for_block,
+          block_ind_for_rot,
+          pose_ind_for_rot,
+          lockstep,
+          conns,
+          offsets.view,
+          rotconn.view,
+          disp.view);
+    }
     constexpr int ch = Term::channels;
     int64_t const n_V =
         topology_only ? 0 : (output_block_pair ? total : n_poses);
@@ -988,7 +1003,10 @@ std::vector<Tensor> armijo_typed(
 template <Device D>
 Tensor leaf_atoms_typed(bool backward, const std::vector<Tensor>& args_in) {
   auto a = contig_vec(args_in);
-  // Forward: [orig_coords, a1..a12]; Backward: [orig_coords, a1..a12, dE_dnew]
+  // Optional selected OptH coordinates come before the backward gradient.
+  TORCH_CHECK(
+      args_in.size() == 13 + backward || args_in.size() == 14 + backward,
+      "invalid leaf atom execution stage");
   Tensor ref_t = a[0];
   // Zero output on forward too so padded pose atoms stay finite zeros.
   Tensor out = tmol::native::zeros(ref_t.sizes(), ref_t.options());
@@ -2294,30 +2312,17 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     int64_t n_hitemp_traj,
     const std::vector<Tensor>& a) {
   return with_device_ret<D>(a[10], [&]() -> std::vector<Tensor> {
-    Tensor seed_t;
-    const uint64_t* cuda_seeds = nullptr;
-    uint64_t cpu_seed = 0;
-    int64_t cpu_threads = 1;
-#ifdef __CUDACC__
-    if constexpr (D == Device::CUDA) {
-      seed_t = native::random_seed_tensor({3}, native::Device(native::kCUDA));
-      cuda_seeds = reinterpret_cast<const uint64_t*>(seed_t.data_ptr());
-    }
-#else
-    if constexpr (D == Device::CPU) {
-      cpu_threads = native::get_num_threads();
-      seed_t = native::random_seed_tensor({}, native::Device(native::kCPU));
-      cpu_seed = static_cast<uint64_t>(seed_t.item<int64_t>());
-    }
-#endif
+    auto seeds = a.size() == 13
+                     ? a[12]
+                     : native::random_seed_tensor(
+                           {D == Device::CUDA ? 3 : 1}, a[10].device());
     auto [scores, best] = kernels::run_anneal_core<D, TorchPack>(
         max_n_rots_per_pose,
         chunk_size_in,
         n_hitemp_traj,
         GraphViews<D>{a},
-        cuda_seeds,
-        cpu_seed,
-        cpu_threads,
+        to_ref(seeds),
+        D == Device::CPU ? native::get_num_threads() : 1,
         [](int64_t begin, int64_t end, int64_t grain, auto fn) {
           native::parallel_for(begin, end, grain, fn);
         });

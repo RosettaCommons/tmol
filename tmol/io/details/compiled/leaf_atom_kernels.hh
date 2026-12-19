@@ -3,6 +3,7 @@
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/gen_coord.hh>
+#include <tmol/score/common/geom.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <cmath>
 namespace tmol::io::details::compiled {
@@ -23,6 +24,16 @@ struct LeafAtomContext {
   TView<UnresolvedAtomID<Int>, 3, Dev> block_type_atom_ancestors_backup;
   TView<Real, 3, Dev> block_type_atom_icoors_backup;
   TView<Real, 2, Dev> pose_stack_atom_dihedral;
+  TView<Vec<Real, 3>, 2, Dev> selected;
+
+  // With fixed-topology OptH, the flat mask marks eligible hydrogens. Match
+  // MOVED_TOLERANCE in tmol_core.io.optimize_hydrogens without a host scan.
+  TMOL_HOST_DEVICE_FUNC bool missing(int pose, int atom) const {
+    if (!pose_stack_atom_missing[pose][atom]) return false;
+    if (!selected.data()) return true;
+    Vec<Real, 3> const delta = selected[pose][atom] - orig_coords[pose][atom];
+    return !(delta.squaredNorm() <= Real(1e-6));
+  }
 };
 
 template <
@@ -97,23 +108,25 @@ void launch_pose_leaf_atoms(
     auto const block_offset =
         c.pose_stack_block_coord_offset[pose_ind][block_ind];
 
-    // is this an atom we should build coordinates for?
-    if (c.orig_coords_atom_missing[pose_ind][block_ind][atom_ind]) {
+    int const atom = block_offset + atom_ind;
+    bool const rebuild =
+        c.selected.data()
+            ? c.missing(pose_ind, atom)
+            : c.orig_coords_atom_missing[pose_ind][block_ind][atom_ind];
+    if (rebuild) {
       auto geom = select_leaf_ancestors<Int, Real, Dev>::find_ancestors(
-          pose_ind,
-          block_ind,
-          atom_ind,
-          block_type,
-          c.pose_stack_block_coord_offset,
-          c.pose_stack_block_type,
-          c.pose_stack_inter_block_connections,
-          c.block_type_atom_downstream_of_conn,
-          c.block_type_atom_ancestors,
-          c.block_type_atom_icoors,
-          c.block_type_atom_ancestors_backup,
-          c.block_type_atom_icoors_backup,
-          c.pose_stack_atom_missing);
-      if (use_dihedrals && geom.primary) {
+          pose_ind, block_ind, atom_ind, block_type, c);
+      if (c.selected.data() && geom.primary) {
+        // Treat only the chosen internal angle as constant. Use the same live
+        // parent frame and coordinate derivative as ordinary leaf placement.
+        auto packed = c.selected[pose_ind];
+        geom.phi = score::common::dihedral_angle<Real>::V(
+            packed[geom.anc2],
+            packed[geom.anc1],
+            packed[geom.anc0],
+            packed[atom]);
+        if (!std::isfinite(packed[atom].squaredNorm())) geom.phi = Real(NAN);
+      } else if (use_dihedrals && geom.primary) {
         Real const dihedral =
             c.pose_stack_atom_dihedral[pose_ind][block_offset + atom_ind];
         if (!std::isnan(dihedral)) {

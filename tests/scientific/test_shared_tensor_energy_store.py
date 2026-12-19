@@ -1,0 +1,458 @@
+"""Fixed-topology scoring contracts for both frontends."""
+
+import numpy as np
+import pytest
+import zstandard
+
+from tests.data import DATA
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS
+from tmol_core.scoring.tensor_store import encode_tensor_record
+from .execution import Execution, assert_fd
+from .molecules import DISULFIDE_CASES, DOMAIN_CASES, METAL_CASES
+from .pose import pdb_fragment
+
+
+@pytest.fixture(autouse=True)
+def tensor_backend(backend):
+    if backend and backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+
+
+@pytest.fixture
+def pose(ubiquitin):
+    return ubiquitin(10)
+
+
+def _compare(actual, expected, *, rtol=2e-5, atol=2e-5):
+    for got, want in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(got, want, rtol=rtol, atol=atol, equal_nan=False)
+
+
+def test_context_frame_degenerate_anchors(backend):
+    from tmol_core.io.context import context_frame_xyz
+
+    points = backend.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], np.float32)
+
+    def place(x):
+        return context_frame_xyz(x, (0, 1, 2), 1.0, 1.2, 0.4, backend.xp)
+
+    xyz, grad = backend.scorer_value_and_grad(place, points)
+    np.testing.assert_array_equal(xyz, backend.numpy(points)[2])
+    assert np.isfinite(grad).all()
+
+
+def _padded(rows):
+    width = max(map(len, rows))
+    return np.stack([np.pad(x, ((0, width - len(x)), (0, 0))) for x in rows])
+
+
+def test_batch_matches_single_poses(backend, api, device, tmp_path, pose, dna_pdb):
+    store = api.score.EnergyTensorStore
+    poses = {
+        "ubq": pose,
+        "dna": pdb_fragment(api, dna_pdb, device, 4),
+        "ss": pdb_fragment(api, DATA / "pdb/bysize_015_res_1lu6.pdb", device),
+    }
+    for i, (key, p) in enumerate(poses.items()):
+        with store.writer(
+            tmp_path,
+            shard_index=i,
+            shard_count=len(poses),
+            manifest_extra={"split": "train"},
+        ) as writer:
+            writer.add_pose(key, p, optimize_hydrogens=key != "dna")
+    seal = store.seal(tmp_path, sqlite_threshold=1)
+    assert seal["split"] == "train"
+    assert seal["rows_sqlite"]["count"] == len(poses)
+    with store.writer(tmp_path) as writer:
+        with pytest.raises(ValueError, match="record fields"):
+            writer.update_metadata("ubq", {"n_heavy": -1})
+        assert store.seal(tmp_path, sqlite_threshold=1) == seal
+        writer.update_metadata("ubq", {"revision": 2})
+    with pytest.raises(ValueError, match="changed after sealing"):
+        store(tmp_path, device=device)
+    store.seal(tmp_path, sqlite_threshold=1)
+
+    with (
+        backend.double_precision(),
+        store(tmp_path, device=device, prefetch_workers=2, cuda_streams=4) as dataset,
+    ):
+        assert dataset.metadata("ubq")["revision"] == 2
+        keys = ["dna", "ubq", "ss", "ubq"]
+        dataset.prefetch(keys)
+        seeds = [5, 11, 17, 23]
+        weights = np.array([0.7, -1.3, 0.5, 1.1])
+        rng = np.random.default_rng(19)
+        inputs, values, grads = [], [], []
+        for k, seed in zip(keys, seeds, strict=True):
+            x = backend.numpy(dataset[k].heavy_coords(poses[k]))
+            h = x + rng.normal(0, 0.015, x.shape)
+            e, g = backend.scorer_value_and_grad(
+                lambda v: dataset.score(k, v, seed=seed), backend.array(h)
+            )
+            inputs.append(h)
+            values.append(e.item())
+            grads.append(g)
+
+        assert dataset.stats()["loads"] == len(poses)
+        # Only the active subset anneals. Repeated keys still need their own seeds.
+        xs = backend.array(_padded(inputs))
+
+        def batch(x):
+            return dataset.score_batch(keys, x, seed=seeds)
+
+        def reversed_batch(x):
+            rows = [v[: len(h)] for v, h in zip(x, inputs, strict=True)]
+            return dataset.score_batch(keys[::-1], rows[::-1], seed=seeds[::-1])
+
+        for fn, order in ((batch, 1), (reversed_batch, -1)):
+            w = backend.array(weights[::order].copy())
+            result = backend.scorer_value_and_grad(fn, xs, weights=w)
+            expected = _padded(grads) * weights[:, None, None]
+            _compare(result, (values[::order], expected), rtol=1e-5, atol=1e-8)
+
+        terms = dataset(keys, xs, seed=seeds, sum_terms=False)
+        np.testing.assert_allclose(
+            backend.numpy(terms).sum(axis=1), values, atol=1e-8, rtol=1e-5
+        )
+        with pytest.raises(ValueError, match="Padded heavy_coords"):
+            dataset(keys, xs[..., :2])
+        with pytest.raises(TypeError, match="store.score"):
+            dataset(keys[0], xs)
+        if backend.framework == "jax":
+            with pytest.raises(TypeError, match="eager coordinates"):
+                backend.module.jit(batch)(xs)
+            with pytest.raises(ValueError, match="Nonfinite coordinates"):
+                dataset(keys, xs.at[1, 0].set(np.nan))
+
+
+def test_leaf_source_order_accepts_integer_indices(api, backend, pose):
+    render = api.score.render_leaf_atom_module
+    builder = render(pose)
+    ids = builder.source_heavy_to_packed
+    reverse = backend.array(backend.numpy(ids)[::-1].copy(), np.int32)
+    rebuilt = render(pose, reverse)(pose.coords[0, reverse])
+    backend.assert_close(rebuilt, builder(pose.coords[0, ids]))
+    with pytest.raises(ValueError, match="heavy-atom mapping"):
+        render(pose, backend.array(backend.numpy(ids), np.float32))
+
+
+def test_overwrite_updates_a_flat_record(api, device, tmp_path, pose):
+    store = api.score.EnergyTensorStore
+    with store.writer(tmp_path) as writer:
+        writer.add_pose("example", pose, optimize_hydrogens=False)
+        # Older stores kept rows and records directly under their directories.
+        for folder in ("rows", "records"):
+            (path,) = (tmp_path / folder).glob("*/*")
+            path.rename(path.parent.parent / path.name)
+
+        updated = writer.add_pose("example", pose, overwrite=True)
+        assert writer.read_row("example") == updated
+
+    store.seal(tmp_path)
+    with store(tmp_path, device=device) as dataset:
+        assert dataset["example"]._opth is not None
+
+
+def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
+    from .io.metal_fixtures import residue_index
+
+    pose, _ = metal_fixture("zn_cterm_oxt_1yjo")
+    # OXT on residue A6 coordinates zinc. Rebuild it before placing virtuals.
+    donor = residue_index(pose, "A", 6)
+    oxt = (
+        int(pose.block_coord_offset[0, donor])
+        + pose.block_type(0, donor).atom_to_idx["OXT"]
+    )
+    source = api.score.render_leaf_atom_module(pose).source_heavy_to_packed
+    ids = source[source != oxt]
+    builder = api.score.render_leaf_atom_module(pose, ids)
+    heavy = pose.coords[0, ids]
+    rotated = builder(heavy[:, [1, 2, 0]])
+    backend.assert_close(rotated, builder(heavy)[..., [1, 2, 0]], rtol=1e-5, atol=2e-5)
+
+
+def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
+    store_cls = api.score.EnergyTensorStore
+    store_cls.from_poses(tmp_path, {"a": pose, "b": pose}, optimize_hydrogens=False)
+    with backend.double_precision(), store_cls(tmp_path, device=device) as store:
+        bound = store["a"]
+        h = backend.numpy(bound.heavy_coords(pose)).astype(np.float64)
+        val = pose.block_type(0, 4)
+        offset = int(pose.block_coord_offset[0, 4])
+        ids = tuple(offset + val.atom_to_idx[n] for n in ("CB", "CA", "CG1", "CG2"))
+        packed = backend.numpy(bound.source_heavy_to_packed).tolist()
+        rows = [packed.index(k) for k in ids]
+        sign = int(np.sign(np.linalg.det(h[rows[1:]] - h[rows[0]])))
+        swap = np.arange(len(h))
+        swap[rows[2:]] = rows[2:][::-1]
+        branches = {
+            k: (api.io.MethylBranch("VAL", ids, s),)
+            for k, s in (("a", sign), ("b", -sign))
+        }
+        evaluate = backend.scorer_value_and_grad
+        e, g = evaluate(bound, backend.array(h))
+        other, flipped = evaluate(bound, backend.array(h[swap]))
+
+        def normalized(x):
+            return store.score_batch(["a", "b", "a"], x, methyl_branches=branches)
+
+        result = evaluate(normalized, backend.array(np.stack([h, h, h[swap]])))
+        expected = ([e.item(), other.item(), e.item()], [g, flipped[swap], g[swap]])
+        _compare(result, expected, rtol=1e-5, atol=1e-8)
+
+
+@pytest.mark.parametrize("optimize", [False, True])
+def test_heavy_gradient_includes_hydrogen_motion(backend, api, device, pose, optimize):
+    with backend.double_precision():
+        score = api.score.EnergyTensorPlan.from_pose(
+            pose, optimize_hydrogens=optimize
+        ).bind(device=device)
+        heavy = backend.array(backend.numpy(score.heavy_coords(pose)), np.float64)
+        _, grad = backend.scorer_value_and_grad(score, heavy)
+        np.testing.assert_allclose(grad.sum(axis=0), 0, atol=1e-4)
+        # Probe a smooth branch of the seeded orientation choice.
+        assert_fd(
+            lambda x: score(x).sum(),
+            heavy,
+            grad,
+            seed=19,
+            step=0.005,
+            device=device,
+            rtol=0.005,
+            atol=0.03,
+        )
+
+
+def test_composed_coordinate_gradients(backend, api, device, pose):
+    sfxn = api.beta2016_score_function(device=device)
+    score = sfxn.render_whole_pose_scoring_module(pose)
+    bound = api.score.EnergyTensorPlan.from_pose(pose, scorer=sfxn).bind(
+        dtype=pose.coords.dtype
+    )
+    builder = api.score.render_leaf_atom_module(pose)
+    heavy = pose.coords[0, builder.source_heavy_to_packed]
+    opth = api.score.render_opt_h_module(pose, flip_NHQ=False)
+
+    def composed(x):
+        return score(opth(builder(x), seed=42))
+
+    evaluate = backend.scorer_value_and_grad
+    expected = evaluate(lambda x: bound(x, seed=42), heavy)
+    _compare(evaluate(composed, heavy), expected)
+    score = api.score.render_scoring_module(pose, sfxn)
+    _compare(evaluate(composed, heavy), expected)
+    with pytest.raises(ValueError, match="layout"):
+        score(heavy)
+    with pytest.raises(ValueError, match="layout"):
+        opth(heavy)
+    with pytest.raises(ValueError, match="flip_NHQ"):
+        api.score.render_opt_h_module(pose, flip_NHQ=True)
+
+
+def test_shared_parameters_exclude_pose_topology_and_mobility(api, device, pose):
+    """Reusing a palette must never reuse another pose's connections or mask."""
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, parameters=api.score.ScoringTensorParameters(), optimize_hydrogens=False
+    )
+    terms = {term["name"]: term for term in plan._state["scoring"]["terms"]}
+    for name, prefix in (("BackboneTorsion", 2), ("CartBonded", 1), ("Dunbrack", 1)):
+        args = terms[name]["arguments"]
+        assert all(kind == "local" for kind, _ in args[:prefix])
+        assert all(kind == "shared" for kind, _ in args[prefix:-1])
+        assert args[-1][0] == "local"
+
+
+@pytest.mark.parametrize("key", NATIVE_SCORES)
+def test_individual_native_module(
+    backend, api, device, default_database, ubiquitin, key
+):
+    """Each native pattern must also work outside the fused scorer."""
+    case = {
+        NATIVE_SCORES["disulfide"]: DISULFIDE_CASES["ll"],
+        NATIVE_SCORES["metal"]: METAL_CASES["zinc_site"],
+        NATIVE_SCORES["genbonded"]: DOMAIN_CASES["connected_noncanonical"],
+    }.get(NATIVE_SCORES[key])
+    if case is None:
+        pose = ubiquitin(10)
+        score = api.ScoreFunction(default_database, device=device)
+        for channel in TERM_CHANNELS[key]:
+            score.set_weight(api.ScoreType[channel], 1.0)
+    else:
+        backend.molecule(case, terms=TERM_CHANNELS[key])
+        pose, score = backend.pose, backend.score_function
+    live = score.render_whole_pose_scoring_module(pose)
+    portable = api.score.render_scoring_module(pose, score)
+
+    def evaluate(module):
+        return backend.scorer_value_and_grad(
+            lambda x: module(x, sum_terms=False), pose.coords
+        )
+
+    expected = evaluate(live)
+    assert np.any(expected[0]) and np.any(expected[1])
+    _compare(evaluate(portable), expected)
+
+
+def test_portable_charge_snapshot(
+    backend, api, device, default_database, monkeypatch, tmp_path
+):
+    pose = api.extended_pose_stack_from_sequences("AAA", device=device)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    block = pose.block_type(0, 0)
+    charges = {atom.name: 0.0 for atom in block.atoms}
+    monkeypatch.setattr(block, "elec_partial_charges", charges, raising=False)
+
+    def evaluate(module):
+        return backend.scorer_value_and_grad(module, pose.coords)
+
+    path = tmp_path / "charge.bin"
+    api.score.render_scoring_module(pose, score).save(path)
+    original = evaluate(score.render_whole_pose_scoring_module(pose))
+    charges["CB"] = 0.75
+    updated = evaluate(score.render_whole_pose_scoring_module(pose))
+    assert not np.allclose(original[0], updated[0])
+    saved = api.score.TensorModule.load(path, device=device)
+    fresh = api.score.render_scoring_module(pose, score)
+    for module, expected in ((saved, original), (fresh, updated)):
+        _compare(evaluate(module), expected)
+
+
+def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=device)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    opth = api.score.render_opt_h_module(pose)
+    result, grad = backend.scorer_value_and_grad(opth, pose.coords)
+    np.testing.assert_array_equal(result, backend.numpy(pose.coords))
+    np.testing.assert_array_equal(grad, np.ones_like(result))
+    # Torch also accepts the rendered module. JAX exports from the score function.
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose,
+        scorer=scorer if backend.framework == "torch" else score,
+        optimize_hydrogens=False,
+    )
+    bound = plan.bind(dtype=pose.coords.dtype, device=device)
+    energy, grad = backend.scorer_value_and_grad(bound, bound.heavy_coords(pose))
+    expected = backend.numpy(scorer(pose.coords))
+    np.testing.assert_allclose(energy, expected, rtol=1.3e-6, atol=1e-5, strict=True)
+    assert np.count_nonzero(grad) == 0
+
+
+def test_invalid_tensor_records_fail_before_device_transfer(api, device, tmp_path):
+    plan = api.score.EnergyTensorPlan
+    path = tmp_path / "malformed.bin"
+    raw = encode_tensor_record({"x": np.arange(4, dtype=np.int64)})
+    compress = zstandard.ZstdCompressor().compress
+
+    path.write_bytes(compress(raw.replace(b'"tensor":0', b'"tensor":9', 1)))
+    with pytest.raises(ValueError, match="Invalid tensor record tag"):
+        plan.load(path, device=device)
+
+    path.write_bytes(compress(raw)[:-1])
+    with pytest.raises(ValueError, match="Invalid compressed|Truncated"):
+        plan.load(path, device=device)
+
+
+def test_unknown_schema_fails_before_loading_tables(api, device, tmp_path):
+    (tmp_path / "manifest.json").write_text(
+        '{"schema": "future", "runtime_id": "test"}'
+    )
+    with pytest.raises(ValueError, match="schema"):
+        api.score.EnergyTensorStore(tmp_path, runtime_id="test", device=device)
+
+
+@pytest.mark.cross_backend
+def test_portable_archives(tmp_path, pytestconfig):
+    """Both writers and both readers must agree, including custom scores and NA OptH."""
+    from tmol_core.backend import use_backend
+
+    lanes = pytestconfig.getoption("backend")
+    torch, jax = [
+        Execution(f"{name}-cuda" if f"{name}-cuda" in lanes else f"{name}-cpu")
+        for name in ("torch", "jax")
+    ]
+
+    def write(api, device, root):
+        pose = pdb_fragment(api, DATA / "pdb/1ubq.pdb", device, 12)
+        rna = pdb_fragment(api, DATA / "pdb/3zp8.pdb", device, 5)
+        score = api.beta2016_score_function(
+            api.ParameterDatabase.get_default(), device=device
+        )
+        score.set_options({"soft_rep": True, "ref_weights": {"MET": 4.0}})
+        api.score.EnergyTensorStore.from_poses(root, {"ubq": pose, "rna": rna})
+        api.score.render_leaf_atom_module(pose).save(root / "leaf.bin")
+        api.score.render_opt_h_module(pose).save(root / "opth.bin")
+        api.score.render_scoring_module(pose, score).save(root / "score.bin")
+        plan = api.score.EnergyTensorPlan.from_pose(
+            rna,
+            scorer=score,
+            orientation_score=api.beta2016_score_function(device=device),
+        )
+        plan.save(root / "rna.bin")
+        for record in (plan._state["scoring"], plan._state["packing"]["scoring"]):
+            (term,) = [t for t in record["terms"] if t["name"] == "NaTorsion"]
+            na = term["arguments"]
+            assert na[0] == ("scalar", True)
+            assert all(ref[0] == "local" for ref in na[1:8])
+            assert all(ref[0] == "shared" for ref in na[8:-2])
+        term["arguments"] = na[:-1]
+        with pytest.raises(ValueError, match="NaTorsion tensor layout"):
+            plan.bind()
+        return {"ubq": pose, "rna": rna}
+
+    def read(b, api, root, inputs):
+        plan = api.score.EnergyTensorPlan.load(root / "rna.bin", device=b.device)
+        leaf, opth, score = (
+            api.score.TensorModule.load(root / name, device="cpu").to(b.device)
+            for name in ("leaf.bin", "opth.bin", "score.bin")
+        )
+        evaluate = b.scorer_value_and_grad
+        with api.score.EnergyTensorStore(root, device=b.device) as store:
+            return (
+                evaluate(lambda x: plan(x, seed=9), b.array(inputs[1])),
+                evaluate(
+                    lambda x: score(opth(leaf(x), seed=9)),
+                    b.array(inputs[0], np.float32),
+                ),
+                evaluate(
+                    lambda x: store(["ubq", "rna"], x, seed=7), b.array(_padded(inputs))
+                ),
+            )
+
+    torch_root, jax_root = tmp_path / "torch", tmp_path / "jax"
+    with jax.double_precision():
+        with use_backend("torch") as api, torch.device_ctx():
+            poses = write(api, torch.device, torch_root)
+            with api.score.EnergyTensorStore(torch_root, device=torch.device) as store:
+                inputs = [
+                    torch.numpy(store[k].heavy_coords(p)).astype(np.float64)
+                    for k, p in poses.items()
+                ]
+            inputs = [h + 0.01 * np.sin(h) for h in inputs]
+            reference = read(torch, api, torch_root, inputs)
+        with use_backend("jax") as api, jax.device_ctx():
+            from_torch = read(jax, api, torch_root, inputs)
+            poses = write(api, jax.device, jax_root)
+            jax_roundtrip = read(jax, api, jax_root, inputs)
+            # Archive the configured precision even when the pose is float32.
+            precise = api.ScoreFunction(weight_dtype=np.float64)
+            weight = 1.0 + 2.0**-30
+            precise.set_weight(api.ScoreType.ref, weight)
+            plan = api.score.EnergyTensorPlan.from_pose(
+                poses["ubq"], scorer=precise, optimize_hydrogens=False
+            )
+            plan.save(jax_root / "precise.bin")
+            assert plan.bind().scorer.weights.item() == weight
+        with use_backend("torch") as api, torch.device_ctx():
+            from_jax = read(torch, api, jax_root, inputs)
+            bound = api.score.EnergyTensorPlan.load(
+                jax_root / "precise.bin", device=torch.device
+            )
+            assert bound.scorer.weights.item() == weight
+        for plan, stages, batch in (from_torch, from_jax, jax_roundtrip):
+            _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
+            _compare(stages, reference[1], atol=1e-4)
+            _compare(batch, reference[2], rtol=1e-5, atol=1e-8)

@@ -1,0 +1,185 @@
+"""Index and prefetch contracts shared by both score frontends."""
+
+from collections import Counter
+from contextlib import closing
+from types import SimpleNamespace
+from weakref import ref
+
+import numpy as np
+import pytest
+
+from tmol_core.pack.tensor_opth import opth_atom_layout
+from tmol_core.scoring import tensor_store as ts
+
+
+class _Store(ts.BaseEnergyTensorStore):
+    def __init__(self, budget, cache_bytes=0):
+        self.loads = Counter()
+        self.rows = {k: {"record": {"decoded_bytes": 1}} for k in ("aa", "bb", "cc")}
+        self.device = None
+        self._init_cache(cache_bytes, budget, 1)
+
+    def _load_plan_worker(self, key):
+        self.loads[key] += 1
+        return SimpleNamespace(key=key, source_heavy_to_packed=None), None
+
+    def _bind_plan(self, key, plan):
+        return plan
+
+
+def test_overlapping_prefetch():
+    with _Store(2) as store:
+        store.prefetch(["aa", "bb"])
+        store.prefetch(["bb", "aa", "bb"])
+        assert list(store._prefetched) == ["aa", "bb"]
+        assert store._prefetched_bytes == 2
+        with pytest.raises(ValueError, match="max_batch_bytes"):
+            store.acquire_batch(["aa", "bb", "cc"])
+        assert len(store.acquire_batch(["aa", "bb", "aa"])) == 2
+        assert store.loads == {"aa": 1, "bb": 1}
+        assert store._prefetched_bytes == 0
+
+
+@pytest.mark.parametrize("budget,cache", [(1, 0), (2, 2)])
+def test_fast_prefetch_keeps_current_batch(budget, cache):
+    # Wait for the worker so the next request can race ahead of consumption.
+    with _Store(budget, cache_bytes=cache) as store:
+
+        def loader():
+            yield {"ids": ["aa"]}
+            store._prefetched["aa"][1].result()
+            yield {"ids": ["aa", "bb"] if cache else ["bb"]}
+
+        for batch in store.prefetch_loader(loader()):
+            keys = batch["ids"]
+            assert list(store.acquire_batch(keys)) == keys
+        assert store.loads == {"aa": 1, "bb": 1}
+        assert store._prefetch_hits == 2
+
+
+def test_abandoned_iterator_and_invalid_batches_do_not_poison_next_read():
+    with _Store(1) as store:
+        it = store.prefetch_loader(["aa", "bb"], lambda key: key)
+        assert next(it) == "aa"
+        it.close()
+        assert store._deferred_keys is None
+        store.prefetch(["aa", "cc"])
+        with pytest.raises(ValueError, match="max_batch_bytes"):
+            store.acquire_batch(["aa", "cc"])
+        with pytest.raises(KeyError, match="not found"):
+            store.acquire_batch([""])
+        assert list(store.acquire_batch(["aa"])) == ["aa"]
+        assert store.loads == {"aa": 1}
+
+
+def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
+    pdb, cif = tmp_path / "a.pdb", tmp_path / "a.cif"
+    pdb.touch()
+    cif.touch()
+    for files in (tmp_path, [pdb, cif], {1: pdb, "1": cif}):
+        with pytest.raises(ValueError, match="Duplicate"):
+            ts.discover_structure_files(files)
+    assert ts.discover_structure_files({"a": pdb, "b": cif}) == [("a", pdb), ("b", cif)]
+    with pytest.raises(ValueError, match="Duplicate"):
+        _Store.from_poses(tmp_path / "store", [("a", None), ("a", None)])
+    assert not (tmp_path / "store").exists()
+
+
+def test_bulk_preparation_uses_structure_extensions_and_relative_keys(tmp_path):
+    subdir = tmp_path / "set.1"
+    subdir.mkdir()
+    names = ("a.ent", "b.v2.pdb.gz", "c.cif.gzip", "d.mmcif.zst", "e.bcif")
+    files = [subdir / name for name in names]
+    for path in [*files, subdir / "readme.gz", subdir / "extra.mol2"]:
+        path.touch()
+    keys = ["a", "b.v2", "c", "d", "e"]
+    assert ts.discover_structure_files(tmp_path) == [
+        (f"set.1/{key}", path) for key, path in zip(keys, files, strict=True)
+    ]
+    assert ts.discover_structure_files(files) == list(zip(keys, files, strict=True))
+    assert ts.discover_structure_files(files[1]) == [("b.v2", files[1])]
+    (subdir / "b.v2.pdb").touch()
+    with pytest.raises(ValueError, match="Duplicate"):
+        ts.discover_structure_files(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "field", ["schema", "runtime_id", "parameters", "rows", "rows_sqlite"]
+)
+def test_manifest_metadata_cannot_replace_store_fields(tmp_path, field):
+    root = tmp_path / "store"
+    for prepare in (_Store.writer, _Store.seal):
+        with pytest.raises(ValueError, match=f"manifest_extra.*{field}"):
+            prepare(root, runtime_id="test", manifest_extra={field: "custom"})
+        assert not root.exists()
+
+
+def test_sqlite_row_count_and_iteration(tmp_path):
+    rows = {str(i): {"id": str(i)} for i in range(2050)}
+    spec = ts.write_sqlite_index(tmp_path, rows.items())
+    path = tmp_path / spec["file"]
+    with pytest.raises(ValueError, match="count differs"):
+        ts.SqliteRowMap(path, expected_count=len(rows) + 1)
+    with closing(ts.SqliteRowMap(path, expected_count=len(rows))) as index:
+        keys = iter(index)
+        assert index[next(keys)] == {"id": "0"}
+        assert set(keys) == set(rows) - {"0"}
+        assert index.get("missing") is None
+        assert dict(index) == rows
+
+
+def test_ragged_layout_cache_does_not_pin_plans():
+    class Plan:
+        def __init__(self, *counts):
+            self._rot_np = {
+                "n_rots_for_pose": np.array([sum(counts)]),
+                "n_rots_for_block": np.array([counts]),
+                "rot_offset_for_block": (np.cumsum(counts) - counts)[None],
+                "block_ind_for_rot": np.repeat(np.arange(len(counts)), counts),
+            }
+
+    def build(data, device):
+        return data
+
+    with _Store(1, cache_bytes=1) as store:
+        a, b = Plan(1, 2, 3), Plan(2, 1)
+        packed = store._pack_batch(build, [a, b])
+        assert store._pack_batch(build, [a, b]) is packed
+        assert store._pack_batch(build, [b, a]) is not packed
+        old = ref(a)
+        del a
+        assert old() is None
+        store.clear_cache()
+        assert store._packed_batches.cache_info().currsize == 0
+
+    graph, shifts = packed
+    np.testing.assert_array_equal(shifts[:, :, 0], [[0, 0, 0], [1, 6, 6]])
+    np.testing.assert_array_equal(graph["n_rots_for_block"], [[1, 2, 3], [2, 1, 0]])
+    np.testing.assert_array_equal(graph["rot_offset_for_block"], [[0, 1, 3], [6, 8, 0]])
+    np.testing.assert_array_equal(graph["pose_for_rot"], [0] * 6 + [1] * 3)
+    np.testing.assert_array_equal(
+        graph["block_ind_for_rot"], [0, 1, 1, 2, 2, 2, 0, 0, 1]
+    )
+
+
+def test_opth_selection_in_pose_order():
+    rot = {
+        "n_rots_for_block": np.array([[1, 2, 3]]),
+        "rot_offset_for_block": np.array([[0, 1, 3]]),
+    }
+    topo = {
+        "block_for_atom": [0, 1, 1, 2],
+        "atom_in_block": [0, 0, 1, 0],
+        "destination": [1, 0, 3, 2],
+    }
+    base, stride, slot = opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
+    np.testing.assert_array_equal(base + stride * np.array([1, 2])[slot], [3, 0, 7, 4])
+    with pytest.raises(ValueError, match="layout"):
+        opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
+
+
+def test_legacy_nested_metadata_cannot_override_record():
+    with _Store(1) as store:
+        store.rows["aa"].update(n_heavy=4, metadata={"n_heavy": 8, "tag": "abc"})
+        row = store.metadata("aa")
+        assert row["n_heavy"] == 4 and row["tag"] == "abc"

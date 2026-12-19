@@ -181,9 +181,15 @@ def test_chemical_and_scoring_host_contracts(chemistry):
         bts, max_at, scoring["genbonded"].rosetta_typed
     )
     assert paths.shape == (len(bts), max_at, max_at) and generic.shape == (len(bts),)
-    assert cartbonded.CartBondedPreparation(
+    cart = cartbonded.CartBondedPreparation(
         scoring["cartbonded"], scoring["genbonded"].rosetta_typed
-    ).prepare_packed(bts).atom_unique_ids.shape[0] == len(bts)
+    )
+    assert cart.prepare_packed(bts).atom_unique_ids.shape[0] == len(bts)
+    # Independent store writers must enumerate improper centers in atom order.
+    terminal = restypes.refined_from_raw(raw["ALA:cterm:nterm"])
+    impropers = cart.find_subgraphs(terminal.bond_indices, terminal)[-1]
+    centers = [center for _, _, center, _ in impropers]
+    assert len(set(centers)) > 1 and centers == sorted(centers)
     gen = genbonded.GenBondedPreparation(chemistry, scoring["genbonded"])
     assert (
         len(gen.prepare_packed(bts, [gen.prepare_block(b) for b in bts])) >= 7
@@ -411,6 +417,29 @@ def test_segment_scatter_layout():
         prepare_segments_host([0, 2**32])
     with pytest.raises(ValueError, match="smaller"):
         prepare_segments_host([0, 2], 2)
+
+
+def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypatch):
+    from tmol_core import data
+    from tmol_core.scoring import tensor_store
+
+    # A checkout puts the tables in tmol, a wheel puts them in tmol_core.
+    core = tmp_path / "tmol_core"
+    src = tmp_path / "tmol" / "database" / "default" / "chemical"
+    dst = core / "default" / "chemical"
+    src.mkdir(parents=True)
+    dst.parent.mkdir(parents=True)
+    monkeypatch.setattr(data, "__file__", str(core / "data.py"))
+    monkeypatch.setattr(
+        tensor_store, "__file__", str(core / "scoring" / "tensor_store.py")
+    )
+    compute = tensor_store.tensor_runtime_id.__wrapped__
+    (src / "chemical.yaml").write_text("version: 1")
+    source_id = compute()
+    src.rename(dst)
+    assert compute() == source_id
+    (dst / "chemical.yaml").write_text("version: 2")
+    assert compute() != source_id
 
 
 def test_empty_and_mixed_conformer_scans():

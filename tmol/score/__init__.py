@@ -6,7 +6,7 @@ import toolz.functoolz
 import torch
 import os
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 
@@ -82,7 +82,17 @@ def beta2016_score_function(
 
 __all__ = [
     *sorted(TERM_CLASSES.values()),
+    "TensorModule",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
+    "BoundEnergyTensors",
+    "EnergyTensorPlan",
+    "EnergyTensorStore",
+    "ScoreFunction",
     "ScoreTermFactory",
+    "ScoringTensorParameters",
+    "beta2016_score_function",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
@@ -93,6 +103,19 @@ __all__ = [
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
     **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
+    **dict.fromkeys(
+        (
+            "BoundEnergyTensors",
+            "EnergyTensorPlan",
+            "ScoringTensorParameters",
+            "TensorModule",
+            "render_leaf_atom_module",
+            "render_opt_h_module",
+            "render_scoring_module",
+        ),
+        "tmol.score._energy_tensor_plan",
+    ),
+    "EnergyTensorStore": "tmol.score._energy_tensor_store",
     "NaTorsionEnergyTerm": "tmol.score.na_torsion._na_torsion_energy_term",
     "ScoreTermFactory": "tmol.score.terms",
     "constrain_all_ca": "tmol.score.constraint._utility",

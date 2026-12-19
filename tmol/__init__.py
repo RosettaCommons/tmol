@@ -12,8 +12,6 @@ from tmol_core.backend import (
     use_backend,
 )
 
-from . import _legacy_imports  # noqa: F401
-
 
 def _include_paths():
     """C++/CUDA include paths for tmol components.

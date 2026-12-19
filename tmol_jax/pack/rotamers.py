@@ -49,6 +49,42 @@ from .samplers import prepare_atom_copy_plan, prepare_rotamer_kinematics
 # ---------------------------------------------------------------------------
 
 
+def _eager_inverse(coordinates, ids, indices):
+    gathered = dlpack_gather_rows(coordinates.reshape(-1, 3), ids, leading_zero=True)
+    count = gathered.shape[0]
+    ws = workspace_sizes(
+        "tmol_inverse_kinematics", (count,), gathered.dtype.itemsize * 8
+    )[0]
+    return dlpack_call_ffi(
+        "tmol_inverse_kinematics",
+        (gathered, *indices),
+        jax.ShapeDtypeStruct((count, 9), gathered.dtype),
+        scratch=(jax.ShapeDtypeStruct((ws,), np.uint8),),
+    )
+
+
+def _eager_forward(dofs, forest, scan):
+    """Return coordinates in forest order so torsion correction can use them directly."""
+    count = dofs.shape[0]
+    nodes, scans, gens = scan
+    gen_flat = np.asarray(gens, np.int32).ravel()
+    plat = "cuda" if dofs.device.platform == "gpu" else "cpu"
+    ws = _scan_workspace_size(
+        plat, count, tuple(gen_flat), dofs.dtype.itemsize * 8, False
+    )
+    return dlpack_call_ffi(
+        "tmol_forward_kinematics",
+        (dofs, forest, nodes, scans),
+        jax.ShapeDtypeStruct((count, 3), dofs.dtype),
+        scratch=(
+            jax.ShapeDtypeStruct((count, 16), dofs.dtype),
+            jax.ShapeDtypeStruct((int(ws),), np.uint8),
+        ),
+        attrs={"generations": gen_flat},
+        platform=plat,
+    )
+
+
 @jax.tree_util.register_pytree_node_class
 class ConformerGeometry:
     def __init__(self, layout, device):
@@ -106,19 +142,7 @@ class ConformerGeometry:
 
     def inverse(self, coordinates):
         if not isinstance(coordinates, jax.core.Tracer):
-            gathered = dlpack_gather_rows(
-                coordinates.reshape(-1, 3), self.ids, leading_zero=True
-            )
-            count = gathered.shape[0]
-            ws = workspace_sizes(
-                "tmol_inverse_kinematics", (count,), gathered.dtype.itemsize * 8
-            )[0]
-            return dlpack_call_ffi(
-                "tmol_inverse_kinematics",
-                (gathered, *self.inverse_indices),
-                jax.ShapeDtypeStruct((count, 9), gathered.dtype),
-                scratch=(jax.ShapeDtypeStruct((ws,), np.uint8),),
-            )
+            return _eager_inverse(coordinates, self.ids, self.inverse_indices)
         with jax.default_device(self.device):
             gathered = jnp.concatenate(
                 (
@@ -130,24 +154,7 @@ class ConformerGeometry:
 
     def forward(self, dofs):
         if not isinstance(dofs, jax.core.Tracer):
-            count = dofs.shape[0]
-            nodes, scans, gens = self._fwd_plan
-            gen_flat = tuple(np.asarray(gens, np.int32).ravel())
-            plat = "cuda" if dofs.device.platform == "gpu" else "cpu"
-            ws = _scan_workspace_size(
-                plat, count, gen_flat, dofs.dtype.itemsize * 8, False
-            )
-            coords = dlpack_call_ffi(
-                "tmol_forward_kinematics",
-                (dofs, self.forest, nodes, scans),
-                jax.ShapeDtypeStruct((count, 3), dofs.dtype),
-                scratch=(
-                    jax.ShapeDtypeStruct((count, 16), dofs.dtype),
-                    jax.ShapeDtypeStruct((int(ws),), np.uint8),
-                ),
-                attrs={"generations": np.asarray(gen_flat, np.int32)},
-                platform=plat,
-            )
+            coords = _eager_forward(dofs, self.forest, self._fwd_plan)
             return dlpack_scatter_rows(coords, self.ids, self.total, src_offset=1)
         coords = forward_coordinates(dofs, self.forest, *self.plans)
         with jax.default_device(self.device):

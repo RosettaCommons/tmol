@@ -7,7 +7,7 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.runtime import get_runtime
@@ -45,15 +45,13 @@ class CanonicalOrdering(_CanonicalOrdering):
 
 @lru_cache(maxsize=1)
 def default_canonical_ordering() -> CanonicalOrdering:
-    from tmol_jax.chemical.patched_chemdb import default_patched_chemdb
-
-    return CanonicalOrdering.from_chemdb(default_patched_chemdb())
+    return CanonicalOrdering.from_chemdb(ParameterDatabase.get_default().chemical)
 
 
 @lru_cache(maxsize=8)
 def _default_packed_block_types_for_device(device) -> Any:
-    with jax.default_device(device):
-        return PackedBlockTypes.default()
+    db = ParameterDatabase.get_default()
+    return PackedBlockTypes.default(db.chemical, device=device)
 
 
 def default_packed_block_types(device=None) -> Any:

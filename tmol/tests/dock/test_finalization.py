@@ -16,8 +16,8 @@ from tmol.dock import GASchedule, GridBackend, run_docking, select_pocket_residu
 from tmol.dock.finalization import RefineProtocol, count_non_proton_ligand_chis
 from tmol.dock.ga import GAPool, GAResult, LigandGeneLayout
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol.pack._packer_task import PackerPalette, PackerTask
-from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import DunbrackChiSampler
+from tmol_core.pack.task import PackerPalette, PackerTask
+from tmol.pack.rotamer._samplers import DunbrackChiSampler
 from tmol.score import ScoreFunction
 from tmol.dock.ga import search_layout
 from tmol.dock.scoring_backend import ScoringBackend

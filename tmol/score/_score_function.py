@@ -28,7 +28,6 @@ from tmol.score.common._cuda_graph import CapturedScoringGraph, capture_guard
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
-    _ljlk_elec_payload,
     _iter_rotamer_dispatches,
     _scoring_weights,
 )
@@ -43,6 +42,7 @@ from tmol_core.pack.streaming import (
     packing_windows,
 )
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS, term_name
+from tmol_core.scoring.plan import ljlk_elec_payload
 from tmol_core.scoring.score_function import (  # noqa: F401
     SFXN_FORMAT_VERSION,
     ScoreTermLifecycle,
@@ -510,6 +510,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     _score_type = ScoreType
 
+    @_reusable_setup
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
@@ -572,12 +573,13 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         *,
         include_frozen_energy: bool = True,
+        _allow_mps_offload: bool = True,
     ) -> "WholePoseScoringModule":
         """Render a callable that repeatedly scores one fixed pose topology."""
         self.pre_work_initialization(pose_stack)
         plan = (
             None
-            if cuda_graph
+            if cuda_graph or not _allow_mps_offload
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
@@ -672,10 +674,16 @@ class ScoreFunction(ScoreTermLifecycle):
         self,
         pose_stack: PoseStack,
         rotamer_set: "RotamerSet",  # noqa: F821
+        *,
+        _allow_mps_offload: bool = True,
     ) -> "RotamerScoringModule":
         self.pre_work_initialization(pose_stack)
-        plan = self._mps_offload_plan(
-            pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+        plan = (
+            self._mps_offload_plan(
+                pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+            )
+            if _allow_mps_offload
+            else None
         )
         term_modules = self._render_terms(
             plan.host_terms if plan else self.all_terms(),
@@ -802,7 +810,7 @@ def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):
         coords.flatten(start_dim=0, end_dim=-2) if flat_coords is None else flat_coords,
         *common,
         *lp[:3],
-        *_ljlk_elec_payload(lp, ep),
+        *ljlk_elec_payload(lp, ep),
     )
 
 
@@ -913,17 +921,15 @@ def _global_score_hooks():
 
 
 def _can_capture_score_term(term):
+    # Custom wrappers and hooks may transform native energies. Preserve their
+    # complete autograd graph instead of assuming its derivative is unchanged.
     return not _score_module_has_custom_call(term) and (
         type(term) is _FusedLJLKAndElecWholePoseModule
         or (
             type(term) is TermWholePoseScoringModule
             and (
                 isinstance(term.term_score_poses, torch._ops.OpOverloadPacket)
-                or (
-                    getattr(term.term_score_poses, "__func__", None)
-                    is HBondEnergyTerm.pose_score_hbond
-                    and type(term.term_score_poses.__self__) is HBondEnergyTerm
-                )
+                or term.term_score_poses == HBondEnergyTerm.pose_score_hbond
             )
         )
     )

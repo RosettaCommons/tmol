@@ -4,13 +4,13 @@ import biotite.structure as struc
 import pytest
 import torch
 
-from tmol.io._metal_coordination import (
+from tmol.io._pose_stack_construction import (
     _add_metal_coordination,
+    _pose_stack_from_canonical_form,
     _remove_metal_coordination,
 )
 from tmol import pose_stack_from_atom_array
-from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
-from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+from tmol.io._canonical import _canonical_form_from_pose_stack
 from tests.scientific.pose import block_type_names
 from tests.scientific.io.metal_fixtures import (
     EXPECTED,

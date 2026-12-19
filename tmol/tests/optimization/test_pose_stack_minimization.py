@@ -3,7 +3,7 @@
 import torch
 
 from tmol import FoldForest, beta2016_score_function
-from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+from tmol.optimization._minimizers import CartesianSfxnNetwork
 from tmol.optimization import KinForestSfxnNetwork
 from tmol.kinematics import PoseStackKinematicsModule
 

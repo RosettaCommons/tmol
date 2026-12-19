@@ -50,6 +50,43 @@ def _place_batch(a, b, c, dist, theta, phi):
     )
 
 
+def context_frame_xyz(points, refs, dist, theta, phi, xp):
+    """Replay one chosen internal coordinate using live or packed atom references.
+
+    Keep both cross products in the differentiation graph. Clamp squared
+    lengths before the square root so coincident anchors have a finite VJP.
+    """
+
+    def unit(v):
+        return v / xp.sqrt(xp.clip(xp.sum(v * v), 1e-24, None))
+
+    def resolve(ref):
+        if not isinstance(ref, tuple):
+            return points[ref]
+        kind, origin, through = ref
+        o = points[origin]
+        # Select a basis vector without reading a device index on the host.
+        axes = xp.arange(3, device=getattr(o, "device", None))
+
+        def basis(i):
+            return xp.where(axes == i, xp.ones_like(o), 0.0)
+
+        if kind == "perp" and through is not None:
+            axis = unit(points[through] - o)
+            return o + xp.linalg.cross(axis, basis(xp.argmin(xp.abs(axis))))
+        return o + basis(0 if kind == "perp" else 1)
+
+    a, b, c = map(resolve, refs)
+    bc = unit(c - b)
+    n = unit(xp.linalg.cross(b - a, bc))
+    m = xp.linalg.cross(n, bc)
+    return c + float(dist) * (
+        -math.cos(theta) * bc
+        + math.sin(theta) * math.cos(phi) * m
+        + math.sin(theta) * math.sin(phi) * n
+    )
+
+
 def _perpendicular_point(origin, through):
     """A point off the origin-through axis, fixed relative to it."""
     axis = _normalize(through - origin)

@@ -350,7 +350,7 @@ def test_written_pdb_has_no_virtual_atoms(backend, metal_fixture, tmp_path):
     pose_stack, _ = metal_fixture("zn_tetrahedral_3ks3")
     path = tmp_path / "out.pdb"
     if backend.framework == "torch":
-        from tmol.io._write_pose_stack_pdb import _write_pose_stack_pdb as write
+        from tmol.io._canonical import _write_pose_stack_pdb as write
     else:
         write = backend.api().io.write_pose_stack_pdb
     write(pose_stack, str(path))

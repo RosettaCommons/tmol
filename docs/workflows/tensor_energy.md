@@ -1,0 +1,119 @@
+# Fixed-topology energy batches
+
+Use `EnergyTensorPlan` for one structure or `EnergyTensorStore` for a dataset.
+Prepare one unpadded pose per topology. Reuse it while only coordinates change.
+Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.
+
+## Score one structure
+
+Run these examples in order in a fresh directory. For CUDA, change the PyTorch
+device to `"cuda"` and keep the pose, scorer and coordinates on that device.
+
+```python
+import torch
+from tmol import extended_pose_stack_from_sequences
+from tmol.score import EnergyTensorPlan, EnergyTensorStore
+
+device = torch.device("cpu")
+pose = extended_pose_stack_from_sequences("ASL", device=device)
+plan = EnergyTensorPlan.from_pose(pose)
+scorer = plan.bind()
+heavy = scorer.heavy_coords(pose).detach().requires_grad_()
+energy = scorer(heavy, seed=42)
+energy.sum().backward()
+assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
+```
+
+Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
+for the final energy and `orientation_score=` for the OptH search.
+For custom ligands, load with `prepare_ligands=True, return_context=True` and
+unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
+to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
+
+To save and reuse the plan, call `plan.save("pose.bin")` and then
+`scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
+scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
+
+## Use the stages independently
+
+For a custom loss, render only the stages you need. Both frontends accept
+the same calls. The builder takes heavy coordinates in angstroms. OptH and
+the scorer take complete coordinates shaped `[1, n_atoms, 3]`.
+
+```python
+from tmol import beta2016_score_function
+from tmol.score import TensorModule, render_leaf_atom_module, render_opt_h_module
+
+builder = render_leaf_atom_module(pose)
+opth = render_opt_h_module(pose)
+sfxn = beta2016_score_function(device=device)
+score = sfxn.render_whole_pose_scoring_module(pose)
+x = pose.coords[0, builder.source_heavy_to_packed].detach().requires_grad_()
+energy = score(opth(builder(x), seed=42))
+energy.sum().backward()
+assert torch.isfinite(x.grad).all()
+
+opth.save("opth.bin")
+opth = TensorModule.load("opth.bin", device=device)
+```
+
+The standalone stages use float32 coordinates. To save a full-pose scorer,
+pass a `ScoreFunction` to `render_scoring_module(pose, sfxn)` from the same
+score package.
+The builder, OptH and this portable scorer each support `.save(path)` and
+`.to(device)`. Load each file with `TensorModule.load` in either frontend.
+OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
+`jax.value_and_grad`.
+
+If you need a `movable_blocks` mask, use the rendered scorer directly.
+Portable plans cannot store the restricted neighbor selection or
+frozen-energy offset.
+
+For repeated training calls use the plan or store. The plan prepares the
+shared leaf geometry once and preserves float64 heavy coordinates for scoring.
+Plans preserve the score function's weight precision on disk. Bind with
+`dtype=torch.float64` or `dtype=jnp.float64` to score in double precision.
+Enable JAX x64 first. The store can anneal several poses together on CUDA.
+
+## Score a batch
+
+Prepare the store once offline. Here two coordinate samples share one plan.
+
+```python
+root = EnergyTensorStore.from_poses("store", {"example": pose})
+with EnergyTensorStore(root, device=device) as store:
+    coords = heavy.detach().repeat(2, 1, 1).requires_grad_()
+    energies = store.score_batch(["example", "example"], coords, seed=[42, 43])
+    energies.mean().backward()
+    assert energies.shape == (2,) and torch.isfinite(coords.grad).all()
+```
+
+- Pass float32 or float64 coordinates in angstroms, in the order returned by
+  `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
+  `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
+- Keys, samples, per-pose seeds and energies follow batch order. A single seed
+  applies to every sample. Use `sum_terms=False` for per-term diagnostics only.
+- Total-score gradients include how hydrogens move with their heavy atoms.
+  OptH chooses an orientation once per evaluation. Both backends hold that
+  choice fixed while differentiating the hydrogen positions. The energy can
+  change abruptly where OptH switches orientations.
+- For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
+  Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
+- To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
+  Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
+
+## Prepare a dataset
+
+`EnergyTensorStore.from_files("store", "structures/")` finds PDB and CIF files
+recursively, including `.ent`, `.mmcif`, `.bcif` and files compressed with gzip
+or Zstandard. Keys omit the format and compression suffixes:
+`structures/set.1/sample.v2.pdb.gz` becomes `set.1/sample.v2`.
+Pass a mapping of unique keys to paths if names collide.
+For incremental preparation use `EnergyTensorStore.writer`. For parallel preparation
+pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
+Call `EnergyTensorStore.seal("store")` after all writers finish.
+
+PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
+same binary plans and sealed stores when runtime IDs match. Rebuild a store
+if its runtime ID changes. This protects against reusing outdated hydrogen
+geometry or scoring parameters. Only PyTorch reads legacy `parameters.pt` tables.

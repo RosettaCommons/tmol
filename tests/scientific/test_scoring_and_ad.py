@@ -405,6 +405,13 @@ def test_bonded_plan_without_neighbor_tables(backend):
     without_neighbors = attr.evolve(pose, inter_block_bondsep=None)
     actual = backend.score_and_grad(without_neighbors, score)
     expected = backend.score_and_grad(pose, score)
+    if backend.requested_device != "mps":
+        plan = backend.api().score.EnergyTensorPlan.from_pose(
+            without_neighbors, scorer=score, optimize_hydrogens=False
+        )
+        bound = plan.bind(device=backend.device, dtype=pose.coords.dtype)
+        value = backend.numpy(bound.scorer(pose.coords))
+        np.testing.assert_allclose(value, expected[0], rtol=3e-5, atol=3e-4)
     for a, e in zip(actual, expected):
         np.testing.assert_allclose(a, e, rtol=3e-5, atol=3e-4)
 

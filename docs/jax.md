@@ -147,6 +147,29 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 - `extended_pose_stack_from_sequences`, `mutate_residue`, `mutate_to_sequence`,
   and `pack_rotamers` share their task and topology policies with PyTorch.
 
+## Shared PyTorch + JAX precompiled energy stores
+
+Open the store from the [PyTorch example](workflows/tensor_energy.md#score-a-batch)
+directly in Torch-free JAX. Use eager `jax.value_and_grad` on a scalar loss.
+Enable x64 for float64 scoring. Store calls do not support `jax.jit`.
+
+```python
+import jax
+from tmol_jax import extended_pose_stack_from_sequences
+from tmol_jax.score import EnergyTensorStore
+
+with jax.enable_x64(), EnergyTensorStore("store", device="cpu") as store:
+    pose = extended_pose_stack_from_sequences("ASL", device=store.device)
+    coords = store["example"].heavy_coords(pose)[None]
+    loss, grads = jax.value_and_grad(
+        lambda x: store.score_batch(["example"], x, seed=42).mean()
+    )(coords)
+```
+
+To prepare the store in JAX instead, call
+`EnergyTensorStore.from_poses("store", {"example": pose})` before opening it.
+Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
+
 ## Validation and known limits
 
 - Run `pytest tests/scientific --backend jax` for JAX or omit the option to

@@ -579,6 +579,18 @@ def _prepare_dunbrack_snapshot(
     )
 
 
+def prepare_dunbrack_blocks(pbt, tables):
+    """Use the same library-specific block layout for scoring and plan export."""
+
+    def prepare():
+        params = tables.block_parameters
+        return pack_dunbrack_blocks(
+            [prepare_dunbrack_block(bt, *params) for bt in pbt.active_block_types]
+        )
+
+    return prepared_palette(pbt, tables, "dunbrack_blocks", prepare)
+
+
 def native_parameters(arrays, dtype, device):
     out = []
     for a in arrays:
@@ -659,12 +671,7 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
         tables = prepare_dunbrack_parameters(
             self.param_db, table_indices=table_indices, include_sampling=False
         )
-        blocks = pack_dunbrack_blocks(
-            [
-                prepare_dunbrack_block(bt, *tables.block_parameters)
-                for bt in pbt.active_block_types
-            ]
-        )
+        blocks = prepare_dunbrack_blocks(pbt, tables)
         if not np.any(blocks["rotamer_table_set"] >= 0):
             return ()
         register(self._target)

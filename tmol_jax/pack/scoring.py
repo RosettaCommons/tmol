@@ -111,13 +111,17 @@ def precompute_rotamer_spheres(rotamers, packed_block_types, coords=None):
     coords = rotamers.coords if coords is None else coords
     if isinstance(coords, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
+    return _rotamer_spheres(coords, rotamers, packed_block_types.n_atoms)
+
+
+def _rotamer_spheres(coords, rotamers, n_atoms):
     return dlpack_rotamer_candidates(
         0,
         (
             coords,
             rotamers.coord_offset_for_rot,
             rotamers.block_type_ind_for_rot,
-            packed_block_types.n_atoms,
+            n_atoms,
             rotamers.n_rots_for_block,
             rotamers.rot_offset_for_block,
         ),
@@ -140,6 +144,10 @@ def nonbonded_candidate_groups(
         if spheres_cache is None
         else spheres_cache
     )
+    return _candidate_groups(rotamers, reaches, spheres, sites, begin, count)
+
+
+def _candidate_groups(rotamers, reaches, spheres, sites, begin=0, count=None):
     if isinstance(spheres, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
     candidates = block_pair_count(*rotamers.first_rot_block_type.shape)
@@ -226,6 +234,21 @@ class _SparseScore(NamedTuple):
     block_shape: tuple | None = None
     uses_waters: bool = False
 
+    @classmethod
+    def pair(cls, term, params, reach, block_shape, gpu):
+        target = term._rotamer_target
+        if gpu and target + "_precise" in _PRECISE_TARGETS:
+            target += "_precise"
+        family = term._native.family
+        return cls(
+            target,
+            len(term.score_types()),
+            params,
+            reach,
+            None if family == "atom_pair" else block_shape,
+            uses_waters=family == "lk_ball",
+        )
+
     def workspace(self, coords):
         if self.block_shape is not None:
             return workspace_sizes(
@@ -300,28 +323,30 @@ def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
             st.reach,
         )
     params, reach, _ = term.setup_for_pose_stack(pose)
-    target = term._rotamer_target
-    if pose.device.platform == "gpu" and target + "_precise" in _PRECISE_TARGETS:
-        target += "_precise"
-    return _SparseScore(target, len(term.score_types()), (*common, *params[5:]), reach)
+    return _SparseScore.pair(
+        term,
+        (*common, *params[5:]),
+        reach,
+        rotamers.first_rot_block_type.shape,
+        pose.device.platform == "gpu",
+    )
 
 
 def _prepare_hbond(pose, rotamers, term):
     params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
-    return _SparseScore(
-        term._rotamer_target,
-        len(term.score_types()),
+    return _SparseScore.pair(
+        term,
         params,
         hbond_neighbor_reach(),
         rotamers.first_rot_block_type.shape,
+        pose.device.platform == "gpu",
     )
 
 
 def _prepare_lk_ball(pose, rotamers, term):
     params, reach, _ = term.setup_for_pose_stack(pose)
-    return _SparseScore(
-        term._rotamer_target,
-        len(term.score_types()),
+    return _SparseScore.pair(
+        term,
         (
             *water_inputs(rotamers),
             *params[5:],
@@ -330,19 +355,25 @@ def _prepare_lk_ball(pose, rotamers, term):
         ),
         reach,
         rotamers.first_rot_block_type.shape,
-        uses_waters=True,
+        pose.device.platform == "gpu",
     )
 
 
 def _prepare_backbone(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(pose).parameters
+    return _bind_backbone(
+        rotamers, term, params[3:], pose.device.platform == "gpu", movable
+    )
+
+
+def _bind_backbone(rotamers, term, params, gpu, movable=()):
     _, indices = dlpack_rotamer_candidates(
         3,
         (
             rotamers.n_rots_for_block,
             rotamers.first_rot_block_type,
-            pose.inter_residue_connections,
-            params[8],
+            params[0],
+            params[5],
             rotamers.rot_offset_for_block,
             rotamers.group_for_block,
         ),
@@ -350,21 +381,24 @@ def _prepare_backbone(pose, rotamers, term, *, movable=()):
     )
     params = (
         *rotamer_head(rotamers),
-        *params[3:],
+        *params,
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.group_for_block,
         *movable,
     )
-    tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
+    tgt = term._rotamer_target + ("_precise" if gpu else "")
     return _SparseScore(tgt, len(term.score_types()), params), indices
 
 
 def _connected_candidates(pose, rotamers):
     if isinstance(rotamers.coords, jax.core.Tracer):
         raise TypeError("dynamic connected candidates must be prepared outside jit")
-    conns = pose.inter_residue_connections
-    if rotamers.n_rotamers_total * (conns.shape[2] + 1) >= np.iinfo(np.int32).max:
+    return _bonded_candidates(rotamers, pose.inter_residue_connections)
+
+
+def _bonded_candidates(rotamers, conns):
+    if len(rotamers.block_ind_for_rot) * (conns.shape[2] + 1) >= np.iinfo(np.int32).max:
         raise OverflowError("connected conformer count exceeds native capacity")
     return dlpack_rotamer_candidates(
         2,
@@ -383,12 +417,16 @@ def _connected_candidates(pose, rotamers):
 
 def _prepare_bonded(pose, rotamers, term, *, tables, candidates, movable=()):
     params, _ = tables
+    return _bind_bonded(rotamers, term, params[3:], candidates, movable)
+
+
+def _bind_bonded(rotamers, term, params, candidates, movable=()):
     owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
-        *params[3:],
+        *params,
         rotamers.block_type_ind_for_rot,
         owners,
         *movable,
@@ -402,37 +440,43 @@ def sparse_bonded_scores(coords, state):
 
 
 def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
+    return _bind_connection(rotamers, term, tables[3:], rotamers.coords, movable)
+
+
+def _bind_connection(rotamers, term, tables, coords, movable=()):
     params = (
         *rotamer_head(rotamers),
-        *tables[3:],
+        *tables,
         rotamers.block_ind_for_rot,
         rotamers.pose_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.n_rots_for_block,
     )
-    count_params = _cast_float_params(params, rotamers.coords.dtype)
+    groups = rotamers.group_for_block
+    n_rotamers = params[0].shape[0]
+    count_params = _cast_float_params(params, coords.dtype)
     target = f"tmol_{term._term_key}_rotamer_topology"
     # Rotamer counts vary with the coordinates at each packing step.
     # Run the existing handlers eagerly without compiling each new shape.
     counts = dlpack_call_ffi(
         target,
-        (rotamers.coords, *count_params, rotamers.group_for_block),
-        wide_shape(rotamers.n_rotamers_total),
+        (coords, *count_params, groups),
+        wide_shape(n_rotamers),
         attrs=_ffi_attrs(),
     )
     host = read_i64(counts).reshape(-1)
     total, largest = int(host.sum()), int(host.max(initial=0))
     offsets = jax.device_put(
-        encode_i64(np.cumsum(host, dtype=np.int64) - host), pose.device
+        encode_i64(np.cumsum(host, dtype=np.int64) - host), coords.device
     )
-    extent = rotamers.n_rotamers_total * largest
+    extent = n_rotamers * largest
     if max(total, largest, extent) > np.iinfo(np.int32).max:
         raise OverflowError(
             "connection candidate dispatch exceeds native int32 capacity"
         )
     indices, identities = dlpack_call_ffi(
         target,
-        (rotamers.coords, *count_params, counts, offsets, rotamers.group_for_block),
+        (coords, *count_params, counts, offsets, groups),
         (i32_shape(3, total), i32_shape(term._native.identities, total)),
         attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
     )
@@ -463,18 +507,20 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
     params = term.setup_for_pose_stack(
         pose, additional_block_types=(rotamers.block_type_ind_for_rot,)
     ).parameters
+    return _bind_dunbrack(rotamers, params[3:], pose.device.platform == "gpu", movable)
+
+
+def _bind_dunbrack(rotamers, params, gpu, movable=()):
     if params:
         params = (
             *rotamer_head(rotamers),
-            *params[3:],
+            *params,
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
             rotamers.block_type_ind_for_rot,
             *movable,
         )
-    return RotamerDunbrackState(
-        params, rotamers.pose_for_rot, pose.device.platform == "gpu"
-    )
+    return RotamerDunbrackState(params, rotamers.pose_for_rot, gpu)
 
 
 def _dunbrack_target_ws(coords, params, precise):
@@ -631,15 +677,19 @@ def sparse_constraint_scores(coords, state, parameters=None):
 
 
 def _prepare_residue_values(pose, rotamers, term):
-    types = np.asarray(rotamers.block_type_ind_for_rot)
-    poses = np.asarray(rotamers.pose_for_rot)
+    return _residue_state(
+        term.block_type_values(pose.packed_block_types),
+        rotamers.block_type_ind_for_rot,
+        rotamers.pose_for_rot,
+        pose.device,
+    )
+
+
+def _residue_state(values, types, poses, device):
     ids = np.arange(types.shape[0], dtype=np.int32)
     return jax.device_put(
-        (
-            term.block_type_values(pose.packed_block_types)[None, types],
-            np.stack((poses, ids, ids)),
-        ),
-        pose.device,
+        (values[None, np.asarray(types)], np.stack((np.asarray(poses), ids, ids))),
+        device,
     )
 
 
@@ -763,6 +813,42 @@ class _ScoreEntry(NamedTuple):
         return self.channels, self.evaluate, candidate
 
 
+def _bind_entries(terms, shared):
+    """Use one neighbor search on GPU or for a fixed pose, one per reach otherwise."""
+    entries, reaches = [], {}
+    for channels, weights, evaluate, state in terms:
+        slot = None
+        if evaluate is _sparse_values:
+            slot = reaches.setdefault(state.reach, 0 if shared else len(reaches))
+        entries.append(_ScoreEntry(channels, weights, evaluate, state, slot))
+    return tuple(entries), (max(reaches),) if shared and reaches else tuple(reaches)
+
+
+def _weighted_entries(x, entries, candidates, diag_cache):
+    all_values, all_indices, merged_slots = [], [], {}
+    for entry in entries:
+        cand = None if entry.candidate is None else candidates[entry.candidate]
+        vals, ids = _eval_entry_raw_eager(
+            x,
+            entry.evaluate,
+            entry.state,
+            cand,
+            diag_cache=diag_cache,
+        )
+        index = merged_slots.get(id(ids))
+        if index is None:
+            merged_slots[id(ids)] = len(all_values)
+            all_values.append(entry.combine(vals))
+            all_indices.append(ids)
+        else:
+            all_values[index] = entry.combine(vals, all_values[index])
+    if not all_values:
+        return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
+    if len(all_values) == 1:
+        return all_values[0], all_indices[0]
+    return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
+
+
 class RotamerScorer:
     """Eager candidate selection with a separately transformable evaluator."""
 
@@ -783,7 +869,7 @@ class RotamerScorer:
         self.sum_terms, self.apply_weights = sum_terms, apply_weights
         self.shape = rotamers.coords.shape
         self._weight_dtype = score_function.weight_dtype
-        entries, reaches, bonded_candidates = [], {}, None
+        entries, bonded_candidates = [], None
         # GPU packing shares the widest neighbor search. A fixed pose already
         # has one explicit pair list for every spatial term.
         shared = fixed_pose or pose.device.platform == "gpu"
@@ -827,15 +913,9 @@ class RotamerScorer:
                         bonded_candidates = _connected_candidates(pose, rotamers)
                     opts["candidates"] = bonded_candidates
                 state = prepare(pose, rotamers, term, **opts)
-                slot = None
-                if term._is_spatial:
-                    slot = reaches.setdefault(
-                        state.reach, 0 if shared else len(reaches)
-                    )
-                entries.append(_ScoreEntry(provided, weights, evaluate, state, slot))
-        self.entries = tuple(entries)
+                entries.append((provided, weights, evaluate, state))
+        self.entries, self._reaches = _bind_entries(entries, shared)
         self._diag_cache = {}
-        self._reaches = (max(reaches),) if shared and reaches else tuple(reaches)
 
     @cached_property
     def _compiled_full(self):
@@ -888,30 +968,7 @@ class RotamerScorer:
                     raise ValueError(
                         f"expected float32/64 coordinates with shape {self.shape}"
                     )
-                all_values, all_indices, merged_slots = [], [], {}
-                for entry in self.entries:
-                    cand = (
-                        None if entry.candidate is None else candidates[entry.candidate]
-                    )
-                    vals, ids = _eval_entry_raw_eager(
-                        x,
-                        entry.evaluate,
-                        entry.state,
-                        cand,
-                        diag_cache=self._diag_cache,
-                    )
-                    index = merged_slots.get(id(ids))
-                    if index is None:
-                        merged_slots[id(ids)] = len(all_values)
-                        all_values.append(entry.combine(vals))
-                        all_indices.append(ids)
-                    else:
-                        all_values[index] = entry.combine(vals, all_values[index])
-                if not all_values:
-                    return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
-                if len(all_values) == 1:
-                    return all_values[0], all_indices[0]
-                return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
+                return _weighted_entries(x, self.entries, candidates, self._diag_cache)
 
             return run
         return partial(

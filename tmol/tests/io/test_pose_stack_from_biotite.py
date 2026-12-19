@@ -56,7 +56,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
         optimize_hydrogens=False,
     )
     # Public finite-coords/element round-trip parity lives in tests/scientific/io/.
-    from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
+    from tmol.io._canonical import _canonical_form_from_pose_stack
 
     canonical = _canonical_form_from_pose_stack(context.canonical_ordering, pose_stack)
     canonical.coords.requires_grad_()

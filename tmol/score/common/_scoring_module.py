@@ -1,14 +1,54 @@
+from typing import NamedTuple
 import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
+from tmol_core.io.tensor_plan import pose_score_inputs, rotamer_score_inputs
 from tmol_core.pack.streaming import block_pair_count, packing_windows
-from tmol_core.scoring.plan import rotamer_indices
 
 
 @torch.inference_mode(False)
 def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
     """Own a versioned copy so in-place updates cannot change sibling scorers."""
     return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
+
+
+class _PoseInputs(NamedTuple):
+    common: tuple
+    n_atoms: torch.Tensor
+    inter_residue_connections: torch.Tensor | None
+    inter_block_bondsep: object
+
+
+class _RotamerInputs(NamedTuple):
+    common: tuple
+
+
+def _precompute_connected_rotamer_dispatch(common, conns):
+    """Emit connected upper-block pairs followed by each valid rotamer's diagonal."""
+    first, block, pose, types = common[2], common[4].long(), common[5].long(), common[6]
+    counts, groups = common[9], common[11]
+    other = conns[pose, block, :, 0].long()
+    # The last column is the diagonal, even on topologies with no connections.
+    valid = (types >= 0)[:, None]
+    neighbors = torch.cat((other.clamp_min(0), block[:, None]), dim=1)
+    group = groups[pose, block, None]
+    same = (group >= 0) & (group == groups[pose[:, None], neighbors])
+    widths = counts[pose[:, None], neighbors].long()
+    widths = torch.where(same, 1, widths)
+    widths[:, :-1] *= other > block[:, None]
+    widths[:, -1] = 1
+    widths = (widths * valid).flatten()
+    owners = torch.repeat_interleave(widths)
+    stride = neighbors.shape[1]
+    left, slot = owners // stride, owners % stride
+    starts = widths.cumsum(0) - widths
+    offset = torch.arange(owners.numel(), device=owners.device) - starts[owners]
+    p = pose[left]
+    paired = left - first[p, block[left]]
+    offset = torch.where(same.flatten()[owners], paired, offset)
+    right = first[p, neighbors.flatten()[owners]] + offset
+    right = torch.where(slot == stride - 1, left, right)
+    return owners.int(), torch.stack((p, left, right)).int()
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
@@ -103,24 +143,6 @@ class TermScoringModule(torch.nn.Module):
         return self._static_tail_f64
 
 
-def _pose_scoring_parameters(pose_stack):
-    # Integer topology is shared by every term and never needs autograd.
-    return (
-        pose_stack.rot_coord_offset,
-        pose_stack.pose_ind_for_atom,
-        pose_stack.first_rot_for_block,
-        pose_stack.block_type_ind,
-        pose_stack.block_ind_for_rot,
-        pose_stack.pose_ind_for_rot,
-        pose_stack.block_type_ind_for_rot,
-        pose_stack.n_rots_for_pose,
-        pose_stack.rot_offset_for_pose,
-        pose_stack.n_rots_for_block,
-        pose_stack.rot_offset_for_block,
-        pose_stack.max_n_rots_per_pose,
-    )
-
-
 class TermPoseScoringModule(TermScoringModule):
     def __init__(
         self,
@@ -133,17 +155,22 @@ class TermPoseScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
 
-        self.common_parameters = _pose_scoring_parameters(pose_stack)
-        self.n_poses, self.max_n_blocks = pose_stack.first_rot_for_block.shape
+        # Keep the shared integer topology without wrapping it in Parameters.
+        if isinstance(pose_stack, _PoseInputs):
+            self.common_parameters, n_atoms = pose_stack.common, pose_stack.n_atoms
+        else:
+            self.common_parameters = pose_score_inputs(pose_stack)
+            n_atoms = pose_stack.packed_block_types.n_atoms
+        self.n_poses, self.max_n_blocks = self.common_parameters[2].shape
         self.block_neighbor_cutoff = block_neighbor_cutoff
-        self._neighbor_block_type_n_atoms = pose_stack.packed_block_types.n_atoms
+        self._neighbor_block_type_n_atoms = n_atoms
         self.register_buffer(
             "_empty_block_neighbors",
-            torch.empty((0,), dtype=torch.int32, device=pose_stack.device),
+            torch.empty((0,), dtype=torch.int32, device=n_atoms.device),
         )
         self.register_buffer(
             "_empty_movable_blocks",
-            torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device),
+            torch.empty((0, 0), dtype=torch.int32, device=n_atoms.device),
         )
         self._build_static_tails(block_pair_scoring)
 
@@ -182,11 +209,6 @@ class TermPoseScoringModule(TermScoringModule):
             return scores
         scores, _ = self.term_score_poses(flat, *tail)
         return scores
-
-
-def _ljlk_elec_payload(lj, elec):
-    """Fused pair parameters shared by per-channel and whole-pose scoring."""
-    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
 
 
 class TermWholePoseScoringModule(TermPoseScoringModule):
@@ -293,16 +315,6 @@ def _shared_rotamer_tensors(coords, args, *, param_end):
     return [*args[:12], *args[13:param_end], shared]
 
 
-def _rotamer_scoring_parameters(rotamers):
-    offsets, *indices = rotamer_indices(rotamers)
-    return (
-        offsets,
-        rotamers.pose_ind_for_atom,
-        *indices,
-        rotamers.block_type_ind_for_rot,
-    )
-
-
 class TermRotamerScoringModule(TermScoringModule):
     def __init__(
         self,
@@ -318,30 +330,33 @@ class TermRotamerScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
 
-        # The first rotamer for a block is its offset into the rotamer table.
-        self.common_parameters = tuple(
-            t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
-            for t in (
-                *_rotamer_scoring_parameters(rotamer_set),
-                rotamer_set.n_rots_for_pose,
-                rotamer_set.rot_offset_for_pose,
-                rotamer_set.n_rots_for_block,
-                rotamer_set.rot_offset_for_block,
-                lockstep_group_for_block,
-                rotamer_set.max_n_rots_per_pose,
+        prepared = isinstance(rotamer_set, _RotamerInputs)
+        common = (
+            rotamer_set.common
+            if prepared
+            else tuple(
+                t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
+                for t in rotamer_score_inputs(rotamer_set, lockstep_group_for_block)
             )
         )
-        self.n_poses = rotamer_set.n_rots_for_pose.shape[0]
-        self.n_rots = rotamer_set.coord_offset_for_rot.shape[0]
+        self.common_parameters = common
+        self.n_poses = common[7].shape[0]
+        self.n_rots = common[0].shape[0]
         self.block_neighbor_cutoff = block_neighbor_cutoff
         self.accepts_shared_dispatch = accepts_shared_dispatch
         self.rotamer_dispatch_key = rotamer_dispatch_key
         self.packing_score_iterator = packing_score_iterator
         self.register_buffer(
             "_empty_dispatch_indices",
-            torch.empty((0, 0), dtype=torch.int32, device=rotamer_set.coords.device),
+            torch.empty((0, 0), dtype=torch.int32, device=common[0].device),
         )
         self._build_static_tails(True)
+        self._fast_nograd_tail_f32 = None
+        if prepared and classname in ("CartBonded", "GenBonded"):
+            dispatch = _precompute_connected_rotamer_dispatch(
+                common, term_parameters[0]
+            )
+            self._fast_nograd_tail_f32 = (*self._static_tail_f32[:-1], *dispatch, True)
 
     def forward(self, coords, shared_dispatch_indices=None):
         """Return (scores, indices) without creating any sparse tensor.
@@ -350,7 +365,15 @@ class TermRotamerScoringModule(TermScoringModule):
         indices: [3, nnz]          int32  (pose, rot_i, rot_j in global rot numbering)
         """
         flat = coords.flatten(start_dim=0, end_dim=-2)
-        tail = self._static_tail_for_coords(coords)
+        fast_tail = self._fast_nograd_tail_f32
+        if (
+            fast_tail is not None
+            and not torch.is_grad_enabled()
+            and coords.dtype == torch.float32
+        ):
+            tail = fast_tail
+        else:
+            tail = self._static_tail_for_coords(coords)
         if self.accepts_shared_dispatch:
             if shared_dispatch_indices is None:
                 shared_dispatch_indices = self._empty_dispatch_indices

@@ -94,12 +94,16 @@ def test_explicit_frontends_survive_switches():
     torch = tmol.get_backend("torch")
     jax = tmol.get_backend("jax")
     torch_db = torch.ParameterDatabase
-    with tmol.use_backend("jax"):
+    torch_store = torch.score.EnergyTensorStore
+    with tmol.use_backend("jax") as frontend:
         scoped = copy_context()
         assert torch.ParameterDatabase is torch_db
         assert tmol.ParameterDatabase is jax.ParameterDatabase
+        assert torch.score.EnergyTensorStore is torch_store
+        assert frontend.score.EnergyTensorStore is not torch_store
     assert tmol.ParameterDatabase is torch_db
     assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
+    assert scoped.run(tmol.get_backend) is jax
 
     for other, frontend in (("torch", jax), ("jax", torch)):
         db = frontend.ParameterDatabase.get_default()
@@ -254,7 +258,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             x64 = jax.config.x64_enabled
             sys.path.insert(0, sys.argv[1])
             import tmol_jax
-            from tmol_jax.score import ScoreFunction
+            from tmol_jax.score import ScoreFunction, EnergyTensorStore
             assert 'torch' not in sys.modules and jax.config.x64_enabled == x64
         """)
     proc = subprocess.run(
@@ -335,9 +339,13 @@ def test_eager_row_and_channel_operations(backend):
             dl.dlpack_scatter_rows(src, invalid, 3)
     empty = dl.dlpack_gather_rows(src, array([], np.int32))
     assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
-    assert dl.dlpack_all_finite(src)
-    for value in (np.inf, -np.inf, np.nan):
-        assert not dl.dlpack_all_finite(array([[0, value]]))
+    with backend.module.enable_x64():
+        mixed = (src, empty) * 17 + (array([[1]], np.float64), src)
+        assert dl.dlpack_all_finite(*mixed)
+        for value in (np.inf, -np.inf, np.nan):
+            bad = array([[0, value]])
+            assert not dl.dlpack_all_finite(bad, src)
+            assert not dl.dlpack_all_finite(*mixed, bad)
     weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
     np.testing.assert_array_equal(weighted, [-3, -2])
     result = dl.dlpack_combine_channels(src, [1], [1], weighted)
@@ -397,7 +405,7 @@ def test_fused_scorer_targets_cpu_in_gpu_process(backend):
 
 @pytest.mark.jax_only
 def test_cuda_memory_query_and_failure_restore_device(backend, native_runtime):
-    from tmol_jax.pack.batching import cuda_memory_info
+    from tmol_jax.pack.packing import cuda_memory_info
     from .molecules import DOMAIN_CASES
 
     jax = backend.module

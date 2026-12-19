@@ -175,6 +175,8 @@ struct LeafAtomStage : StageBase {
         (a12.size(0) == 0 && a12.size(1) == 0)
             || (a12.size(0) == poses && a12.size(1) == atoms),
         "leaf atom dihedrals require shape (0, 0) or (poses, atoms)");
+    // Optional selected coordinates precede the backward cotangent.
+    bool const has_selection = s.a.size() == 14 + Bwd;
     io::details::compiled::LeafAtomContext<Real, I, D> c{
         a0,
         a1,
@@ -188,8 +190,10 @@ struct LeafAtomStage : StageBase {
         in(9, {types, w, 3}),
         in(10, {types, w, 3}),
         in(11, {types, w, 3}),
-        a12};
-    auto src = Bwd ? in.template v<V, 2>(13, {poses, atoms}) : a0;
+        a12,
+        has_selection ? in.template v<V, 2>(13, {poses, atoms})
+                      : TView<V, 2, D>{}};
+    auto src = Bwd ? in.template v<V, 2>(s.a.size() - 1, {poses, atoms}) : a0;
     auto dst = out.template v<V, 2>(0, {poses, atoms});
     s.clear();
     ContextManager mgr;
@@ -199,7 +203,8 @@ struct LeafAtomStage : StageBase {
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s) {
     check(
-        (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 14 : 13)
+        (s.op == 0 || s.op == 1)
+            && (s.a.size() == 13 + s.op || s.a.size() == 14 + s.op)
             && s.out.size() == 1,
         "invalid leaf atom execution stage");
     dispatch_real_bool(
