@@ -377,11 +377,11 @@ def _eval_single_pose_term_jax(  # noqa: C901
     is_gpu: bool,
     shared_nb: jax.Array | None = None,
 ) -> list[jax.Array]:
-    n_st = term_channel_count(term)
-    if term.get("zero"):
-        z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
-        return [z for _ in range(n_st)]
-    cname, cp, p = term["name"], term["common"], term["arguments"]
+    cname = term["name"]
+    if term["zero"] or (cname == "NaTorsion" and not dec.raw(term["arguments"][0])):
+        z = jnp.zeros((coords.shape[0],), coords.dtype, device=dec.device)
+        return [z] * term_channel_count(term)
+    cp, p = term["common"], term["arguments"]
     cls = score_term_class(EnergyTerm, cname)
     if cls._native is not None:
         register(cls._target)
@@ -401,9 +401,6 @@ def _eval_single_pose_term_jax(  # noqa: C901
             state = PreciseTermState(state, is_gpu)
         return list(cls.evaluate(state, coords).values())
     if cname == "NaTorsion":
-        if not bool(dec.raw(p[0])):
-            z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
-            return [z, z]
         register("tmol_na_torsion")
         na_s = dec.na_torsion(p)
         return list(cls.evaluate(na_s, coords).values())
@@ -517,7 +514,7 @@ class _JaxWholePoseScorer:
         )
 
     def _eval_extra(self, coords: jax.Array) -> jax.Array:
-        tot = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
+        tot = jnp.zeros((coords.shape[0],), coords.dtype, device=self.device)
         for term, r0, r1 in self._extra_specs:
             tw = self.weights[r0:r1]
             vals = _eval_single_pose_term_jax(
@@ -553,7 +550,7 @@ class _JaxWholePoseScorer:
                 )
             )
         if not rows:
-            return jnp.zeros((0, coords.shape[0]), coords.dtype)
+            return jnp.zeros((0, coords.shape[0]), coords.dtype, device=self.device)
         channels = jnp.stack(rows)
         return channels * self.weights[:, None] if apply_weights else channels
 
@@ -602,7 +599,9 @@ class _JaxWholePoseScorer:
                     z, sum_terms=True, apply_weights=apply_weights
                 ).sum()
             )(live)
-            return jnp.atleast_1d(e).reshape((live.shape[0],)), g
+            # A constant score gives an uncommitted zero gradient. Bind it
+            # before the native reconstruction kernels consume its buffer.
+            return e.reshape((live.shape[0],)), jax.device_put(g, self.device)
         return (
             self._total_traced(live, sum_terms=sum_terms, apply_weights=apply_weights),
             None,
