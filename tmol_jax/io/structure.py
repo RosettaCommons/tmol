@@ -12,11 +12,6 @@ from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.runtime import get_runtime
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
-from tmol_core.io.canonical_records import (  # noqa: F401
-    _canonical_form_from_records,
-    _polymer_gaps,
-    canonical_form_from_biotite as _core_cf_from_biotite,
-)
 from tmol_core.io.missing_atoms import prepare_leaf_atom_flags
 from tmol_core.io.optimize_hydrogens import (
     format_missing_heavy_atoms_for_pose,
@@ -26,7 +21,7 @@ from tmol_core.io.pdb_info import (  # noqa: F401
     DEFAULT_ATOM_B_FACTOR,
     DEFAULT_ATOM_OCCUPANCY,
 )
-from tmol_core.io.pdb_parsing import _records_from_biotite, parse_pdb  # noqa: F401
+from tmol_core.io.pdb_parsing import parse_pdb
 from tmol_core.io.pdb_writing import (  # noqa: F401
     dict_atom_records as atom_records_from_pose_stack,
     write_dict_pdb as write_pose_stack_pdb,
@@ -174,7 +169,7 @@ def _canonical_form_from_plan(plan, coords=None):
     fields = {
         aliases.get(name, name): value
         for name, value in plan.fields.items()
-        if value is not None
+        if value is not None or name in ("atom_b_factor", "atom_occupancy")
     }
     fields["res_name"] = np.broadcast_to(
         np.asarray(plan.residue_names, dtype=object), fields["res_types"].shape
@@ -198,8 +193,14 @@ def canonical_form_from_biotite(
     cut_partners=frozenset(),
     filter_missing_mainchain=True,
 ):
-    """Convert a Biotite structure, optionally routing differentiable Atom37 coordinates."""
+    """Map supplied atom identities, optionally routing differentiable Atom37 coordinates.
+
+    Set ``prepare_input=True`` to normalize input chemistry and filter missing
+    backbones as in ``pose_stack_from_atom_array``. Pass ``unknown_residues="raise"``
+    to reject residues absent from the ordering instead of dropping them.
+    """
     from tmol_core.io.atom37 import canonical_atom37_coords, validate_atom37_shape
+    from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
 
     co = canonical_ordering or default_canonical_ordering()
     if atom37_coords is not None:
@@ -207,30 +208,22 @@ def canonical_form_from_biotite(
         if atom37_coords.dtype != np.float32:
             raise TypeError("atom37_coords must have dtype float32")
         atom37_coords = jax.numpy.asarray(atom37_coords)
-    if prepare_input or atom37_coords is not None:
-        from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
-
-        plan = prepare_canonical_atom_array(
-            atoms,
-            co,
-            missing_density_distance_threshold=missing_density_distance_threshold,
-            filter_missing_mainchain=filter_missing_mainchain,
-            cut_partners=cut_partners,
-            atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
-            unknown_residues=unknown_residues,
-        )
-        coords = (
-            None
-            if atom37_coords is None
-            else canonical_atom37_coords(plan, co, atom37_coords)
-        )
-        return _canonical_form_from_plan(plan, coords)
-    return _core_cf_from_biotite(
+    plan = prepare_canonical_atom_array(
         atoms,
         co,
         missing_density_distance_threshold=missing_density_distance_threshold,
+        prepare_input=prepare_input or atom37_coords is not None,
+        filter_missing_mainchain=filter_missing_mainchain,
+        cut_partners=cut_partners,
+        atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
         unknown_residues=unknown_residues,
     )
+    coords = (
+        None
+        if atom37_coords is None
+        else canonical_atom37_coords(plan, co, atom37_coords)
+    )
+    return _canonical_form_from_plan(plan, coords)
 
 
 def pose_stack_from_biotite(

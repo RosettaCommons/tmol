@@ -1160,8 +1160,9 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             self, pbt, "_backbone_torsion_annotation", self._packed_annotation_key
         )
         return [
-            pose_stack.block_type_ind,
-            pose_stack.inter_residue_connections,
+            *self._native.connection_inputs(
+                pose_stack.block_type_ind, pose_stack.inter_residue_connections
+            ),
             pbt.atom_downstream_of_conn,
             *bp,
             self.rama_tables,
@@ -1258,6 +1259,8 @@ class DunbrackEnergyTerm(EnergyTerm):
 class _PaletteEnergyTerm(EnergyTerm):
     """Bind shared palette tables with device-aware Torch annotation lifetimes."""
 
+    _block_fields = ()
+
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
@@ -1269,7 +1272,10 @@ class _PaletteEnergyTerm(EnergyTerm):
         self._host = f"{name}_host"
 
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
-        pbt = packed_block_types
+        tables = self._tables(packed_block_types)
+        return tuple(tables.values()) if isinstance(tables, dict) else tables
+
+    def _tables(self, pbt):
         key = AnnotationKey.from_sources(
             self.param_db, settings=(self.device, *self.preparation_settings)
         )
@@ -1287,13 +1293,10 @@ class _PaletteEnergyTerm(EnergyTerm):
             pbt,
             self._annotation,
             key,
-            tuple(fields.values()),
+            fields,
             fields=(*fields, self._host),
+            block_fields=self._block_fields,
         )
-
-    def _tables(self, pbt):
-        arrays = self.setup_packed_block_types(pbt)
-        return dict(zip(getattr(pbt, self._host), arrays, strict=True))
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
         if not self.applies_to_pose(
@@ -1331,11 +1334,15 @@ class _PaletteEnergyTerm(EnergyTerm):
             connection_atoms=pbt.conn_atom,
             downstream=lambda: pbt.atom_downstream_of_conn,
         )
-        return [pose_stack.inter_residue_connections, *inputs]
+        topology = self._native.connection_inputs(
+            pose_stack.block_type_ind, pose_stack.inter_residue_connections
+        )
+        return [*topology, *inputs]
 
 
 class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
     _term_key = "disulfide"
+    _block_fields = ("disulfide_connections",)
     device: torch.device
 
     def __init__(
@@ -1346,9 +1353,6 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
             param_db.scoring.disulfide, self.device
         )
         self._block_annotation_key = AnnotationKey.from_sources()
-        self._packed_annotation_key = AnnotationKey.from_sources(
-            settings=(self.device,)
-        )
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
 
@@ -1362,36 +1366,16 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
             attr="disulfide_connections",
         )
 
+    def prepare_native(self, pbt):
+        return self._connection_tables(
+            pbt, map(self.setup_block_type, pbt.active_block_types)
+        )
+
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        pbt = packed_block_types
-
-        def build():
-            host = self._connection_tables(
-                pbt, map(self.setup_block_type, pbt.active_block_types)
-            )
-            _set_attrs(pbt, {k: _dev_tensor(v, self.device) for k, v in host.items()})
-            return pbt.disulfide_conns, pbt.disulfide_bt_is_mirrored
-
-        return _get_or_store_annotation(
-            pbt,
-            self._annotation,
-            self._packed_annotation_key,
-            build,
-            fields=(
-                "disulfide_conns",
-                "disulfide_bt_is_mirrored",
-                "_disulfide_parameter_signs",
-            ),
-            block_fields=("disulfide_connections",),
-        )
-
-    def _tables(self, pbt):
-        return {
-            "disulfide_conns": pbt.disulfide_conns,
-            "_disulfide_parameter_signs": pbt._disulfide_parameter_signs,
-        }
+        tables = self._tables(packed_block_types)
+        return tables["disulfide_conns"], tables["disulfide_bt_is_mirrored"]
 
     def _parameter_values(self, tables):
         # Keep edits to the live Torch parameters visible at render time.
@@ -1401,13 +1385,6 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
             ),
             dim=1,
         )
-
-    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        # Preserve the leading block-type tensor in the original Torch layout.
-        return [
-            pose_stack.block_type_ind,
-            *super().get_score_term_attributes(pose_stack),
-        ]
 
 
 class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparation):

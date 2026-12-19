@@ -88,11 +88,27 @@ def _optional_metadata(atoms, n_poses, n_res, max_atoms, valid, residues, slots)
     return result
 
 
+def _primary_atoms(atoms):
+    """Keep the primary PDB alternate and trim fixed-width identity fields."""
+    if "altloc_id" in atoms.get_annotation_categories():
+        atoms = atoms[..., np.isin(np.char.strip(atoms.altloc_id), ("", "A", "1"))]
+    names = np.char.strip(atoms.res_name)
+    labels = np.char.strip(atoms.atom_name)
+    if not np.array_equal(names, atoms.res_name) or not np.array_equal(
+        labels, atoms.atom_name
+    ):
+        atoms = atoms.copy()
+        atoms.res_name = names
+        atoms.atom_name = labels
+    return atoms
+
+
 def prepare_canonical_atom_array(
     atoms,
     co,
     *,
     missing_density_distance_threshold=2.4,
+    prepare_input=True,
     filter_missing_mainchain=True,
     cut_partners=frozenset(),
     atom37_n_poses=None,
@@ -100,6 +116,10 @@ def prepare_canonical_atom_array(
     unknown_residues="drop",
 ):
     """Resolve prepared chemistry once for all poses with the same topology.
+
+    With ``prepare_input=False``, map supplied identities directly, retaining
+    incomplete backbones and requiring every supplied atom to be defined.
+    Both paths share residue filtering, bond validation and metadata mapping.
 
     ``atom37_n_poses`` requests fixed topology and metadata for an external
     coordinate tensor. It disables coordinate-based filtering and gap detection,
@@ -109,17 +129,24 @@ def prepare_canonical_atom_array(
     ``chemical_database`` additionally annotates complete supplied terminal
     chemistry without generating atoms or protonating incomplete input.
     """
-    atoms = context._normalize_input_identifiers(atoms, co.name3_aliases)
-    atoms = context._with_input_chemistry_normalized(
-        atoms, context._metal_atom_names(co=co)
-    )
+    if isinstance(atoms, struc.AtomArrayStack) and not atoms.stack_depth():
+        raise ValueError("structure contains no models")
+    if prepare_input:
+        atoms = context._normalize_input_identifiers(atoms, co.name3_aliases)
+        atoms = context._with_input_chemistry_normalized(
+            atoms, context._metal_atom_names(co=co)
+        )
+    else:
+        atoms = _primary_atoms(atoms)
     if chemical_database is not None:
         atoms = context.with_supplied_terminal_chemistry(atoms, chemical_database, co)
     atoms = with_metal_coordination_typed(atoms)
     atoms, gaps = context._filter_supported_atoms_and_connectivity(
         atoms,
         co,
-        filter_missing_mainchain=(filter_missing_mainchain and atom37_n_poses is None),
+        filter_missing_mainchain=(
+            prepare_input and filter_missing_mainchain and atom37_n_poses is None
+        ),
         cut_partners=cut_partners,
         unknown_residues=unknown_residues,
     )
@@ -127,11 +154,18 @@ def prepare_canonical_atom_array(
         context._extract_residue_metadata(atoms, gaps)
     )
     atom_residues = struc.get_all_residue_positions(atoms)
-    type_index = {name: i for i, name in enumerate(co.restype_io_equiv_classes)}
-    types = np.asarray([type_index[name] for name in names], dtype=np.int32)
+    types = np.asarray([co.restype_index(name) for name in names], dtype=np.int32)
     valid, slots, residues = map_atoms_to_canonical(
         co, atom_residues, atoms.res_name, atoms.atom_name, atoms.element
     )
+    if not prepare_input:
+        if not len(names):
+            raise ValueError("PDB contains no supported residues")
+        if not valid.all():
+            i = np.flatnonzero(~valid)[0]
+            raise ValueError(
+                f"{atoms.res_name[i]} atom {atoms.atom_name[i]} is not in the chemical atom set"
+            )
     if PROTONATION_VARIANT in atoms.get_annotation_categories():
         map_neutral_terminal_hydrogens(
             co,
