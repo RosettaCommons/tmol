@@ -1327,6 +1327,10 @@ class WholePoseScoringModule(
             or self._requires_eager_terms()
         ):
             return None
+        return self._prepare_whole_pose_plan()
+
+    def _prepare_whole_pose_plan(self):
+        """Build the fixed operands independently of the current call's hooks."""
         if not self._whole_pose_plan_checked:
             from tmol.score._whole_pose_plan import WholePosePlan
 

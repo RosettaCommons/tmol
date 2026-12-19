@@ -152,14 +152,17 @@ class WholePosePlan:
         plan._reset_caches()
         return plan
 
-    def _static_tensors(self):
-        """Tensors retained by the plan before its first score."""
+    def _binding_tensors(self, weights, dtype):
+        """Prepare all retained operands before the store checks its cache limit."""
         yield self._slot_src
         yield self._slot_mask
+        yield self._plan_weights(weights, dtype)
         yield from self._head_f32
         yield from self._tail_f32
-        yield from self._head_f64 or ()
-        yield from self._tail_f64 or ()
+        if dtype == torch.float64:
+            head, tail = self._tensors_for_dtype(dtype)
+            yield from head
+            yield from tail
 
     def _validate_inputs(self, coords, weights, frozen_offset) -> None:
         for label, t in (

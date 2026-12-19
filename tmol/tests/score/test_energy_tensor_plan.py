@@ -164,6 +164,25 @@ def test_inference_then_training(tmp_path, torch_device, monkeypatch):
         torch.testing.assert_close(bound(h), direct(h))
 
 
+def test_bound_plan_prepares_weights_even_with_hooks(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    record = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    calls = []
+    with torch.nn.modules.module.register_module_forward_hook(
+        lambda module, args, result: calls.append(module)
+    ):
+        bound = record.bind()
+        plan = bound.scorer._whole_pose_plan
+        # A temporary hook must not defer these allocations past cache admission.
+        packed = plan._pw_cache[3]
+        heavy = bound.heavy_coords(pose)
+        expected = bound(heavy)
+        assert all(term in calls for term in bound.scorer.term_modules)
+
+    torch.testing.assert_close(bound(heavy), expected)
+    assert plan._pw_cache[3] is packed
+
+
 def test_fork_reuses_term_setup_with_independent_execution(torch_device):
     pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
     original = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False).bind()

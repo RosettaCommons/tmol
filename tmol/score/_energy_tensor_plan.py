@@ -382,13 +382,8 @@ def _bind_scorer(
             derived.extend(dispatch)
     else:
         scorer = _BoundWholePoseScorer(w, mods, cshape, dtype)
-        # Plan selection only checks the rank, dtype and device.
-        probe = torch.empty((0, 0, 3), dtype=dtype, device=device)
-        plan = scorer._get_whole_pose_plan(probe)
-        if plan is not None:
-            if dtype == torch.float64:
-                plan._tensors_for_dtype(dtype)
-            derived.extend(plan._static_tensors())
+        if (plan := scorer._prepare_whole_pose_plan()) is not None:
+            derived.extend(plan._binding_tensors(scorer.weights, dtype))
     derived.append(scorer.weights)
     derived.extend(local_f64.values())
     for mod in mods:
