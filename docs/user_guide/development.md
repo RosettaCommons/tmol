@@ -125,19 +125,23 @@ and are applied by atom index. There is no charge-mode switch.
 
 ## Containers
 
+Use a base image that meets the [build requirements](#local-setup). These
+recipes install development dependencies. Inside the container, run the
+local setup commands from `/tmol_host` starting with `python -m pip install`.
+This builds the matching `tmol-core` from the mounted checkout.
+
 Docker:
 
 ```bash
 docker build -t tmol-dev -f containers/docker/tmol-dev.Dockerfile .
-docker run --gpus all -it -v "$(pwd):/tmol_host" -w /tmol_host tmol-dev bash
-python -m pip install --no-build-isolation -e .
+docker run --gpus all -it -v "$PWD:/tmol_host" --entrypoint bash tmol-dev
 ```
 
 Apptainer:
 
 ```bash
 apptainer build tmol-dev.sif containers/apptainer/tmol-dev.def
-apptainer run --nv --bind "$(pwd):/tmol_host" tmol-dev.sif
+apptainer shell --nv --bind "$PWD:/tmol_host" --pwd /tmol_host tmol-dev.sif
 ```
 
 ## CI

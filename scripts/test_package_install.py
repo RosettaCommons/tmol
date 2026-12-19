@@ -76,7 +76,8 @@ def main():
         core_artifact = files / args.core_wheel.name
         shutil.copy2(args.core_wheel, core_artifact)
         packages[core_name] = (core_version, core_artifact)
-        venv.EnvBuilder(with_pip=True).create(work / "env")
+        # A relocatable Python finds libpython relative to its original executable.
+        venv.EnvBuilder(with_pip=True, symlinks=True).create(work / "env")
         python = work / "env/bin/python"
         pip = [python, "-m", "pip", "--isolated"]
         check(*pip, "install", "--upgrade", "pip", cwd=work)

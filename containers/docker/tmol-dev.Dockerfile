@@ -4,8 +4,8 @@
 #   docker build -t tmol-dev -f containers/docker/tmol-dev.Dockerfile .
 #
 # To run interactively with your local code:
-#   docker run --gpus all -it -v $(pwd):/tmol_host -w /tmol_host tmol-dev bash
-#   pip install -e .  # inside container
+#   docker run --gpus all -it -v "$PWD:/tmol_host" --entrypoint bash tmol-dev
+#   Follow "Local setup" in docs/user_guide/development.md inside the container.
 
 FROM nvcr.io/nvidia/pytorch:25.12-py3
 
@@ -30,9 +30,10 @@ RUN \
     # Install uv for fast dependency resolution
     pip install uv && \
     \
-    # Compile dependency list from pyproject.toml (with all extras)
+    # Build the core and CUDA operators from the mounted checkout.
     mv /opt/tmol_pyproject.toml /opt/pyproject.toml && \
-    uv pip compile /opt/pyproject.toml --output-file /opt/tmol_requirements.txt --all-extras --constraint /etc/pip/constraint.txt && \
+    echo tmol-core | uv pip compile /opt/pyproject.toml --extra dev --extra docs \
+        --excludes - --output-file /opt/tmol_requirements.txt --constraint /etc/pip/constraint.txt && \
     rm /opt/pyproject.toml && \
     \
     # Filter out packages already provided by the NGC base image to avoid conflicts
