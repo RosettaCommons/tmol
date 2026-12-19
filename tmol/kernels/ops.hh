@@ -48,6 +48,23 @@ struct KernelOps<Device::CPU> {
     __atomic_fetch_or(&t, v, __ATOMIC_RELAXED);
   }
 
+  template <typename F>
+  static void foreach_pose_range(int poses, F f) {
+    if (poses <= 0) return;
+    if (detail::tu_host_parallel().fn) {
+      detail::run_host_parallel(poses, 2, f);
+      return;
+    }
+#ifdef _OPENMP
+    if (poses > 1) {
+#pragma omp parallel for schedule(static)
+      for (int p = 0; p < poses; ++p) f(p, p + 1);
+      return;
+    }
+#endif
+    f(0, poses);
+  }
+
   template <typename Launch, typename F>
   static void foreach_pose_workgroup(
       ContextManager&, int poses, int groups, F f) {

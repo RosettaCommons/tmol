@@ -805,3 +805,82 @@ def test_random_cif_completion_and_relax(
                         - coords[offset + bt.atom_to_idx[b]]
                     )
                     assert 1.2 < float(length) < 1.8
+
+
+def test_partial_sugar_rings_construct_score_and_minimize(build_context, build_pose):
+    """Partial MAN sugar rings rebuild with ideal distances, chirality, and finite min."""
+    array = atom_array_from_file(DATA / "partial_sugar_rings_2msb.cif.zst")
+    sugars = [
+        r for r in struc.residue_iter(array) if r.res_name[0] in ("NAG", "BMA", "MAN")
+    ]
+    partial = sugars[-1]
+    assert partial.res_name[0] == "MAN"
+    assert set(partial.atom_name) == set("C1 C2 C3 C4 C5 C6 O2 O3 O4 O5 O6".split())
+    assert set(partial.atom_name[np.isfinite(partial.coord).all(axis=-1)]) == {"C1"}
+    bonds = {
+        frozenset((str(partial.atom_name[a]), str(partial.atom_name[b])))
+        for a, b, _ in partial.bonds.as_array()
+    }
+    ring_names = ("C1", "C2", "C3", "C4", "C5", "O5", "C1")
+    assert all(
+        frozenset(pair) in bonds for pair in zip(ring_names[:-1], ring_names[1:])
+    )
+    template = array._custom_ccd_registry["MAN"]
+    stereo = dict(zip(template.atom_name, template.stereo))
+    assert [stereo[name] for name in ("C1", "C2", "C3", "C4", "C5")] == list("SSSSR")
+    template_before = template.copy()
+    metal = array.element == "CA"
+    assert_metal_bonds_are_coordination(array, metal)
+    array = array[~metal & (array.res_name != "HOH")]
+    supplied = array.coord.copy()
+    context = build_context(array, prepare_ligands=True, ligand_seed=20260909)
+    assert template.equal_annotations(template_before)
+    np.testing.assert_array_equal(template.coord, template_before.coord)
+
+    pose = build_pose(array, context=context)
+    np.testing.assert_array_equal(array.coord, supplied)
+
+    # Every sugar block rebuilt from missing heavy atoms keeps ideal ring
+    # internal distances (including closure) and heavy-atom tetrahedral handedness.
+    partial_keys = {
+        (str(r.chain_id[0]), int(r.res_id[0]))
+        for r in sugars
+        if not np.isfinite(r.coord[r.element != "H"]).all()
+    }
+    assert len(partial_keys) == 2
+    pbt = pose.packed_block_types
+    coords = to_numpy(pose.coords)
+    types = to_numpy(pose.block_type_ind)
+    offsets = to_numpy(pose.block_coord_offset)
+    is_h = to_numpy(pbt.atom_is_hydrogen)
+    chains = pose.pdb_info.chain_labels[0]
+    res_ids = pose.pdb_info.residue_labels[0]
+    partial_blocks = [
+        bi
+        for bi, ti in enumerate(types[0].tolist())
+        if ti >= 0 and (str(chains[bi]), int(res_ids[bi])) in partial_keys
+    ]
+    assert len(partial_blocks) == 2
+    for bi in partial_blocks:
+        ti = int(types[0, bi])
+        bt = pbt.active_block_types[ti]
+        offset = int(offsets[0, bi])
+        ring = [bt.atom_to_idx[n] for n in ("C1", "C2", "C3", "C4", "C5", "O5")]
+        ideal = np.asarray(bt.ideal_coords[bt.at_to_icoor_ind], dtype=np.float32)
+        xyz = coords[0, offset : offset + bt.n_atoms]
+        dist_actual = np.linalg.norm(xyz[ring, None, :] - xyz[None, ring, :], axis=-1)
+        dist_ideal = np.linalg.norm(
+            ideal[ring, None, :] - ideal[None, ring, :], axis=-1
+        )
+        np.testing.assert_allclose(dist_actual, dist_ideal, atol=1e-4, rtol=1e-5)
+        for atom in range(bt.n_atoms):
+            neighbors = sorted({b for a, b in bt.bond_indices if a == atom})
+            heavy = [n for n in neighbors if not bool(is_h[ti, n])]
+            if len(heavy) == 3:
+                before = float(np.linalg.det(ideal[heavy] - ideal[atom]))
+                if abs(before) > 0.1:
+                    after = float(np.linalg.det(xyz[heavy] - xyz[atom]))
+                    assert before * after > 0
+
+    _, minimized = score_and_minimize(pose, context, max_iter=100)
+    assert np.isfinite(to_numpy(minimized.coords)[to_numpy(minimized.real_atoms)]).all()

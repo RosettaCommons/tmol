@@ -191,6 +191,7 @@ def canonical_form_from_biotite(
     canonical_ordering=None,
     atom37_coords=None,
     missing_density_distance_threshold=2.4,
+    unknown_residues="drop",
     prepare_input=False,
     cut_partners=frozenset(),
     filter_missing_mainchain=True,
@@ -214,6 +215,7 @@ def canonical_form_from_biotite(
             filter_missing_mainchain=filter_missing_mainchain,
             cut_partners=cut_partners,
             atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
+            unknown_residues=unknown_residues,
         )
         coords = (
             None
@@ -222,7 +224,10 @@ def canonical_form_from_biotite(
         )
         return _canonical_form_from_plan(plan, coords)
     return _core_cf_from_biotite(
-        atoms, co, missing_density_distance_threshold=missing_density_distance_threshold
+        atoms,
+        co,
+        missing_density_distance_threshold=missing_density_distance_threshold,
+        unknown_residues=unknown_residues,
     )
 
 
@@ -232,6 +237,7 @@ def pose_stack_from_biotite(
     canonical_ordering=None,
     packed_block_types=None,
     missing_density_distance_threshold=2.4,
+    unknown_residues="drop",
     **kwargs,
 ):
     from .pose_stack_construction import pose_stack_from_canonical_form
@@ -241,6 +247,7 @@ def pose_stack_from_biotite(
         atoms,
         canonical_ordering=co,
         missing_density_distance_threshold=missing_density_distance_threshold,
+        unknown_residues=unknown_residues,
     )
     canonical["canonical_ordering"] = co
     return pose_stack_from_canonical_form(
@@ -249,12 +256,17 @@ def pose_stack_from_biotite(
 
 
 def canonical_form_from_pdb(
-    pdb_text_or_path, canonical_ordering=None, *, missing_density_distance_threshold=2.4
+    pdb_text_or_path,
+    canonical_ordering=None,
+    *,
+    missing_density_distance_threshold=2.4,
+    unknown_residues="drop",
 ):
     return canonical_form_from_biotite(
         parse_pdb(pdb_text_or_path)["_atom_array"],
         canonical_ordering=canonical_ordering or default_canonical_ordering(),
         missing_density_distance_threshold=missing_density_distance_threshold,
+        unknown_residues=unknown_residues,
     )
 
 
@@ -264,6 +276,7 @@ def pose_stack_from_pdb(
     canonical_ordering=None,
     packed_block_types=None,
     missing_density_distance_threshold=2.4,
+    unknown_residues="drop",
     **kwargs,
 ):
     from .pose_stack_construction import pose_stack_from_canonical_form
@@ -276,6 +289,7 @@ def pose_stack_from_pdb(
                 pdb_input,
                 co,
                 missing_density_distance_threshold=missing_density_distance_threshold,
+                unknown_residues=unknown_residues,
             ),
             canonical_ordering=co,
         ),
@@ -390,6 +404,7 @@ def pose_stack_from_atom_array(
     packer_seed=None,
     return_context=False,
     missing_density_distance_threshold=2.4,
+    unknown_residues="drop",
     find_additional_metal_coordination=True,
     atom37_coords=None,
     **kwargs,
@@ -435,6 +450,7 @@ def pose_stack_from_atom_array(
                 atom37_coords,
                 biotite_structure,
                 context,
+                unknown_residues=unknown_residues,
                 optimize_hydrogens=optimize_hydrogens,
                 optH_minimize=optH_minimize,
                 backprop_compatible_rebuild=(
@@ -458,6 +474,7 @@ def pose_stack_from_atom_array(
             structure,
             canonical_ordering=context.canonical_ordering,
             missing_density_distance_threshold=missing_density_distance_threshold,
+            unknown_residues=unknown_residues,
             prepare_input=True,
             cut_partners=context.cut_covalent_partners,
         )

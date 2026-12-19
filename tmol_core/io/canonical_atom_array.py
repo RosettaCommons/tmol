@@ -97,6 +97,7 @@ def prepare_canonical_atom_array(
     cut_partners=frozenset(),
     atom37_n_poses=None,
     chemical_database=None,
+    unknown_residues="drop",
 ):
     """Resolve prepared chemistry once for all poses with the same topology.
 
@@ -120,6 +121,7 @@ def prepare_canonical_atom_array(
         co,
         filter_missing_mainchain=(filter_missing_mainchain and atom37_n_poses is None),
         cut_partners=cut_partners,
+        unknown_residues=unknown_residues,
     )
     chains, labels, insertion_codes, residue_labels, names = (
         context._extract_residue_metadata(atoms, gaps)

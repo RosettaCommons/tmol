@@ -1,5 +1,10 @@
 #pragma once
 
+#ifndef __NVCC__
+#include <cstdint>
+#include <vector>
+#endif
+
 #include <tmol/score/cartbonded/potentials/potentials.hh>
 #include <tmol/score/common/bonded.hh>
 #include <tmol/score/common/connection.hh>
@@ -27,6 +32,76 @@ struct CartBondedTables {
   TView<Vec<Real, 7>, 1, D> params;
   TView<Vec<Int, 4>, 1, D> subgraphs;
   TView<Int, 1, D> offsets, parameter_indices;
+
+#ifndef __NVCC__
+  struct ConnectionCache {
+    struct Term {
+      int32_t local[4];
+      uint8_t is_b;
+      int32_t param;
+    };
+    int type1 = -1, conn1 = -1, type2 = -1, conn2 = -1;
+    std::vector<Term> terms;
+  };
+
+  template <typename Output>
+  void evaluate_cpu_cached(
+      TView<Vec<Real, 3>, 1, D> const& coords,
+      common::BondedBlock a,
+      common::BondedBlock b,
+      Output& out,
+      ConnectionCache& cache) const {
+    if (a.conn < 0) {
+      evaluate<1>(0, coords, a, b, out);
+      return;
+    }
+    if (cache.type1 != a.type || cache.conn1 != a.conn || cache.type2 != b.type
+        || cache.conn2 != b.conn) {
+      cache.type1 = a.type;
+      cache.conn1 = a.conn;
+      cache.type2 = b.type;
+      cache.conn2 = b.conn;
+      cache.terms.clear();
+      constexpr int32_t b_tag = 1 << 20;
+      common::BondedBlock a_tag{a.type, a.conn, 0};
+      common::BondedBlock b_tag_block{b.type, b.conn, b_tag};
+      auto record = [&](Vec<Int, 4> atoms, int param) {
+        typename ConnectionCache::Term t{{-1, -1, -1, -1}, 0, int32_t(param)};
+        for (int k = 0; k < 4; ++k) {
+          if (atoms[k] >= b_tag) {
+            t.local[k] = int32_t(atoms[k] - b_tag);
+            t.is_b |= uint8_t(1u << k);
+          } else if (atoms[k] >= 0) {
+            t.local[k] = int32_t(atoms[k]);
+          }
+        }
+        cache.terms.push_back(t);
+      };
+      paths<1>(0, a_tag, b_tag_block, record);
+      impropers<1>(0, a_tag, b_tag_block, record);
+    }
+    for (auto const& term : cache.terms) {
+      auto const p = params[term.param];
+      int const channel = p[0];
+      int const a0 = term.local[0] + ((term.is_b & 1u) ? b.offset : a.offset);
+      int const a1 = term.local[1] + ((term.is_b & 2u) ? b.offset : a.offset);
+      auto const x = coords[a0], y = coords[a1];
+      if (term.local[2] < 0) {
+        out.scores[0] += cblength_V(x, y, p[2], p[1]);
+      } else if (term.local[3] < 0) {
+        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
+        auto const z = coords[a2];
+        out.scores[1] += cbangle_V(x, y, z, p[2], p[1]);
+      } else {
+        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
+        int const a3 = term.local[3] + ((term.is_b & 8u) ? b.offset : a.offset);
+        auto const z = coords[a2], t = coords[a3];
+        out.scores[channel] +=
+            cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]);
+      }
+    }
+  }
+#endif
 
   template <int nt, typename Output>
   TMOL_DEVICE_FUNC void evaluate(

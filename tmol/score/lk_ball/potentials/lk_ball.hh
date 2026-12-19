@@ -735,15 +735,21 @@ TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
     return {0, 0, 0, 0};
   }
 
+  auto const occluder_params = occluder_block_dat.lk_ball_params[occluder_ind];
+
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_polar;
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_occluder;
 
   for (int wi = 0; wi < MaxNWater; wi++) {
     tmol::portable::row_ref(wmat_polar, wi) = coord_from_shared(
         polar_block_dat.water_coords, MaxNWater * polar_atom_tile_ind + wi);
-    tmol::portable::row_ref(wmat_occluder, wi) = coord_from_shared(
-        occluder_block_dat.water_coords,
-        MaxNWater * occluder_atom_tile_ind + wi);
+  }
+  if (occluder_params.is_donor || occluder_params.is_acceptor) {
+    for (int wi = 0; wi < MaxNWater; wi++) {
+      tmol::portable::row_ref(wmat_occluder, wi) = coord_from_shared(
+          occluder_block_dat.water_coords,
+          MaxNWater * occluder_atom_tile_ind + wi);
+    }
   }
 
   return Potential::V(
@@ -753,7 +759,7 @@ TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
       wmat_occluder,
       cp_separation,
       polar_block_dat.lk_ball_params[polar_ind],
-      occluder_block_dat.lk_ball_params[occluder_ind],
+      occluder_params,
       block_pair_dat.global_params);
 }
 

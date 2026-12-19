@@ -383,10 +383,10 @@ def _complete_graph_entries(pose_stack, rotamers, scorer, bump_check):
     """Return indices, values, unique prefix length and optional group mapping."""
     coords = rotamers.coords
     groups = rotamers.correlated_groups
-    if not groups and pose_stack.device.type == "cuda":
+    if not groups and not hasattr(scorer, "unique_prefix_nnz"):
         with torch.no_grad() if not bump_check else contextlib.nullcontext():
             indices, values = scorer.forward_sparse_entries(coords)
-        return indices, values, -1, None
+        return indices, values, -1 if pose_stack.device.type == "cuda" else 0, None
 
     # Use a known distinct prefix directly. Only the duplicate tail needs
     # serial accumulation when the CPU builds an offloaded graph.

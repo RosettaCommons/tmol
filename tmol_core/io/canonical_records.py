@@ -6,6 +6,12 @@ import numpy as np
 from tmol_core.runtime import backend_for_array, to_numpy
 from .pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from .pdb_parsing import _records_from_biotite
+from .structure_context import (
+    _SOLVENT_RESIDUE_NAMES,
+    _format_unknown_residues,
+    _validate_unknown_residues_policy,
+    handle_unknown_residues,
+)
 
 
 def _polymer_gaps(co, types, chains, coords, threshold):
@@ -32,7 +38,10 @@ def _canonical_form_from_records(
     missing_density_distance_threshold=2.4,
     return_atom_mapping=False,
     prepared_atom_indices=None,
+    unknown_residues="drop",
+    _warn_unknown=True,
 ):
+    _validate_unknown_residues_policy(unknown_residues)
     atom_names, res_names = records["atom_name"], records["res_name"]
     chain_ids_raw, res_nums_raw = records["chain_id"], records["res_num"]
     insert_raw, coords_raw = records["insert"], records["coords"]
@@ -41,7 +50,8 @@ def _canonical_form_from_records(
     rec_names = records.get("record_name")
     alt_locs = records.get("alt_loc")
 
-    unique_residues, unique_chains, skipped = {}, {}, {}
+    unique_residues, unique_chains = {}, {}
+    unknown_by_name, seen_unknown = {}, set()
     res_ind_per_atom = np.full(n_records, -1, dtype=np.int32)
     keep_atom = np.zeros(n_records, dtype=bool)
     first_for_res = []
@@ -53,16 +63,20 @@ def _canonical_form_from_records(
         ):
             continue
         resn = str(res_names[i]).strip()
-        if resn in ("HOH", "WAT", "DOD"):
+        if resn in _SOLVENT_RESIDUE_NAMES:
             continue
         if alt_locs is not None and str(alt_locs[i]).strip() not in ("", "A", "1"):
             continue
-        if canonical_ordering.restype_index(resn) < 0:
-            skipped[resn] = skipped.get(resn, 0) + 1
-            continue
         ck = str(chain_ids_raw[i])
-        ik = str(insert_raw[i]) if insert_raw is not None else ""
+        ik = str(insert_raw[i]).strip() if insert_raw is not None else ""
         rk = (ck, int(res_nums_raw[i]), ik)
+        if canonical_ordering.restype_index(resn) < 0:
+            if rk not in seen_unknown:
+                seen_unknown.add(rk)
+                unknown_by_name.setdefault(resn, []).append(
+                    f"{ck}:{int(res_nums_raw[i])}{ik}"
+                )
+            continue
         unique_chains.setdefault(ck, len(unique_chains))
         if rk not in unique_residues:
             unique_residues[rk] = len(unique_residues)
@@ -70,13 +84,16 @@ def _canonical_form_from_records(
         res_ind_per_atom[i] = unique_residues[rk]
         keep_atom[i] = True
 
-    if skipped:
-        raise NotImplementedError(
-            "The canonical ordering does not contain residues: "
-            + ", ".join(sorted(skipped))
-        )
+    handle_unknown_residues(
+        unknown_by_name, unknown_residues, warn=_warn_unknown, stacklevel=4
+    )
     n_res = len(unique_residues)
     if not n_res:
+        if unknown_by_name:
+            raise ValueError(
+                "No supported residues remain after omitting unrecognized residues: "
+                f"{_format_unknown_residues(unknown_by_name)}."
+            )
         raise ValueError("PDB contains no supported residues")
     max_at = max(1, canonical_ordering.max_n_canonical_atoms)
 
@@ -142,8 +159,11 @@ def _canonical_form_from_records(
     return form
 
 
-def canonical_form_from_biotite(atoms, co, *, missing_density_distance_threshold=2.4):
-    """Map unprepared AtomArrays strictly using supplied canonical identities."""
+def canonical_form_from_biotite(
+    atoms, co, *, missing_density_distance_threshold=2.4, unknown_residues="drop"
+):
+    """Map unprepared AtomArrays using supplied canonical identities."""
+    _validate_unknown_residues_policy(unknown_residues)
     from . import structure_context as metadata_policy
     from .atom_array import (
         covalent_bonds_from_biotite,
@@ -171,8 +191,10 @@ def canonical_form_from_biotite(atoms, co, *, missing_density_distance_threshold
             co,
             missing_density_distance_threshold=0,
             return_atom_mapping=True,
+            unknown_residues=unknown_residues,
+            _warn_unknown=(idx == 0),
         )
-        for m in models
+        for idx, m in enumerate(models)
     ]
     forms = [f for f, _ in mapped]
     combined = {k: np.concatenate([f[k] for f in forms], axis=0) for k in forms[0]}
@@ -187,9 +209,10 @@ def canonical_form_from_biotite(atoms, co, *, missing_density_distance_threshold
         valid,
     )
     combined.update(atom_b_factor=bfac, atom_occupancy=occ)
+    kept_template = models[0][valid]
     for key, src in (
-        ("metal_origins", metadata_policy._metal_origins(atoms)),
-        ("residue_annotations", metadata_policy._residue_annotations(atoms)),
+        ("metal_origins", metadata_policy._metal_origins(kept_template)),
+        ("residue_annotations", metadata_policy._residue_annotations(kept_template)),
     ):
         if src is not None:
             combined[key] = np.broadcast_to(src, (len(models), *src.shape)).copy()
