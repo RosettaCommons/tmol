@@ -197,7 +197,8 @@ def _coordinate_mask(pose_stack: Any, move_mask: Optional[Any]) -> jax.Array:
         mask = jnp.broadcast_to(mask[..., None], coords_shape)
     elif mask.shape != coords_shape:
         raise ValueError(
-            f"move_mask must have shape {coords_shape[:2]} or {coords_shape}, got {mask.shape}"
+            f"coord_mask (move_mask) must have shape {coords_shape[:2]} "
+            f"or {coords_shape}, got {mask.shape}"
         )
     return mask & pose_stack.atom_is_real[..., None]
 

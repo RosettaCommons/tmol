@@ -18,7 +18,10 @@ from tmol import run_cart_min
 minimized_pose_stack = run_cart_min(pose_stack, sfxn)
 ```
 
-Pass a boolean coordinate mask to restrict which atoms move:
+Pass a boolean `coord_mask` shaped `[pose, atom]` to restrict which atoms move.
+Each `True` entry moves all three coordinates of one atom. A residue mask
+used for scoring has a different shape. JAX also accepts `[pose, atom, 3]`
+for selecting individual coordinates.
 
 ```python
 coord_mask = torch.zeros(pose_stack.coords.shape[:-1], dtype=torch.bool, device=device)

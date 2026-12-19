@@ -123,6 +123,12 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         cuda_graph: bool | str = False,
     ):
         super().__init__()
+        # Scoring also accepts block masks, but the optimizer indexes atoms.
+        if coord_mask is not None and coord_mask.shape != pose_stack.coords.shape[:2]:
+            raise ValueError(
+                f"coord_mask must select atoms with shape {tuple(pose_stack.coords.shape[:2])}, "
+                f"got {tuple(coord_mask.shape)}"
+            )
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, cuda_graph=False, movable_blocks=coord_mask
         )
@@ -933,7 +939,11 @@ def run_cart_min(
     verbose: bool = False,
     cuda_graph: bool | None = None,
 ) -> PoseStack:
-    """Run minimization on a PoseStack in Cartesian coordinate space."""
+    """Minimize Cartesian coordinates, optionally moving only selected atoms.
+
+    Set ``coord_mask`` to a boolean array shaped ``[pose, atom]`` on the
+    pose's device. Each true entry allows all three coordinates to move.
+    """
     use_graph = (
         pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo
         if cuda_graph is None
