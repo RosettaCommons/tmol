@@ -28,6 +28,7 @@ from tmol_core.ligand._preparation import (
 from tmol_core.ligand._polymer_profile import _alpha_profile
 from tmol_core.ligand._registry import _rebuild_canonical_ordering
 from tests.data import data_path
+from tests.scientific.execution import assert_fd
 
 from tests.core.ligand._components import UNDEFINED_CODE, first_residue, ncaa_structure
 
@@ -257,6 +258,19 @@ def test_amide_hydrogen_uses_resolved_neighbors(api, backend, device, gap):
     result, grad = backend.scorer_value_and_grad(lambda x: builder(x)[0, h], heavy)
     np.testing.assert_allclose(result, xyz[h], atol=2e-5)
     np.testing.assert_allclose(grad.sum(axis=0), 1, atol=2e-5)
+    # A rigid translation cannot distinguish a carried leaf from a fixed
+    # offset on N. Move N and CA independently to check the frame derivative.
+    assert_fd(
+        lambda x: builder(x)[0, h].sum(),
+        heavy,
+        grad,
+        mask=np.isin(backend.numpy(builder.source_heavy_to_packed), [n, ca])[:, None],
+        device=device,
+        seed=17,
+        step=0.005,
+        rtol=0.005,
+        atol=0.002,
+    )
 
 
 def test_preparation_is_reproducible_under_a_fixed_seed(default_database, api) -> None:
