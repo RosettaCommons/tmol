@@ -38,6 +38,11 @@ python scripts/build_packages.py export --outdir .venv/jax-db
 export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 ```
 
+`TMOL_JAX_DATABASE` overrides the tables in the wheel. After switching
+branches or editing the database, rerun the export and restart Python.
+To use the installed wheel's tables again, run `unset TMOL_JAX_DATABASE`
+before starting Python outside the checkout.
+
 ## Switching between PyTorch and JAX
 
 For JAX alone, use `import tmol_jax as tmol`. With both frontends installed,

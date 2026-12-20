@@ -152,7 +152,8 @@ Source builds require PyTorch 2.14+ **build headers**, a C++17 compiler, CMake,
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
 A direct Git URL installs only the root project and asks the package index
 for its dependencies. For unreleased changes, build the matching `tmol-core`
-wheel from the checkout and pass it to pip alongside the root project.
+wheel from the checkout and pass it to pip alongside the root project. If
+`dist/core` contains several versions, use the new wheel's exact filename.
 
 ```bash
 python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
@@ -172,6 +173,19 @@ python -m pip install --no-build-isolation ./packages/cu12
 The toolkit minor need not match PyTorch's CUDA minor. See
 {doc}`Development <user_guide/development>` for compiler requirements,
 test extensions, JIT compilation, and build flags.
+
+### Refresh the core wheel
+
+`-e .` makes `tmol` editable. Outside the checkout, Python loads `tmol-core`
+from its installed wheel. After you edit `tmol_core/` or switch branches,
+pip can keep an older build with the same version. To replace just that
+wheel in an existing environment, run these commands from the checkout:
+
+```bash
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --force-reinstall --no-deps dist/core/tmol_core-*.whl
+python -m pip check
+```
 
 <span id="linux-runtime-notes"></span>
 

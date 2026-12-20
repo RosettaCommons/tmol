@@ -7,6 +7,21 @@ import pytest
 from tests.scientific import assert_public_exports
 
 
+def test_score_helpers_accept_an_explicit_instance(
+    default_database, default_restype_set
+):
+    from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
+
+    term = CartBondedEnergyTerm(default_database, device="cpu")
+    assert type(term).get_atom_unique_id_name(term, "ALA", "CA") == "UNIQUE_ID:ALA:CA"
+    assert type(term).get_atom_wildcard_id_name(term, "CA") == "WILDCARD_ID:CA"
+    assert type(term).get_atom_cross_id_name(term, "CA") == "CROSS_ID:CA"
+
+    dunbrack = DunbrackEnergyTerm(default_database, device="cpu")
+    block = default_restype_set.residue_types[0]
+    assert DunbrackEnergyTerm.get_torsion(dunbrack, "missing", block) is None
+
+
 @pytest.mark.parametrize(
     "module_name",
     [

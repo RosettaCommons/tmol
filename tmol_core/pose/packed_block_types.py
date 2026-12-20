@@ -138,6 +138,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     )
 
     def __attrs_post_init__(self) -> None:
+        self.active_block_types = tuple(self.active_block_types)
         self.device = self._backend().same_device(
             ("device", self.device), ("n_atoms", self.n_atoms)
         )
@@ -227,7 +228,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         *,
         device: Device | None = None,
     ) -> PackedBlockTypes:
-        """Pack residue-type metadata onto a concrete device."""
+        """Pack residue types in the given order, independent of later list edits."""
         limit = MAX_N_CONN
         overfull = [
             f"{bt.name} ({len(bt.connections)})"
@@ -243,9 +244,8 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         b = cls._class_backend(device)
         dev = b.resolve_device(device)
         is_jax = b.name == "jax"
-        active_seq = tuple(active_block_types) if is_jax else active_block_types
         host = PackedBlockTypesData.from_restypes(
-            chem_db, active_seq, min_n_conn=2 if is_jax else 1
+            chem_db, active_block_types, min_n_conn=2 if is_jax else 1
         )
         values: dict[str, Array] = {}
         for name in _ARRAY_FIELDS:
@@ -258,7 +258,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         return cls(
             chem_db=chem_db,
             restype_set=restype_set,
-            active_block_types=active_seq,
+            active_block_types=host.active_block_types,
             restype_index=None,
             max_n_atoms=host.max_n_atoms,
             max_n_bonds=host.max_n_bonds,
@@ -352,12 +352,20 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     def _to_numpy(cls, value: Any) -> numpy.ndarray:
         return backend_for_array(value).to_numpy(value)
 
+    @cached_property
+    def _name_to_ind(self):
+        # Keep ordinary lookups independent of pandas. Explicit indexes and
+        # ambiguous names need the original Index.get_indexer semantics.
+        if self._restype_index is not None:
+            return None
+        index = {rt.name: i for i, rt in enumerate(self.active_block_types)}
+        return index if len(index) == self.n_types else None
+
     def inds_for_restypes(self, res_types: Sequence[Any]) -> numpy.ndarray:
-        by_name = getattr(self, "_name_to_ind", None)
+        """Look up each name in the packed index, returning -1 for absent types."""
+        by_name = self._name_to_ind
         if by_name is None:
-            by_name = self._name_to_ind = {
-                rt.name: i for i, rt in enumerate(self.active_block_types)
-            }
+            return self.restype_index.get_indexer([rt.name for rt in res_types])
         return numpy.array(
             [by_name.get(rt.name, -1) for rt in res_types], dtype=numpy.int64
         )

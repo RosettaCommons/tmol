@@ -349,23 +349,21 @@ def test_source_hidden_substituents(branch):
         )
 
 
-def test_modified_native_atom_types_are_not_equivalent(backend, pbt):
+def test_modified_native_atom_types_are_not_equivalent(api, backend, pbt):
     import attr
 
-    def signs():
+    def signs(packed):
         if backend.framework == "torch":
             from tmol.io.details._canonical_details import _methyl_type_tables
 
-            return to_numpy(_methyl_type_tables(pbt)[1])
-        return methyl_type_tables_np(types, pbt.chem_db, pbt.max_n_atoms)[1]
+            return to_numpy(_methyl_type_tables(packed)[1])
+        return methyl_type_tables_np(
+            packed.active_block_types, packed.chem_db, packed.max_n_atoms
+        )[1]
 
-    types = (
-        pbt.active_block_types
-        if backend.framework == "torch"
-        else list(pbt.active_block_types)
-    )
-    changed = np.flatnonzero(signs())
-    assert len(changed)
+    types = list(pbt.active_block_types)
+    changed = np.flatnonzero(signs(pbt))
+    assert {types[i].base_name for i in changed} == {"VAL", "LEU"}
     for i in changed:
         bt = types[i]
         name = "CG1" if bt.base_name == "VAL" else "CD1"
@@ -373,9 +371,8 @@ def test_modified_native_atom_types_are_not_equivalent(backend, pbt):
             attr.evolve(a, atom_type="CH2") if a.name == name else a for a in bt.atoms
         )
         types[i] = attr.evolve(bt, atoms=atoms)
-    if backend.framework == "torch":
-        del pbt._methyl_type_tables
-    assert not signs()[changed].any()
+    modified = api.PackedBlockTypes.from_restypes(pbt.chem_db, types, device=pbt.device)
+    assert not signs(modified)[changed].any()
 
 
 _SWAP = np.array([0, 1, 3, 2])

@@ -235,11 +235,9 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
               if (!within_hbond_cutoff(H, A, data.global_params.max_ha_dis))
                 return;
               if constexpr (!Intra) {
-                // Preserve the established inter-residue roster indexing.
+                // Path distances are indexed by atom position in each tile.
                 if (common::count_pair::interres_separation<Tile>(
-                        data,
-                        first ? donor : acceptor,
-                        first ? acceptor : donor)
+                        data, first ? h : a, first ? a : h)
                     < 5)
                   return;
               }

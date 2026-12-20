@@ -1226,7 +1226,6 @@ class DunbrackEnergyTerm(EnergyTerm):
     _term_key = "dunbrack"
     score_only_in_no_grad = True
     device: torch.device
-    get_torsion = staticmethod(dunbrack_torsion)
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
@@ -1242,6 +1241,11 @@ class DunbrackEnergyTerm(EnergyTerm):
         self.device = device
         self._block_annotation_key = AnnotationKey.from_sources(param_db.scoring.dun)
         self._annotation_key = AnnotationKey.from_sources(self.global_params)
+
+    def get_torsion(
+        self, name: str, block_type: RefinedResidueType
+    ) -> numpy.ndarray | None:
+        return dunbrack_torsion(name, block_type)
 
     def _create_block_attrs(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
         return prepare_dunbrack_block(block_type, *self.global_params.block_parameters)

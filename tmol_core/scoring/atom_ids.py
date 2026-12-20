@@ -6,16 +6,13 @@ import numpy as np
 
 
 class AtomNames:
-    @staticmethod
-    def get_atom_unique_id_name(block_name: str, atom_name: str) -> str:
+    def get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str:
         return "UNIQUE_ID:" + block_name + ":" + atom_name
 
-    @staticmethod
-    def get_atom_wildcard_id_name(atom_name: str) -> str:
+    def get_atom_wildcard_id_name(self, atom_name: str) -> str:
         return "WILDCARD_ID:" + atom_name
 
-    @staticmethod
-    def get_atom_cross_id_name(atom_name: str) -> str:
+    def get_atom_cross_id_name(self, atom_name: str) -> str:
         return "CROSS_ID:" + atom_name
 
     def _create_uniq_and_wildcard_names_for_bt(self, block_type):
