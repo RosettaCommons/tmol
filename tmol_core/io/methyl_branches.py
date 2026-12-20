@@ -268,6 +268,8 @@ def build_methyl_branch_plan(  # noqa: C901
     types_arr = to_numpy(raw_types)
     if types_arr.ndim != 2 or types_arr.shape[0] != 1:
         raise ValueError("MethylBranch plan requires a single packed pose")
+    if native.bonds is None:
+        raise ValueError("Native topology must include bonds for branch qualification")
     adjacency, edge_order = _graph_from_biotite(native)
     native_cats = native.get_annotation_categories()
     native_has_ins = "ins_code" in native_cats

@@ -288,3 +288,80 @@ def test_sqlite_row_map_rejects_oversized_compressed_payload(tmp_path):
             _ = rows["bomb"]
     finally:
         rows.close()
+
+
+@pytest.mark.filterwarnings(
+    "ignore:This process.*multi-threaded.*fork:DeprecationWarning"
+)
+def test_store_and_sqlite_row_map_reset_after_fork(tmp_path):
+    import json
+    import os
+    import signal
+    import sqlite3
+    import zstandard
+
+    if not hasattr(os, "fork"):
+        pytest.skip("os.fork is unavailable on this platform")
+
+    db = tmp_path / "rows.sqlite"
+    cctx = zstandard.ZstdCompressor(level=3)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE rows "
+            "(key TEXT PRIMARY KEY, id TEXT NOT NULL, payload BLOB NOT NULL)"
+        )
+        for key in ("aa", "bb", "cc"):
+            payload = cctx.compress(
+                json.dumps({"key": key, "record": {"decoded_bytes": 1}}).encode("utf-8")
+            )
+            conn.execute("INSERT INTO rows VALUES (?, ?, ?)", (key, key, payload))
+        conn.commit()
+
+    class _ForkStore(_Store):
+        def __init__(self):
+            super().__init__(budget=2, cache_bytes=2)
+            self.rows = ts.SqliteRowMap(db, expected_count=3)
+
+        def _load_sync(self, key):
+            return self._load_plan_worker(key)[0]
+
+    store = _ForkStore()
+    try:
+        store.prefetch(["aa"])
+        assert store["aa"] == "aa"
+        # Leave an active prefetch future across fork.
+        store.prefetch(["bb"])
+
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(10)
+            try:
+                assert sorted(store.rows) == ["aa", "bb", "cc"]
+                assert store["bb"] == "bb"
+                store.prefetch(["cc"])
+                assert store["cc"] == "cc"
+                assert store.metadata("cc")["key"] == "cc"
+                store.close()
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+
+        # A child that closes immediately must not hang on parent worker threads.
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(10)
+            try:
+                store.close()
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+
+        # Parent store remains usable.
+        assert store["bb"] == "bb"
+        assert store["cc"] == "cc"
+    finally:
+        store.close()

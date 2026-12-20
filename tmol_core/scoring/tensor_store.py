@@ -146,19 +146,37 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
     def __init__(
         self, db_path: Path, *, expected_count: int, max_row_bytes: int = HEADER_LIMIT
     ) -> None:
+        self._db_path = db_path.resolve()
+        self._pid = os.getpid()
         self._count = expected_count
         self._max_row_bytes = max_row_bytes
         self._lock = threading.Lock()
         self._dctx = zstandard.ZstdDecompressor()
-        self._conn: sqlite3.Connection | None = sqlite3.connect(
-            f"{db_path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False
-        )
-        self._conn.execute("PRAGMA query_only = ON")
+        self._conn: sqlite3.Connection | None = self._connect()
         actual = self._conn.execute("SELECT COUNT(*) FROM rows").fetchone()
         if not actual or int(actual[0]) != expected_count:
             self._conn.close()
             raise ValueError("Tensor row SQLite count differs from manifest")
         self._fetch_row = lru_cache(maxsize=8192)(self._query_row)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            f"{self._db_path.as_uri()}?mode=ro", uri=True, check_same_thread=False
+        )
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+    def _ensure_process_local(self) -> None:
+        pid = os.getpid()
+        if self._pid == pid:
+            return
+        self._pid = pid
+        # Never reuse an inherited lock or SQLite connection across os.fork().
+        self._lock = threading.Lock()
+        self._dctx = zstandard.ZstdDecompressor()
+        self._fetch_row.cache_clear()
+        if self._conn is not None:
+            self._conn = self._connect()
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -166,6 +184,7 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         return self._conn
 
     def _query_row(self, key: str) -> dict[str, Any] | None:
+        self._ensure_process_local()
         with self._lock:
             cur = (
                 self._require_conn()
@@ -206,6 +225,7 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         return row
 
     def __iter__(self) -> Iterator[str]:
+        self._ensure_process_local()
         with self._lock:
             rows = self._require_conn().execute("SELECT key FROM rows ORDER BY key")
         while True:
@@ -218,6 +238,13 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
                 yield key
 
     def close(self) -> None:
+        pid = os.getpid()
+        if self._pid != pid:
+            self._pid = pid
+            self._lock = threading.Lock()
+            self._conn = None
+            self._fetch_row.cache_clear()
+            return
         with self._lock:
             if self._conn is not None:
                 self._conn.close()
@@ -758,6 +785,7 @@ class BaseEnergyTensorStore:
         self._init_backend_streams()
 
     def _init_cache(self, cache_bytes, batch_bytes, prefetch_workers):
+        self._pid = os.getpid()
         self.max_cached_gpu_bytes = cache_bytes
         self.max_batch_bytes = batch_bytes
         self.prefetch_workers = prefetch_workers
@@ -1027,7 +1055,32 @@ class BaseEnergyTensorStore:
         if seal:
             cls.seal(writer.root, runtime_id=runtime_id)
 
+    def _reset_after_fork(self) -> None:
+        pid = os.getpid()
+        if getattr(self, "_pid", pid) == pid:
+            return
+        self._pid = pid
+        # Forked children do not inherit live ThreadPoolExecutor workers, and
+        # inherited locks or pending futures from parent threads can deadlock.
+        self._prefetch_lock = threading.Lock()
+        self._bind_lock = threading.Lock()
+        self._prefetched = OrderedDict()
+        self._prefetched_bytes = 0
+        self._deferred_keys = None
+        if getattr(self, "_closed", False):
+            self._executor = None
+        else:
+            self._executor = (
+                ThreadPoolExecutor(
+                    max_workers=self.prefetch_workers,
+                    thread_name_prefix="tmol-energy-store",
+                )
+                if self.prefetch_workers > 0
+                else None
+            )
+
     def _require_open(self) -> None:
+        self._reset_after_fork()
         if getattr(self, "_closed", False):
             raise RuntimeError("EnergyTensorStore is closed")
 
@@ -1037,6 +1090,7 @@ class BaseEnergyTensorStore:
         return deepcopy(_flat_row(self.rows[key]))
 
     def stats(self) -> dict[str, int]:
+        self._reset_after_fork()
         # A binding in progress can still roll back its parameter conversions.
         with self._bind_lock:
             return {
@@ -1054,6 +1108,7 @@ class BaseEnergyTensorStore:
             }
 
     def clear_cache(self) -> None:
+        self._reset_after_fork()
         with self._bind_lock:
             self._packed_batches.clear()
             self._gpu_cache.clear()
@@ -1067,6 +1122,21 @@ class BaseEnergyTensorStore:
             fut.cancel()
 
     def close(self) -> None:
+        if getattr(self, "_pid", os.getpid()) != os.getpid():
+            # Inherited executor threads do not exist in a forked child; avoid
+            # waiting on them or acquiring inherited locks.
+            self._pid = os.getpid()
+            self._prefetch_lock = threading.Lock()
+            self._bind_lock = threading.Lock()
+            self._closed = True
+            self._executor = None
+            self._prefetched = OrderedDict()
+            self._prefetched_bytes = 0
+            self._deferred_keys = None
+            self.clear_cache()
+            if isinstance(self.rows, SqliteRowMap):
+                self.rows.close()
+            return
         with self._prefetch_lock:
             self._closed = True
             executor, self._executor = self._executor, None

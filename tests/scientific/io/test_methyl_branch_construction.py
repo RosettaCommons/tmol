@@ -654,3 +654,11 @@ def test_methyl_branch_validates_indices_and_sign(api):
     ):
         with pytest.raises(ValueError):
             api.io.MethylBranch(*bad)
+
+
+def test_build_methyl_branch_plan_requires_native_bonds(branch):
+    native, pose = branch
+    bondless = native.copy()
+    bondless.bonds = None
+    with pytest.raises(ValueError, match="Native topology must include bonds"):
+        build_methyl_branch_plan(bondless, pose)
