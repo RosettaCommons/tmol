@@ -623,7 +623,7 @@
 
 
 <div class="viewcode-block" id="PackerPalette">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerPalette">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PackerPalette</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Define which residue types may replace each original residue type.</span>
 
@@ -662,7 +662,7 @@
         <span class="k">return</span> <span class="n">be</span><span class="p">,</span> <span class="n">ann</span><span class="p">,</span> <span class="n">orig</span>
 
 <div class="viewcode-block" id="PackerPalette.block_types_from_original">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette.block_types_from_original">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerPalette.block_types_from_original">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">block_types_from_original</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">orig</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
@@ -697,7 +697,7 @@
 
 
 <div class="viewcode-block" id="PackerPalette.create_restrict_to_repacking_mask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette.create_restrict_to_repacking_mask">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerPalette.create_restrict_to_repacking_mask">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_restrict_to_repacking_mask</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">orig</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -716,7 +716,7 @@
 
 
 <div class="viewcode-block" id="PackerPalette.default_conformer_samplers">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette.default_conformer_samplers">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerPalette.default_conformer_samplers">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">default_conformer_samplers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">ConformerSampler</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return the default fallback sampler covering uncovered positions."""</span>
         <span class="c1"># Tasks own the list. The stateless, frozen sampler belongs to the palette.</span>
@@ -726,7 +726,7 @@
 
 
 <div class="viewcode-block" id="PackerTask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PackerTask</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Configure residue identities, conformers, and movable sites for packing."""</span>
 
@@ -742,7 +742,7 @@
         <span class="n">orig_block_type</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">be</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">))</span>
             <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"torch"</span>
-            <span class="k">else</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+            <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_orig_block_type</span> <span class="o">=</span> <span class="n">orig_block_type</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span> <span class="o">=</span> <span class="n">orig_block_type</span> <span class="o">&gt;=</span> <span class="mi">0</span>
@@ -785,25 +785,22 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"block_mask"</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
         <span class="n">be</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span>
-        <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">is_array</span><span class="p">(</span><span class="n">block_mask</span><span class="p">):</span>
+        <span class="n">on_device</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">is_array</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">on_device</span><span class="p">:</span>
             <span class="n">be</span><span class="o">.</span><span class="n">same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">))</span>
-            <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-                <span class="k">if</span> <span class="p">(</span>
-                    <span class="n">block_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="o">.</span><span class="n">shape</span>
-                    <span class="ow">or</span> <span class="ow">not</span> <span class="n">be</span><span class="o">.</span><span class="n">is_bool_dtype</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
-                <span class="p">):</span>
-                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                        <span class="s2">"block mask must be boolean with the pose/block shape"</span>
-                    <span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="k">assert</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="o">.</span><span class="n">shape</span>
+            <span class="n">is_bool</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">is_bool_dtype</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">block_mask</span> <span class="o">=</span> <span class="n">_runtime_to_numpy</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
+            <span class="n">is_bool</span> <span class="o">=</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">np</span><span class="o">.</span><span class="n">bool_</span>
+        <span class="n">shape</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">shape</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">is_bool</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> must be boolean with shape </span><span class="si">{</span><span class="n">shape</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">on_device</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">block_mask</span>
-        <span class="n">arr</span> <span class="o">=</span> <span class="n">_runtime_to_numpy</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">arr</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="o">.</span><span class="n">shape</span> <span class="ow">or</span> <span class="n">arr</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">np</span><span class="o">.</span><span class="n">bool_</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"block mask must be boolean with the pose/block shape"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">arr</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">block_mask</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_bind_pose</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_snapshot_host_topology</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_coordinate_shape</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span> <span class="o">=</span> <span class="p">(</span>
@@ -836,7 +833,7 @@
             <span class="p">)</span>
 
 <div class="viewcode-block" id="PackerTask.set_chi_sample_budget">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.set_chi_sample_budget">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.set_chi_sample_budget">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_chi_sample_budget</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set expansion/fallback budgets without mutating reusable samplers."""</span>
         <span class="n">expanded_limit</span><span class="p">,</span> <span class="n">limit</span> <span class="o">=</span> <span class="n">chi_sample_budget</span><span class="p">(</span><span class="n">expanded_limit</span><span class="p">,</span> <span class="n">limit</span><span class="p">)</span>
@@ -846,7 +843,7 @@
 
 
 <div class="viewcode-block" id="PackerTask.or_bump_check">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.or_bump_check">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.or_bump_check">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">or_bump_check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">setting</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Enable bump checking without allowing later calls to disable it."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_bump_check</span> <span class="o">|=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">setting</span><span class="p">)</span></div>
@@ -858,7 +855,7 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bump_check</span>
 
 <div class="viewcode-block" id="PackerTask.restrict_to_repacking">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.restrict_to_repacking">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.restrict_to_repacking">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">restrict_to_repacking</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Restrict selected blocks (or all blocks if omitted) to original name."""</span>
         <span class="n">restriction</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">restrict_to_repacking_masks</span>
@@ -872,7 +869,7 @@
 
 
 <div class="viewcode-block" id="PackerTask.restrict_absent_name3s">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.restrict_absent_name3s">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.restrict_absent_name3s">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">restrict_absent_name3s</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">name3s</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -906,17 +903,17 @@
 
 
 <div class="viewcode-block" id="PackerTask.disable_packing_by_block_mask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.disable_packing_by_block_mask">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">disable_packing_by_block_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.disable_packing_by_block_mask">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">disable_packing_by_block_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type_mask</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Disable packing at selected pose/block entries."""</span>
-        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_block_mask</span><span class="p">(</span><span class="n">block_mask</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"block_type_mask"</span><span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_block_mask</span><span class="p">(</span><span class="n">block_type_mask</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"block_type_mask"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">mask</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
         <span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="PackerTask.add_conformer_sampler">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.add_conformer_sampler">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.add_conformer_sampler">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_conformer_sampler</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Enable this sampler everywhere, expanding sampler bundles if supported."""</span>
         <span class="n">expand</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sampler</span><span class="p">,</span> <span class="s2">"expand_into_task"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
@@ -933,13 +930,13 @@
 
 
 <div class="viewcode-block" id="PackerTask.add_conformer_sampler_by_block_mask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.add_conformer_sampler_by_block_mask">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.add_conformer_sampler_by_block_mask">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_conformer_sampler_by_block_mask</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">block_type_mask</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Enable this sampler in the mask, extending any existing selection."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span>
-        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_block_mask</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_block_mask</span><span class="p">(</span><span class="n">block_type_mask</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"block_type_mask"</span><span class="p">)</span>
         <span class="n">index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">))</span>
         <span class="k">if</span> <span class="n">index</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">)]</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)</span>
@@ -958,7 +955,7 @@
 
 
 <div class="viewcode-block" id="PackerTask.disable_sampler_by_block_mask">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.disable_sampler_by_block_mask">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.disable_sampler_by_block_mask">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">disable_sampler_by_block_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Stop one sampler building rotamers for the masked blocks."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span>
@@ -974,14 +971,14 @@
 
 
 <div class="viewcode-block" id="PackerTask.or_expand_chi">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.or_expand_chi">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.or_expand_chi">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">or_expand_chi</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chi_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Request one extra standard-deviation sample for a chi torsion."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">or_expand_chi_to</span><span class="p">(</span><span class="n">chi_ind</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="PackerTask.or_expand_chi_to">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.or_expand_chi_to">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.or_expand_chi_to">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">or_expand_chi_to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chi_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">sample_level</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Raise a chi torsion's expansion level without lowering it."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span>

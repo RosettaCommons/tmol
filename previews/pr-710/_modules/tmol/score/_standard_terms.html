@@ -501,6 +501,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._constraint_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.constraints</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_geometric_constraint_groups</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">AnnotationKey</span><span class="p">,</span>
@@ -512,13 +513,15 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._atom_type_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeDependentTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._bond_dependent_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">BondDependentTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._chemical_database</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtomTypeParamResolver</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_score_bridge</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_score_bridge</span><span class="p">,</span> <span class="n">_ScoreKernels</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">bind_score_terms</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.backbone_torsion._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">BackboneTorsionParamResolver</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._convert_float64</span><span class="w"> </span><span class="kn">import</span> <span class="n">_convert_float64</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._scoring_module</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_coordinate_independent_score</span><span class="p">,</span>
     <span class="n">_iter_rotamer_dispatches</span><span class="p">,</span>
+    <span class="n">_parameter_versions</span><span class="p">,</span>
+    <span class="n">_parameters_changed</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.disulfide._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DisulfideGlobalParams</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.dunbrack._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DunbrackParamResolver</span>
@@ -533,7 +536,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.bonds</span><span class="w"> </span><span class="kn">import</span> <span class="n">native_bond_inputs</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.tensor_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_score_inputs</span><span class="p">,</span> <span class="n">rotamer_score_indices</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.streaming</span><span class="w"> </span><span class="kn">import</span> <span class="n">block_pair_count</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tiling</span><span class="w"> </span><span class="kn">import</span> <span class="n">tile_subset_indices</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring</span><span class="w"> </span><span class="kn">import</span> <span class="n">constraints</span> <span class="k">as</span> <span class="n">_cphys</span>
@@ -605,6 +607,13 @@
     <span class="n">MetalCoordinationPreparation</span><span class="p">,</span>
     <span class="n">validate_donors</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.plan</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">RotamerScoreInputs</span><span class="p">,</span>
+    <span class="n">elec_tables</span><span class="p">,</span>
+    <span class="n">ljlk_tables</span><span class="p">,</span>
+    <span class="n">pose_score_inputs</span><span class="p">,</span>
+    <span class="n">rotamer_score_indices</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.ref</span><span class="w"> </span><span class="kn">import</span> <span class="n">reference_energies</span>
 
 <span class="n">_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW</span> <span class="o">=</span> <span class="mi">32</span> <span class="o">*</span> <span class="mi">1024</span>
@@ -637,6 +646,28 @@
 <span class="w">    </span><span class="sd">"""Reuse the active tables without republishing every residue attribute."""</span>
     <span class="n">cached</span> <span class="o">=</span> <span class="n">_latest_annotation</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">key</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span> <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cached</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pair_parameters</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Share integer topology, but isolate editable tables from cached chemistry."""</span>
+    <span class="n">tables</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">tables</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_tensor</span><span class="p">(</span><span class="n">t</span><span class="p">)</span> <span class="ow">and</span> <span class="n">t</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">t</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
+            <span class="n">tables</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">t</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">tables</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">prepare</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Accept the original pose and annotation arguments in direct term calls."""</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">4</span><span class="p">],</span> <span class="n">PoseStack</span><span class="p">):</span>
+        <span class="c1"># HBond callers can omit the precomputed base indices.</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:])</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span> <span class="n">PoseStack</span><span class="p">):</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span> <span class="o">*</span><span class="n">prepare</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">]),</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:])</span>
+    <span class="k">if</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+        <span class="n">_convert_float64</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">args</span>
 
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
@@ -764,18 +795,13 @@
         <span class="n">global_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
             <span class="n">ljlk_global_columns</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">global_params</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">soft_repulsive</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
         <span class="p">)</span>
+        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_ensure_bondsep</span><span class="p">()</span>
         <span class="k">return</span> <span class="p">[</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
+            <span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
+            <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
-            <span class="n">ann</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-            <span class="n">ann</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-            <span class="n">ann</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">n_conn</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span>
-            <span class="n">ann</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
-            <span class="n">ann</span><span class="p">[</span><span class="mi">4</span><span class="p">],</span>
-            <span class="n">type_params</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">ann</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
+            <span class="o">*</span><span class="n">ljlk_tables</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="o">*</span><span class="n">ann</span><span class="p">[</span><span class="mi">2</span><span class="p">:],</span> <span class="n">type_params</span><span class="p">),</span>
             <span class="n">global_params</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">,</span>
         <span class="p">]</span></div>
@@ -942,19 +968,15 @@
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">key</span> <span class="o">=</span> <span class="n">_elec_key</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
         <span class="n">p</span> <span class="o">=</span> <span class="n">_scoring_annotation</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">,</span> <span class="s2">"_elec_annotation"</span><span class="p">,</span> <span class="n">key</span><span class="p">)</span>
-        <span class="k">return</span> <span class="p">[</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
+        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_ensure_bondsep</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">_pair_parameters</span><span class="p">(</span>
+            <span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
+            <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">charges</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">n_conn</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">inter</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">intra</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">all_ligand_typed</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">elec_tables</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">p</span><span class="p">),</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_scoring_global_params</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">,</span>
-        <span class="p">]</span></div>
+        <span class="p">)</span></div>
 
 
 
@@ -963,15 +985,17 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_hbond_base_arguments</span><span class="p">(</span><span class="n">common_args</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">):</span>
-    <span class="k">return</span> <span class="p">(</span>
-        <span class="o">*</span><span class="n">common_args</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
-        <span class="o">*</span><span class="n">common_args</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">8</span><span class="p">],</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-        <span class="o">*</span><span class="n">native_bond_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
-        <span class="o">*</span><span class="n">hbond_base_tiles</span><span class="p">(</span><span class="n">_hbond_tiles</span><span class="p">(</span><span class="n">hb</span><span class="p">)),</span>
-        <span class="n">hb</span><span class="o">.</span><span class="n">is_hydrogen</span><span class="p">,</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_hbond_bases</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">connections</span><span class="p">,</span> <span class="n">bonds</span><span class="p">,</span> <span class="n">tiles</span><span class="p">,</span> <span class="n">is_hydrogen</span><span class="p">):</span>
+    <span class="n">args</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
+        <span class="o">*</span><span class="n">common</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">8</span><span class="p">],</span>
+        <span class="n">connections</span><span class="p">,</span>
+        <span class="o">*</span><span class="n">bonds</span><span class="p">,</span>
+        <span class="o">*</span><span class="n">hbond_base_tiles</span><span class="p">(</span><span class="n">tiles</span><span class="p">),</span>
+        <span class="n">is_hydrogen</span><span class="p">,</span>
     <span class="p">)</span>
+    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+        <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span><span class="kc">False</span><span class="p">,</span> <span class="n">args</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
@@ -985,10 +1009,13 @@
             <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
             <span class="o">*</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">rotamer_score_indices</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">)),</span>
         <span class="p">)</span>
-    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-        <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span>
-            <span class="kc">False</span><span class="p">,</span> <span class="n">_hbond_base_arguments</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">)</span>
-        <span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">_hbond_bases</span><span class="p">(</span>
+        <span class="n">common</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+        <span class="n">native_bond_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
+        <span class="n">_hbond_tiles</span><span class="p">(</span><span class="n">hb</span><span class="p">),</span>
+        <span class="n">hb</span><span class="o">.</span><span class="n">is_hydrogen</span><span class="p">,</span>
+    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="HBondEnergyTerm">
@@ -1009,7 +1036,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span> <span class="o">=</span> <span class="n">CompactedHBondDatabase</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_param_tables_by_dtype</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)()</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
@@ -1018,29 +1044,27 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">pose_score_hbond</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepared_kernels</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_ScoreKernels</span><span class="p">(</span>
+            <span class="bp">cls</span><span class="o">.</span><span class="n">_score_hbond_pose</span><span class="p">,</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_score_hbond_rotamers</span><span class="p">,</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_iter_hbond_scores</span>
+        <span class="p">)</span>
 
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">rotamer_score_hbond</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_score_hbond</span>
 
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_packing_rotamer_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">iter_packing_rotamer_scores</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotamer_score_hbond</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_packing_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">iter_packing_rotamer_scores</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_param_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords_dtype</span><span class="p">):</span>
-        <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_tables_by_dtype</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">coords_dtype</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">tables</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">poly</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">pair_poly_table</span>
-            <span class="k">if</span> <span class="n">poly</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"mps"</span><span class="p">:</span>
-                <span class="n">poly</span> <span class="o">=</span> <span class="n">poly</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-            <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_tables_by_dtype</span><span class="p">[</span><span class="n">coords_dtype</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">pair_param_table</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords_dtype</span><span class="p">),</span>
-                <span class="n">poly</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">global_param_table</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords_dtype</span><span class="p">),</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="n">tables</span>
+        <span class="n">db</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">pair_param_table</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords_dtype</span><span class="p">),</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">pair_poly_table</span><span class="p">,</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">global_param_table</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords_dtype</span><span class="p">),</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_poses</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
@@ -1052,33 +1076,34 @@
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">):</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">params</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">22</span> <span class="ow">and</span> <span class="n">params</span><span class="p">[</span><span class="mi">22</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="c1"># The native score gathers base coordinates by index.</span>
-            <span class="n">bases</span> <span class="o">=</span> <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span> <span class="n">params</span><span class="p">[</span><span class="mi">22</span><span class="p">]</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="c1"># Older archives predate the base index table.</span>
-            <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-                <span class="n">bases</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span>
-                    <span class="kc">True</span><span class="p">,</span>
-                    <span class="p">(</span>
-                        <span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
-                        <span class="o">*</span><span class="n">common</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">8</span><span class="p">],</span>
-                        <span class="n">params</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-                        <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">9</span><span class="p">],</span>
-                        <span class="o">*</span><span class="n">hbond_base_tiles</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="mi">10</span><span class="p">:</span><span class="mi">17</span><span class="p">]),</span>
-                        <span class="n">params</span><span class="p">[</span><span class="mi">17</span><span class="p">],</span>
-                    <span class="p">),</span>
-                <span class="p">)</span>
+        <span class="c1"># The native score gathers the current base coordinates by index.</span>
+        <span class="n">bases</span> <span class="o">=</span> <span class="n">params</span><span class="p">[</span><span class="mi">22</span><span class="p">]</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">params</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">22</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">bases</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">bases</span> <span class="o">=</span> <span class="n">_hbond_bases</span><span class="p">(</span>
+                <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">9</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="mi">10</span><span class="p">:</span><span class="mi">17</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="mi">17</span><span class="p">]</span>
+            <span class="p">)</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="o">*</span><span class="n">common</span><span class="p">,</span>
             <span class="o">*</span><span class="n">params</span><span class="p">[:</span><span class="mi">21</span><span class="p">],</span>
-            <span class="o">*</span><span class="n">bases</span><span class="p">,</span>
+            <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span>
+            <span class="n">bases</span><span class="p">,</span>
             <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)(),</span>
             <span class="n">block_pair</span><span class="p">,</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_pose</span><span class="p">(</span><span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_rotamers</span><span class="p">(</span>
+            <span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">iter_packing_rotamer_scores</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_hbond_scores</span><span class="p">(</span><span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">))</span>
+
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_hbond</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_hbond_pose</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">neighbors</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">13</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">pose</span><span class="p">(</span>
             <span class="o">*</span><span class="bp">cls</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">pairs</span><span class="p">),</span>
@@ -1087,14 +1112,14 @@
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_hbond</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_hbond_rotamers</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">14</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span>
             <span class="o">*</span><span class="bp">cls</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">pairs</span><span class="p">),</span> <span class="n">indices</span>
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">iter_packing_rotamer_scores</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_hbond_scores</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">topology_only</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">14</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
         <span class="n">prep</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">pairs</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">_iter_rotamer_dispatches</span><span class="p">(</span>
@@ -1111,8 +1136,13 @@
         <span class="k">if</span> <span class="n">hb</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
             <span class="n">hb</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">hbpbt_params</span>
-        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
-        <span class="k">return</span> <span class="p">[</span>
+        <span class="n">bases</span> <span class="o">=</span> <span class="n">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">bases</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_parameters</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">bases</span><span class="p">):</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_ensure_bondsep</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">_pair_parameters</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
@@ -1122,10 +1152,8 @@
             <span class="n">hb</span><span class="o">.</span><span class="n">is_hydrogen</span><span class="p">,</span>
             <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_tables</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span>
             <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_hbond_allow_split_pairs"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
-            <span class="n">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span>
-        <span class="p">]</span>
+            <span class="n">bases</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_attrs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
@@ -1151,7 +1179,7 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">_LKBallRotamers</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Reuse waters across packing pages within one rendered scorer."""</span>
 
-    <span class="n">ops</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="n">ops</span><span class="p">:</span> <span class="n">_ScoreKernels</span>
     <span class="n">_cache</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_discard</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">owner</span><span class="p">):</span>
@@ -1164,19 +1192,26 @@
         <span class="n">keep</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">coords</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span>
         <span class="p">)</span>
+        <span class="c1"># Water geometry depends on the global parameters and three torsion</span>
+        <span class="c1"># tables. Double-precision calls can also replace these tensors.</span>
+        <span class="k">if</span> <span class="n">keep</span><span class="p">:</span>
+            <span class="n">tables</span> <span class="o">=</span> <span class="n">_parameter_versions</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="mi">16</span><span class="p">:</span><span class="mi">20</span><span class="p">])</span>
+            <span class="n">keep</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">_parameters_changed</span><span class="p">(</span><span class="n">tables</span><span class="p">)</span>
         <span class="n">cached</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cache</span> <span class="k">if</span> <span class="n">keep</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">0</span><span class="p">]()</span> <span class="ow">is</span> <span class="n">coords</span>
             <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">coords</span><span class="o">.</span><span class="n">_version</span>
+            <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">==</span> <span class="n">tables</span>
         <span class="p">):</span>
-            <span class="n">waters</span> <span class="o">=</span> <span class="n">cached</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
+            <span class="n">waters</span> <span class="o">=</span> <span class="n">cached</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">waters</span> <span class="o">=</span> <span class="n">LKBallEnergyTerm</span><span class="o">.</span><span class="n">_generate_waters</span><span class="p">((</span><span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="o">*</span><span class="n">params</span><span class="p">[:</span><span class="mi">20</span><span class="p">]))</span>
             <span class="k">if</span> <span class="n">keep</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_cache</span> <span class="o">=</span> <span class="p">(</span>
                     <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_discard</span><span class="p">),</span>
                     <span class="n">coords</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
+                    <span class="n">tables</span><span class="p">,</span>
                     <span class="n">waters</span><span class="p">,</span>
                 <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span>
@@ -1233,12 +1268,14 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">pose_score_lk_ball</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepared_kernels</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_ScoreKernels</span><span class="p">(</span><span class="bp">cls</span><span class="o">.</span><span class="n">_score_lk_ball_pose</span><span class="p">,</span> <span class="n">_LKBallRotamers</span><span class="p">(</span><span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="p">))</span>
 
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_LKBallRotamers</span><span class="p">(</span><span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_score_lk_ball</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotamer_score_lk_ball</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LKBallBlockTypeParams</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span><span class="o">.</span><span class="n">validate_block_type</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
@@ -1325,8 +1362,18 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_generate_waters</span><span class="p">(</span><span class="n">args</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"water_gen"</span><span class="p">)(</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_lk_ball</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_lk_ball_pose</span><span class="p">(</span>
+            <span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_parameters</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_lk_ball</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_kernels</span><span class="p">()</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span>
+            <span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_parameters</span><span class="p">)</span>
+        <span class="p">)</span>
+
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_lk_ball</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_lk_ball_pose</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">neighbors</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">13</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
         <span class="n">groups</span> <span class="o">=</span> <span class="n">params</span><span class="p">[</span><span class="mi">29</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">groups</span> <span class="ow">is</span> <span class="kc">False</span><span class="p">:</span>
@@ -1350,8 +1397,12 @@
         <span class="k">if</span> <span class="n">hb</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">lk</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">lk</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
             <span class="n">hb</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">hbpbt_params</span>
-        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
-        <span class="k">return</span> <span class="p">[</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_parameters</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">lk</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_lk_ball_parameters</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">lk</span><span class="p">):</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_ensure_bondsep</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">_pair_parameters</span><span class="p">(</span>
             <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_water_parameters</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">),</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
@@ -1361,7 +1412,7 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">,</span>
             <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_lk_ball_no_lockstep"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
             <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_lk_ball_allow_split_backward"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
-        <span class="p">]</span></div>
+        <span class="p">)</span></div>
 
 
 
@@ -1664,8 +1715,9 @@
             <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">,</span> <span class="s2">"_backbone_torsion_annotation"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="p">[</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">connection_inputs</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+            <span class="p">),</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
             <span class="o">*</span><span class="n">bp</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">rama_tables</span><span class="p">,</span>
@@ -1682,6 +1734,7 @@
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"dunbrack"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">get_torsion</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">dunbrack_torsion</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1766,6 +1819,8 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">_PaletteEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Bind shared palette tables with device-aware Torch annotation lifetimes."""</span>
 
+    <span class="n">_block_fields</span> <span class="o">=</span> <span class="p">()</span>
+
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">):</span>
@@ -1777,7 +1832,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_host</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">_host"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-        <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
+        <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tables</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
+        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">tables</span><span class="o">.</span><span class="n">values</span><span class="p">())</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">tables</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="n">tables</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">):</span>
         <span class="n">key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">param_db</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">preparation_settings</span><span class="p">)</span>
         <span class="p">)</span>
@@ -1795,13 +1853,10 @@
             <span class="n">pbt</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span>
             <span class="n">key</span><span class="p">,</span>
-            <span class="nb">tuple</span><span class="p">(</span><span class="n">fields</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span>
+            <span class="n">fields</span><span class="p">,</span>
             <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">fields</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">),</span>
+            <span class="n">block_fields</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_block_fields</span><span class="p">,</span>
         <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">):</span>
-        <span class="n">arrays</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_host</span><span class="p">),</span> <span class="n">arrays</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_term_is_invariant_zero</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">applies_to_pose</span><span class="p">(</span>
@@ -1839,13 +1894,17 @@
             <span class="n">connection_atoms</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">,</span>
             <span class="n">downstream</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span> <span class="o">*</span><span class="n">inputs</span><span class="p">]</span>
+        <span class="n">topology</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native</span><span class="o">.</span><span class="n">connection_inputs</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">[</span><span class="o">*</span><span class="n">topology</span><span class="p">,</span> <span class="o">*</span><span class="n">inputs</span><span class="p">]</span>
 
 
 <div class="viewcode-block" id="DisulfideEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.DisulfideEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">DisulfideEnergyTerm</span><span class="p">(</span><span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">DisulfidePreparation</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"disulfide"</span>
+    <span class="n">_block_fields</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"disulfide_connections"</span><span class="p">,)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1856,9 +1915,6 @@
             <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">disulfide</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_block_annotation_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
-            <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,)</span>
-        <span class="p">)</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
 
@@ -1872,36 +1928,16 @@
             <span class="n">attr</span><span class="o">=</span><span class="s2">"disulfide_connections"</span><span class="p">,</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_native</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_connection_tables</span><span class="p">(</span>
+            <span class="n">pbt</span><span class="p">,</span> <span class="nb">map</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">setup_block_type</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
+        <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_packed_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">():</span>
-            <span class="n">host</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_connection_tables</span><span class="p">(</span>
-                <span class="n">pbt</span><span class="p">,</span> <span class="nb">map</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">setup_block_type</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="n">_set_attrs</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">host</span><span class="o">.</span><span class="n">items</span><span class="p">()})</span>
-            <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">disulfide_bt_is_mirrored</span>
-
-        <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span>
-            <span class="n">build</span><span class="p">,</span>
-            <span class="n">fields</span><span class="o">=</span><span class="p">(</span>
-                <span class="s2">"disulfide_conns"</span><span class="p">,</span>
-                <span class="s2">"disulfide_bt_is_mirrored"</span><span class="p">,</span>
-                <span class="s2">"_disulfide_parameter_signs"</span><span class="p">,</span>
-            <span class="p">),</span>
-            <span class="n">block_fields</span><span class="o">=</span><span class="p">(</span><span class="s2">"disulfide_connections"</span><span class="p">,),</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">):</span>
-        <span class="k">return</span> <span class="p">{</span>
-            <span class="s2">"disulfide_conns"</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">disulfide_conns</span><span class="p">,</span>
-            <span class="s2">"_disulfide_parameter_signs"</span><span class="p">:</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_disulfide_parameter_signs</span><span class="p">,</span>
-        <span class="p">}</span>
+        <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tables</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">tables</span><span class="p">[</span><span class="s2">"disulfide_conns"</span><span class="p">],</span> <span class="n">tables</span><span class="p">[</span><span class="s2">"disulfide_bt_is_mirrored"</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_parameter_values</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tables</span><span class="p">):</span>
         <span class="c1"># Keep edits to the live Torch parameters visible at render time.</span>
@@ -1910,14 +1946,7 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">global_params</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">global_params</span><span class="o">.</span><span class="n">shift</span><span class="p">)</span>
             <span class="p">),</span>
             <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="c1"># Preserve the leading block-type tensor in the original Torch layout.</span>
-        <span class="k">return</span> <span class="p">[</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
-            <span class="o">*</span><span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">get_score_term_attributes</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-        <span class="p">]</span></div>
+        <span class="p">)</span></div>
 
 
 
@@ -1962,12 +1991,10 @@
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_eval_residue_energy_for_pose</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_eval_residue_energy_for_rotamers</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepared_kernels</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_ScoreKernels</span><span class="p">(</span>
+            <span class="n">_eval_residue_energy_for_pose</span><span class="p">,</span> <span class="n">_eval_residue_energy_for_rotamers</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
         <span class="n">values</span> <span class="o">=</span> <span class="n">_scoring_annotation</span><span class="p">(</span>
@@ -2021,10 +2048,10 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_torsion</span><span class="p">(</span><span class="n">atoms</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_torsion</span><span class="p">(</span><span class="n">tensor</span><span class="p">):</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_get_torsion_angle</span>
 
-    <span class="k">return</span> <span class="n">_get_torsion_angle</span><span class="p">(</span><span class="n">atoms</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_get_torsion_angle</span><span class="p">(</span><span class="n">tensor</span><span class="p">)</span>
 
 
 <span class="n">_CONSTRAINT_OPS</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">ConstraintOps</span><span class="p">(</span>
@@ -2040,31 +2067,91 @@
 
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">slots</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_ConstraintScoringPlan</span><span class="p">:</span>
-    <span class="n">function_rows</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
+    <span class="n">groups</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">Callable</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
+    <span class="n">atoms</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
     <span class="n">pose_rows</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
+    <span class="n">fixed_counts</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">cs</span><span class="p">:</span> <span class="n">ConstraintSet</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">:</span> <span class="nb">int</span><span class="p">):</span>
-        <span class="n">fn_inds</span> <span class="o">=</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_function_inds</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">cs</span><span class="p">:</span> <span class="n">ConstraintSet</span><span class="p">):</span>
+        <span class="n">groups</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">poses</span> <span class="o">=</span> <span class="n">prepare_geometric_constraint_groups</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">cs</span><span class="p">)</span>
+        <span class="n">indices</span> <span class="o">=</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">indices</span><span class="o">.</span><span class="n">numel</span><span class="p">():</span>
+            <span class="c1"># Legacy Torch callbacks index (-1, -1, -1) relative to the last block.</span>
+            <span class="n">indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                <span class="n">indices</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">rot_coord_offset</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">indices</span>
+            <span class="p">)</span>
         <span class="n">fn_rows</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">rows</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">))</span>
-            <span class="k">if</span> <span class="p">(</span><span class="n">rows</span> <span class="o">:=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">fn_inds</span> <span class="o">==</span> <span class="n">i</span><span class="p">)</span><span class="o">.</span><span class="n">flatten</span><span class="p">())</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span>
+            <span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">))</span> <span class="k">for</span> <span class="n">fn</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">groups</span>
         <span class="p">)</span>
-        <span class="n">n</span> <span class="o">=</span> <span class="n">fn_inds</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">pose</span> <span class="o">=</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_unique_blocks</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">long</span><span class="p">()</span>
-        <span class="n">counts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">bincount</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">minlength</span><span class="o">=</span><span class="n">n_poses</span><span class="p">)</span>
-        <span class="n">order</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">stable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-        <span class="n">starts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-</span> <span class="n">counts</span>
-        <span class="n">slot</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-</span> <span class="n">starts</span><span class="p">[</span><span class="n">pose</span><span class="p">[</span><span class="n">order</span><span class="p">]]</span>
-        <span class="n">pose_rows</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">max</span><span class="p">())</span> <span class="k">if</span> <span class="n">n</span> <span class="k">else</span> <span class="mi">0</span><span class="p">),</span>
-            <span class="n">n</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="c1"># Pad each pose with a sentinel row whose score is zero.</span>
+        <span class="n">counts</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">bincount</span><span class="p">(</span><span class="n">poses</span><span class="p">,</span> <span class="n">minlength</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">)</span>
+        <span class="n">width</span> <span class="o">=</span> <span class="n">counts</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="n">pose_rows</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">width</span><span class="p">),</span> <span class="nb">len</span><span class="p">(</span><span class="n">poses</span><span class="p">),</span> <span class="n">numpy</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">pose_rows</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">width</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">counts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]]</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span>
+            <span class="n">poses</span><span class="p">,</span> <span class="n">kind</span><span class="o">=</span><span class="s2">"stable"</span>
         <span class="p">)</span>
-        <span class="n">pose_rows</span><span class="p">[</span><span class="n">pose</span><span class="p">[</span><span class="n">order</span><span class="p">],</span> <span class="n">slot</span><span class="p">]</span> <span class="o">=</span> <span class="n">order</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">fn_rows</span><span class="p">,</span> <span class="n">pose_rows</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
+            <span class="n">fn_rows</span><span class="p">,</span>
+            <span class="n">indices</span><span class="p">,</span>
+            <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">pose_rows</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">,</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">groups</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Gather in input row order so repeated atoms accumulate gradients in that order."""</span>
+    <span class="n">xyz</span> <span class="o">=</span> <span class="n">coords</span><span class="p">[</span><span class="n">atoms</span><span class="p">]</span>
+    <span class="n">scores</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">params</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">fn</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">groups</span><span class="p">:</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">constraint_scores</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">xyz</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="n">rows</span><span class="p">])</span>
+        <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">index_put</span><span class="p">((</span><span class="n">rows</span><span class="p">,),</span> <span class="n">values</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">scores</span><span class="o">.</span><span class="n">dtype</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">scores</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_empty_constraints</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shape</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">_coordinate_independent_score</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">),</span> <span class="n">materialize</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">),</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_constraint_candidates</span><span class="p">(</span>
+    <span class="n">coords</span><span class="p">,</span> <span class="n">cs</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">starts</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expanded</span><span class="p">,</span> <span class="n">groups</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Expand a rotamer layout or a direct call without a prepared pose."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_expand_constraint_candidates</span>
+
+    <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">cs</span><span class="o">.</span><span class="n">n_constraints</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_empty_constraints</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span>
+    <span class="n">dev</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">exec_dev</span> <span class="o">=</span> <span class="n">dev</span> <span class="k">if</span> <span class="n">dev</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+    <span class="n">inputs</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">cs</span><span class="o">.</span><span class="n">constraint_atoms</span><span class="p">,</span>
+        <span class="n">cs</span><span class="o">.</span><span class="n">constraint_num_unique_blocks</span><span class="p">,</span>
+        <span class="n">cs</span><span class="o">.</span><span class="n">constraint_unique_blocks</span><span class="p">,</span>
+        <span class="n">offsets</span><span class="p">,</span>
+        <span class="n">counts</span><span class="p">,</span>
+        <span class="n">starts</span><span class="p">,</span>
+    <span class="p">]</span>
+    <span class="k">if</span> <span class="n">groups</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">inputs</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">groups</span><span class="p">)</span>
+    <span class="n">atoms</span><span class="p">,</span> <span class="n">sources</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">_expand_constraint_candidates</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">exec_dev</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">inputs</span><span class="p">],</span> <span class="n">expanded</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">functions</span> <span class="o">=</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_function_inds</span><span class="p">[</span><span class="n">sources</span><span class="p">]</span>
+    <span class="n">callbacks</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">rows</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">fn</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">rows</span> <span class="o">:=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">functions</span> <span class="o">==</span> <span class="n">i</span><span class="p">)</span><span class="o">.</span><span class="n">flatten</span><span class="p">())</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span>
+    <span class="p">)</span>
+    <span class="n">scores</span> <span class="o">=</span> <span class="n">_constraint_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_params</span><span class="p">[</span><span class="n">sources</span><span class="p">],</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">callbacks</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">scores</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">indices</span><span class="o">.</span><span class="n">T</span>
 
 
 <div class="viewcode-block" id="ConstraintEnergyTerm">
@@ -2086,6 +2173,12 @@
     <span class="n">_constraint_ops</span> <span class="o">=</span> <span class="n">_CONSTRAINT_OPS</span>
     <span class="n">get_torsion_angle_test</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_constraint_torsion</span><span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">block_pair_score_term_is_invariant_zero_off_diagonal</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="c1"># A distance or angle restraint may connect different blocks.</span>
+        <span class="k">return</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">get_constraint_set</span><span class="p">()</span> <span class="ow">is</span> <span class="kc">None</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_constraint_pose_scores_positional</span>
 
@@ -2093,9 +2186,16 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_rotamer_scores</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">constraint_rotamer_scores</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="o">*</span><span class="n">score_args</span><span class="p">,</span> <span class="n">output_bp</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:])</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_pose_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">score_args</span><span class="p">,</span> <span class="n">output_block_pair_energies</span><span class="o">=</span><span class="n">output_bp</span><span class="p">,</span> <span class="n">_sparse_rotamers</span><span class="o">=</span><span class="kc">True</span>
+        <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">common</span><span class="p">,</span> <span class="n">cs</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">args</span>
+        <span class="n">rot</span> <span class="o">=</span> <span class="n">RotamerScoreInputs</span><span class="p">(</span><span class="o">*</span><span class="n">common</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_constraint_candidates</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span>
+            <span class="n">cs</span><span class="p">,</span>
+            <span class="n">rot</span><span class="o">.</span><span class="n">coord_offset_for_rot</span><span class="p">,</span>
+            <span class="n">rot</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">,</span>
+            <span class="n">rot</span><span class="o">.</span><span class="n">rot_offset_for_block</span><span class="p">,</span>
+            <span class="n">expanded</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">groups</span><span class="o">=</span><span class="n">rot</span><span class="o">.</span><span class="n">group_for_block</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_constraint_pose_scores_positional</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
@@ -2110,12 +2210,14 @@
         <span class="n">cs</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">get_constraint_set</span><span class="p">()</span>
         <span class="k">return</span> <span class="p">[</span>
             <span class="n">cs</span><span class="p">,</span>
-            <span class="p">(</span>
-                <span class="kc">None</span>
-                <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="kc">None</span>
-                <span class="k">else</span> <span class="n">_ConstraintScoringPlan</span><span class="o">.</span><span class="n">build</span><span class="p">(</span><span class="n">cs</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">)</span>
-            <span class="p">),</span>
+            <span class="kc">None</span> <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_ConstraintScoringPlan</span><span class="o">.</span><span class="n">build</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">cs</span><span class="p">),</span>
         <span class="p">]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">):</span>
+        <span class="n">cs</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">get_constraint_set</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">prepare_geometric_constraint_groups</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">cs</span><span class="p">,</span> <span class="n">rotamers</span><span class="o">=</span><span class="n">rotamer_set</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">cs</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">constraint_pose_scores</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -2130,7 +2232,7 @@
         <span class="n">n_rots_for_pose</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">rot_offset_for_pose</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">n_rots_for_block</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">rot_offset_for_block_2</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">rot_offset_for_block______2</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
         <span class="n">max_n_rots_per_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">constraint_set</span><span class="p">:</span> <span class="n">ConstraintSet</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">plan</span><span class="p">:</span> <span class="n">_ConstraintScoringPlan</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
@@ -2138,76 +2240,47 @@
         <span class="n">output_block_pair_energies</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">_sparse_rotamers</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span>
-        <span class="n">empty_idx</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">_sparse_rotamers</span> <span class="ow">or</span> <span class="p">(</span>
-                <span class="n">output_block_pair_energies</span> <span class="ow">and</span> <span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="o">.</span><span class="n">item</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">1</span>
-            <span class="p">):</span>
-                <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span> <span class="n">empty_idx</span>
-            <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span> <span class="o">=</span> <span class="n">first_rot_block_type</span><span class="o">.</span><span class="n">shape</span>
-            <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span><span class="p">,</span> <span class="n">max_b</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">output_block_pair_energies</span>
-                <span class="k">else</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span> <span class="n">empty_idx</span>
-
+        <span class="c1"># A rendered pose has exactly one conformer per block. Only direct</span>
+        <span class="c1"># calls with a different layout need to inspect the device counts.</span>
         <span class="n">has_rotamers</span> <span class="o">=</span> <span class="n">_sparse_rotamers</span> <span class="ow">or</span> <span class="p">(</span>
-            <span class="n">output_block_pair_energies</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">((</span><span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
+            <span class="n">output_block_pair_energies</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">n_rots_for_block</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">fixed_counts</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span>
+            <span class="ow">and</span> <span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="o">.</span><span class="n">item</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">1</span>
         <span class="p">)</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_expand_constraint_candidates</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span> <span class="o">=</span> <span class="n">first_rot_block_type</span><span class="o">.</span><span class="n">shape</span>
+        <span class="k">if</span> <span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">n_constraints</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="k">if</span> <span class="n">has_rotamers</span> <span class="k">else</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">output_block_pair_energies</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">has_rotamers</span><span class="p">:</span>
+                <span class="n">shape</span> <span class="o">+=</span> <span class="p">(</span><span class="n">max_b</span><span class="p">,</span> <span class="n">max_b</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">_empty_constraints</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shape</span><span class="p">)</span>
 
-        <span class="n">exec_dev</span> <span class="o">=</span> <span class="n">dev</span> <span class="k">if</span> <span class="n">dev</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
-        <span class="n">inputs</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_atoms</span><span class="p">,</span>
-            <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_num_unique_blocks</span><span class="p">,</span>
-            <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_unique_blocks</span><span class="p">,</span>
-            <span class="n">rot_coord_offset</span><span class="p">,</span>
-            <span class="n">n_rots_for_block</span><span class="p">,</span>
-            <span class="n">rot_offset_for_block</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">rot_atoms</span><span class="p">,</span> <span class="n">src_rows</span><span class="p">,</span> <span class="n">rot_inds</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">_expand_constraint_candidates</span><span class="p">(</span>
-                <span class="o">*</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">exec_dev</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">inputs</span><span class="p">),</span> <span class="n">has_rotamers</span>
+        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">has_rotamers</span><span class="p">:</span>
+            <span class="n">values</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="n">_constraint_candidates</span><span class="p">(</span>
+                <span class="n">coords</span><span class="p">,</span>
+                <span class="n">constraint_set</span><span class="p">,</span>
+                <span class="n">rot_coord_offset</span><span class="p">,</span>
+                <span class="n">n_rots_for_block</span><span class="p">,</span>
+                <span class="n">rot_offset_for_block</span><span class="p">,</span>
+                <span class="n">expanded</span><span class="o">=</span><span class="n">has_rotamers</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">fn_inds</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_function_inds</span><span class="p">[</span><span class="n">src_rows</span><span class="p">]</span>
-        <span class="n">params</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_params</span><span class="p">[</span><span class="n">src_rows</span><span class="p">]</span>
-        <span class="n">atom_coords</span> <span class="o">=</span> <span class="n">coords</span><span class="p">[</span><span class="n">rot_atoms</span><span class="o">.</span><span class="n">flatten</span><span class="p">()]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span>
-            <span class="n">rot_atoms</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">rot_atoms</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="mi">3</span>
-        <span class="p">)</span>
-        <span class="n">scores</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">fn_inds</span><span class="p">),),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
-        <span class="n">fn_rows</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">function_rows</span>
-            <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">has_rotamers</span>
-            <span class="k">else</span> <span class="p">[</span>
-                <span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">fn_inds</span> <span class="o">==</span> <span class="n">i</span><span class="p">)</span><span class="o">.</span><span class="n">flatten</span><span class="p">())</span>
-                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">))</span>
-            <span class="p">]</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">ind</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">fn_rows</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">rows</span><span class="o">.</span><span class="n">numel</span><span class="p">():</span>
-                <span class="n">res</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">constraint_scores</span><span class="p">(</span>
-                    <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">[</span><span class="n">ind</span><span class="p">],</span>
-                    <span class="n">atom_coords</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span>
-                    <span class="n">params</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span>
-                <span class="p">)</span>
-                <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">index_put</span><span class="p">((</span><span class="n">rows</span><span class="p">,),</span> <span class="n">res</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">scores</span><span class="o">.</span><span class="n">dtype</span><span class="p">))</span>
-
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">has_rotamers</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_block_pair_energies</span> <span class="ow">and</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">has_rotamers</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">values</span><span class="p">,</span> <span class="n">indices</span>
+            <span class="n">scores</span> <span class="o">=</span> <span class="n">values</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">scores</span> <span class="o">=</span> <span class="n">_constraint_scores</span><span class="p">(</span>
+                <span class="n">coords</span><span class="p">,</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_params</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">atoms</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span>
+            <span class="p">)</span>
+            <span class="n">indices</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_unique_blocks</span><span class="o">.</span><span class="n">T</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">output_block_pair_energies</span> <span class="ow">and</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">scores</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">scores</span><span class="p">,</span> <span class="n">scores</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">)))[</span><span class="n">plan</span><span class="o">.</span><span class="n">pose_rows</span><span class="p">]</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="ow">not</span> <span class="n">has_rotamers</span><span class="p">:</span>
-            <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span> <span class="o">=</span> <span class="n">first_rot_block_type</span><span class="o">.</span><span class="n">shape</span>
-            <span class="n">scores</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sparse_coo_tensor</span><span class="p">(</span>
-                <span class="n">rot_inds</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">scores</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span><span class="p">,</span> <span class="n">max_b</span><span class="p">)</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">to_dense</span><span class="p">()</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">((</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_b</span><span class="p">,</span> <span class="n">max_b</span><span class="p">))</span><span class="o">.</span><span class="n">index_put_</span><span class="p">(</span>
+                <span class="n">indices</span><span class="o">.</span><span class="n">unbind</span><span class="p">(),</span> <span class="n">scores</span><span class="p">,</span> <span class="n">accumulate</span><span class="o">=</span><span class="kc">True</span>
+            <span class="p">)</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="n">output_block_pair_energies</span><span class="p">:</span>
                 <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
-        <span class="k">return</span> <span class="n">scores</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">rot_inds</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="n">scores</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">indices</span></div>
 
 </pre></div>
 

@@ -500,11 +500,10 @@
                   
   <section id="installation">
 <h1>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h1>
-<p>The repository root builds the PyTorch frontend. Both frontends depend on
-the same version of <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>. To install JAX alone or add JAX to a PyTorch
-environment, follow the <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX guide</span></a>.</p>
-<p>For a released PyTorch version, choose the wheel for your device in a virtual
-environment.</p>
+<p>For JAX alone or alongside PyTorch, follow the <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX source build guide</span></a>.
+Both frontends use the same version of <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>.</p>
+<p>For PyTorch, choose the wheel for your device and install it in a virtual
+environment:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Use</p></th>
@@ -534,7 +533,7 @@ packages.</p>
 <h2>Requirements<a class="headerlink" href="#requirements" title="Link to this heading">#</a></h2>
 <ul class="simple">
 <li><p>Python 3.12–3.14 and PyTorch 2.11 or newer.</p></li>
-<li><p>AtomWorks 3.1 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.</p></li>
+<li><p>AtomWorks 3.1.2 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.</p></li>
 <li><p>Linux <code class="docutils literal notranslate"><span class="pre">x86_64</span></code> or <code class="docutils literal notranslate"><span class="pre">aarch64</span></code> with glibc 2.28 or newer, or Apple Silicon with
 macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
 Windows users can use Linux through WSL2.</p></li>
@@ -542,8 +541,7 @@ Windows users can use Linux through WSL2.</p></li>
 CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
 <a class="reference internal" href="#cuda-driver-errors"><span class="std std-ref">driver compatibility</span></a>.</p></li>
 </ul>
-<p>TMol 1.0 requires Python 3.12+ for AtomWorks 3.1. TMol 0.3.0
-remains available for Python 3.11 with AtomWorks 3.0 and Biotite 1.6.</p>
+<p>For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.</p>
 <p>Pip selects the wheel for your Python version and platform. Wheel installation
 needs no compiler or local CUDA toolkit (<code class="docutils literal notranslate"><span class="pre">nvcc</span></code>). Add <code class="docutils literal notranslate"><span class="pre">--only-binary=:all:</span></code> to
 an install command if you want it to fail rather than build any dependency
@@ -587,13 +585,16 @@ select the TMol backend. TMol selects operators using PyTorch’s CUDA major.</p
 <span class="nb">print</span><span class="p">(</span><span class="s2">"GPU available:"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">())</span>
 </pre></div>
 </div>
-<p>For CPU execution, use <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;cpu&quot;)</span></code>. On Apple silicon this is also
-the device to use: poses stay on the CPU, and the most expensive operations –
-the pairwise score terms, the packer’s interaction graph, and simulated
-annealing – run on the GPU automatically, with their inputs copied over as
-needed. Set <code class="docutils literal notranslate"><span class="pre">TMOL_MPS_OFFLOAD=0</span></code> to keep everything on the CPU. Do not place
-poses on <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;mps&quot;)</span></code>. For GPU execution with CUDA, both CUDA
-checks must be true. Applications that require a GPU should fail explicitly:</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;cpu&quot;)</span></code> for CPU execution, including on Apple silicon.
+TMol automatically runs selected pair energies, the packer’s interaction
+graph and simulated annealing on Metal when available. Poses, coordinates
+and returned scores stay on the CPU.</p>
+<p>Float64 coordinates, gradients with respect to score weights and gradients
+through sparse rotamer scores use the CPU scorer. If you also need hooks
+or edits on a rendered Metal term, set <code class="docutils literal notranslate"><span class="pre">TMOL_MPS_OFFLOAD=0</span></code> before rendering
+and apply them to the CPU term. See <a class="reference internal" href="user_guide/scoring.html"><span class="doc">Scoring</span></a>.</p>
+<p>For GPU execution with CUDA, both CUDA checks must be true. Applications
+that require a GPU should fail explicitly:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()):</span>
     <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"Install matching TMol/PyTorch CUDA packages and check GPU access"</span><span class="p">)</span>
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">)</span>
@@ -699,15 +700,6 @@ another option; follow the build instructions above. JIT development also needs
 a source checkout and build tools; setting an environment variable alone does
 not repair an installed wheel.</p>
 </section>
-</section>
-<section id="known-structure-input-limitation">
-<h2>Known structure-input limitation<a class="headerlink" href="#known-structure-input-limitation" title="Link to this heading">#</a></h2>
-<p>With AtomWorks 3.1.0, legacy LCC nucleotide inputs using mixed phosphate atom
-names can fail coordinate completion. A changed dictionary leaving-oxygen
-designation can also affect linked LCC chemistry. These upstream fixes are
-pending; the corresponding regression is tracked as an expected failure.
-For affected structures, supply validated component parameters through
-<code class="docutils literal notranslate"><span class="pre">params_files</span></code> rather than renaming or deleting atoms to force preparation.</p>
 </section>
 </section>
 
@@ -846,7 +838,6 @@ For affected structures, supply validated component parameters through
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#c-runtime-errors">C++ runtime errors</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-structure-input-limitation">Known structure-input limitation</a></li>
 </ul>
   </nav></div>
 

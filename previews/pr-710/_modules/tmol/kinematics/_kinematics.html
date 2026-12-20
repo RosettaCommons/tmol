@@ -482,12 +482,9 @@
   <h1>Source code for tmol.kinematics._kinematics</h1><div class="highlight"><pre>
 <span></span><span class="sd">"""Torch kinematic datatypes, scan ordering, move maps, modules, and torsion updates."""</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span>
-
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">attrs</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">numpy.typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">ArrayLike</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
@@ -532,17 +529,11 @@
     <span class="n">_get_children</span><span class="p">,</span>
     <span class="n">_get_scans</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.torsion_updates</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.torsion_updates</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">collect_torsion_labels</span><span class="p">,</span>
     <span class="n">controlling_node</span><span class="p">,</span>
     <span class="n">require_bonded_node</span><span class="p">,</span>
-    <span class="n">set_named_torsions_common</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.query</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_IndexSelection</span><span class="p">,</span>
-    <span class="n">_measure_torsions</span><span class="p">,</span>
-    <span class="n">_torsion_requests</span><span class="p">,</span>
-    <span class="n">residue_label</span><span class="p">,</span>
+    <span class="n">set_named_torsions</span><span class="p">,</span>
 <span class="p">)</span>
 
 <span class="n">_FOREST_INDEX_NAMES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"parent"</span><span class="p">,</span> <span class="s2">"frame_x"</span><span class="p">,</span> <span class="s2">"frame_y"</span><span class="p">,</span> <span class="s2">"frame_z"</span><span class="p">,</span> <span class="s2">"doftype"</span><span class="p">)</span>
@@ -972,14 +963,14 @@
 
 
 <div class="viewcode-block" id="MoveMap">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.kinematics.MoveMap">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">MoveMap</span><span class="p">(</span><span class="n">CoreMoveMap</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]):</span>
 <span class="w">    </span><span class="sd">"""Hierarchical internal-coordinate degrees of freedom for a pose stack."""</span>
 
     <span class="vm">__slots__</span> <span class="o">=</span> <span class="p">()</span>
 
 <div class="viewcode-block" id="MoveMap.from_pose_stack">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.kinematics.MoveMap.from_pose_stack">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.from_pose_stack">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_pose_stack</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"MoveMap"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Construct a move map sized for ``pose_stack`` with all movement disabled."""</span>
@@ -1093,8 +1084,6 @@
         <span class="n">pose</span><span class="p">,</span>
         <span class="k">lambda</span> <span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">:</span> <span class="n">_controlling_kfo_node</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kfo_for_atom</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">),</span>
         <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
-        <span class="n">_torsion_requests</span><span class="p">,</span>
-        <span class="n">residue_label</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">labels</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">nodes</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span></div>
 
@@ -1133,34 +1122,6 @@
     <span class="n">flat</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
     <span class="n">flat</span><span class="p">[</span><span class="n">ids</span><span class="p">]</span> <span class="o">=</span> <span class="n">kin_coords</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">flat</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">flat</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span>
-
-
-<div class="viewcode-block" id="set_named_torsions">
-<a class="viewcode-back" href="../../../api/kinematics.html#tmol.kinematics.set_named_torsions">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">set_named_torsions</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">poses</span><span class="p">:</span> <span class="n">_IndexSelection</span><span class="p">,</span>
-    <span class="n">blocks</span><span class="p">:</span> <span class="n">_IndexSelection</span><span class="p">,</span>
-    <span class="n">names</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">values</span><span class="p">:</span> <span class="n">ArrayLike</span><span class="p">,</span>
-    <span class="n">fold_forest</span><span class="p">:</span> <span class="n">FoldForest</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="o">*</span><span class="p">,</span>
-    <span class="n">degrees</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Set named torsions, returning a new PoseStack."""</span>
-    <span class="k">return</span> <span class="n">set_named_torsions_common</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="n">poses</span><span class="p">,</span>
-        <span class="n">blocks</span><span class="p">,</span>
-        <span class="n">names</span><span class="p">,</span>
-        <span class="n">values</span><span class="p">,</span>
-        <span class="n">degrees</span><span class="p">,</span>
-        <span class="n">fold_forest</span><span class="p">,</span>
-        <span class="n">requests_fn</span><span class="o">=</span><span class="n">_torsion_requests</span><span class="p">,</span>
-        <span class="n">measure_fn</span><span class="o">=</span><span class="n">_measure_torsions</span><span class="p">,</span>
-        <span class="n">apply_fn</span><span class="o">=</span><span class="n">_apply_torsion_deltas</span><span class="p">,</span>
-    <span class="p">)</span></div>
-
 </pre></div>
 
                 </article>
