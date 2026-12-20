@@ -12,6 +12,17 @@ from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 
 
+def validate_seed(seed) -> int:
+    """Require an integer seed in the shared signed/unsigned 64-bit range."""
+    if (
+        isinstance(seed, bool)
+        or not isinstance(seed, (int, np.integer))
+        or not -(1 << 63) <= int(seed) < 1 << 64
+    ):
+        raise ValueError("seed must be an integer in [-2**63, 2**64)")
+    return int(seed)
+
+
 def opth_atom_layout(rot, coord_offsets, topology):
     """Resolve the atom source for choice k as base + k * stride in pose order.
 
@@ -102,6 +113,7 @@ class BaseTensorOptH:
     def __call__(
         self, coords, *, seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
     ):
+        seed = validate_seed(seed)
         if not self._has_molten_blocks:
             return coords
         trajectories = validate_anneal_trajectories(n_anneal_trajectories)

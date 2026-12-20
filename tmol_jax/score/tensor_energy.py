@@ -12,7 +12,7 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import flat_chi_correction
-from tmol_core.pack.tensor_opth import BaseTensorOptH, run_batch_opth
+from tmol_core.pack.tensor_opth import BaseTensorOptH, run_batch_opth, validate_seed
 from tmol_core.scoring.tensor_leaf import (
     compute_free_ion_displacements_numpy,
     hydrogen_positions,
@@ -441,6 +441,8 @@ class _BoundCoordinates(BaseBoundCoordinates):
         )
 
     def optimize_hydrogens(self, coords: jax.Array, seed: int = 0) -> jax.Array:
+        seed = validate_seed(seed)
+
         def apply(x, steps):
             self._check_opth_layout(x)
             res = self._apply_opth(x, seed, steps)
@@ -547,6 +549,8 @@ class BoundEnergyTensors(_BoundCoordinates):
         sum_terms: bool,
         apply_weights: bool,
     ) -> tuple[jax.Array, jax.Array | None]:
+        if self._score_dtype == jnp.dtype(jnp.float64) and not jax.config.x64_enabled:
+            raise ValueError("float64 scoring requires jax_enable_x64=True")
         live = completed.astype(self._score_dtype)
         hc = self._leaf._heavy_copy
         restore = (
@@ -592,7 +596,7 @@ class BoundEnergyTensors(_BoundCoordinates):
         return _score_heavies(
             (self,),
             (self.heavy_coords(heavy_coords),),
-            (int(seed),),
+            (validate_seed(seed),),
             sum_terms,
             apply_weights,
         )

@@ -776,3 +776,99 @@ def test_portable_archives(tmp_path, pytestconfig):
             _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
             _compare(stages, reference[1], atol=1e-4)
             _compare(batch, reference[2], rtol=1e-5, atol=1e-8)
+
+
+def test_seed_validation_across_store_plan_and_opth(api, backend, tmp_path, ubq_pdb):
+    pose = api.pose_stack_from_file(
+        ubq_pdb, device=backend.device, residue_end=8, optimize_hydrogens=False
+    )
+    api.score.EnergyTensorStore.from_poses(
+        tmp_path, {"ubq": pose}, optimize_hydrogens=True
+    )
+    opth = api.score.render_opt_h_module(pose)
+    with api.score.EnergyTensorStore(tmp_path, device=backend.device) as store:
+        bound = store["ubq"]
+        heavy = bound.heavy_coords(pose)
+        full = bound.complete(heavy)
+        for bad in (True, 1.5, "7", b"7", 1 << 100):
+            with pytest.raises(ValueError, match="seed"):
+                store.score("ubq", heavy, seed=bad)
+            with pytest.raises(ValueError, match="seed"):
+                store.score_batch(["ubq"], [heavy], seed=bad)
+            with pytest.raises(ValueError, match="seed"):
+                bound.optimize_hydrogens(full, seed=bad)
+            with pytest.raises(ValueError, match="seed"):
+                opth(full, seed=bad)
+
+
+def test_corrupt_manifest_raises_value_error(api, backend, tmp_path, ubq_pdb):
+    pose = api.pose_stack_from_file(
+        ubq_pdb, device=backend.device, residue_end=6, optimize_hydrogens=False
+    )
+    api.score.EnergyTensorStore.from_poses(
+        tmp_path, {"ubq": pose}, optimize_hydrogens=False
+    )
+    mf = tmp_path / "manifest.json"
+    for payload in (
+        "{bad json",
+        "[]",
+        "null",
+        '{"schema": "tmol.energy_tensor_store.v2", "parameters": null}',
+        '{"schema": "tmol.energy_tensor_store.v2", "rows": 123}',
+    ):
+        mf.write_text(payload)
+        with pytest.raises(ValueError):
+            api.score.EnergyTensorStore(tmp_path, device=backend.device)
+
+
+def test_methyl_branches_partial_mapping_and_list_cache(
+    api, backend, tmp_path, ubq_pdb
+):
+    pose = api.pose_stack_from_file(
+        ubq_pdb, device=backend.device, residue_end=8, optimize_hydrogens=False
+    )
+    gly = api.extended_pose_stack_from_sequences(["GGG"], device=backend.device)
+    api.score.EnergyTensorStore.from_poses(
+        tmp_path, {"ubq": pose, "gly": gly}, optimize_hydrogens=False
+    )
+    with api.score.EnergyTensorStore(tmp_path, device=backend.device) as store:
+        b_ubq = store["ubq"]
+        h_ubq = b_ubq.heavy_coords(pose)
+        h_gly = store["gly"].heavy_coords(gly)
+        src = backend.numpy(b_ubq.source_heavy_to_packed).tolist()
+        branch = [api.io.MethylBranch("VAL", tuple(src[:4]), 1)]
+        e1 = store.score_batch(
+            ["ubq", "gly"], [h_ubq, h_gly], methyl_branches={"ubq": branch}
+        )
+        cached = store._gpu_cache["ubq"][1]._methyl
+        assert cached is not None
+        e2 = store.score_batch(
+            ["ubq", "gly"], [h_ubq, h_gly], methyl_branches={"ubq": branch}
+        )
+        assert store._gpu_cache["ubq"][1]._methyl is cached
+        backend.assert_close(e1, e2)
+
+
+def test_jax_f64_store_scored_after_disabling_x64(tmp_path, ubq_pdb):
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    import tmol_jax
+    import tmol_jax.score
+
+    with jax.enable_x64():
+        pose = tmol_jax.pose_stack_from_file(
+            ubq_pdb, device="cpu", residue_end=6, optimize_hydrogens=False
+        )
+        tmol_jax.score.EnergyTensorStore.from_poses(
+            tmp_path, {"ubq": pose}, optimize_hydrogens=False
+        )
+        store = tmol_jax.score.EnergyTensorStore(
+            tmp_path, device="cpu", dtype=jnp.float64
+        )
+        heavy32 = store["ubq"].heavy_coords(pose).astype(jnp.float32)
+    try:
+        with jax.enable_x64(False):
+            with pytest.raises(ValueError, match="jax_enable_x64"):
+                store.score("ubq", heavy32)
+    finally:
+        store.close()

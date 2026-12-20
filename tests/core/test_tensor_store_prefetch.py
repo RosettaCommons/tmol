@@ -8,7 +8,7 @@ from weakref import ref
 import numpy as np
 import pytest
 
-from tmol_core.pack.tensor_opth import opth_atom_layout
+from tmol_core.pack.tensor_opth import opth_atom_layout, validate_seed
 from tmol_core.scoring import tensor_store as ts
 
 
@@ -233,3 +233,58 @@ def test_metadata_edits_do_not_change_cached_rows():
         assert store.metadata("aa")["tags"] == ["train"]
         store.prefetch(["aa"])
         assert list(store.acquire_batch(["aa"])) == ["aa"]
+
+
+def test_validate_seed_rejects_non_int_and_out_of_range():
+    for good in (-(1 << 63), -1, 0, 42, (1 << 64) - 1, np.int64(7), np.uint64(9)):
+        assert validate_seed(good) == int(good)
+    for bad in (
+        True,
+        False,
+        1.5,
+        "42",
+        b"42",
+        None,
+        -(1 << 63) - 1,
+        1 << 64,
+        1 << 100,
+    ):
+        with pytest.raises(ValueError, match="seed"):
+            validate_seed(bad)
+
+
+def test_closed_store_rejects_operations():
+    store = _Store(1, cache_bytes=1)
+    store.prefetch(["aa"])
+    assert list(store.acquire_batch(["aa"])) == ["aa"]
+    store.close()
+    store.close()  # idempotent
+    with pytest.raises(RuntimeError, match="closed"):
+        store.prefetch(["aa"])
+    with pytest.raises(RuntimeError, match="closed"):
+        store.acquire_batch(["aa"])
+    with pytest.raises(RuntimeError, match="closed"):
+        store.metadata("aa")
+    with pytest.raises(RuntimeError, match="closed"):
+        _ = store["aa"]
+
+
+def test_sqlite_row_map_rejects_oversized_compressed_payload(tmp_path):
+    import sqlite3
+    import zstandard
+
+    db = tmp_path / "rows.sqlite"
+    blob = zstandard.ZstdCompressor(level=3).compress(b'{"a":"' + b"x" * 65536 + b'"}')
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE rows "
+            "(key TEXT PRIMARY KEY, id TEXT NOT NULL, payload BLOB NOT NULL)"
+        )
+        conn.execute("INSERT INTO rows VALUES (?, ?, ?)", ("bomb", "bomb", blob))
+        conn.commit()
+    rows = ts.SqliteRowMap(db, expected_count=1, max_row_bytes=4096)
+    try:
+        with pytest.raises(ValueError, match="exceeds limit"):
+            _ = rows["bomb"]
+    finally:
+        rows.close()

@@ -36,6 +36,29 @@ class MethylBranch:
     packed_indices: tuple[int, int, int, int]
     desired_sign: int
 
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.packed_indices, tuple)
+            or len(self.packed_indices) != 4
+            or any(
+                isinstance(i, bool)
+                or not isinstance(i, (int, np.integer))
+                or int(i) < 0
+                for i in self.packed_indices
+            )
+            or len({int(i) for i in self.packed_indices}) != 4
+        ):
+            raise ValueError(
+                "MethylBranch.packed_indices must be a 4-tuple of distinct "
+                "non-negative integers"
+            )
+        if (
+            isinstance(self.desired_sign, bool)
+            or not isinstance(self.desired_sign, (int, np.integer))
+            or int(self.desired_sign) not in (-1, 1)
+        ):
+            raise ValueError("MethylBranch.desired_sign must be -1 or 1")
+
 
 def normalized_methyl_volume_np(defining: np.ndarray) -> np.ndarray:
     """Normalized signed volume of (center, inward, branch1, branch2) in float64."""

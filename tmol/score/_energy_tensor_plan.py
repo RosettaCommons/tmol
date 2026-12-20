@@ -27,6 +27,7 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
+from tmol_core.pack.tensor_opth import validate_seed
 from tmol_core.scoring.score_record import (
     ScoreRecord,
     score_term_class,
@@ -424,6 +425,7 @@ class _BoundCoordinates(BaseBoundCoordinates):
         return self._leaf(self.heavy_coords(heavy_coords).to(torch.float32))
 
     def optimize_hydrogens(self, coords: torch.Tensor, seed: int = 0) -> torch.Tensor:
+        seed = validate_seed(seed)
         self._check_opth_layout(coords)
         if self._hydrogen_mask is None:
             if not bool(torch.isfinite(coords).all()):
@@ -666,7 +668,7 @@ class BoundEnergyTensors(_BoundCoordinates):
         h = self.heavy_coords(heavy_coords)
         e, g = self._score_pose_unchecked(
             h,
-            int(seed),
+            validate_seed(seed),
             sum_terms=sum_terms,
             apply_weights=apply_weights,
         )

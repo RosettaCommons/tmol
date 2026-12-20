@@ -22,9 +22,9 @@ from weakref import ref
 import numpy as np
 import zstandard
 
-from tmol_core.pack.tensor_opth import pack_rotamer_layouts
+from tmol_core.pack.tensor_opth import pack_rotamer_layouts, validate_seed
 from tmol_core.runtime import Array, Device
-from tmol_core.scoring.tensor_energy import tensor_runtime_id
+from tmol_core.scoring.tensor_energy import HEADER_LIMIT, tensor_runtime_id
 
 if TYPE_CHECKING:
     from tmol_core.io.methyl_branches import MethylBranch
@@ -143,8 +143,11 @@ def _check_structure_keys(items):
 
 
 class SqliteRowMap(Mapping[str, dict[str, Any]]):
-    def __init__(self, db_path: Path, *, expected_count: int) -> None:
+    def __init__(
+        self, db_path: Path, *, expected_count: int, max_row_bytes: int = HEADER_LIMIT
+    ) -> None:
         self._count = expected_count
+        self._max_row_bytes = max_row_bytes
         self._lock = threading.Lock()
         self._dctx = zstandard.ZstdDecompressor()
         self._conn: sqlite3.Connection | None = sqlite3.connect(
@@ -169,7 +172,30 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
                 .execute("SELECT payload FROM rows WHERE key = ?", (key,))
                 .fetchone()
             )
-            return None if cur is None else json.loads(self._dctx.decompress(cur[0]))
+            if cur is None:
+                return None
+            raw = cur[0]
+            if not isinstance(raw, (bytes, bytearray, memoryview)):
+                raise ValueError("Corrupt SQLite tensor row payload")
+            try:
+                frame = zstandard.get_frame_parameters(raw)
+                if (
+                    frame.content_size == zstandard.CONTENTSIZE_UNKNOWN
+                    or not 2 <= frame.content_size <= self._max_row_bytes
+                    or frame.window_size > self._max_row_bytes
+                ):
+                    raise ValueError("Tensor row decoded size or window exceeds limit")
+                decoded = self._dctx.decompress(
+                    raw,
+                    max_output_size=self._max_row_bytes,
+                    allow_extra_data=False,
+                )
+            except zstandard.ZstdError as error:
+                raise ValueError("Invalid compressed SQLite tensor row") from error
+            row = json.loads(decoded)
+            if not isinstance(row, dict):
+                raise ValueError("Corrupt SQLite tensor row JSON")
+            return row
 
     def __len__(self) -> int:
         return self._count
@@ -220,8 +246,15 @@ def reusable_sealed_manifest(
         mf_path := root / "manifest.json"
     ).is_file():
         return None
-    ex = json.loads(mf_path.read_text())
-    ps = ex.get("parameters", {})
+    try:
+        ex = json.loads(mf_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(ex, dict):
+        return None
+    ps = ex.get("parameters")
+    if not isinstance(ps, Mapping):
+        return None
     pfile = str(ps.get("file", "parameters.bin"))
     if (
         ex.get("schema") != TENSOR_STORE_SCHEMA
@@ -247,15 +280,17 @@ def reusable_sealed_manifest(
     if not n_rows:
         return None
     if n_rows > thresh:
-        rs = ex.get("rows_sqlite", {})
+        rs = ex.get("rows_sqlite")
         return (
             ex
-            if rs.get("count") == n_rows
+            if isinstance(rs, Mapping)
+            and rs.get("count") == n_rows
             and rs.get("file") == "rows.sqlite"
             and matches_file_spec(root / "rows.sqlite", rs)
             else None
         )
-    return ex if len(ex.get("rows", {})) == n_rows else None
+    ex_rows = ex.get("rows")
+    return ex if isinstance(ex_rows, Mapping) and len(ex_rows) == n_rows else None
 
 
 def write_sqlite_index(
@@ -350,7 +385,12 @@ def _workspace_fields(root, runtime_id):
     fields = {}
     for path in (root / "workspace.json", root / "manifest.json"):
         if path.is_file():
-            saved = json.loads(path.read_text())
+            try:
+                saved = json.loads(path.read_text())
+            except json.JSONDecodeError as error:
+                raise ValueError(f"Invalid JSON in {path.name}") from error
+            if not isinstance(saved, dict):
+                raise ValueError(f"Expected JSON object in {path.name}")
             if saved.get("runtime_id") != runtime_id:
                 raise ValueError(
                     "EnergyTensorStore workspace runtime_id differs from current runtime"
@@ -653,7 +693,12 @@ class BaseEnergyTensorStore:
             raise FileNotFoundError(
                 f"Sealed manifest.json missing under {self.root}; call seal()"
             )
-        manifest = json.loads(mf_path.read_text())
+        try:
+            manifest = json.loads(mf_path.read_text())
+        except json.JSONDecodeError as error:
+            raise ValueError("Invalid EnergyTensorStore manifest JSON") from error
+        if not isinstance(manifest, dict):
+            raise ValueError("Invalid EnergyTensorStore manifest JSON")
         expected_rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if manifest.get("schema") != TENSOR_STORE_SCHEMA:
             raise ValueError("Unsupported EnergyTensorStore schema")
@@ -661,7 +706,9 @@ class BaseEnergyTensorStore:
             raise ValueError(
                 "EnergyTensorStore runtime_id differs from current runtime"
             )
-        pspec = manifest.get("parameters", {})
+        pspec = manifest.get("parameters")
+        if not isinstance(pspec, Mapping):
+            raise ValueError("Invalid EnergyTensorStore parameter manifest")
         pfile = str(pspec.get("file", "parameters.bin"))
         ppath = (self.root / pfile).resolve()
         if ppath.parent != self.root or not matches_file_spec(
@@ -681,14 +728,24 @@ class BaseEnergyTensorStore:
 
         if "rows_sqlite" in manifest:
             rs = manifest["rows_sqlite"]
-            db = (self.root / str(rs["file"])).resolve()
+            if (
+                not isinstance(rs, Mapping)
+                or not isinstance(rs.get("file"), str)
+                or type(rs.get("count")) is not int
+                or rs["count"] < 0
+            ):
+                raise ValueError("Invalid EnergyTensorStore SQLite row index manifest")
+            db = (self.root / rs["file"]).resolve()
             if not (db.is_relative_to(self.root) and matches_file_spec(db, rs)):
                 raise ValueError("Tensor row SQLite index missing or checksum differs")
             rows: Mapping[str, dict[str, Any]] = SqliteRowMap(
-                db, expected_count=int(rs["count"])
+                db, expected_count=rs["count"]
             )
         else:
-            rows = manifest["rows"]
+            rows_obj = manifest.get("rows")
+            if not isinstance(rows_obj, dict):
+                raise ValueError("Invalid EnergyTensorStore row manifest")
+            rows = rows_obj
         self.manifest = manifest
         self.runtime_id = expected_rid
         self.score_dtype = score_dtype
@@ -704,6 +761,7 @@ class BaseEnergyTensorStore:
         self.max_cached_gpu_bytes = cache_bytes
         self.max_batch_bytes = batch_bytes
         self.prefetch_workers = prefetch_workers
+        self._closed = False
         self._gpu_cache: OrderedDict[str, tuple[int, Any, int]] = OrderedDict()
         self._cached_gpu_bytes = self._prefetched_bytes = self._loads = 0
         self._cache_hits = self._cache_misses = self._cache_evictions = 0
@@ -969,8 +1027,13 @@ class BaseEnergyTensorStore:
         if seal:
             cls.seal(writer.root, runtime_id=runtime_id)
 
+    def _require_open(self) -> None:
+        if getattr(self, "_closed", False):
+            raise RuntimeError("EnergyTensorStore is closed")
+
     def metadata(self, key: str) -> dict[str, Any]:
         """Return a copy, including nested fields and the record descriptor."""
+        self._require_open()
         return deepcopy(_flat_row(self.rows[key]))
 
     def stats(self) -> dict[str, int]:
@@ -1004,10 +1067,12 @@ class BaseEnergyTensorStore:
             fut.cancel()
 
     def close(self) -> None:
+        with self._prefetch_lock:
+            self._closed = True
+            executor, self._executor = self._executor, None
         self.clear_cache()
-        if self._executor is not None:
-            self._executor.shutdown(wait=True, cancel_futures=True)
-            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
         if isinstance(self.rows, SqliteRowMap):
             self.rows.close()
 
@@ -1099,6 +1164,7 @@ class BaseEnergyTensorStore:
 
     def prefetch(self, keys: Sequence[str]) -> None:
         """Stage missing plans asynchronously. Call before the model forward pass."""
+        self._require_open()
         if self._executor is None or isinstance(keys, str):
             return
         # A warm request needs no row reads, budget calculation or new futures.
@@ -1121,6 +1187,8 @@ class BaseEnergyTensorStore:
             return
         evicted: list[Future] = []
         with self._prefetch_lock:
+            if (executor := self._executor) is None:
+                return
             # Count overlapping futures only once. All requested rows together
             # fit, so evicting older, unrequested keys always makes enough room.
             extra = sum(n for k, n in needed.items() if k not in self._prefetched)
@@ -1140,7 +1208,7 @@ class BaseEnergyTensorStore:
                 else:
                     self._prefetched[key] = (
                         size,
-                        self._executor.submit(self._load_plan_worker, key),
+                        executor.submit(self._load_plan_worker, key),
                     )
                     self._prefetched_bytes += size
                     submitted = True
@@ -1180,6 +1248,7 @@ class BaseEnergyTensorStore:
 
     def _acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
         """Borrow cached plans for scoring without rebuilding their scorers."""
+        self._require_open()
         if not (unique := self._batch_sizes(keys)):
             return {}
         with self._bind_lock:
@@ -1193,11 +1262,13 @@ class BaseEnergyTensorStore:
                     if (item := self._prefetched.pop(key, None)) is not None:
                         self._prefetched_bytes -= item[0]
                         futures[key] = item[1]
-            self._prefetch_hits += len(futures)
-            if self._executor and len(missing) - len(futures) > 1:
-                for k in missing:
-                    if k not in futures:
-                        futures[k] = self._executor.submit(self._load_plan_worker, k)
+                hits = len(futures)
+                executor = self._executor
+                if executor is not None and len(missing) - hits > 1:
+                    for k in missing:
+                        if k not in futures:
+                            futures[k] = executor.submit(self._load_plan_worker, k)
+            self._prefetch_hits += hits
         for k in missing:
             if k in futures:
                 plan, ev = futures[k].result()
@@ -1247,17 +1318,18 @@ class BaseEnergyTensorStore:
         from tmol_core.runtime import backend_for_array
 
         be = backend_for_array(heavies[0])
-        cached = {k: b._methyl for k, b in unique.items() if plans[k]}
+        normalized = {k: tuple(p) for k in unique if (p := plans.get(k))}
+        cached = {k: unique[k]._methyl for k in normalized}
         if not cached:
             return heavies
-        missing = [k for k, v in cached.items() if v is None or v[0] != plans[k]]
+        missing = [k for k, v in cached.items() if v is None or v[0] != normalized[k]]
         if missing:
             # Download all uncached mappings together.
             mappings = [unique[k].source_heavy_to_packed for k in missing]
             flat = be.to_numpy(be.concatenate(mappings))
             start = 0
             for key, mapping in zip(missing, mappings, strict=True):
-                plan = tuple(plans[key])
+                plan = normalized[key]
                 packed = _packed_indices(flat[start : start + len(mapping)])
                 rows = _branch_rows(packed, plan)
                 indices = np.array(
@@ -1318,12 +1390,12 @@ class BaseEnergyTensorStore:
             raise ValueError("heavy_coords length must match keys length")
         if isinstance(seed, np.ndarray):
             seed = seed.tolist()
-        if isinstance(seed, Sequence):
+        if isinstance(seed, Sequence) and not isinstance(seed, (str, bytes, bytearray)):
             if len(seed) != len(key_list):
                 raise ValueError("Per-pose seed sequence must match keys length")
-            seeds = [int(s) for s in seed]
+            seeds = [validate_seed(s) for s in seed]
         else:
-            seeds = [int(seed)] * len(key_list)
+            seeds = [validate_seed(seed)] * len(key_list)
         staged = self._acquire_batch(key_list)
         bounds = [staged[k] for k in key_list]
         if not sum_terms and any(
