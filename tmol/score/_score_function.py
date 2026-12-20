@@ -2073,11 +2073,17 @@ class RotamerScoringModule(_RenderedTerms):
         )
 
     def _use_fused_ljlk_elec(self, coords: torch.Tensor) -> bool:
+        fused = self._fused_ljlk_elec
         if (
-            self._fused_ljlk_elec is None
-            or not self._fused_ljlk_elec.is_compatible()
+            fused is None
+            or not fused.is_compatible()
             or self.weights.requires_grad
-            or self._requires_eager_terms()
+            or _parameters_changed(self._score_parameters)
+            # Only these two calls are replaced. Other terms keep their hooks
+            # and can still reuse the pair's dispatch during packing.
+            or _global_score_hooks()
+            or _score_module_has_custom_call(fused.ljlk_module)
+            or _score_module_has_custom_call(fused.elec_module)
         ):
             return False
         return coords.device.type != "mps" or not (
