@@ -39,6 +39,7 @@ from tmol_core.ligand._rdkit_backend import (
     _source_atom_order_from_mapped_smiles,
     smiles_to_charged_mol2,
 )
+from tmol_core.ligand.execution import ConformerExecution
 
 logger = logging.getLogger(__name__)
 
@@ -840,7 +841,7 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     ph: float = 7.4,
     seed: int | None = None,
     protonate: bool = True,
-    conformer_execution=None,
+    conformer_execution: ConformerExecution | None = None,
 ) -> NonStandardResidueInfo:
     """Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.
 

@@ -1,7 +1,8 @@
 """Torch canonical form, ordering, PDB record I/O, chain deduction, and deconstruction."""
 
+from collections.abc import Sequence
 from os import path
-from typing import List, Optional, Union
+from typing import List, Mapping, Optional, Union
 
 import attr
 import numpy
@@ -84,8 +85,8 @@ class CanonicalOrdering(CoreCanonicalOrdering):
 
     def create_src_2_tmol_mappings(
         self,
-        src_aa_name3s: list[str],
-        src_atom_names_for_name3s: list[list[str]],
+        src_aa_name3s: Sequence[str],
+        src_atom_names_for_name3s: Mapping[str, Sequence[str]],
         *,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

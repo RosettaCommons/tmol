@@ -1,6 +1,6 @@
 """Nucleic-acid torsion topology and ownership, independent of execution."""
 
-from typing import Any
+from typing import Any, Mapping
 
 import numpy
 
@@ -50,8 +50,8 @@ REQUIRED_TORSIONS: list = []
 
 
 def sugar_ring_atoms(
-    block_type: Any, element_for_atom_type: dict[str, str]
-) -> tuple[int, ...] | None:
+    block_type: Any, element_for_atom_type: Mapping[str, str]
+) -> list[int] | None:
     """Ordered sugar ring, derived from the nu torsions rather than named.
 
     nu0 and nu1 each span four consecutive ring atoms offset by one, so
