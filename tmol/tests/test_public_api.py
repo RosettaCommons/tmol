@@ -2,6 +2,9 @@
 
 from importlib import import_module
 from inspect import Parameter, signature
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
@@ -55,6 +58,35 @@ def test_score_helpers_keep_their_public_annotations():
     check(score.LKBallEnergyTerm.rotamer_score_lk_ball)
     check(score.GenBondedEnergyTerm.find_torsion_subgraphs)
     check(score.GenBondedEnergyTerm.find_improper_subgraphs)
+
+
+def test_failed_backend_switch_preserves_default(monkeypatch):
+    """Start before the first successful PyTorch import in this process."""
+    monkeypatch.setenv("TMOL_BACKEND", "jax")
+    code = textwrap.dedent("""
+        import sys
+        import pytest
+        import tmol
+
+        sys.modules["tmol._load_ext"] = None
+        for _ in range(2):
+            with pytest.raises(ModuleNotFoundError) as error:
+                tmol.set_backend("torch")
+            assert error.value.name == "tmol._load_ext"
+            assert tmol.active_backend() == "jax"
+
+        del sys.modules["tmol._load_ext"]
+        assert tmol.set_backend("torch") == "jax"
+        sys.modules["jax"] = None
+        with pytest.raises(ModuleNotFoundError) as error:
+            tmol.set_backend("jax")
+        assert error.value.name == "jax"
+        assert tmol.active_backend() == "torch"
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 @pytest.mark.parametrize(

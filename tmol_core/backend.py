@@ -16,7 +16,8 @@ import threading
 from types import ModuleType
 from typing import Iterator
 
-BACKENDS = ("torch", "jax")
+_FRONTENDS = {"torch": "tmol", "jax": "tmol_jax"}
+BACKENDS = tuple(_FRONTENDS)
 ENV_VAR = "TMOL_BACKEND"
 
 _LOCK = threading.RLock()
@@ -45,14 +46,19 @@ def _initial_backend() -> str:
     return installed[0] if installed else "torch"
 
 
+def _missing_module(name: str) -> str | None:
+    # A checkout can expose both frontends with only one framework installed.
+    # A directory of test data can also appear as a namespace package.
+    for module in (name, _FRONTENDS[name]):
+        spec = find_spec(module)
+        if spec is None or spec.origin is None:
+            return module
+    return None
+
+
 def available_backends() -> tuple[str, ...]:
     """Return installed backends without importing PyTorch or JAX."""
-    available = []
-    if find_spec("tmol") is not None and find_spec("torch") is not None:
-        available.append("torch")
-    if find_spec("tmol_jax") is not None and find_spec("jax") is not None:
-        available.append("jax")
-    return tuple(available)
+    return tuple(name for name in BACKENDS if _missing_module(name) is None)
 
 
 def active_backend() -> str:
@@ -76,9 +82,13 @@ def get_backend(name: str | None = None) -> ModuleType | object:
 
 @cache
 def _frontend(target: str):
-    if target == "jax":
-        return import_module("tmol_jax")
-    return import_module("tmol")._torch_backend_view()
+    missing = _missing_module(target)
+    if missing is not None:
+        raise ModuleNotFoundError(
+            f"Backend {target!r} requires module {missing!r}", name=missing
+        )
+    frontend = import_module(_FRONTENDS[target])
+    return frontend._torch_backend_view() if target == "torch" else frontend
 
 
 def set_backend(name: str) -> str:

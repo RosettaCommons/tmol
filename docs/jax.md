@@ -47,7 +47,9 @@ before starting Python outside the checkout.
 
 For JAX alone, use `import tmol_jax as tmol`. With both frontends installed,
 `import tmol` defaults to PyTorch. You can switch frontends in a scope
-or change the process default.
+or change the process default. `tmol.available_backends()` lists the installed
+backends. If the framework or its TMol frontend is missing, `set_backend()`
+raises `ModuleNotFoundError` and keeps the previous default.
 
 ```python
 import tmol
