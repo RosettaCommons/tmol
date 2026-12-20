@@ -42,6 +42,7 @@ class ReferenceEnergy(ResidueValue):
     def setup_residue(self, database):
         self._default_annotation_source = database.scoring.ref
         self.ref_weights = database.scoring.ref.weights
+        self.soft_rep = False  # Historical field; soft repulsion only affects LJ/LK.
 
     def set_options(self, options: dict) -> None:
         override = options.get("ref_weights")
