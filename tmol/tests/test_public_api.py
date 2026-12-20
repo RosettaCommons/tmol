@@ -53,7 +53,9 @@ def test_ligand_all_contains_user_facing_names():
 
     expected = {
         # errors, return types and format constant users need to name
+        "FAILURE_LOGGER_NAME",
         "LigandPreparationError",
+        "LigandPreparationFailure",
         "NonStandardResidueInfo",
         "TMOL_FORMAT_VERSION",
         # SMILES helpers paired with the public pose-level ones

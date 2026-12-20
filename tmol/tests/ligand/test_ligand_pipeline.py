@@ -22,7 +22,7 @@ from tmol.ligand._detect import (
     _residue_names_with_cross_residue_bonds,
     _detect_nonstandard_residues,
 )
-from tmol.ligand import prepare_ligands
+from tmol.ligand import FAILURE_LOGGER_NAME, prepare_ligands
 from tmol.ligand._preparation import _prepare_ligand_via_smiles
 from tmol.ligand._registry import _inject_ligand_preparations
 
@@ -116,6 +116,270 @@ class TestFullPipeline:
 
         with pytest.raises(LigandPreparationError, match="not supported"):
             prepare_ligands(cif_155c_with_hem, param_db=param_db)
+
+    def test_strict_error_describes_failed_residue(
+        self, cif_155c_with_hem, param_db, caplog
+    ) -> None:
+        """The strict error names the failed residue and stage, not just a message.
+
+        The same record is logged on the failure logger before the error is
+        raised, so a handler there sees strict failures as well as lenient skips.
+        """
+        import logging
+
+        from tmol.ligand import LigandPreparationError, LigandPreparationFailure
+
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
+            with pytest.raises(LigandPreparationError) as raised:
+                prepare_ligands(cif_155c_with_hem, param_db=param_db)
+
+        logged = [
+            record
+            for record in caplog.records
+            if getattr(record, "ligand_failure", None) is not None
+        ]
+        assert [record.ligand_failure for record in logged] == list(
+            raised.value.failures
+        )
+        assert logged[0].ligand_failure is raised.value.failures[0]
+        assert logged[0].levelno == logging.DEBUG
+
+        (failure,) = raised.value.failures
+        assert isinstance(failure, LigandPreparationFailure)
+        assert failure.res_name in str(raised.value)
+        assert failure.stage == "unsupported"
+        assert failure.message in str(raised.value)
+
+    def test_lenient_skips_attach_failures_to_log_records(
+        self, cif_155c_with_hem, param_db, caplog
+    ) -> None:
+        """Each lenient skip is recorded on the failure logger for handlers."""
+        import logging
+
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
+            prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+        failures = [
+            record.ligand_failure
+            for record in caplog.records
+            if hasattr(record, "ligand_failure")
+        ]
+        by_name = {failure.res_name: failure for failure in failures}
+        assert "HEM" in by_name
+        assert by_name["HEM"].stage == "unsupported"
+        assert "metal" in by_name["HEM"].message
+        # heavy atoms as the file gives them; hydrogens are added at the pH
+        assert by_name["HEM"].formula.startswith("C34H")
+        assert by_name["HEM"].formula.endswith("FeN4O4")
+        hem = cif_155c_with_hem[cif_155c_with_hem.res_name == "HEM"]
+        first_hem = next(struc.residue_iter(hem))
+        hydrogens = int(by_name["HEM"].formula[4 : by_name["HEM"].formula.index("Fe")])
+        assert by_name["HEM"].n_atoms == first_hem.array_length() + hydrogens
+        assert by_name["HEM"].smiles
+        assert by_name["HEM"].component_definition == "ccd"
+        assert by_name["HEM"].has_bond_orders
+        assert by_name["HEM"].net_charge == sum(
+            charge for _, charge in by_name["HEM"].formal_charges
+        )
+        assert by_name["HEM"].connections == ()
+        assert by_name["HEM"].step is None  # rejected before preparation ran
+        for failure in failures:
+            assert failure.stage in {
+                "unsupported",
+                "preparation",
+                "connection",
+                "fragment",
+                "database",
+                "params",
+            }
+
+    def test_failure_names_the_step_that_raised(
+        self, cif_1a25_with_pse, param_db, caplog
+    ) -> None:
+        """A ligand without bond orders fails at the bond-order step."""
+        import logging
+
+        from tmol.io._protonation import _database_forms, _with_atomworks_hydrogens
+
+        # protonate as the loaders do first: AtomWorks refuses unstated orders
+        array = _with_atomworks_hydrogens(
+            cif_1a25_with_pse, ph=7.4, forms=_database_forms(param_db.chemical)
+        )
+        bonds = array.bonds.as_array()
+        in_pse = array.res_name[bonds[:, 0]] == "PSE"
+        bonds[in_pse, 2] = struc.BondType.ANY
+        array.bonds = struc.BondList(array.array_length(), bonds)
+
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
+            prepare_ligands(array, param_db=param_db, strict_ligands=False)
+
+        (failure,) = [
+            record.ligand_failure
+            for record in caplog.records
+            if getattr(record, "ligand_failure", None) is not None
+            and record.ligand_failure.res_name == "PSE"
+        ]
+        assert failure.stage == "preparation"
+        assert failure.step == "bond_orders"
+        assert failure.has_bond_orders is False
+        assert "bond orders" in failure.message
+
+    def test_failure_lists_bonds_to_other_residues(self) -> None:
+        """Connections name the partner residue and atom of each crossing bond."""
+        from tmol import atom_array_from_file
+        from tmol.ligand._preparation import _failure
+
+        ubiquitin = atom_array_from_file(data_path("cif", "1UBQ.cif"))
+        failure = _failure("MET", "connection", "unprepared", structure=ubiquitin)
+
+        assert failure.connections == (("C", "GLN", "N"),)
+        assert failure.component_definition == "input"
+
+    def test_innermost_step_survives_reraising(self) -> None:
+        """A step tag on the original error is found through ``raise ... from``."""
+        from tmol.ligand._preparation import _failed_step, _step
+
+        with pytest.raises(RuntimeError) as raised:
+            try:
+                with _step("residue_build"):
+                    with _step("atom_typing"):
+                        raise ValueError("no type for atom C1")
+            except ValueError as err:
+                raise RuntimeError("wrapped") from err
+
+        assert _failed_step(raised.value) == "atom_typing"
+
+    def test_failures_are_silent_and_free_by_default(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch
+    ) -> None:
+        """With the failure logger disabled, lenient loads neither log nor build records.
+
+        Users see only the usual skip warnings, without the chemistry lookups
+        a record costs.
+        """
+        import logging
+
+        from tmol.ligand import _preparation
+
+        def no_records(*args, **kwargs):
+            raise AssertionError("built a failure record nobody listens for")
+
+        monkeypatch.setattr(_preparation, "_failure", no_records)
+        with caplog.at_level(logging.WARNING):
+            prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+        assert not logging.getLogger(FAILURE_LOGGER_NAME).isEnabledFor(logging.DEBUG)
+        assert not any(hasattr(record, "ligand_failure") for record in caplog.records)
+        assert any("Skipping HEM" in record.getMessage() for record in caplog.records)
+
+    def test_inherited_debug_does_not_record_failures(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch
+    ) -> None:
+        """Only the failure logger's own level enables records, not a global DEBUG."""
+        import logging
+
+        from tmol.ligand import _preparation
+
+        def no_records(*args, **kwargs):
+            raise AssertionError("built a failure record nobody asked for")
+
+        monkeypatch.setattr(_preparation, "_failure", no_records)
+        caplog.set_level(logging.DEBUG)  # the root logger, as basicConfig sets it
+        assert logging.getLogger(FAILURE_LOGGER_NAME).level == logging.NOTSET
+
+        prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_raising_handler_does_not_change_the_outcome(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch, strict
+    ) -> None:
+        """A failing handler is reported, and loading skips or raises as usual."""
+        import logging
+
+        from tmol.ligand import LigandPreparationError, _preparation
+
+        class Broken(logging.Handler):
+            def emit(self, record):
+                raise OSError("disk full")
+
+        failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+        caplog.set_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME)
+        monkeypatch.setattr(failure_logger, "handlers", [Broken()])
+        monkeypatch.setattr(_preparation, "_handler_error_reported", False)
+
+        if strict:
+            with pytest.raises(LigandPreparationError, match="not supported") as raised:
+                prepare_ligands(cif_155c_with_hem, param_db=param_db)
+            assert raised.value.failures
+        else:
+            param_db, _ = prepare_ligands(
+                cif_155c_with_hem, param_db=param_db, strict_ligands=False
+            )
+            assert "HEM" not in {r.name for r in param_db.chemical.residues}
+        assert _preparation._handler_error_reported
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_conflicting_params_files_are_recorded(
+        self, param_db, caplog, tmp_path, strict
+    ) -> None:
+        """Two params files that disagree about a residue fail at the params stage."""
+        import logging
+
+        from tmol import atom_array_from_file
+        from tmol.ligand import LigandPreparationError
+        from tmol.ligand._registry import ParamsConflictError
+
+        source = PLI_DATA_DIR / "ace.xtal-lig.mmff94.tmol"
+        first = tmp_path / "first.tmol"
+        second = tmp_path / "second.tmol"
+        text = source.read_text()
+        first.write_text(text)
+        changed = "{res: LG1, atom: O1, charge: -0.32}"
+        second.write_text(
+            text.replace("{res: LG1, atom: O1, charge: -0.57}", changed, 1)
+        )
+        assert changed in second.read_text()
+        array = atom_array_from_file(PLI_DATA_DIR / "ace.tmol.nomin.cif")
+
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
+            with pytest.raises(LigandPreparationError) as raised:
+                prepare_ligands(
+                    array,
+                    param_db=param_db,
+                    params_files=[str(first), str(second)],
+                    strict_ligands=strict,
+                )
+
+        assert isinstance(raised.value.__cause__, ParamsConflictError)
+        (failure,) = raised.value.failures
+        assert (failure.res_name, failure.stage) == ("LG1", "params")
+        assert "first.tmol" in failure.message and "second.tmol" in failure.message
+        logged = [
+            record.ligand_failure
+            for record in caplog.records
+            if hasattr(record, "ligand_failure")
+        ]
+        assert logged == [failure]
+
+    def test_failure_survives_pickling(self) -> None:
+        """Failures cross process boundaries, as in multiprocessing pipelines."""
+        import pickle
+
+        from tmol.ligand import LigandPreparationError, LigandPreparationFailure
+
+        failure = LigandPreparationFailure(
+            res_name="LIG",
+            stage="preparation",
+            message="ligand preparation failed (boom)",
+            cause=ValueError("boom"),
+        )
+        error = pickle.loads(
+            pickle.dumps(LigandPreparationError("LIG: boom", failures=(failure,)))
+        )
+
+        assert str(error) == "LIG: boom"
+        assert error.failures == (failure,)
+        assert isinstance(error.failures[0].cause, ValueError)
 
     def test_pse_partial_occupancy(self, cif_1a25_with_pse, param_db) -> None:
         """Ligand with partial occupancy (PSE, 0.56) still prepares."""

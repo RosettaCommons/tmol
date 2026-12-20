@@ -247,6 +247,62 @@ part of the intended scoring convention.
 `LigandPreparationError` rather than silently disappearing. Pass
 `strict_ligands=False` only when dropping unprepared ligands is acceptable.
 
+Each failed residue is described by a `tmol.ligand.LigandPreparationFailure`.
+It records:
+
+- The residue name, the stage that failed (`"unsupported"`, `"preparation"`,
+  `"connection"`, `"fragment"`, `"database"` or `"params"`, for params files
+  that disagree about the residue), and for preparation failures the step that
+  raised, such as `"smiles"`, `"conformer"` or `"atom_typing"`.
+- A message, the declared component type and the underlying exception.
+- The residue's chemistry as preparation saw it: SMILES, formula, atom count,
+  formal charges and net charge.
+- Its covalent bonds to other residues and its metal-coordinating atoms.
+- Whether the input or the Chemical Component Dictionary defines the
+  component, and whether the input gives bond orders.
+
+Strict loads put these in the error's `failures`:
+
+```python
+from tmol.ligand import LigandPreparationError
+
+try:
+    pose_stack, context = pose_stack_from_file(
+        "complex.cif", prepare_ligands=True, return_context=True
+    )
+except LigandPreparationError as error:
+    for failure in error.failures:
+        print(failure.res_name, failure.stage, failure.message)
+    raise
+```
+
+Every failure, in strict and lenient loads alike, is also logged at DEBUG on
+the `tmol.ligand.failures` logger (`tmol.ligand.FAILURE_LOGGER_NAME`), with the
+same object as the log record's `ligand_failure` attribute. That logger is
+silent until its own level is set to DEBUG, so this changes nothing users see; a
+DEBUG level inherited from the root logger does not enable it. A handler that
+raises is reported once as a warning and otherwise ignored, so the load still
+skips or raises as it would have. To collect failures in the background, enable
+only that logger and keep its records out of other output:
+
+```python
+import logging
+
+from tmol.ligand import FAILURE_LOGGER_NAME
+
+
+class LigandFailureHandler(logging.Handler):
+    def emit(self, record):
+        failure = record.ligand_failure
+        print(failure.res_name, failure.stage, failure.step, failure.smiles)
+
+
+failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+failure_logger.setLevel(logging.DEBUG)
+failure_logger.propagate = False  # keep failure records off the console
+failure_logger.addHandler(LigandFailureHandler())
+```
+
 If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in
 the active `CanonicalOrdering`. Usually this means the ligand was not prepared
 or was skipped under lenient preparation.
