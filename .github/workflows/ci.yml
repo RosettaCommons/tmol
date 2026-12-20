@@ -121,7 +121,7 @@ jobs:
           MAX_JOBS: ${{ matrix.build_workers }}
         run: .github/ci/build_cpu_package.sh
 
-      - name: compile representative CPU JIT extension
+      - name: compile and test CPU JIT extension
         if: matrix.platform == 'linux-x86_64'
         env:
           MAX_JOBS: ${{ matrix.build_workers }}
@@ -134,6 +134,8 @@ jobs:
           assert torch.version.cuda is None
           print("loaded", _forward_kin_op, "with torch", torch.__version__)
           PY
+          .venv/bin/python -m pytest -q --backend torch-cpu \
+            tests/scientific/score/test_explicit_connection_parameters.py::test_rotamer_connection_pairs_and_gradients
 
       - name: report compiler cache
         if: always()
