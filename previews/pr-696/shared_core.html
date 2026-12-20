@@ -615,7 +615,7 @@ in <code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/
 <p>The layout selects the existing chemistry, parameter tables, neighbor search
 and C++ namespace. Use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> for partial charges and electrostatic
 bond paths, with the potential in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.</p>
-<p>Set <code class="docutils literal notranslate"><span class="pre">channels</span></code> to the number of outputs. Implement
+<p>List one name in <code class="docutils literal notranslate"><span class="pre">channels</span></code> for each output, in kernel order. Implement
 <code class="docutils literal notranslate"><span class="pre">evaluate&lt;Derivatives,</span> <span class="pre">Real&gt;(distance,</span> <span class="pre">separation,</span> <span class="pre">first,</span> <span class="pre">second,</span> <span class="pre">globals)</span></code>
 with the layout’s atom parameters. Return an <code class="docutils literal notranslate"><span class="pre">AtomPairResult</span></code> with
 energies and, when requested, derivatives with respect to distance in
@@ -752,8 +752,9 @@ proton-chi masks, UAD resolution, missing-heavy-atom diagnostics, and dihedral
 planning; both frontends rebuild moved hydrogens through the same native
 <code class="docutils literal notranslate"><span class="pre">gen_pose_leaf_atoms</span></code> + hydrogen-completion kernels.</p></li>
 <li><p><strong>Torch-free JAX execution</strong>: Plain PDB loading (<code class="docutils literal notranslate"><span class="pre">pose_stack_from_pdb</span></code>),
-sequence construction, and <code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> import neither <code class="docutils literal notranslate"><span class="pre">torch</span></code> nor
-<code class="docutils literal notranslate"><span class="pre">atomworks</span></code>. Full mmCIF/AtomWorks preparation uses <code class="docutils literal notranslate"><span class="pre">biotite==2.0.0</span></code> and
+polymer sequence construction (<code class="docutils literal notranslate"><span class="pre">extended_pose_stack_from_sequences</span></code>) and
+<code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> import neither <code class="docutils literal notranslate"><span class="pre">torch</span></code> nor <code class="docutils literal notranslate"><span class="pre">atomworks</span></code>.
+Full mmCIF/AtomWorks preparation uses <code class="docutils literal notranslate"><span class="pre">biotite==2.0.0</span></code> and
 <code class="docutils literal notranslate"><span class="pre">atomworks&gt;=3.1.2</span></code>. AtomWorks can import PyTorch if it is installed.</p></li>
 <li><p><strong>Bounded host caches</strong>: <code class="docutils literal notranslate"><span class="pre">PreparationCache(max_entries=8)</span></code> retains prepared
 host metadata under weak source identity without owning device synchronization.</p></li>

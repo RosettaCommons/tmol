@@ -90,7 +90,7 @@ The layout selects the existing chemistry, parameter tables, neighbor search
 and C++ namespace. Use `CHARGE_PAIR` for partial charges and electrostatic
 bond paths, with the potential in `tmol/score/elec/potentials/elec.hh`.
 
-Set `channels` to the number of outputs. Implement
+List one name in `channels` for each output, in kernel order. Implement
 `evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
 with the layout's atom parameters. Return an `AtomPairResult` with
 energies and, when requested, derivatives with respect to distance in
@@ -238,8 +238,9 @@ changes with `tests/scientific/test_kinematics_and_optimization.py` and
   planning; both frontends rebuild moved hydrogens through the same native
   `gen_pose_leaf_atoms` + hydrogen-completion kernels.
 - **Torch-free JAX execution**: Plain PDB loading (`pose_stack_from_pdb`),
-  sequence construction, and `TMOL_BACKEND=jax` import neither `torch` nor
-  `atomworks`. Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
+  polymer sequence construction (`extended_pose_stack_from_sequences`) and
+  `TMOL_BACKEND=jax` import neither `torch` nor `atomworks`.
+  Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
   `atomworks>=3.1.2`. AtomWorks can import PyTorch if it is installed.
 - **Bounded host caches**: `PreparationCache(max_entries=8)` retains prepared
   host metadata under weak source identity without owning device synchronization.

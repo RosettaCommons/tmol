@@ -593,8 +593,14 @@ Pass <code class="docutils literal notranslate"><span class="pre">anneal_device=
 <li><p><code class="docutils literal notranslate"><span class="pre">beta2016_score_function()</span></code> retains all 25 beta2016 score channels and runs
 native CPU/CUDA kernels with first-order JVP and reverse gradients in
 <code class="docutils literal notranslate"><span class="pre">float32</span></code> and <code class="docutils literal notranslate"><span class="pre">float64</span></code>.</p></li>
-<li><p>Rendered scorers snapshot weights, term options, and topology; reuse them as
-coordinates move and re-render if weights or topology change.</p></li>
+<li><p>Rendered scorers snapshot weights, term options, and topology. Reuse them as
+coordinates move, call <code class="docutils literal notranslate"><span class="pre">scorer.with_weights(sfxn)</span></code> for updated weights, and
+re-render after topology changes. If you edit residue types or connections
+in NumPy arrays, rebuild the packing task and rotamers too.</p></li>
+<li><p>For a custom whole-pose <code class="docutils literal notranslate"><span class="pre">EnergyTerm</span></code>, override <code class="docutils literal notranslate"><span class="pre">evaluate</span></code> and forward any
+<code class="docutils literal notranslate"><span class="pre">neighbors</span></code> or <code class="docutils literal notranslate"><span class="pre">movable_blocks</span></code> keywords so that movement masks still apply.
+Block-pair and rotamer scoring require <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">registered terms</span></a>
+because they use separate kernels for individual pairs.</p></li>
 <li><p>Pass <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> (and optionally <code class="docutils literal notranslate"><span class="pre">apply_weights=False</span></code>) or call
 <code class="docutils literal notranslate"><span class="pre">scorer.unweighted_scores(coords)</span></code> for per-term energies.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> accepts <code class="docutils literal notranslate"><span class="pre">ScoreType</span></code> members from either <code class="docutils literal notranslate"><span class="pre">tmol</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code>.</p></li>
