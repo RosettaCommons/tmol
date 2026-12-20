@@ -472,7 +472,14 @@ class PoseStackKinematicsModule(torch.nn.Module):
 
 
 class MoveMap(CoreMoveMap[torch.Tensor]):
-    """Hierarchical internal-coordinate degrees of freedom for a pose stack."""
+    """Select which torsions and jumps can move during minimization.
+
+    Start with ``MoveMap.from_pose_stack(pose)``. To enable backbone
+    torsions, call ``set_move_all_mc_tors_for_blocks(0, 2)`` for block 2 of
+    pose 0 or pass a boolean ``[pose, block]`` mask as the only argument.
+    Separate index tensors select paired entries. Pass ``value=False`` to
+    fix selected entries even when a broader setting allows movement.
+    """
 
     __slots__ = ()
 

@@ -152,13 +152,13 @@ class EnergyTerm(ScoreTerm):
     def setup_poses(self, pose_stack: PoseStack) -> None:
         pass
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[object]:
         raise NotImplementedError()
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(self) -> Callable:
         return self._prepared_kernels().pose
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(self) -> Callable:
         return self._prepared_kernels().rotamer
 
     def get_block_neighbor_cutoff(self) -> float | None:

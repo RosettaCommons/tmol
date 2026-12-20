@@ -288,6 +288,8 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
 
     def __setstate__(self, state):
         super().__setstate__(state)
+        # Rebuild from the restored history, even when its shape is unchanged.
+        self._sy_cache = None
         group = self.param_groups[0]
         migrate_settings(group, float(torch.finfo(group["params"][0].dtype).eps ** 0.5))
 

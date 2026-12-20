@@ -144,10 +144,16 @@ class GenBondedPreparation:
             offset = self._calculate_offset(*terms)
         return (*terms, offset)
 
-    def find_torsion_subgraphs(self, bonds):
+    def find_torsion_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
+        """Return each four-atom path once, in local atom indices."""
         return proper_torsions(_neighbors(bonds))
 
-    def find_improper_subgraphs(self, bonds):
+    def find_improper_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
+        """Return each center followed by its three neighbors in index order."""
         return _impropers(_neighbors(bonds))
 
     def get_atom_chem_type(self, block_type: RefinedResidueType, atom_idx: int) -> str:

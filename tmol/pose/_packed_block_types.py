@@ -17,7 +17,13 @@ from tmol_core.pose.packed_block_types import (  # noqa: F401
 
 @attrs.define(slots=False)
 class PackedBlockTypes(_CorePackedBlockTypes):
-    """Ordered palette of refined residue types defaulting to PyTorch."""
+    """Ordered residue types and their atom, bond and torsion tables on one device.
+
+    A pose's block type indices refer to entries in ``active_block_types``.
+    Use ``from_restype_list`` to pack a new palette. It preserves the input
+    order and requires unique residue type names. Changing the original list
+    later leaves the palette and its tables intact.
+    """
 
     _default_backend: ClassVar[str | None] = "torch"
 

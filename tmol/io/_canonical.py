@@ -1,7 +1,8 @@
 """Torch canonical form, ordering, PDB record I/O, chain deduction, and deconstruction."""
 
+from collections.abc import Sequence
 from os import path
-from typing import List, Optional, Union
+from typing import List, Mapping, Optional, Union
 
 import attr
 import numpy
@@ -72,12 +73,20 @@ class CanonicalForm:
 
 
 class CanonicalOrdering(CoreCanonicalOrdering):
-    """Shared chemical ordering with Torch device-array conversion."""
+    """Map residue and atom names to indices for structure input and output.
+
+    ``restype_io_equiv_classes`` lists the residue names in index order.
+    Each entry groups variants, such as internal and terminal forms, that
+    share a name. ``restypes_ordered_atom_names[name]`` lists the atom slots
+    across those variants. ``restypes_atom_index_mapping[name]`` also accepts
+    atom name aliases. Use the same ordering for input coordinates and the
+    context that builds the pose.
+    """
 
     def create_src_2_tmol_mappings(
         self,
-        src_aa_name3s: list[str],
-        src_atom_names_for_name3s: list[list[str]],
+        src_aa_name3s: Sequence[str],
+        src_atom_names_for_name3s: Mapping[str, Sequence[str]],
         *,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

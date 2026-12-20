@@ -546,10 +546,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
 
     @property
     def full_dofs(self) -> torch.Tensor:
+        """All degrees of freedom, with the current values for movable ones."""
         return self._kinematic_scoring.dofs(self.masked_dofs.detach())
 
     @property
     def full_coords(self) -> torch.Tensor:
+        """Pose coordinates at the current degrees of freedom, without gradients."""
         with torch.no_grad():
             return self._kinematic_scoring.coords(self.masked_dofs)
 
@@ -913,7 +915,13 @@ def run_kin_min(
     verbose: bool = False,
     cuda_graph: bool | None = None,
 ) -> PoseStack:
-    """Run minimization on a PoseStack in internal DOF space."""
+    """Minimize the internal degrees of freedom selected by ``move_map``.
+
+    ``fold_forest`` determines how changing a torsion or jump moves downstream
+    atoms. A new move map starts with all degrees of freedom fixed. If you
+    supply ``movable_blocks`` to limit scoring, include every block that can
+    move as a result. Pass optimizer settings through ``optimizer_kwargs``.
+    """
     use_graph = (
         pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo
         if cuda_graph is None
@@ -946,6 +954,9 @@ def run_cart_min(
 
     Set ``coord_mask`` to a boolean array shaped ``[pose, atom]`` on the
     pose's device. Each true entry allows all three coordinates to move.
+    Without a mask all atoms can move. Pass optimizer settings through
+    ``optimizer_kwargs``. The default L-BFGS optimizer uses CUDA graphs on
+    CUDA unless you set ``cuda_graph=False``.
     """
     use_graph = (
         pose_stack.device.type == "cuda" and optimizer_cls is LBFGS_Armijo

@@ -227,7 +227,17 @@ def pack_rotamers(
     *,
     verbose: bool = False,
 ) -> PoseStack:
-    """Optimize side-chain conformers for a pose stack."""
+    """Return a new pose stack with the best rotamer assignment found per pose.
+
+    The task selects which positions, residue types and conformers to try.
+    Call ``task.restrict_to_repacking()`` to keep the sequence. For repeated
+    hydrogen optimization on the same topology, pass a ``PreparedOptHTask``.
+
+    Use ``seed`` to seed this call without advancing the global Torch generator.
+    ``anneal_device`` selects where to search the energy tables. CPU poses use
+    Metal when offload is enabled. ``n_anneal_trajectories`` must be at least
+    four and controls the parallel annealer.
+    """
     _check_same_device(("pose_stack", pose_stack), ("sfxn", sfxn), ("task", task))
     if seed is not None:
         cuda = pose_stack.device.type == "cuda"

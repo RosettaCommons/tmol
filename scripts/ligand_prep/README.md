@@ -1,35 +1,19 @@
-# Small-molecule ligand prep
+# Small-molecule ligand preparation
 
-`smiles_to_params.py` turns a SMILES string into a
-tmol `.tmol` params file, driving tmol's ligand pipeline (`tmol/ligand/`).
+The standard TMol installation includes the ligand preparation dependencies.
+See the [ligand guide](../../docs/user_guide/ligands.md) for the Python API.
 
-The standard tmol installation includes all ligand-preparation dependencies.
-
-### Python API (preferred)
-
-```python
-from tmol.ligand import (
-    prepare_ligand_from_smiles,   # SMILES -> (ParameterDatabase, CanonicalOrdering)
-    prepare_ligand_from_mol2,     # mol2   -> (ParameterDatabase, CanonicalOrdering)
-    write_params_from_mol2,       # mol2   -> tmol .tmol params file
-)
-```
-
-### CLI driver
+To write `ethanol.tmol`, run this command from the repository root:
 
 ```bash
-python scripts/ligand_prep/smiles_to_params.py "<SMILES>" <out_prefix> \
-    [--res-name L_1] [--ph 7.4] [--no-protonate] \
-    [--heavy-chi-samples] [--seed N]
-# writes <out_prefix>.tmol
+python scripts/ligand_prep/smiles_to_params.py 'CCO' ethanol --seed 17
 ```
 
-The SMILES path runs the canonical protocol end to end: normalize bare `[O]`
-→ `[O-]`, Dimorphite-DL protonate at the given pH, RDKit 3D + MMFF94 mol2,
-then read that mol2 verbatim. Pass
-`--seed` to fix the conformer, or `--no-protonate` to pin an
-already-protonated SMILES.
+Replace `CCO` with your SMILES and `ethanol` with the output path without
+the `.tmol` extension. Set `--res-name` to match your structure (default
+`L_1`). Use `--ph` to set the target pH (default 7.4), or
+`--no-protonate` for an already protonated input. See `--help` for all options.
 
 The [DUD scoring checks](../../tests/scientific/ligand/test_dud_ligands.py)
-and [SMILES checks](../../tmol/tests/ligand/test_smiles_semantic.py)
+and [SMILES checks](../../tests/scientific/ligand/test_smiles_semantic.py)
 compare against RosettaVS references under `tmol/tests/data/`.

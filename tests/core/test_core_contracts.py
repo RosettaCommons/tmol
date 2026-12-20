@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from importlib.machinery import ModuleSpec
 import os
 from pathlib import Path
 import subprocess
@@ -103,12 +104,19 @@ def test_backend_registry_and_caches(monkeypatch):
     monkeypatch.setenv(backend_registry.ENV_VAR, "jax")
     assert backend_registry._initial_backend() == "jax"
     monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
-    monkeypatch.setattr(
-        backend_registry, "available_backends", lambda: ("torch", "jax")
-    )
+    specs = {
+        name: ModuleSpec(name, None, origin="test")
+        for name in ("torch", "tmol", "jax", "tmol_jax")
+    }
+    monkeypatch.setattr(backend_registry, "find_spec", specs.get)
+    assert backend_registry.available_backends() == ("torch", "jax")
     assert backend_registry._initial_backend() == "torch"
-    monkeypatch.setattr(backend_registry, "available_backends", lambda: ("jax",))
+    # A directory containing only tmol/tests/data is a namespace package.
+    specs["tmol"].origin = None
+    assert backend_registry.available_backends() == ("jax",)
     assert backend_registry._initial_backend() == "jax"
+    del specs["jax"]
+    assert backend_registry.available_backends() == ()
 
     o1, o2 = type("O", (), {})(), type("O", (), {})()
     it = iter(range(1, 9))

@@ -5,9 +5,8 @@ scores the input pose with tmol, comparing per-term energies against the
 pre-generated Rosetta ``.sc`` files. This isolates scoring correctness from
 parameter generation.
 
-Param-generation parity (SMILES -> Rosetta ``.params``) is covered separately
-by the guanfeng SMILES suite (``test_smiles_semantic.py``,
-``test_serialization_consistency.py``, ``test_params_reference.py``).
+See ``test_smiles_semantic.py`` for comparisons with Rosetta ``.params``
+and ``test_params_roundtrip.py`` for serialization checks.
 """
 
 from pathlib import Path
