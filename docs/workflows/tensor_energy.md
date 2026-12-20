@@ -175,6 +175,10 @@ writers can add new dataset fields. Existing fields must agree across shards.
 `writer.update_metadata(key, updates)` and call `seal` again before reading.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
-same binary plans and sealed stores when runtime IDs match. Rebuild a store
-if its runtime ID changes. This protects against reusing outdated hydrogen
-geometry or scoring parameters. Only PyTorch reads legacy `parameters.pt` tables.
+same binary plans and sealed stores when runtime IDs match. Only PyTorch
+reads legacy `parameters.pt` tables.
+
+Rebuild plans and stores when the runtime ID changes or you change scoring
+parameters. The ID does not track custom parameters or `TMOL_JAX_DATABASE`.
+If you use that override, [refresh the JAX tables](../jax.md#install) and
+restart Python before rebuilding. Saved plans keep the tables used at export.
