@@ -78,6 +78,25 @@ def test_round_trip_atomworks_posestack(api, ubq_atomworks):
     )
 
 
+def test_atomworks_export_missing_atom(api, backend, ubiquitin):
+    """Only the atom at the origin should receive a gradient through its zero slot."""
+    pose = ubiquitin(4)
+    atoms = pose.block_type(0, 0).atom_to_idx
+    coords = to_numpy(pose.coords).copy()
+    coords[0, atoms["N"]] = 0
+    coords[0, atoms["CA"]] = np.nan
+
+    def export(x):
+        xyz, _, _ = api.io.atomworks_from_pose_stack(pose.replace(coords=x))
+        return xyz[0, 0, :2]  # N and CA
+
+    values, grad = backend.scorer_value_and_grad(export, backend.array(coords))
+    np.testing.assert_array_equal(values, 0)
+    expected = np.zeros_like(coords)
+    expected[0, atoms["N"]] = 1
+    np.testing.assert_array_equal(grad, expected)
+
+
 def test_multichain(api, backend):
     xyz, types, chains = ubiquitin_atomworks()
     chains[0, 38:] = 1

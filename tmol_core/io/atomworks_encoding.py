@@ -161,7 +161,10 @@ def plan_atomworks_export(
 
 
 def atomworks_from_pose_stack(pose_stack) -> tuple:
-    """Convert a Torch or JAX PoseStack back to AtomWorks UNIFIED_ATOM37 tensors."""
+    """Convert a Torch or JAX PoseStack back to AtomWorks UNIFIED_ATOM37 tensors.
+
+    Unused slots and atoms marked missing by a NaN x coordinate export as zeros.
+    """
     from tmol_core.runtime import backend_for_pose
 
     be = backend_for_pose(pose_stack)
@@ -181,14 +184,10 @@ def atomworks_from_pose_stack(pose_stack) -> tuple:
     src_d = be.from_numpy(source, device=device, dtype=idx_dtype)
     tgt_d = be.from_numpy(target, device=device, dtype=idx_dtype)
     selected = be.cast(pose_stack.coords[p_d, src_d], f32)
+    # Mask values so the scatter has a fixed shape under JAX tracing.
+    selected = be.where(be.isnan(selected[:, :1]), 0.0, selected)
     aw_coords = be.zeros((*tokens.shape, 37, 3), dtype=f32, device=device)
-    if be.is_mutable:
-        finite = be.isfinite(selected[:, 0])
-        aw_coords = be.scatter_set(
-            aw_coords, (p_d[finite], b_d[finite], tgt_d[finite]), selected[finite]
-        )
-    else:
-        aw_coords = be.scatter_set(aw_coords, (p_d, b_d, tgt_d), selected)
+    aw_coords = be.scatter_set(aw_coords, (p_d, b_d, tgt_d), selected)
     return (
         aw_coords,
         be.from_numpy(tokens, device=device, dtype=idx_dtype),
