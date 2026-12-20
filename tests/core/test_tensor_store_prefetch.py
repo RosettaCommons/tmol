@@ -267,104 +267,93 @@ def test_closed_store_rejects_operations():
         store.metadata("aa")
     with pytest.raises(RuntimeError, match="closed"):
         _ = store["aa"]
+    with pytest.raises(RuntimeError, match="closed"):
+        _ = "aa" in store
+
+
+def test_close_during_load_keeps_cache_empty():
+    store = _Store(1, cache_bytes=1)
+
+    def load(key):
+        # Close after decoding but before the reader takes the binding lock.
+        plan, _ = store._load_plan_worker(key)
+        store.close()
+        return plan
+
+    store._load_sync = load
+    with pytest.raises(RuntimeError, match="closed"):
+        store.acquire_batch(["aa"])
+    assert store.stats()["cached_entries"] == 0
 
 
 def test_sqlite_row_map_rejects_oversized_compressed_payload(tmp_path):
-    import sqlite3
-    import zstandard
-
-    db = tmp_path / "rows.sqlite"
-    blob = zstandard.ZstdCompressor(level=3).compress(b'{"a":"' + b"x" * 65536 + b'"}')
-    with closing(sqlite3.connect(db)) as conn:
-        conn.execute(
-            "CREATE TABLE rows "
-            "(key TEXT PRIMARY KEY, id TEXT NOT NULL, payload BLOB NOT NULL)"
-        )
-        conn.execute("INSERT INTO rows VALUES (?, ?, ?)", ("bomb", "bomb", blob))
-        conn.commit()
-    rows = ts.SqliteRowMap(db, expected_count=1, max_row_bytes=4096)
-    try:
+    spec = ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 65536})])
+    db = tmp_path / spec["file"]
+    with closing(ts.SqliteRowMap(db, expected_count=1, max_row_bytes=4096)) as rows:
         with pytest.raises(ValueError, match="exceeds limit"):
-            _ = rows["bomb"]
-    finally:
-        rows.close()
+            _ = rows["large"]
+
+
+def test_sqlite_index_rejects_unreadable_rows_before_replacement(tmp_path, monkeypatch):
+    # The compact JSON {"a":"xxxxxxxx"} fits the limit exactly.
+    monkeypatch.setattr(ts, "HEADER_LIMIT", 16)
+    spec = ts.write_sqlite_index(tmp_path, [("ok", {"a": "x" * 8})])
+    with pytest.raises(ValueError, match="large.*16 bytes"):
+        ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 9})])
+    assert ts.matches_file_spec(tmp_path / spec["file"], spec)
 
 
 @pytest.mark.filterwarnings(
     "ignore:This process.*multi-threaded.*fork:DeprecationWarning"
 )
 def test_store_and_sqlite_row_map_reset_after_fork(tmp_path):
-    import json
     import os
     import signal
-    import sqlite3
-    import zstandard
 
     if not hasattr(os, "fork"):
         pytest.skip("os.fork is unavailable on this platform")
 
-    db = tmp_path / "rows.sqlite"
-    cctx = zstandard.ZstdCompressor(level=3)
-    with closing(sqlite3.connect(db)) as conn:
-        conn.execute(
-            "CREATE TABLE rows "
-            "(key TEXT PRIMARY KEY, id TEXT NOT NULL, payload BLOB NOT NULL)"
-        )
-        for key in ("aa", "bb", "cc"):
-            payload = cctx.compress(
-                json.dumps({"key": key, "record": {"decoded_bytes": 1}}).encode("utf-8")
-            )
-            conn.execute("INSERT INTO rows VALUES (?, ?, ?)", (key, key, payload))
-        conn.commit()
+    def in_child(action):
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(10)
+            try:
+                action()
+            except BaseException:
+                os._exit(2)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
 
-    class _ForkStore(_Store):
-        def __init__(self):
-            super().__init__(budget=2, cache_bytes=2)
-            self.rows = ts.SqliteRowMap(db, expected_count=3)
-
+    class ForkStore(_Store):
         def _load_sync(self, key):
             return self._load_plan_worker(key)[0]
 
-    store = _ForkStore()
-    try:
+    with ForkStore(budget=2, cache_bytes=2) as store:
+        rows = ((k, dict(v, key=k)) for k, v in store.rows.items())
+        spec = ts.write_sqlite_index(tmp_path, rows)
+        store.rows = ts.SqliteRowMap(tmp_path / spec["file"], expected_count=3)
         store.prefetch(["aa"])
         assert store["aa"] == "aa"
-        # Leave an active prefetch future across fork.
+        cached = store.rows["aa"]
         store.prefetch(["bb"])
 
-        pid = os.fork()
-        if pid == 0:
-            signal.alarm(10)
-            try:
-                assert sorted(store.rows) == ["aa", "bb", "cc"]
-                assert store["bb"] == "bb"
-                store.prefetch(["cc"])
-                assert store["cc"] == "cc"
-                assert store.metadata("cc")["key"] == "cc"
-                store.close()
-                os._exit(0)
-            except BaseException:
-                os._exit(2)
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0
+        def read():
+            # A cache hit must also reset the child's SQLite connection.
+            assert store.rows["aa"] is not cached
+            assert store.stats()["cached_entries"] == 0
+            assert sorted(store.rows) == ["aa", "bb", "cc"]
+            assert store["bb"] == "bb"
+            store.prefetch(["cc"])
+            assert store["cc"] == "cc"
+            assert store.metadata("cc")["key"] == "cc"
+            store.close()
 
-        # A child that closes immediately must not hang on parent worker threads.
-        pid = os.fork()
-        if pid == 0:
-            signal.alarm(10)
-            try:
-                store.close()
-                os._exit(0)
-            except BaseException:
-                os._exit(2)
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0
-
-        # Parent store remains usable.
+        in_child(read)
+        in_child(store.close)
+        assert store.rows["aa"] is cached
         assert store["bb"] == "bb"
         assert store["cc"] == "cc"
-    finally:
-        store.close()
 
 
 def test_sharded_file_rejects_archive_escape(tmp_path):

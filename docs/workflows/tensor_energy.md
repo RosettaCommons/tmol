@@ -125,7 +125,8 @@ with EnergyTensorStore(root, device=device) as store:
   `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
   `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
 - Keys, samples, per-pose seeds and energies follow batch order. A single seed
-  applies to every sample.
+  applies to every sample. Use integers in `[-2**63, 2**64)` for plans,
+  stores and standalone OptH. Booleans and floating-point values are rejected.
 - `store.acquire_batch(keys)` returns a plan for each distinct key in order
   of first use. Like `store[key]`, these plans share the store's read-only
   topology and parameter tables. In PyTorch, editing `bound.scorer.weights`
@@ -139,8 +140,11 @@ with EnergyTensorStore(root, device=device) as store:
   change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
   Group structures of similar size and check `store.stats()` when tuning memory use.
+  Use a `with` block to stop prefetching and clear the cache on exit.
+  Plans you already acquired remain usable. Open a new store for further reads.
 - To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
-  Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
+  Map only the keys you want to normalize to lists or tuples of `MethylBranch`
+  entries from `tmol.io` or `tmol_jax.io`. Other samples keep their atom order.
 
 ### Set memory limits
 
@@ -183,6 +187,8 @@ one record, or `manifest_extra` to `writer` for the whole dataset. Resumed
 writers can add new dataset fields. Existing fields must agree across shards.
 `store.metadata(key)` returns a copy. To persist edits, use
 `writer.update_metadata(key, updates)` and call `seal` again before reading.
+For SQLite indexes, keep each JSON row, including its record descriptor,
+within 16 MiB before compression.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
 same binary plans and sealed stores when runtime IDs match. Only PyTorch

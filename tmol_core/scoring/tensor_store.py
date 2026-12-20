@@ -181,13 +181,13 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         pid = os.getpid()
         if self._pid == pid:
             return
-        self._pid = pid
         # Never reuse an inherited lock or SQLite connection across os.fork().
         self._lock = threading.Lock()
         self._dctx = zstandard.ZstdDecompressor()
         self._fetch_row.cache_clear()
         if self._conn is not None:
             self._conn = self._connect()
+        self._pid = pid
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -195,7 +195,6 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         return self._conn
 
     def _query_row(self, key: str) -> dict[str, Any] | None:
-        self._ensure_process_local()
         with self._lock:
             cur = (
                 self._require_conn()
@@ -231,6 +230,8 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         return self._count
 
     def __getitem__(self, key: str) -> dict[str, Any]:
+        # A cache hit skips _query_row, including on the first read after fork.
+        self._ensure_process_local()
         if (row := self._fetch_row(key)) is None:
             raise KeyError(key)
         return row
@@ -341,6 +342,8 @@ def write_sqlite_index(
     def encoded_rows():
         for key, row in iter_rows:
             raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+            if len(raw) > HEADER_LIMIT:
+                raise ValueError(f"SQLite row {key!r} exceeds {HEADER_LIMIT} bytes")
             yield key, str(row.get("id", key)), cctx.compress(raw)
 
     with closing(sqlite3.connect(tmp_db)) as conn:
@@ -795,12 +798,11 @@ class BaseEnergyTensorStore:
         self._init_cache(max_cached_gpu_bytes, max_batch_bytes, prefetch_workers)
         self._init_backend_streams()
 
-    def _init_cache(self, cache_bytes, batch_bytes, prefetch_workers):
-        self._pid = os.getpid()
+    def _init_cache(self, cache_bytes, batch_bytes, prefetch_workers, *, closed=False):
         self.max_cached_gpu_bytes = cache_bytes
         self.max_batch_bytes = batch_bytes
         self.prefetch_workers = prefetch_workers
-        self._closed = False
+        self._closed = closed
         self._gpu_cache: OrderedDict[str, tuple[int, Any, int]] = OrderedDict()
         self._cached_gpu_bytes = self._prefetched_bytes = self._loads = 0
         self._cache_hits = self._cache_misses = self._cache_evictions = 0
@@ -813,11 +815,12 @@ class BaseEnergyTensorStore:
             ThreadPoolExecutor(
                 max_workers=prefetch_workers, thread_name_prefix="tmol-energy-store"
             )
-            if prefetch_workers > 0
+            if prefetch_workers > 0 and not closed
             else None
         )
         self._packed_batches = OrderedDict()
         self._packed_bytes = 0
+        self._pid = os.getpid()
 
     def _trim_batches(self):
         # Plans take priority. Batch layouts may reuse only the space left over.
@@ -831,6 +834,7 @@ class BaseEnergyTensorStore:
         # distinguish the replacement and do not retain the original plan.
         key = build, tuple(map(ref, plans))
         with self._bind_lock:
+            self._require_open()
             if (item := self._packed_batches.get(key)) is not None:
                 self._packed_batches.move_to_end(key)
                 return item[1]
@@ -903,6 +907,7 @@ class BaseEnergyTensorStore:
         return len(self.rows)
 
     def __contains__(self, key: object) -> bool:
+        self._require_open()
         return key in self.rows
 
     def to(self, device: Device) -> Self:
@@ -1066,33 +1071,21 @@ class BaseEnergyTensorStore:
         if seal:
             cls.seal(writer.root, runtime_id=runtime_id)
 
-    def _reset_after_fork(self) -> None:
-        pid = os.getpid()
-        if getattr(self, "_pid", pid) == pid:
+    def _reset_after_fork(self, *, closing=False) -> None:
+        if self._pid == os.getpid():
             return
-        self._pid = pid
-        # Forked children do not inherit live ThreadPoolExecutor workers, and
-        # inherited locks or pending futures from parent threads can deadlock.
-        self._prefetch_lock = threading.Lock()
-        self._bind_lock = threading.Lock()
-        self._prefetched = OrderedDict()
-        self._prefetched_bytes = 0
-        self._deferred_keys = None
-        if getattr(self, "_closed", False):
-            self._executor = None
-        else:
-            self._executor = (
-                ThreadPoolExecutor(
-                    max_workers=self.prefetch_workers,
-                    thread_name_prefix="tmol-energy-store",
-                )
-                if self.prefetch_workers > 0
-                else None
-            )
+        # A child inherits caches mid-update, locks and futures without their
+        # workers. Start fresh even when the child's first operation is close().
+        self._init_cache(
+            self.max_cached_gpu_bytes,
+            self.max_batch_bytes,
+            self.prefetch_workers,
+            closed=closing or self._closed,
+        )
 
     def _require_open(self) -> None:
         self._reset_after_fork()
-        if getattr(self, "_closed", False):
+        if self._closed:
             raise RuntimeError("EnergyTensorStore is closed")
 
     def metadata(self, key: str) -> dict[str, Any]:
@@ -1133,21 +1126,8 @@ class BaseEnergyTensorStore:
             fut.cancel()
 
     def close(self) -> None:
-        if getattr(self, "_pid", os.getpid()) != os.getpid():
-            # Inherited executor threads do not exist in a forked child; avoid
-            # waiting on them or acquiring inherited locks.
-            self._pid = os.getpid()
-            self._prefetch_lock = threading.Lock()
-            self._bind_lock = threading.Lock()
-            self._closed = True
-            self._executor = None
-            self._prefetched = OrderedDict()
-            self._prefetched_bytes = 0
-            self._deferred_keys = None
-            self.clear_cache()
-            if isinstance(self.rows, SqliteRowMap):
-                self.rows.close()
-            return
+        """Stop prefetching and release cached plans. Acquired plans remain usable."""
+        self._reset_after_fork(closing=True)
         with self._prefetch_lock:
             self._closed = True
             executor, self._executor = self._executor, None
@@ -1359,6 +1339,8 @@ class BaseEnergyTensorStore:
                 plan = self._load_sync(k)
             # Decode in parallel, but let only one reader change shared tables.
             with self._bind_lock:
+                # close() may have cleared the cache while we waited for I/O.
+                self._require_open()
                 staged[k] = bound = self._bind_plan(k, plan)
                 self._cache_insert(k, bound, unique)
         # Submit lookahead after admission so overlapping keys hit the cache.
@@ -1444,7 +1426,7 @@ class BaseEnergyTensorStore:
         heavy_coords: Sequence[Array] | Array,
         seed: int | Sequence[int] = 0,
         *,
-        methyl_branches: Mapping[str, tuple[MethylBranch, ...]] | None = None,
+        methyl_branches: Mapping[str, Sequence[MethylBranch]] | None = None,
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> Array:
@@ -1454,6 +1436,8 @@ class BaseEnergyTensorStore:
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns [batch]
         or [batch, n_score_types] when sum_terms=False. Per-term diagnostics
         require matching score channels across keys. JAX uses eager execution.
+        Pass a single integer seed or one per sample. Keys omitted from
+        methyl_branches retain their input atom order.
         """
         if isinstance(keys, str):
             raise TypeError(

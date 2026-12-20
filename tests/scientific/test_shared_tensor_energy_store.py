@@ -1,5 +1,7 @@
 """Fixed-topology scoring contracts for both frontends."""
 
+import json
+
 import numpy as np
 import pytest
 import zstandard
@@ -155,6 +157,8 @@ def test_acquired_weights_do_not_change_store_scores(
                 local.scorer.weights = local.scorer.weights * 0
         np.testing.assert_allclose(backend.numpy(dataset(["a"], [h])), expected)
         assert dataset.stats()["loads"] == 1
+    # Closing the store releases its references, including the cached scorer.
+    np.testing.assert_allclose(backend.numpy(first(h)), expected)
 
 
 def test_rejected_plan_releases_new_parameter_tables(
@@ -320,15 +324,19 @@ def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     backend.assert_close(rotated, builder(heavy)[..., [1, 2, 0]], rtol=1e-5, atol=2e-5)
 
 
+def _val5_indices(pose):
+    val = pose.block_type(0, 4)
+    offset = int(pose.block_coord_offset[0, 4])
+    return tuple(offset + val.atom_to_idx[n] for n in ("CB", "CA", "CG1", "CG2"))
+
+
 def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
     store_cls = api.score.EnergyTensorStore
     store_cls.from_poses(tmp_path, {"a": pose, "b": pose}, optimize_hydrogens=False)
     with backend.double_precision(), store_cls(tmp_path, device=device) as store:
         bound = store["a"]
         h = backend.numpy(bound.heavy_coords(pose)).astype(np.float64)
-        val = pose.block_type(0, 4)
-        offset = int(pose.block_coord_offset[0, 4])
-        ids = tuple(offset + val.atom_to_idx[n] for n in ("CB", "CA", "CG1", "CG2"))
+        ids = _val5_indices(pose)
         packed = backend.numpy(bound.source_heavy_to_packed).tolist()
         rows = [packed.index(k) for k in ids]
         sign = int(np.sign(np.linalg.det(h[rows[1:]] - h[rows[0]])))
@@ -348,6 +356,26 @@ def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
         result = evaluate(normalized, backend.array(np.stack([h, h, h[swap]])))
         expected = ([e.item(), other.item(), e.item()], [g, flipped[swap], g[swap]])
         _compare(result, expected, rtol=1e-5, atol=1e-8)
+
+
+def test_methyl_branches_partial_mapping_and_list_cache(
+    api, backend, device, tmp_path, pose
+):
+    gly = api.extended_pose_stack_from_sequences(["GGG"], device=device)
+    poses = {"gly": gly, "ubq": pose}
+    store_cls = api.score.EnergyTensorStore
+    store_cls.from_poses(tmp_path, poses, optimize_hydrogens=False)
+    with store_cls(tmp_path, device=device) as store:
+        coords = [store[k].heavy_coords(p) for k, p in poses.items()]
+        branches = {"ubq": [api.io.MethylBranch("VAL", _val5_indices(pose), 1)]}
+        keys = list(poses)
+        first = store.score_batch(keys, coords, methyl_branches=branches)
+        cached = store._gpu_cache["ubq"][1]._methyl
+        assert cached is not None
+        second = store.score_batch(keys, coords, methyl_branches=branches)
+        assert store._gpu_cache["ubq"][1]._methyl is cached
+        backend.assert_close(first, second)
+        backend.assert_close(first[:1], store.score("gly", coords[0]))
 
 
 @pytest.mark.parametrize("optimize", [False, True])
@@ -684,6 +712,116 @@ def test_unknown_schema_fails_before_loading_tables(api, device, tmp_path):
         api.score.EnergyTensorStore(tmp_path, runtime_id="test", device=device)
 
 
+def test_corrupt_manifest_raises_value_error(api, device, tmp_path, pose):
+    store = api.score.EnergyTensorStore
+    store.from_poses(tmp_path, {"ubq": pose}, optimize_hydrogens=False)
+    path = tmp_path / "manifest.json"
+    manifest = json.loads(path.read_text())
+    for payload in ("{bad json", "[]", "null"):
+        path.write_text(payload)
+        with pytest.raises(ValueError, match="manifest JSON"):
+            store(tmp_path, device=device)
+
+    # Keep a valid runtime and schema so each bad field reaches its own check.
+    for field, value, message in (
+        ("parameters", None, "parameter manifest"),
+        ("rows", 123, "row manifest"),
+        ("rows_sqlite", {"file": "rows.sqlite", "count": True}, "SQLite row index"),
+    ):
+        path.write_text(json.dumps({**manifest, field: value}))
+        with pytest.raises(ValueError, match=message):
+            store(tmp_path, device=device)
+
+
+def test_seed_validation_across_store_plan_and_opth(api, device, tmp_path, pose):
+    store_cls = api.score.EnergyTensorStore
+    store_cls.from_poses(tmp_path, {"ubq": pose}, optimize_hydrogens=True)
+    opth = api.score.render_opt_h_module(pose)
+    with store_cls(tmp_path, device=device) as store:
+        bound = store["ubq"]
+        heavy = bound.heavy_coords(pose)
+        full = bound.complete(heavy)
+        for bad in (True, 1.5, "7", b"7", 1 << 100):
+            with pytest.raises(ValueError, match="seed"):
+                store.score("ubq", heavy, seed=bad)
+            for seed in (bad, [bad]):
+                with pytest.raises(ValueError, match="seed"):
+                    store.score_batch(["ubq"], [heavy], seed=seed)
+            with pytest.raises(ValueError, match="seed"):
+                bound.optimize_hydrogens(full, seed=bad)
+            with pytest.raises(ValueError, match="seed"):
+                opth(full, seed=bad)
+
+
+@pytest.mark.jax_only
+def test_jax_f64_store_scored_after_disabling_x64(api, backend, device, tmp_path, pose):
+    store_cls = api.score.EnergyTensorStore
+    with backend.double_precision():
+        store_cls.from_poses(tmp_path, {"ubq": pose}, optimize_hydrogens=False)
+        with store_cls(tmp_path, device=device, dtype=backend.xp.float64) as store:
+            heavy = store["ubq"].heavy_coords(pose).astype(backend.xp.float32)
+            with backend.module.enable_x64(False):
+                with pytest.raises(ValueError, match="jax_enable_x64"):
+                    store.score("ubq", heavy)
+
+
+def test_tensor_energy_rejects_wrong_type_inputs(api, device, pose):
+    plan = api.score.EnergyTensorPlan
+    with pytest.raises(TypeError, match="PoseStack"):
+        plan.from_pose(None)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        plan.from_pose(pose, api.beta2016_score_function(device=device))
+    bound = plan.from_pose(pose, optimize_hydrogens=False).bind()
+    for bad in (None, [[0.0, 0.0, 0.0]]):
+        with pytest.raises(TypeError, match="PoseStack or tensor coordinates"):
+            bound.heavy_coords(bad)
+    opth = api.score.render_opt_h_module(pose)
+    with pytest.raises(TypeError, match="Expected tensor coordinates"):
+        opth(None)
+
+
+@pytest.mark.cross_backend
+def test_tensor_energy_rejects_cross_backend_inputs(tmp_path, ubq_pdb):
+    pytest.importorskip("torch")
+    pytest.importorskip("jax")
+    from tmol_core.backend import use_backend
+
+    with use_backend("torch") as torch_api:
+        pose_t = pdb_fragment(torch_api, ubq_pdb, "cpu", 5)
+        sfxn_t = torch_api.beta2016_score_function(device="cpu")
+    with use_backend("jax") as jax_api:
+        pose_j = pdb_fragment(jax_api, ubq_pdb, "cpu", 5)
+    torch_score, jax_score = torch_api.score, jax_api.score
+    params_t = torch_score.ScoringTensorParameters()
+    params_j = jax_score.ScoringTensorParameters()
+    with pytest.raises(TypeError, match="requires a torch PoseStack"):
+        torch_score.render_leaf_atom_module(pose_j)
+    with pytest.raises(TypeError, match="requires a jax PoseStack"):
+        jax_score.render_opt_h_module(pose_t)
+    with pytest.raises(TypeError, match="requires a torch PoseStack"):
+        torch_score.render_scoring_module(pose_j, sfxn_t)
+
+    path = tmp_path / "plan.bin"
+    for name, score, pose, other_pose, params, other_params in (
+        ("torch", torch_score, pose_t, pose_j, params_t, params_j),
+        ("jax", jax_score, pose_j, pose_t, params_j, params_t),
+    ):
+        plan_cls = score.EnergyTensorPlan
+        with pytest.raises(TypeError, match=f"requires a {name} PoseStack"):
+            plan_cls.from_pose(other_pose)
+        with pytest.raises(TypeError, match="ScoringTensorParameters"):
+            plan_cls.from_pose(pose, other_params)
+        plan = plan_cls.from_pose(pose, params, optimize_hydrogens=False)
+        plan.save(path)
+        with pytest.raises(TypeError, match="ScoringTensorParameters"):
+            plan.bind(other_params)
+        with pytest.raises(TypeError, match="ScoringTensorParameters"):
+            plan_cls.load(path, other_params)
+        bound = plan.bind(params)
+        with pytest.raises(ValueError, match="share a device"):
+            bound.heavy_coords(other_pose)
+
+
 @pytest.mark.cross_backend
 def test_portable_archives(tmp_path, pytestconfig):
     """Both writers and both readers must agree, including custom scores and NA OptH."""
@@ -776,175 +914,3 @@ def test_portable_archives(tmp_path, pytestconfig):
             _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
             _compare(stages, reference[1], atol=1e-4)
             _compare(batch, reference[2], rtol=1e-5, atol=1e-8)
-
-
-def test_seed_validation_across_store_plan_and_opth(api, backend, tmp_path, ubq_pdb):
-    pose = api.pose_stack_from_file(
-        ubq_pdb, device=backend.device, residue_end=8, optimize_hydrogens=False
-    )
-    api.score.EnergyTensorStore.from_poses(
-        tmp_path, {"ubq": pose}, optimize_hydrogens=True
-    )
-    opth = api.score.render_opt_h_module(pose)
-    with api.score.EnergyTensorStore(tmp_path, device=backend.device) as store:
-        bound = store["ubq"]
-        heavy = bound.heavy_coords(pose)
-        full = bound.complete(heavy)
-        for bad in (True, 1.5, "7", b"7", 1 << 100):
-            with pytest.raises(ValueError, match="seed"):
-                store.score("ubq", heavy, seed=bad)
-            with pytest.raises(ValueError, match="seed"):
-                store.score_batch(["ubq"], [heavy], seed=bad)
-            with pytest.raises(ValueError, match="seed"):
-                bound.optimize_hydrogens(full, seed=bad)
-            with pytest.raises(ValueError, match="seed"):
-                opth(full, seed=bad)
-
-
-def test_corrupt_manifest_raises_value_error(api, backend, tmp_path, ubq_pdb):
-    pose = api.pose_stack_from_file(
-        ubq_pdb, device=backend.device, residue_end=6, optimize_hydrogens=False
-    )
-    api.score.EnergyTensorStore.from_poses(
-        tmp_path, {"ubq": pose}, optimize_hydrogens=False
-    )
-    mf = tmp_path / "manifest.json"
-    for payload in (
-        "{bad json",
-        "[]",
-        "null",
-        '{"schema": "tmol.energy_tensor_store.v2", "parameters": null}',
-        '{"schema": "tmol.energy_tensor_store.v2", "rows": 123}',
-    ):
-        mf.write_text(payload)
-        with pytest.raises(ValueError):
-            api.score.EnergyTensorStore(tmp_path, device=backend.device)
-
-
-def test_methyl_branches_partial_mapping_and_list_cache(
-    api, backend, tmp_path, ubq_pdb
-):
-    pose = api.pose_stack_from_file(
-        ubq_pdb, device=backend.device, residue_end=8, optimize_hydrogens=False
-    )
-    gly = api.extended_pose_stack_from_sequences(["GGG"], device=backend.device)
-    api.score.EnergyTensorStore.from_poses(
-        tmp_path, {"ubq": pose, "gly": gly}, optimize_hydrogens=False
-    )
-    with api.score.EnergyTensorStore(tmp_path, device=backend.device) as store:
-        b_ubq = store["ubq"]
-        h_ubq = b_ubq.heavy_coords(pose)
-        h_gly = store["gly"].heavy_coords(gly)
-        src = backend.numpy(b_ubq.source_heavy_to_packed).tolist()
-        branch = [api.io.MethylBranch("VAL", tuple(src[:4]), 1)]
-        e1 = store.score_batch(
-            ["ubq", "gly"], [h_ubq, h_gly], methyl_branches={"ubq": branch}
-        )
-        cached = store._gpu_cache["ubq"][1]._methyl
-        assert cached is not None
-        e2 = store.score_batch(
-            ["ubq", "gly"], [h_ubq, h_gly], methyl_branches={"ubq": branch}
-        )
-        assert store._gpu_cache["ubq"][1]._methyl is cached
-        backend.assert_close(e1, e2)
-
-
-def test_jax_f64_store_scored_after_disabling_x64(tmp_path, ubq_pdb):
-    jax = pytest.importorskip("jax")
-    import jax.numpy as jnp
-    import tmol_jax
-    import tmol_jax.score
-
-    with jax.enable_x64():
-        pose = tmol_jax.pose_stack_from_file(
-            ubq_pdb, device="cpu", residue_end=6, optimize_hydrogens=False
-        )
-        tmol_jax.score.EnergyTensorStore.from_poses(
-            tmp_path, {"ubq": pose}, optimize_hydrogens=False
-        )
-        store = tmol_jax.score.EnergyTensorStore(
-            tmp_path, device="cpu", dtype=jnp.float64
-        )
-        heavy32 = store["ubq"].heavy_coords(pose).astype(jnp.float32)
-    try:
-        with jax.enable_x64(False):
-            with pytest.raises(ValueError, match="jax_enable_x64"):
-                store.score("ubq", heavy32)
-    finally:
-        store.close()
-
-
-def test_tensor_energy_rejects_cross_backend_and_wrong_type_inputs(tmp_path, ubq_pdb):
-    pytest.importorskip("torch")
-    pytest.importorskip("jax")
-    import tmol
-    import tmol.score
-    import tmol_jax
-    import tmol_jax.score
-    from tmol_core.backend import use_backend
-
-    with use_backend("torch"):
-        pose_t = tmol.pose_stack_from_file(
-            ubq_pdb, device="cpu", residue_end=5, optimize_hydrogens=False
-        )
-        sfxn_t = tmol.beta2016_score_function(device="cpu")
-    with use_backend("jax"):
-        pose_j = tmol_jax.pose_stack_from_file(
-            ubq_pdb, device="cpu", residue_end=5, optimize_hydrogens=False
-        )
-    params_t = tmol.score.ScoringTensorParameters()
-    params_j = tmol_jax.score.ScoringTensorParameters()
-
-    with pytest.raises(TypeError, match="PoseStack"):
-        tmol.score.EnergyTensorPlan.from_pose(None)
-    with pytest.raises(TypeError, match="requires a torch PoseStack"):
-        tmol.score.EnergyTensorPlan.from_pose(pose_j)
-    with pytest.raises(TypeError, match="requires a jax PoseStack"):
-        tmol_jax.score.EnergyTensorPlan.from_pose(pose_t)
-
-    with pytest.raises(TypeError, match="requires a torch PoseStack"):
-        tmol.score.TensorModule.render_leaf_atom_module(pose_j)
-    with pytest.raises(TypeError, match="requires a jax PoseStack"):
-        tmol_jax.score.TensorModule.render_opt_h_module(pose_t)
-    with pytest.raises(TypeError, match="requires a torch PoseStack"):
-        tmol.score.TensorModule.render_scoring_module(pose_j, sfxn_t)
-
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        tmol.score.EnergyTensorPlan.from_pose(pose_t, sfxn_t)
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        tmol.score.EnergyTensorPlan.from_pose(pose_t, params_j)
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        tmol_jax.score.EnergyTensorPlan.from_pose(pose_j, params_t)
-
-    plan_t = tmol.score.EnergyTensorPlan.from_pose(
-        pose_t, params_t, optimize_hydrogens=False
-    )
-    plan_j = tmol_jax.score.EnergyTensorPlan.from_pose(
-        pose_j, params_j, optimize_hydrogens=False
-    )
-    plan_t_path = tmp_path / "plan_t.bin"
-    plan_t.save(plan_t_path)
-
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        plan_t.bind(params_j)
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        plan_j.bind(params_t)
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        tmol.score.EnergyTensorPlan.load(plan_t_path, params_j)
-    with pytest.raises(TypeError, match="ScoringTensorParameters"):
-        tmol_jax.score.EnergyTensorPlan.load(plan_t_path, params_t)
-
-    bound_t = plan_t.bind(params_t)
-    bound_j = plan_j.bind(params_j)
-    with pytest.raises(TypeError, match="PoseStack or tensor coordinates"):
-        bound_t.heavy_coords(None)
-    with pytest.raises(TypeError, match="PoseStack or tensor coordinates"):
-        bound_j.heavy_coords([[0.0, 0.0, 0.0]])
-    with pytest.raises(ValueError, match="share a device"):
-        bound_t.heavy_coords(pose_j)
-    with pytest.raises(ValueError, match="share a device"):
-        bound_j.heavy_coords(pose_t)
-
-    opth_t = tmol.score.TensorModule.render_opt_h_module(pose_t)
-    with pytest.raises(TypeError, match="Expected tensor coordinates"):
-        opth_t(None)

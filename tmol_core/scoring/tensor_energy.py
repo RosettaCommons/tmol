@@ -339,6 +339,8 @@ def is_zstd_tensor_record(path: Path) -> bool:
 class BaseScoringTensorParameters:
     """One versioned parameter table shared by every plan in an archive."""
 
+    _backend_name: str
+
     def __init__(self, runtime_id: str | None = None) -> None:
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if not self.runtime_id:
@@ -363,13 +365,12 @@ class BaseScoringTensorParameters:
         return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
 
     @classmethod
-    def _check_instance(cls, parameters: Any) -> Self:
+    def _check_instance(cls, parameters: Any) -> None:
         if not isinstance(parameters, cls):
             raise TypeError(
                 f"Expected {cls.__module__}.{cls.__qualname__}, "
                 f"got {type(parameters).__module__}.{type(parameters).__qualname__}"
             )
-        return parameters
 
     @classmethod
     @contextmanager
@@ -378,7 +379,6 @@ class BaseScoringTensorParameters:
         if shared is None:
             yield cls()
             return
-        cls._check_instance(shared)
         # Look up prior tables without copying the archive or exposing a partial
         # export to another plan that uses the same parameter bundle.
         staged = copy(shared)
@@ -499,15 +499,13 @@ class BaseTensorModule(_TensorRecord):
     @classmethod
     def _check_pose(cls, pose_stack: Any):
         from tmol_core.pose.pose_stack import PoseStack
-        from tmol_core.runtime import backend_for_pose, backend_name_for_object
+        from tmol_core.runtime import backend_for_pose
 
         if not isinstance(pose_stack, PoseStack):
             raise TypeError(f"Expected PoseStack, got {type(pose_stack).__name__}")
         backend = backend_for_pose(pose_stack)
-        expected = getattr(cls._param_cls, "_backend_name", None)
-        if expected is None:
-            expected = backend_name_for_object(cls._param_cls._resolve_device("cpu"))
-        if expected is not None and backend.name != expected:
+        expected = cls._param_cls._backend_name
+        if backend.name != expected:
             raise TypeError(
                 f"{cls.__module__}.{cls.__qualname__} requires a {expected} "
                 f"PoseStack, got {backend.name}"
