@@ -14,7 +14,7 @@ from tmol.dock import ExactBackend, GASchedule, GridBackend, run_docking
 from tmol.dock.ga import LigandGeneLayout
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._movable import (
     resolve_ligand_block,

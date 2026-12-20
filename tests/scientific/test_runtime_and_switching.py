@@ -406,7 +406,7 @@ def test_fused_scorer_targets_cpu_in_gpu_process(backend):
 
 @pytest.mark.jax_only
 def test_cuda_memory_query_and_failure_restore_device(backend, native_runtime):
-    from tmol_jax.pack.batching import cuda_memory_info
+    from tmol_jax.pack.packing import cuda_memory_info
     from .molecules import DOMAIN_CASES
 
     jax = backend.module

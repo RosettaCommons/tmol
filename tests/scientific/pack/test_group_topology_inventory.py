@@ -330,7 +330,7 @@ def test_group_collapse_accepts_exclusive_end_offset(backend, device):
         block_type_ind_for_rot=tensor([0, 0, 1, 1]),
     )
     if backend.framework == "torch":
-        from tmol.pack.rotamer._conjugated_groups import _collapse_group_rotamers
+        from tmol.pack.rotamer._samplers import _collapse_group_rotamers
 
         collapse, _, _ = _collapse_group_rotamers(None, rots, rots.correlated_groups)
         offsets = collapse.compact_rot_offset_for_block

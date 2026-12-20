@@ -1,16 +1,6 @@
 """Molecular structure loading and writing."""
 
-from tmol_core._compat import (
-    lazy_exports as _lazy_exports,
-    register_lazy_aliases as _register_lazy_aliases,
-)
-
-_register_lazy_aliases(
-    {
-        "tmol_jax.io.canonical_ordering": "tmol_jax.io.structure",
-        "tmol_jax.io.pose_stack_from_biotite": "tmol_jax.io.structure",
-    }
-)
+from tmol_core._exports import lazy_exports as _lazy_exports
 
 # Shared I/O helpers can be imported without initializing the JAX runtime.
 _SHARED = {

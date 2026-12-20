@@ -6,7 +6,7 @@ import toolz.functoolz
 import torch
 import os
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 

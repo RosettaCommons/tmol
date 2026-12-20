@@ -92,8 +92,8 @@ def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
 
     import jax
     import jax.numpy as jnp
-    from tmol_jax.pack.imposition import prepare_pose_imposition
-    from tmol_jax.pack.interaction_graph import build_interaction_graph
+    from tmol_jax.pack.graph import build_interaction_graph
+    from tmol_jax.pack.packing import prepare_pose_imposition
 
     graph = build_interaction_graph(rotamers, raw_vals, raw_idx, chunk_size=16)
     plan = prepare_pose_imposition(

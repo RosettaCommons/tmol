@@ -1,12 +1,12 @@
 import pytest
 
 import tmol.database
-import tmol.database.chemical
+import tmol_core.chemical
 
 
 @pytest.fixture
 def default_unpatched_chemical_database():
-    return tmol.database.chemical.ChemicalDatabase.get_default()
+    return tmol_core.chemical.ChemicalDatabase.get_default()
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@ import attr
 import numpy
 import torch
 
-from tmol.pack.rotamer._single_residue_kinforest import (
+from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
     _rotamer_kinforest_from_data,
 )

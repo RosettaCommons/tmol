@@ -12,7 +12,6 @@ from . import _log  # noqa: F401
 from . import _mixins  # noqa: F401
 from . import _numba  # noqa: F401
 from . import _nvtx  # noqa: F401
-from . import _units  # noqa: F401
 
 from toolz import first
 

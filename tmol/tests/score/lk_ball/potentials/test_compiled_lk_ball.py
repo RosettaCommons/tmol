@@ -2,7 +2,7 @@ import pytest
 import math
 import torch
 import torch.autograd
-from tmol.utility._units import _parse_angle
+from tmol_core.units import _parse_angle
 import numpy
 from tmol.tests import gradcheck
 from tmol.score.ljlk._params import LJLKParamResolver

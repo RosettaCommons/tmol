@@ -7,7 +7,7 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.runtime import get_runtime

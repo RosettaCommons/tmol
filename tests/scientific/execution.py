@@ -81,7 +81,7 @@ def score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
 def _minimize_torch(pose, score, options):
     """Check every Torch optimizer evaluation, including line search trials."""
     import torch
-    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
     from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 
     network = CartesianSfxnNetwork(score, pose)
