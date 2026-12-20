@@ -91,6 +91,7 @@ def _compress_row_copy_plan(
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per JAX device."""
 
+    _backend_name = "jax"
     _move = staticmethod(jax.device_put)
 
     @property

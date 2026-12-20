@@ -363,12 +363,22 @@ class BaseScoringTensorParameters:
         return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
 
     @classmethod
+    def _check_instance(cls, parameters: Any) -> Self:
+        if not isinstance(parameters, cls):
+            raise TypeError(
+                f"Expected {cls.__module__}.{cls.__qualname__}, "
+                f"got {type(parameters).__module__}.{type(parameters).__qualname__}"
+            )
+        return parameters
+
+    @classmethod
     @contextmanager
     def _for_plan(cls, shared):
         """Publish new tables only after the entire plan has been prepared."""
         if shared is None:
             yield cls()
             return
+        cls._check_instance(shared)
         # Look up prior tables without copying the archive or exposing a partial
         # export to another plan that uses the same parameter bundle.
         staged = copy(shared)
@@ -467,6 +477,12 @@ class _TensorRecord:
 def validate_pose_coords(coords, shape, device, dtype, *, tracers=()):
     """Check the full-pose inputs to a bound scoring or OptH kernel."""
     if (
+        not hasattr(coords, "shape")
+        or not hasattr(coords, "dtype")
+        or (not isinstance(coords, tracers) and not hasattr(coords, "device"))
+    ):
+        raise TypeError(f"Expected tensor coordinates, got {type(coords).__name__}")
+    if (
         coords.shape != shape
         or coords.dtype != dtype
         or (not isinstance(coords, tracers) and coords.device != device)
@@ -479,6 +495,24 @@ def validate_pose_coords(coords, shape, device, dtype, *, tracers=()):
 
 class BaseTensorModule(_TensorRecord):
     """A portable, callable stage of a fixed-topology energy calculation."""
+
+    @classmethod
+    def _check_pose(cls, pose_stack: Any):
+        from tmol_core.pose.pose_stack import PoseStack
+        from tmol_core.runtime import backend_for_pose, backend_name_for_object
+
+        if not isinstance(pose_stack, PoseStack):
+            raise TypeError(f"Expected PoseStack, got {type(pose_stack).__name__}")
+        backend = backend_for_pose(pose_stack)
+        expected = getattr(cls._param_cls, "_backend_name", None)
+        if expected is None:
+            expected = backend_name_for_object(cls._param_cls._resolve_device("cpu"))
+        if expected is not None and backend.name != expected:
+            raise TypeError(
+                f"{cls.__module__}.{cls.__qualname__} requires a {expected} "
+                f"PoseStack, got {backend.name}"
+            )
+        return backend
 
     @staticmethod
     def _prepare_pose(pose):
@@ -513,6 +547,7 @@ class BaseTensorModule(_TensorRecord):
         cls, pose_stack: PoseStack, source_heavy_to_packed: Array | None = None
     ) -> Self:
         """Build full float32 coordinates from one pose's heavy atoms in source order."""
+        cls._check_pose(pose_stack)
         pose_stack = cls._prepare_pose(pose_stack)
         leaf, _ = cls._prepare_leaf(pose_stack, source_heavy_to_packed)
         return cls._render(pose_stack, "leaf", cls._param_cls(), leaf=leaf)
@@ -528,6 +563,7 @@ class BaseTensorModule(_TensorRecord):
         """Orient hydrogens in complete float32 coordinates, preserving heavy atoms."""
         if flip_NHQ:
             raise ValueError("Fixed-topology OptH requires flip_NHQ=False")
+        cls._check_pose(pose_stack)
         pose_stack = cls._prepare_pose(pose_stack)
         parameters = cls._param_cls()
         leaf, hydrogen = cls._prepare_leaf(pose_stack, None)
@@ -544,6 +580,7 @@ class BaseTensorModule(_TensorRecord):
     @classmethod
     def render_scoring_module(cls, pose_stack: PoseStack, scorer: Any) -> Self:
         """Render a portable whole-pose scorer for complete float32 coordinates."""
+        cls._check_pose(pose_stack)
         pose_stack = cls._prepare_pose(pose_stack)
         parameters = cls._param_cls()
         scoring = cls._prepare_scorer(scorer, pose_stack, parameters)
@@ -664,9 +701,10 @@ class BaseEnergyTensorPlan(_TensorRecord):
         To set the input order, pass integer indices ``source_heavy_to_packed``
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
-        from tmol_core.runtime import backend_for_pose
-
-        backend = backend_for_pose(pose_stack)
+        modules = cls._module_cls
+        backend = modules._check_pose(pose_stack)
+        if parameters is not None:
+            cls._param_cls._check_instance(parameters)
         device = pose_stack.coords.device
         share_blocks = (
             parameters is not None
@@ -677,7 +715,6 @@ class BaseEnergyTensorPlan(_TensorRecord):
             scorer = backend.beta2016_score_function(
                 param_db=getattr(orientation_score, "param_db", None), device=device
             )
-        modules = cls._module_cls
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
         with cls._param_cls._for_plan(parameters) as active:
@@ -724,6 +761,8 @@ class BaseEnergyTensorPlan(_TensorRecord):
 
         Supply the matching parameter table if it was stored separately.
         """
+        if parameters is not None:
+            cls._param_cls._check_instance(parameters)
         target = (
             parameters.device
             if parameters is not None and device is None
@@ -754,10 +793,12 @@ class BaseEnergyTensorPlan(_TensorRecord):
             parameters = self._param_cls._from_tables(
                 self._state["runtime_id"], inline, target
             )
-        elif device is not None:
-            target = self._param_cls._resolve_device(device)
-            if parameters.device != target:
-                parameters = parameters.to(target)
+        else:
+            self._param_cls._check_instance(parameters)
+            if device is not None:
+                target = self._param_cls._resolve_device(device)
+                if parameters.device != target:
+                    parameters = parameters.to(target)
         self._verify_header(self._state, parameters.runtime_id)
         return parameters
 
@@ -817,11 +858,14 @@ class BaseBoundCoordinates:
 
         is_pose = isinstance(pose_stack, PoseStack)
         h = pose_stack.coords if is_pose else pose_stack
-        if (
-            not isinstance(h, self._tracers)
-            and h.device != self.source_heavy_to_packed.device
-        ):
-            raise ValueError("Coordinates and energy plan must share a device")
+        if not isinstance(h, self._tracers):
+            if not hasattr(h, "device"):
+                raise TypeError(
+                    f"Expected PoseStack or tensor coordinates, "
+                    f"got {type(pose_stack).__name__}"
+                )
+            if h.device != self.source_heavy_to_packed.device:
+                raise ValueError("Coordinates and energy plan must share a device")
         if is_pose:
             if h.shape != self.coordinate_shape:
                 raise ValueError("PoseStack layout differs from the prepared plan")

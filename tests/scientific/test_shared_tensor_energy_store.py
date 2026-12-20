@@ -872,3 +872,79 @@ def test_jax_f64_store_scored_after_disabling_x64(tmp_path, ubq_pdb):
                 store.score("ubq", heavy32)
     finally:
         store.close()
+
+
+def test_tensor_energy_rejects_cross_backend_and_wrong_type_inputs(tmp_path, ubq_pdb):
+    pytest.importorskip("torch")
+    pytest.importorskip("jax")
+    import tmol
+    import tmol.score
+    import tmol_jax
+    import tmol_jax.score
+    from tmol_core.backend import use_backend
+
+    with use_backend("torch"):
+        pose_t = tmol.pose_stack_from_file(
+            ubq_pdb, device="cpu", residue_end=5, optimize_hydrogens=False
+        )
+        sfxn_t = tmol.beta2016_score_function(device="cpu")
+    with use_backend("jax"):
+        pose_j = tmol_jax.pose_stack_from_file(
+            ubq_pdb, device="cpu", residue_end=5, optimize_hydrogens=False
+        )
+    params_t = tmol.score.ScoringTensorParameters()
+    params_j = tmol_jax.score.ScoringTensorParameters()
+
+    with pytest.raises(TypeError, match="PoseStack"):
+        tmol.score.EnergyTensorPlan.from_pose(None)
+    with pytest.raises(TypeError, match="requires a torch PoseStack"):
+        tmol.score.EnergyTensorPlan.from_pose(pose_j)
+    with pytest.raises(TypeError, match="requires a jax PoseStack"):
+        tmol_jax.score.EnergyTensorPlan.from_pose(pose_t)
+
+    with pytest.raises(TypeError, match="requires a torch PoseStack"):
+        tmol.score.TensorModule.render_leaf_atom_module(pose_j)
+    with pytest.raises(TypeError, match="requires a jax PoseStack"):
+        tmol_jax.score.TensorModule.render_opt_h_module(pose_t)
+    with pytest.raises(TypeError, match="requires a torch PoseStack"):
+        tmol.score.TensorModule.render_scoring_module(pose_j, sfxn_t)
+
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        tmol.score.EnergyTensorPlan.from_pose(pose_t, sfxn_t)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        tmol.score.EnergyTensorPlan.from_pose(pose_t, params_j)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        tmol_jax.score.EnergyTensorPlan.from_pose(pose_j, params_t)
+
+    plan_t = tmol.score.EnergyTensorPlan.from_pose(
+        pose_t, params_t, optimize_hydrogens=False
+    )
+    plan_j = tmol_jax.score.EnergyTensorPlan.from_pose(
+        pose_j, params_j, optimize_hydrogens=False
+    )
+    plan_t_path = tmp_path / "plan_t.bin"
+    plan_t.save(plan_t_path)
+
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        plan_t.bind(params_j)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        plan_j.bind(params_t)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        tmol.score.EnergyTensorPlan.load(plan_t_path, params_j)
+    with pytest.raises(TypeError, match="ScoringTensorParameters"):
+        tmol_jax.score.EnergyTensorPlan.load(plan_t_path, params_t)
+
+    bound_t = plan_t.bind(params_t)
+    bound_j = plan_j.bind(params_j)
+    with pytest.raises(TypeError, match="PoseStack or tensor coordinates"):
+        bound_t.heavy_coords(None)
+    with pytest.raises(TypeError, match="PoseStack or tensor coordinates"):
+        bound_j.heavy_coords([[0.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="share a device"):
+        bound_t.heavy_coords(pose_j)
+    with pytest.raises(ValueError, match="share a device"):
+        bound_j.heavy_coords(pose_t)
+
+    opth_t = tmol.score.TensorModule.render_opt_h_module(pose_t)
+    with pytest.raises(TypeError, match="Expected tensor coordinates"):
+        opth_t(None)

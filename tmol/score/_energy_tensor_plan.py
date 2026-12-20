@@ -103,6 +103,8 @@ def _materialize_record(
 class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per device."""
 
+    _backend_name = "torch"
+
     @property
     def nbytes(self) -> int:
         return sum(
