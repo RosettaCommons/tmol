@@ -55,8 +55,19 @@ def storage_digest(key: str) -> str:
 
 
 def sharded_file(base: Path, digest: str, name: str) -> Path:
+    root = base.resolve()
     flat = base / name
-    return flat if flat.is_file() else (base / digest[:2] / name)
+    if flat.is_file():
+        candidate = flat
+    else:
+        shard = digest[:2]
+        if len(shard) != 2 or shard in (".", "..") or "/" in shard or "\\" in shard:
+            raise ValueError("Tensor record path leaves its archive")
+        candidate = base / shard / name
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError("Tensor record path leaves its archive")
+    return candidate
 
 
 def matches_file_spec(

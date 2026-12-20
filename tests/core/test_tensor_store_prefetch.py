@@ -365,3 +365,22 @@ def test_store_and_sqlite_row_map_reset_after_fork(tmp_path):
         assert store["cc"] == "cc"
     finally:
         store.close()
+
+
+def test_sharded_file_rejects_archive_escape(tmp_path):
+    records = tmp_path / "records"
+    records.mkdir()
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"outside")
+    with pytest.raises(ValueError, match="leaves its archive"):
+        ts.sharded_file(records, "..", "outside.bin")
+    with pytest.raises(ValueError, match="leaves its archive"):
+        ts.sharded_file(records, "ab" * 32, "../outside.bin")
+    with pytest.raises(ValueError, match="leaves its archive"):
+        ts.sharded_file(records, "ab" * 32, "../../outside.bin")
+    shard = records / "ab"
+    shard.mkdir()
+    link = shard / "linked.bin"
+    link.symlink_to(outside)
+    with pytest.raises(ValueError, match="leaves its archive"):
+        ts.sharded_file(records, "ab" * 32, "linked.bin")
