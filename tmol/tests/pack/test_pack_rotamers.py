@@ -220,7 +220,17 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
     assert calls == [fused_group.elec_module]
     torch.testing.assert_close(observed, separate)
 
-    fused_group = scorer._fused_ljlk_elec
+    # A hook on a different term must still run without splitting this pair.
+    calls.clear()
+    lk_ball = next(m for m in scorer.term_modules if m.classname == "LKBall")
+    with torch.no_grad(), lk_ball.register_forward_hook(observe):
+        terms = [
+            term
+            for term, _, _ in scorer._iter_weighted_sparse_entries(rotamer_set.coords)
+        ]
+    assert calls == [lk_ball]
+    assert fused_group in terms
+
     weight_begin = scorer._fused_ljlk_elec_weight_offset
     fused_weights = scorer.weights[weight_begin : weight_begin + 4, 0, 0, 0]
 
