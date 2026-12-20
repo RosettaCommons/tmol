@@ -32,6 +32,21 @@ const server = http.createServer((request, response) => {
   const ready = page => page.waitForSelector('#score-playground[data-viewer="ready"]');
   const total = async page => Number(await page.locator("#lab-total").getAttribute("data-value"));
   try {
+    const api = await browser.newPage({ javaScriptEnabled: false });
+    for (const [doc, name] of [
+      ["top_level", "tmol.PackerTask"],
+      ["top_level", "tmol.PackerTask.restrict_to_repacking"],
+      ["top_level", "tmol.pose_stack_from_file"],
+      ["pose", "tmol.pose.get_named_torsions"],
+    ]) {
+      const url = `${base}/api/${doc}.html#${name}`;
+      await api.goto(url);
+      await api.locator(":target .viewcode-link").click();
+      await api.locator(":target > .viewcode-back").click();
+      assert.equal(api.url(), url, `return to the public definition of ${name}`);
+    }
+    await api.close();
+    console.log("PASS API definitions link to source and back");
     for (const theme of ["light", "dark"]) for (const width of [1440, 960, 390]) {
       const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: theme, reducedMotion: "reduce" });
       await context.addInitScript(theme => { localStorage.setItem("mode", theme); localStorage.setItem("theme", theme); }, theme);
