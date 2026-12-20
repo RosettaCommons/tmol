@@ -582,6 +582,15 @@
 </table>
 </div>
 </section>
+<section id="changing-score-weights">
+<h2>Changing score weights<a class="headerlink" href="#changing-score-weights" title="Link to this heading">#</a></h2>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">param_db=ParameterDatabase.get_default()</span></code> to <code class="docutils literal notranslate"><span class="pre">beta2016_score_function</span></code>
+to get a fresh score function before calling <code class="docutils literal notranslate"><span class="pre">set_weight()</span></code>. Render again
+after changing the active terms. A rendered PyTorch scorer owns a snapshot
+of its weights. To differentiate the score with respect to those weights,
+call <code class="docutils literal notranslate"><span class="pre">scorer.weights.requires_grad_(True)</span></code> and read <code class="docutils literal notranslate"><span class="pre">scorer.weights.grad</span></code>
+after backpropagation.</p>
+</section>
 <section id="validate-an-extension">
 <h2>Validate an extension<a class="headerlink" href="#validate-an-extension" title="Link to this heading">#</a></h2>
 <ol class="arabic simple">
@@ -725,6 +734,7 @@ validation against suitable molecular data.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#extension-apis">Extension APIs</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-score-weights">Changing score weights</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#validate-an-extension">Validate an extension</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a></li>
 </ul>

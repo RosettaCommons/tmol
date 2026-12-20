@@ -492,12 +492,14 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._build_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_annotate_everything</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">OptHSampler</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._scoring_module</span><span class="w"> </span><span class="kn">import</span> <span class="n">_reusable_setup</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_cuda_devices</span><span class="p">,</span>
     <span class="n">_record_cuda_readiness</span><span class="p">,</span>
     <span class="n">_wait_for_cuda_readiness</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerPalette</span><span class="p">,</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
@@ -554,6 +556,7 @@
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
     <span class="n">enabled</span><span class="p">:</span> <span class="nb">bool</span>
 
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -563,14 +566,28 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_chem_db</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pbt</span><span class="o">.</span><span class="n">chem_db</span>
+        <span class="n">backend</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">track</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">):</span>
+            <span class="n">version</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">array_version</span><span class="p">(</span><span class="n">tensor</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">version</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Prepared OptH requires </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> to be a PyTorch tensor "</span>
+                    <span class="s2">"created outside torch.inference_mode()"</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">version</span>
+
         <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">_version</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pose_fields</span>
+            <span class="n">track</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pose_fields</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span> <span class="o">=</span> <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
+        <span class="n">distances</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span> <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">sep</span><span class="p">,</span> <span class="n">InterBlockBondsep</span><span class="p">)</span>
+            <span class="k">else</span> <span class="p">(</span><span class="n">sep</span><span class="p">,)</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+            <span class="n">track</span><span class="p">(</span><span class="s2">"inter_block_bondsep"</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">distances</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_shape</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
@@ -629,12 +646,7 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_check_topology_versions</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span> <span class="o">!=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared OptH topology changed: inter_block_bondsep"</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">version</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">version</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">tensor</span><span class="o">.</span><span class="n">_version</span> <span class="o">!=</span> <span class="n">version</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Prepared OptH topology changed: </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 

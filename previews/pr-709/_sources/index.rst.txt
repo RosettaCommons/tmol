@@ -3,12 +3,12 @@ TMol documentation
 
 .. container:: tmol-lead
 
-   TMol provides all-atom scoring, packing, and minimization in
-   PyTorch. Run batched calculations on CPU or CUDA and differentiate scores
-   with respect to atom coordinates. On Apple silicon, CPU runs move their
-   heaviest work onto the GPU automatically.
+   TMol provides all-atom scoring, packing, and minimization in PyTorch and JAX.
+   Run batches on CPU or CUDA and differentiate scores with respect to atom
+   coordinates. On Apple silicon, PyTorch can offload work to Metal.
 
-Start with :doc:`quickstart` to load, score, repack, and relax a protein.
+Start with the :doc:`PyTorch quickstart <quickstart>` or the :doc:`JAX guide <jax>`
+to load, score, and relax a protein.
 Explore the :doc:`Glossary <terminology>` for visual explanations, or try the
 :doc:`score playground <playground>` without installing anything.
 The tutorials contain runnable notebooks for more detailed workflows.

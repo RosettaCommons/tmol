@@ -560,20 +560,29 @@ device to <code class="docutils literal notranslate"><span class="pre">&quot;cud
 <span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">energy</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">grad</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
 </pre></div>
 </div>
-<p>Both backends accept a configured <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> in <code class="docutils literal notranslate"><span class="pre">from_pose</span></code>. Use <code class="docutils literal notranslate"><span class="pre">scorer=</span></code>
-for the final energy and <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> for the OptH search.
-For custom ligands, load with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True,</span> <span class="pre">return_context=True</span></code> and
+<p>Both backends accept a configured <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> as <code class="docutils literal notranslate"><span class="pre">scorer=</span></code> in <code class="docutils literal notranslate"><span class="pre">from_pose</span></code>.
+OptH uses the same parameter database with its own search weights. Pass
+<code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> to choose a different search score. If you pass a rendered
+PyTorch scorer, keep its <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> or database alive until preparation
+finishes, or pass <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> explicitly.</p>
+<p>For custom ligands, load with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True,</span> <span class="pre">return_context=True</span></code> and
 unpack <code class="docutils literal notranslate"><span class="pre">pose,</span> <span class="pre">context</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">scorer=beta2016_score_function(context.parameter_database,</span> <span class="pre">device=device)</span></code>
 to <code class="docutils literal notranslate"><span class="pre">from_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> so both stages use the prepared ligand parameters.</p>
 <p>To save and reuse the plan, call <code class="docutils literal notranslate"><span class="pre">plan.save(&quot;pose.bin&quot;)</span></code> and then
 <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">EnergyTensorPlan.load(&quot;pose.bin&quot;,</span> <span class="pre">device=device)</span></code>. Loading binds the
 scorer for you. Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_file(path,</span> <span class="pre">device=device)</span></code> to start from a file.</p>
+<p>To share tables across a few plans, create <code class="docutils literal notranslate"><span class="pre">params</span> <span class="pre">=</span> <span class="pre">ScoringTensorParameters()</span></code>
+from the same score package. Pass <code class="docutils literal notranslate"><span class="pre">parameters=params</span></code> to each <code class="docutils literal notranslate"><span class="pre">from_pose</span></code> or
+<code class="docutils literal notranslate"><span class="pre">from_file</span></code> call, then use <code class="docutils literal notranslate"><span class="pre">plan.bind(params)</span></code>. A failed preparation leaves
+the bundle available for the other plans. Save it once with <code class="docutils literal notranslate"><span class="pre">params.save(&quot;parameters.bin&quot;)</span></code>
+and pass the loaded bundle to <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.load</span></code> along with each plan file.</p>
 </section>
 <section id="use-the-stages-independently">
 <h2>Use the stages independently<a class="headerlink" href="#use-the-stages-independently" title="Link to this heading">#</a></h2>
 <p>For a custom loss, render only the stages you need. Both frontends accept
 the same calls. The builder takes heavy coordinates in angstroms. OptH and
-the scorer take complete coordinates shaped <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">n_atoms,</span> <span class="pre">3]</span></code>.</p>
+the scorer take complete coordinates shaped <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">n_atoms,</span> <span class="pre">3]</span></code>. For a custom
+search score, use <code class="docutils literal notranslate"><span class="pre">render_opt_h_module(pose,</span> <span class="pre">orientation_sfxn)</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">TensorModule</span><span class="p">,</span> <span class="n">render_leaf_atom_module</span><span class="p">,</span> <span class="n">render_opt_h_module</span>
 
@@ -590,21 +599,43 @@ the scorer take complete coordinates shaped <code class="docutils literal notran
 <span class="n">opth</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"opth.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>The standalone stages use float32 coordinates. To save the scorer, use
-<code class="docutils literal notranslate"><span class="pre">score</span> <span class="pre">=</span> <span class="pre">render_scoring_module(pose,</span> <span class="pre">sfxn)</span></code> from the same score package.
+<p>The standalone stages use float32 coordinates. To save a full-pose scorer,
+pass a <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> to <code class="docutils literal notranslate"><span class="pre">render_scoring_module(pose,</span> <span class="pre">sfxn)</span></code> from the same
+score package. PyTorch also accepts a whole-pose scorer rendered for that
+topology. Export takes a snapshot of the topology, parameters and weights.
+After changing any of them, pass the <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> again to prepare
+fresh tables.
 The builder, OptH and this portable scorer each support <code class="docutils literal notranslate"><span class="pre">.save(path)</span></code> and
 <code class="docutils literal notranslate"><span class="pre">.to(device)</span></code>. Load each file with <code class="docutils literal notranslate"><span class="pre">TensorModule.load</span></code> in either frontend.
-OptH keeps heavy atoms fixed (<code class="docutils literal notranslate"><span class="pre">flip_NHQ=False</span></code>). In JAX use eager
-<code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code>.</p>
+OptH keeps heavy atoms fixed (<code class="docutils literal notranslate"><span class="pre">flip_NHQ=False</span></code>). In PyTorch you can prepare
+or load these modules and plans in <code class="docutils literal notranslate"><span class="pre">torch.inference_mode()</span></code> and reuse them
+for training. Create the differentiable input coordinates outside inference
+mode. In JAX use eager <code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code>.</p>
+<p>Use the live scorer for custom scoring code, constraint callbacks or a
+<code class="docutils literal notranslate"><span class="pre">movable_blocks</span></code> mask. Portable plans store registered kernels and their
+parameters. They cannot preserve Python overrides, restricted neighbor
+selection or a frozen-energy offset.</p>
 <p>For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.
 Plans preserve the score function’s weight precision on disk. Bind with
 <code class="docutils literal notranslate"><span class="pre">dtype=torch.float64</span></code> or <code class="docutils literal notranslate"><span class="pre">dtype=jnp.float64</span></code> to score in double precision.
-Enable JAX x64 first. The store can anneal several poses together on CUDA.</p>
+Enable JAX x64 first. PyTorch defaults to float64. JAX defaults to float64
+when x64 is enabled and float32 otherwise. After <code class="docutils literal notranslate"><span class="pre">bound</span> <span class="pre">=</span> <span class="pre">plan.bind(...)</span></code>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">bound(heavy)</span></code> accepts float32 or float64 heavy-atom coordinates and handles
+reconstruction, optional OptH and conversion to the scoring precision.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">bound.scorer(full)</span></code> scores a complete pose directly. Use the shape of
+<code class="docutils literal notranslate"><span class="pre">pose.coords</span></code> and the dtype and device you selected when binding.</p></li>
+<li><p>In PyTorch, call <code class="docutils literal notranslate"><span class="pre">bound.scorer.weights.requires_grad_(True)</span></code> to train the
+score weights and coordinates together. The total score then keeps the
+reconstruction graph until backward. With fixed weights, the plan saves
+only the heavy-atom gradient. JAX uses the weights fixed at export.</p></li>
+</ul>
 </section>
 <section id="score-a-batch">
 <h2>Score a batch<a class="headerlink" href="#score-a-batch" title="Link to this heading">#</a></h2>
-<p>Prepare the store once offline. Here two coordinate samples share one plan.</p>
+<p>Prepare the store once offline. The store can anneal several poses together
+on CUDA. Here two coordinate samples share one plan.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">root</span> <span class="o">=</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span><span class="s2">"store"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"example"</span><span class="p">:</span> <span class="n">pose</span><span class="p">})</span>
 <span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
     <span class="n">coords</span> <span class="o">=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
@@ -618,24 +649,59 @@ Enable JAX x64 first. The store can anneal several poses together on CUDA.</p>
 <code class="docutils literal notranslate"><span class="pre">heavy_coords</span></code>. Use a list of <code class="docutils literal notranslate"><span class="pre">[n_heavy,</span> <span class="pre">3]</span></code> arrays or a padded
 <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">max_n_heavy,</span> <span class="pre">3]</span></code> array. Trailing padding is ignored.</p></li>
 <li><p>Keys, samples, per-pose seeds and energies follow batch order. A single seed
-applies to every sample. Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics only.</p></li>
+applies to every sample.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">store.acquire_batch(keys)</span></code> returns a plan for each distinct key in order
+of first use. Like <code class="docutils literal notranslate"><span class="pre">store[key]</span></code>, these plans share the store’s read-only
+topology and parameter tables. In PyTorch, editing <code class="docutils literal notranslate"><span class="pre">bound.scorer.weights</span></code>
+affects only the returned plan. JAX weights are fixed at export. To change
+the stored weights, prepare the record with an updated <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code>.</p></li>
+<li><p>Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics. All keys must have the same
+score channels in the same order. Weights can differ. For different channels,
+request totals or call <code class="docutils literal notranslate"><span class="pre">store.score(key,</span> <span class="pre">coords,</span> <span class="pre">sum_terms=False)</span></code> per key.</p></li>
 <li><p>Total-score gradients include how hydrogens move with their heavy atoms.
 OptH chooses an orientation once per evaluation. Both backends hold that
 choice fixed while differentiating the hydrogen positions. The energy can
 change abruptly where OptH switches orientations.</p></li>
 <li><p>For training, open the store once and iterate over <code class="docutils literal notranslate"><span class="pre">store.prefetch_loader(loader,</span> <span class="pre">&quot;ids&quot;)</span></code>.
-Group similar sizes and tune <code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code> to fit the device.</p></li>
+Group structures of similar size and check <code class="docutils literal notranslate"><span class="pre">store.stats()</span></code> when tuning memory use.</p></li>
 <li><p>To normalize VAL/LEU labels on either backend, pass <code class="docutils literal notranslate"><span class="pre">methyl_branches</span></code> to <code class="docutils literal notranslate"><span class="pre">score_batch</span></code>.
 Map each key to a tuple of <code class="docutils literal notranslate"><span class="pre">MethylBranch</span></code> entries from <code class="docutils literal notranslate"><span class="pre">tmol.io</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol_jax.io</span></code>, possibly empty.</p></li>
 </ul>
+<section id="set-memory-limits">
+<h3>Set memory limits<a class="headerlink" href="#set-memory-limits" title="Link to this heading">#</a></h3>
+<p>Pass byte limits when opening <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">max_batch_bytes</span></code> limits the decoded records for distinct keys in a batch.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">max_parameter_bytes</span></code> covers shared tables, including conversions for the
+scoring precision and native indices.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code> limits cached plans and layouts for batched OptH.
+Plans take priority. Each plan counts for at least its decoded record
+size. Both backends include the device arrays they retain for coordinate
+building, OptH and scoring. A plan larger than the limit can still run
+without entering the cache. Set the limit to zero to disable caching.</p></li>
+</ul>
+<p>Leave room for input coordinates, active batches, working memory and any
+plans you keep after the store evicts them.</p>
+</section>
 </section>
 <section id="prepare-a-dataset">
 <h2>Prepare a dataset<a class="headerlink" href="#prepare-a-dataset" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.from_files(&quot;store&quot;,</span> <span class="pre">&quot;structures/&quot;)</span></code> uses relative paths without
-extensions as keys. Pass a mapping of unique keys to paths if names collide.
-For incremental preparation use <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.writer</span></code>. For parallel preparation
-pass <code class="docutils literal notranslate"><span class="pre">shard_index</span></code>, <code class="docutils literal notranslate"><span class="pre">shard_count</span></code> and <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> to <code class="docutils literal notranslate"><span class="pre">from_files</span></code> or <code class="docutils literal notranslate"><span class="pre">from_poses</span></code>.
-Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code> after all writers finish.</p>
+<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.from_files(&quot;store&quot;,</span> <span class="pre">&quot;structures/&quot;)</span></code> finds PDB and CIF files
+recursively, including <code class="docutils literal notranslate"><span class="pre">.ent</span></code>, <code class="docutils literal notranslate"><span class="pre">.mmcif</span></code>, <code class="docutils literal notranslate"><span class="pre">.bcif</span></code> and files compressed with gzip
+or Zstandard. Keys omit the format and compression suffixes:
+<code class="docutils literal notranslate"><span class="pre">structures/set.1/sample.v2.pdb.gz</span></code> becomes <code class="docutils literal notranslate"><span class="pre">set.1/sample.v2</span></code>.
+Pass a mapping of unique keys to paths if names collide.
+For incremental preparation, open one <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.writer</span></code> per worker.
+Writers sharing a shard merge their parameter tables when they save. To
+avoid waiting for other workers to write the same file, assign each worker
+a separate <code class="docutils literal notranslate"><span class="pre">shard_index</span></code> with a common <code class="docutils literal notranslate"><span class="pre">shard_count</span></code>. For <code class="docutils literal notranslate"><span class="pre">from_files</span></code> and
+<code class="docutils literal notranslate"><span class="pre">from_poses</span></code>, also pass <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> and give every worker the same ordered
+inputs. Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code> once after all writers finish.</p>
+<p>Pass JSON-compatible <code class="docutils literal notranslate"><span class="pre">metadata</span></code> to <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_file</span></code> for
+one record, or <code class="docutils literal notranslate"><span class="pre">manifest_extra</span></code> to <code class="docutils literal notranslate"><span class="pre">writer</span></code> for the whole dataset. Resumed
+writers can add new dataset fields. Existing fields must agree across shards.
+<code class="docutils literal notranslate"><span class="pre">store.metadata(key)</span></code> returns a copy. To persist edits, use
+<code class="docutils literal notranslate"><span class="pre">writer.update_metadata(key,</span> <span class="pre">updates)</span></code> and call <code class="docutils literal notranslate"><span class="pre">seal</span></code> again before reading.</p>
 <p>PyTorch and <a class="reference internal" href="../jax.html#shared-pytorch-jax-precompiled-energy-stores"><span class="std std-ref">JAX</span></a> read the
 same binary plans and sealed stores when runtime IDs match. Rebuild a store
 if its runtime ID changes. This protects against reusing outdated hydrogen
@@ -766,7 +832,10 @@ geometry or scoring parameters. Only PyTorch reads legacy <code class="docutils 
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-one-structure">Score one structure</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#use-the-stages-independently">Use the stages independently</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-a-batch">Score a batch</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-a-batch">Score a batch</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#set-memory-limits">Set memory limits</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-a-dataset">Prepare a dataset</a></li>
 </ul>
   </nav></div>

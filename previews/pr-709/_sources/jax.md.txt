@@ -62,7 +62,10 @@ torch_tmol = tmol.get_backend("torch")
 ```
 
 Setting `TMOL_BACKEND=jax` before `import tmol` routes top-level lookups to
-`tmol_jax` without importing `torch`.
+`tmol_jax` without importing `torch`. Look up functions on `tmol` inside the
+scope: a name imported earlier with `from tmol import ...` keeps its original
+binding. For submodules, use explicit imports such as `import tmol_jax.score`
+or use the handle returned by `tmol.get_backend("jax")`.
 
 When loading a structure, pass a JAX device or a platform name such as
 `device="cpu"` or `device="gpu:0"`. Indices start at zero. Omitting `device`
@@ -101,8 +104,14 @@ Key scoring notes:
 - `beta2016_score_function()` retains all 25 beta2016 score channels and runs
   native CPU/CUDA kernels with first-order JVP and reverse gradients in
   `float32` and `float64`.
-- Rendered scorers snapshot weights, term options, and topology; reuse them as
-  coordinates move and re-render if weights or topology change.
+- Rendered scorers snapshot weights, term options, and topology. Reuse them as
+  coordinates move, call `scorer.with_weights(sfxn)` for updated weights, and
+  re-render after topology changes. If you edit residue types or connections
+  in NumPy arrays, rebuild the packing task and rotamers too.
+- For a custom whole-pose `EnergyTerm`, override `evaluate` and forward any
+  `neighbors` or `movable_blocks` keywords so that movement masks still apply.
+  Block-pair and rotamer scoring require [registered terms](shared_core.md#registering-a-native-score)
+  because they use separate kernels for individual pairs.
 - Pass `sum_terms=False` (and optionally `apply_weights=False`) or call
   `scorer.unweighted_scores(coords)` for per-term energies.
 - `ScoreFunction` accepts `ScoreType` members from either `tmol` or `tmol_jax`.
