@@ -162,10 +162,10 @@ union HBondSharedMem {
     if (!((Hxyz - Axyz).squaredNorm() < cutoff * cutoff)) {                  \
       return {Real(0)};                                                      \
     }                                                                        \
-    int separation = interres_count_pair_separation<TILE_SIZE>(              \
+    int const separation = interres_count_pair_separation<TILE_SIZE>(        \
         inter_dat,                                                           \
-        (donor_first ? don_ind : acc_ind),                                   \
-        (donor_first ? acc_ind : don_ind));                                  \
+        donor_first ? don_tile_ind : acc_tile_ind,                           \
+        donor_first ? acc_tile_ind : don_tile_ind);                          \
     Real hbond = hbond_atom_energy(                                          \
         don_ind,                                                             \
         acc_ind,                                                             \
