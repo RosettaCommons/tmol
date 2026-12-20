@@ -493,11 +493,12 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Sequence</span><span class="p">,</span> <span class="n">TypeVar</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.constraints</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._mps_offload</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ROTAMER_SCORE_TYPES</span> <span class="k">as</span> <span class="n">_MPS_ROTAMER_SCORE_TYPES</span><span class="p">,</span>
@@ -506,15 +507,16 @@
     <span class="n">OffloadedWholePoseScoringModule</span><span class="p">,</span>
     <span class="n">OffloadPlan</span><span class="p">,</span>
     <span class="n">mps_offload_enabled</span><span class="p">,</span>
-    <span class="n">to_mps</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreType</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">CapturedScoringGraph</span><span class="p">,</span> <span class="n">capture_guard</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">capture_scoring_graphs</span><span class="p">,</span> <span class="n">replay_scoring_graph</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._scoring_module</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">TermWholePoseScoringModule</span><span class="p">,</span>
     <span class="n">ZeroTermPoseScoringModule</span><span class="p">,</span>
     <span class="n">_iter_rotamer_dispatches</span><span class="p">,</span>
-    <span class="n">_scoring_weights</span><span class="p">,</span>
+    <span class="n">_parameter_versions</span><span class="p">,</span>
+    <span class="n">_parameters_changed</span><span class="p">,</span>
+    <span class="n">_reusable_setup</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="n">ElecEnergyTerm</span><span class="p">,</span> <span class="n">HBondEnergyTerm</span><span class="p">,</span> <span class="n">LJLKEnergyTerm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.terms</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreTermFactory</span>
@@ -526,15 +528,14 @@
     <span class="n">PACK_ROTAMER_BLOCK_PAIR_WINDOW</span> <span class="k">as</span> <span class="n">_PACK_ROTAMER_BLOCK_PAIR_WINDOW</span><span class="p">,</span>
     <span class="n">packing_windows</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span> <span class="n">TERM_CHANNELS</span><span class="p">,</span> <span class="n">term_name</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">ljlk_elec_payload</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span> <span class="n">TERM_CHANNELS</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">FUSED_PAIR_NAMES</span><span class="p">,</span> <span class="n">ljlk_elec_payload</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_function</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">SFXN_FORMAT_VERSION</span><span class="p">,</span>
     <span class="n">ScoreTermLifecycle</span><span class="p">,</span>
     <span class="n">normalized_movable_blocks</span><span class="p">,</span>
 <span class="p">)</span>
 
-<span class="n">_PAIR_NAMES</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_name</span><span class="p">(</span><span class="n">key</span><span class="p">)</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">)</span>
 <span class="n">_PAIR_WIDTHS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">TERM_CHANNELS</span><span class="p">[</span><span class="n">key</span><span class="p">])</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">)</span>
 
 <span class="n">_CUDA_ROTAMER_LAYOUT_DEDUP_MIN_BYTES</span> <span class="o">=</span> <span class="mi">16</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span>
@@ -912,6 +913,53 @@
     <span class="k">return</span> <span class="n">_weighted_fused_score_sum</span><span class="p">(</span><span class="n">score_lanes</span><span class="p">,</span> <span class="n">sw</span><span class="p">,</span> <span class="n">wb</span><span class="p">,</span> <span class="n">we</span> <span class="o">-</span> <span class="n">wb</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
 
+<span class="k">class</span><span class="w"> </span><span class="nc">_RenderedTerms</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Own the score weights and track edits to rendered term parameters."""</span>
+
+    <span class="nd">@_reusable_setup</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_init_weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">weights</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">(</span>
+            <span class="n">weights</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">(),</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_init_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">term_modules</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_weights</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_modules</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span> <span class="o">=</span> <span class="n">_parameter_versions</span><span class="p">(</span>
+            <span class="n">p</span><span class="o">.</span><span class="n">constraint_params</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">ConstraintSet</span><span class="p">)</span> <span class="k">else</span> <span class="n">p</span>
+            <span class="k">for</span> <span class="n">term</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span>
+            <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">term</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">*</span><span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"_static_tail_f32"</span><span class="p">,</span> <span class="p">()))</span>
+        <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">weights</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span>
+
+    <span class="nd">@weights</span><span class="o">.</span><span class="n">setter</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="c1"># Plans and Metal transfers check the version. An inference tensor has</span>
+        <span class="c1"># no counter and cannot be saved for coordinate gradients either.</span>
+        <span class="k">if</span> <span class="n">value</span><span class="o">.</span><span class="n">is_inference</span><span class="p">():</span>
+            <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">):</span>
+                <span class="n">value</span> <span class="o">=</span> <span class="n">value</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">value</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_custom_calls</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="c1"># Hooks can be installed on individual terms after rendering or capture.</span>
+        <span class="k">return</span> <span class="n">_global_score_hooks</span><span class="p">()</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">m</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_requires_eager_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="c1"># A caller can enable gradients after rendering. Native plans cache</span>
+        <span class="c1"># casts even in inference, and parallel backward returns only dE/dxyz.</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_custom_calls</span><span class="p">()</span> <span class="ow">or</span> <span class="n">_parameters_changed</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_trainable_term_parameters</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
+
+
 <span class="k">class</span><span class="w"> </span><span class="nc">_SharedBlockNeighbors</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build one neighbor list for active pair terms or a movable subset."""</span>
 
@@ -965,7 +1013,7 @@
     <span class="k">return</span> <span class="p">(</span>
         <span class="nb">getattr</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="s2">"classname"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
         <span class="nb">getattr</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="s2">"classname"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
-    <span class="p">)</span> <span class="o">==</span> <span class="n">_PAIR_NAMES</span>
+    <span class="p">)</span> <span class="o">==</span> <span class="n">FUSED_PAIR_NAMES</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_uses_builtin_ops</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rotamers</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
@@ -977,17 +1025,38 @@
     <span class="k">return</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">t</span><span class="o">.</span><span class="n">parameters</span><span class="p">())</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_reusable_setup</span><span class="p">(</span><span class="n">fn</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Keep cached parameters and block annotations usable by later autograd calls."""</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_RenderedTopology</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Track the original index tensors without retaining the pose or coordinates."""</span>
 
-    <span class="nd">@functools</span><span class="o">.</span><span class="n">wraps</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">setup</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_inference_mode_enabled</span><span class="p">():</span>
-            <span class="k">return</span> <span class="n">fn</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-            <span class="k">return</span> <span class="n">fn</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">distances</span><span class="o">=</span><span class="p">()):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">palette</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">shape</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">fields</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"block_type_ind"</span><span class="p">,</span> <span class="s2">"block_coord_offset"</span><span class="p">,</span> <span class="s2">"inter_residue_connections"</span><span class="p">)</span>
+        <span class="n">version</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">array_version</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">indices</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">fields</span><span class="p">,</span> <span class="o">*</span><span class="n">distances</span><span class="p">):</span>
+            <span class="n">index</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">indices</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">index</span><span class="p">,</span> <span class="n">version</span><span class="p">(</span><span class="n">index</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">setup</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">matches</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">):</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">palette</span><span class="p">()</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="p">(</span><span class="n">old</span><span class="p">,</span> <span class="n">version</span><span class="p">)</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">indices</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="k">if</span> <span class="n">version</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">old</span><span class="o">.</span><span class="n">_version</span> <span class="o">!=</span> <span class="n">version</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">False</span>
+            <span class="n">new</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">old</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">new</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">new</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span>
+                <span class="ow">or</span> <span class="n">old</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">new</span><span class="o">.</span><span class="n">device</span>
+                <span class="ow">or</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">old</span><span class="p">,</span> <span class="n">new</span><span class="p">)</span>
+            <span class="p">):</span>
+                <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">return</span> <span class="kc">True</span>
 
 
 <div class="viewcode-block" id="ScoreFunction">
@@ -1004,14 +1073,13 @@
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">n_score_types</span><span class="o">.</span><span class="n">value</span><span class="p">,),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">param_db</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_device</span> <span class="o">=</span> <span class="n">device</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_packed_block_types</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_versions</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_block_type_ids</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_packed_annotation_names</span> <span class="o">=</span> <span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_setup_token</span> <span class="o">=</span> <span class="nb">object</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twins</span> <span class="o">=</span> <span class="p">{}</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">)</span>
 
@@ -1028,10 +1096,22 @@
         <span class="k">return</span> <span class="n">value</span><span class="p">,</span> <span class="n">value</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_store_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">channel</span><span class="p">,</span> <span class="n">weight</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">channel</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="c1"># An in-place assignment of a trainable scalar would retain a CopySlices</span>
+        <span class="c1"># graph that can only be differentiated once, even after reweighting.</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="nb">isinstance</span><span class="p">(</span><span class="n">weight</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">weight</span><span class="o">.</span><span class="n">requires_grad</span>
+            <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span>
+        <span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span><span class="p">[</span><span class="n">channel</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">channel</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">channel</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_read_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">channel</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">channel</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span><span class="p">[</span><span class="n">channel</span><span class="p">]</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">channel</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
 
     <span class="nd">@_reusable_setup</span>
@@ -1041,8 +1121,7 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_term_membership_changed</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_render_terms</span><span class="p">(</span><span class="n">terms</span><span class="p">,</span> <span class="n">render_fn</span><span class="p">):</span>
@@ -1050,11 +1129,21 @@
         <span class="k">for</span> <span class="n">term</span> <span class="ow">in</span> <span class="n">terms</span><span class="p">:</span>
             <span class="n">m</span> <span class="o">=</span> <span class="n">render_fn</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
             <span class="n">m</span><span class="o">.</span><span class="n">n_score_types</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">())</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"_is_stock"</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
+                <span class="c1"># The module can have a standard name but a different kernel.</span>
+                <span class="n">m</span><span class="o">.</span><span class="n">_custom_score_term</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="n">modules</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">m</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">modules</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_pose</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">):</span>
+        <span class="c1"># All terms must see the same layout, including during a later backward.</span>
+        <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_snapshot_host_topology</span><span class="p">(</span><span class="n">versioned</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pre_work_initialization</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">pose_stack</span>
+
 <div class="viewcode-block" id="ScoreFunction.render_whole_pose_scoring_module">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.render_whole_pose_scoring_module">[docs]</a>
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">render_whole_pose_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1065,63 +1154,38 @@
         <span class="n">_allow_mps_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"WholePoseScoringModule"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Render a callable that repeatedly scores one fixed pose topology."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pre_work_initialization</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="p">(</span>
             <span class="kc">None</span>
             <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">_allow_mps_offload</span>
             <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_offload_plan</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">_MPS_WHOLE_POSE_SCORE_TYPES</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="n">normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
-        <span class="n">term_modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">host_terms</span> <span class="k">if</span> <span class="n">plan</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span>
-            <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
+        <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">()</span>
+        <span class="n">modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
+            <span class="n">terms</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">()</span>
-            <span class="n">host</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">_whole_pose_module</span><span class="p">(</span>
-                    <span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">host_lanes</span><span class="p">],</span>
-                    <span class="n">term_modules</span><span class="p">,</span>
-                    <span class="n">pose_stack</span><span class="p">,</span>
-                    <span class="n">mask</span><span class="p">,</span>
-                    <span class="n">include_frozen_energy</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="k">if</span> <span class="n">term_modules</span>
-                <span class="k">else</span> <span class="kc">None</span>
-            <span class="p">)</span>
-            <span class="n">gpu</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twin</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
-                <span class="n">to_mps</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-                <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">to_mps</span><span class="p">(</span><span class="n">mask</span><span class="p">),</span>
-                <span class="n">include_frozen_energy</span><span class="o">=</span><span class="n">include_frozen_energy</span><span class="p">,</span>
-            <span class="p">)</span>
-
-            <span class="k">def</span><span class="w"> </span><span class="nf">render_host_twin</span><span class="p">():</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">pre_work_initialization</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-                <span class="n">modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
-                    <span class="n">plan</span><span class="o">.</span><span class="n">gpu_terms</span><span class="p">,</span>
-                    <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-                <span class="p">)</span>
-                <span class="k">return</span> <span class="n">_whole_pose_module</span><span class="p">(</span>
-                    <span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">gpu_lanes</span><span class="p">],</span>
-                    <span class="n">modules</span><span class="p">,</span>
-                    <span class="n">pose_stack</span><span class="p">,</span>
-                    <span class="n">mask</span><span class="p">,</span>
-                    <span class="n">include_frozen_energy</span><span class="p">,</span>
-                <span class="p">)</span>
-
-            <span class="k">return</span> <span class="n">OffloadedWholePoseScoringModule</span><span class="p">(</span>
-                <span class="n">plan</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">gpu</span><span class="p">,</span> <span class="n">render_host_twin</span>
-            <span class="p">)</span>
         <span class="n">scoring_module</span> <span class="o">=</span> <span class="n">_whole_pose_module</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span> <span class="n">term_modules</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="n">include_frozen_energy</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span> <span class="n">modules</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="n">include_frozen_energy</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">cuda_graph</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">):</span>
+            <span class="n">spatial</span> <span class="o">=</span> <span class="n">scoring_module</span><span class="o">.</span><span class="n">_shared_neighbor_term_indices</span>
+            <span class="n">scoring_module</span><span class="o">.</span><span class="n">_rendered_topology</span> <span class="o">=</span> <span class="n">_RenderedTopology</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">distances</span><span class="o">=</span><span class="p">(</span><span class="s2">"near_blocks"</span><span class="p">,</span> <span class="s2">"bondsep"</span><span class="p">)</span> <span class="k">if</span> <span class="n">spatial</span> <span class="k">else</span> <span class="p">()</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">scoring_module</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span><span class="p">:</span>
+            <span class="n">scoring_module</span> <span class="o">=</span> <span class="n">_offload_whole_pose</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">terms</span><span class="p">,</span> <span class="n">scoring_module</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">cuda_graph</span><span class="p">:</span>
             <span class="n">scoring_module</span><span class="o">.</span><span class="n">enable_cuda_graphs</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"both"</span> <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">cuda_graph</span>
             <span class="p">)</span>
+        <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># OptH can reuse this context at export without extending its lifetime.</span>
+            <span class="n">scoring_module</span><span class="o">.</span><span class="n">_param_db_ref</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">scoring_module</span></div>
 
 
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">render_block_pair_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1129,16 +1193,21 @@
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">interaction_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"BlockPairScoringModule"</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pre_work_initialization</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="n">term_modules</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">t</span><span class="o">.</span><span class="n">render_block_pair_scoring_module</span><span class="p">(</span>
+        <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">term_modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span>
+            <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_block_pair_scoring_module</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">interaction_only</span><span class="o">=</span><span class="n">interaction_only</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">()</span>
-        <span class="p">]</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="n">normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
         <span class="n">_declare_movable_blocks</span><span class="p">(</span><span class="n">term_modules</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span>
-        <span class="n">module</span> <span class="o">=</span> <span class="n">BlockPairScoringModule</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span> <span class="n">term_modules</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span>
+        <span class="n">module</span> <span class="o">=</span> <span class="n">BlockPairScoringModule</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span>
+            <span class="n">term_modules</span><span class="p">,</span>
+            <span class="n">mask</span><span class="p">,</span>
+            <span class="n">max_n_blocks</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">interaction_only</span>
             <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
@@ -1146,8 +1215,8 @@
         <span class="p">):</span>
             <span class="n">owners</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="n">rendered</span>
-                <span class="k">for</span> <span class="n">term</span><span class="p">,</span> <span class="n">rendered</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span> <span class="n">term_modules</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">()</span>
+                <span class="k">for</span> <span class="n">rendered</span> <span class="ow">in</span> <span class="n">term_modules</span>
+                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">rendered</span><span class="o">.</span><span class="n">n_score_types</span><span class="p">)</span>
             <span class="p">)</span>
             <span class="n">lanes</span> <span class="o">=</span> <span class="p">[</span>
                 <span class="n">i</span>
@@ -1160,6 +1229,7 @@
                 <span class="p">)</span>
         <span class="k">return</span> <span class="n">module</span>
 
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">render_rotamer_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1167,7 +1237,7 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">_allow_mps_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"RotamerScoringModule"</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pre_work_initialization</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_mps_offload_plan</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">_MPS_ROTAMER_SCORE_TYPES</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="n">rotamer_set</span>
@@ -1175,50 +1245,34 @@
             <span class="k">if</span> <span class="n">_allow_mps_offload</span>
             <span class="k">else</span> <span class="kc">None</span>
         <span class="p">)</span>
-        <span class="n">term_modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
-            <span class="n">plan</span><span class="o">.</span><span class="n">host_terms</span> <span class="k">if</span> <span class="n">plan</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span>
-            <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_rotamer_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">),</span>
+        <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">()</span>
+        <span class="n">modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
+            <span class="n">terms</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">t</span><span class="p">:</span> <span class="n">t</span><span class="o">.</span><span class="n">render_rotamer_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">()</span>
-            <span class="n">host</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">host_lanes</span><span class="p">],</span> <span class="n">term_modules</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">term_modules</span>
-                <span class="k">else</span> <span class="kc">None</span>
-            <span class="p">)</span>
-            <span class="n">gpu</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twin</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span><span class="o">.</span><span class="n">render_rotamer_scoring_module</span><span class="p">(</span>
-                <span class="o">*</span><span class="n">to_mps</span><span class="p">((</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">))</span>
-            <span class="p">)</span>
-            <span class="k">return</span> <span class="n">OffloadedRotamerScoringModule</span><span class="p">(</span><span class="n">host</span><span class="p">,</span> <span class="n">gpu</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">(),</span> <span class="n">term_modules</span><span class="p">)</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights_tensor</span><span class="p">()</span>
+        <span class="n">cpu</span> <span class="o">=</span> <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">modules</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">cpu</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">cpu</span>
+        <span class="n">host</span><span class="p">,</span> <span class="n">gpu</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">split_modules</span><span class="p">(</span><span class="n">terms</span><span class="p">,</span> <span class="n">modules</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">OffloadedRotamerScoringModule</span><span class="p">(</span>
+            <span class="n">plan</span><span class="p">,</span>
+            <span class="n">cpu</span><span class="p">,</span>
+            <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">host_lanes</span><span class="p">],</span> <span class="n">host</span><span class="p">)</span> <span class="k">if</span> <span class="n">host</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">gpu_lanes</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">),</span> <span class="n">gpu</span><span class="p">),</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_mps_offload_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">offloadable</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cpu"</span>
             <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cpu"</span>
-            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="o">.</span><span class="n">requires_grad</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span>
             <span class="ow">or</span> <span class="ow">not</span> <span class="n">mps_offload_enabled</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="n">_global_score_hooks</span><span class="p">()</span>
             <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span>
             <span class="ow">or</span> <span class="p">(</span><span class="n">rotamer_set</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
         <span class="p">):</span>
             <span class="k">return</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="n">OffloadPlan</span><span class="o">.</span><span class="n">for_terms</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span> <span class="n">offloadable</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_mps_twin</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">):</span>
-        <span class="n">score_types</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">st</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">plan</span><span class="o">.</span><span class="n">gpu_terms</span> <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">t</span><span class="o">.</span><span class="n">score_types</span><span class="p">())</span>
-        <span class="n">twin</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twins</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">score_types</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">twin</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">twin</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twins</span><span class="p">[</span><span class="n">score_types</span><span class="p">]</span> <span class="o">=</span> <span class="n">ScoreFunction</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="n">twin</span><span class="o">.</span><span class="n">_source_options_version</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">score_types</span><span class="p">:</span>
-            <span class="n">twin</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">st</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]))</span>
-        <span class="k">if</span> <span class="n">twin</span><span class="o">.</span><span class="n">_source_options_version</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options_version</span><span class="p">:</span>
-            <span class="n">twin</span><span class="o">.</span><span class="n">set_options</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">term_options</span><span class="p">))</span>
-            <span class="n">twin</span><span class="o">.</span><span class="n">_source_options_version</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options_version</span>
-        <span class="k">assert</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">twin</span><span class="o">.</span><span class="n">all_score_types</span><span class="p">())</span> <span class="o">==</span> <span class="n">score_types</span>
-        <span class="k">return</span> <span class="n">twin</span>
 
     <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">pre_work_initialization</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -1266,17 +1320,24 @@
         <span class="k">for</span> <span class="n">energy_term</span> <span class="ow">in</span> <span class="n">terms</span><span class="p">:</span>
             <span class="n">energy_term</span><span class="o">.</span><span class="n">setup_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
 
+<div class="viewcode-block" id="ScoreFunction.weights_tensor">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.weights_tensor">[docs]</a>
+    <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">weights_tensor</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:]:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return active weights in kernel order, with fresh edges for autograd."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">channels</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_score_types</span><span class="p">()</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_trainable_weights</span> <span class="ow">and</span> <span class="n">channels</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="bp">self</span><span class="o">.</span><span class="n">_read_weight</span><span class="p">(</span><span class="n">st</span><span class="p">)</span> <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">channels</span><span class="p">])</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-                    <span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span> <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_score_types</span><span class="p">()],</span>
+                    <span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span> <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">channels</span><span class="p">],</span>
                     <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
                     <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">,</span>
                 <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_weight_indices_tensor</span><span class="p">]</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span></div>
+
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span>
@@ -1311,7 +1372,7 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ljlk_module</span><span class="p">,</span> <span class="n">elec_module</span><span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span> <span class="o">=</span> <span class="n">ljlk_module</span><span class="p">,</span> <span class="n">elec_module</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">classname</span> <span class="o">=</span> <span class="s2">"+"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_PAIR_NAMES</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">classname</span> <span class="o">=</span> <span class="s2">"+"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">FUSED_PAIR_NAMES</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
             <span class="n">ljlk_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span> <span class="n">elec_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span>
         <span class="p">)</span>
@@ -1392,6 +1453,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_score_module_has_custom_call</span><span class="p">(</span><span class="n">module</span><span class="p">):</span>
     <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span>
         <span class="n">module</span><span class="o">.</span><span class="n">_compiled_call_impl</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">or</span> <span class="s2">"_custom_score_term"</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="vm">__dict__</span>
         <span class="ow">or</span> <span class="s2">"forward"</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="vm">__dict__</span>
         <span class="ow">or</span> <span class="n">module</span><span class="o">.</span><span class="n">_forward_pre_hooks</span>
         <span class="ow">or</span> <span class="n">module</span><span class="o">.</span><span class="n">_forward_hooks</span>
@@ -1420,7 +1482,7 @@
             <span class="nb">type</span><span class="p">(</span><span class="n">term</span><span class="p">)</span> <span class="ow">is</span> <span class="n">TermWholePoseScoringModule</span>
             <span class="ow">and</span> <span class="p">(</span>
                 <span class="nb">isinstance</span><span class="p">(</span><span class="n">term</span><span class="o">.</span><span class="n">term_score_poses</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">_ops</span><span class="o">.</span><span class="n">OpOverloadPacket</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="n">term</span><span class="o">.</span><span class="n">term_score_poses</span> <span class="o">==</span> <span class="n">HBondEnergyTerm</span><span class="o">.</span><span class="n">pose_score_hbond</span>
+                <span class="ow">or</span> <span class="n">term</span><span class="o">.</span><span class="n">term_score_poses</span> <span class="o">==</span> <span class="n">HBondEnergyTerm</span><span class="o">.</span><span class="n">_score_hbond_pose</span>
             <span class="p">)</span>
         <span class="p">)</span>
     <span class="p">)</span>
@@ -1470,6 +1532,11 @@
             <span class="n">m</span><span class="o">.</span><span class="n">_build_static_tails</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">m</span><span class="o">.</span><span class="n">_static_tail_f32</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_empty_score_lanes</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">dims</span><span class="p">):</span>
+    <span class="c1"># Keep a zero coordinate derivative. The caller weights the result in place.</span>
+    <span class="k">return</span> <span class="n">coords</span><span class="p">[:</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="o">*</span><span class="n">dims</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_whole_pose_module</span><span class="p">(</span>
     <span class="n">weights</span><span class="p">,</span> <span class="n">term_modules</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="n">include_frozen_energy</span><span class="o">=</span><span class="kc">True</span>
 <span class="p">):</span>
@@ -1488,6 +1555,31 @@
     <span class="k">return</span> <span class="n">FrozenContextScoringModule</span><span class="p">(</span><span class="n">masked</span><span class="p">,</span> <span class="n">offset</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_offload_whole_pose</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">terms</span><span class="p">,</span> <span class="n">cpu</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Split a finished scorer so both devices use the same frozen reference."""</span>
+    <span class="n">host</span><span class="p">,</span> <span class="n">gpu</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">split_modules</span><span class="p">(</span><span class="n">terms</span><span class="p">,</span> <span class="n">cpu</span><span class="o">.</span><span class="n">term_modules</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">part</span><span class="p">(</span><span class="n">modules</span><span class="p">,</span> <span class="n">lanes</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">cpu</span><span class="o">.</span><span class="n">movable_blocks</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="n">WholePoseScoringModule</span><span class="p">(</span>
+            <span class="n">cpu</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="n">lanes</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">modules</span><span class="p">,</span>
+            <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cpu</span><span class="p">,</span> <span class="n">FrozenContextScoringModule</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">FrozenContextScoringModule</span><span class="p">(</span>
+                <span class="n">scorer</span><span class="p">,</span> <span class="n">cpu</span><span class="o">.</span><span class="n">_term_offsets</span><span class="p">[</span><span class="n">lanes</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">scorer</span>
+
+    <span class="k">return</span> <span class="n">OffloadedWholePoseScoringModule</span><span class="p">(</span>
+        <span class="n">plan</span><span class="p">,</span>
+        <span class="n">cpu</span><span class="p">,</span>
+        <span class="n">part</span><span class="p">(</span><span class="n">host</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">host_lanes</span><span class="p">,</span> <span class="s2">"cpu"</span><span class="p">)</span> <span class="k">if</span> <span class="n">host</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">part</span><span class="p">(</span><span class="n">gpu</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">gpu_lanes</span><span class="p">,</span> <span class="s2">"mps"</span><span class="p">),</span>
+    <span class="p">)</span>
+
+
 <span class="k">class</span><span class="w"> </span><span class="nc">_WholePoseValueAndGrad</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Direct scoring for both ordinary and frozen-context whole-pose plans."""</span>
 
@@ -1504,9 +1596,7 @@
         <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">use_graph</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">use_graph</span> <span class="o">=</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span>
-                <span class="bp">self</span><span class="p">,</span> <span class="s2">"_use_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">False</span>
-            <span class="p">)</span>
+            <span class="n">use_graph</span> <span class="o">=</span> <span class="s2">"autograd"</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_plan_cuda_graph</span>
         <span class="k">return</span> <span class="n">plan</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span>
             <span class="n">coords</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
@@ -1522,6 +1612,15 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">masked</span><span class="p">,</span> <span class="n">offset</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_offsets</span> <span class="o">=</span> <span class="n">masked</span><span class="p">,</span> <span class="n">offset</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cached_offset</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cached_weights_key</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">weights</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">weights</span>
+
+    <span class="nd">@weights</span><span class="o">.</span><span class="n">setter</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="c1"># A replacement must reach both the movable score and the frozen offset.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">weights</span> <span class="o">=</span> <span class="n">value</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">offset</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1574,7 +1673,9 @@
         <span class="p">)</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">WholePoseScoringModule</span><span class="p">(</span><span class="n">_WholePoseValueAndGrad</span><span class="p">,</span> <span class="n">_SharedBlockNeighbors</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">WholePoseScoringModule</span><span class="p">(</span>
+    <span class="n">_WholePoseValueAndGrad</span><span class="p">,</span> <span class="n">_SharedBlockNeighbors</span><span class="p">,</span> <span class="n">_RenderedTerms</span>
+<span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Rendered energy modules that score complete poses."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1583,8 +1684,7 @@
         <span class="n">term_modules</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">],</span>
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">=</span> <span class="n">_scoring_weights</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_modules</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_terms</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">term_modules</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span> <span class="o">=</span> <span class="n">movable_blocks</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span> <span class="o">=</span> <span class="n">_whole_pose_execution_modules</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">)</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._cpp_lib</span><span class="w"> </span><span class="kn">import</span> <span class="n">_native</span>
@@ -1594,19 +1694,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_native_whole_pose_plan_op</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">_native</span><span class="p">,</span> <span class="s2">"_whole_pose_plan"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan_checked</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-            <span class="p">{</span>
-                <span class="nb">id</span><span class="p">(</span><span class="n">p</span><span class="p">):</span> <span class="n">p</span>
-                <span class="k">for</span> <span class="n">term</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span>
-                <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">term</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">*</span><span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"_static_tail_f32"</span><span class="p">,</span> <span class="p">()))</span>
-                <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="ow">and</span> <span class="n">p</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span>
-            <span class="p">}</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
-        <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_capture_score_terms</span> <span class="o">=</span> <span class="p">(</span>
             <span class="nb">sum</span><span class="p">(</span><span class="n">_can_capture_score_term</span><span class="p">(</span><span class="n">t</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">t</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_term_workers</span> <span class="o">=</span> <span class="n">_cpu_score_term_worker_count</span><span class="p">(</span>
             <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span><span class="p">),</span> <span class="n">weights</span><span class="o">.</span><span class="n">device</span>
@@ -1633,8 +1722,15 @@
             <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span><span class="p">)</span>
             <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cpu_sharded_term_indices</span><span class="p">),</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_term_streams</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_init_shared_block_neighbors</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_reset_cuda_state</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_reset_cuda_state</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_term_streams</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_use_plan_cuda_graph</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_forward_graph_uses_fused_execution</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_forward_graph_uses_weighted_fusion</span> <span class="o">=</span> <span class="kc">False</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_with_gradients</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
         <span class="n">flat</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">flatten</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
@@ -1724,17 +1820,14 @@
             <span class="ow">or</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span>
             <span class="ow">or</span> <span class="n">coords</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">!=</span> <span class="mi">3</span>
             <span class="ow">or</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
-                    <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
-                <span class="p">)</span>
-            <span class="p">)</span>
-            <span class="ow">or</span> <span class="n">_global_score_hooks</span><span class="p">()</span>
-            <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">m</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
         <span class="p">):</span>
             <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_whole_pose_plan</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_whole_pose_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Build the fixed operands independently of the current call's hooks."""</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan_checked</span><span class="p">:</span>
             <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._whole_pose_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">WholePosePlan</span>
 
@@ -1742,26 +1835,12 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span><span class="p">,</span>
                 <span class="n">plan_op</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_native_whole_pose_plan_op</span><span class="p">,</span>
-                <span class="n">is_custom_call</span><span class="o">=</span><span class="n">_score_module_has_custom_call</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan_checked</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_with_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">forward</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_forward"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">autograd</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">forward</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">autograd</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span>
-            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
-            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span>
-            <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
-        <span class="p">):</span>
-            <span class="k">if</span> <span class="n">autograd</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">autograd</span><span class="o">.</span><span class="n">matches_trainable</span><span class="p">():</span>
-                <span class="k">return</span> <span class="n">autograd</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="k">return</span> <span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">forward</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="n">replay_scoring_graph</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">enable_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">example_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_whole_pose_plan</span><span class="p">(</span><span class="n">example_coords</span><span class="p">)</span>
@@ -1793,6 +1872,8 @@
             <span class="c1"># A single channel needs neither concatenation nor reduction.</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">[</span><span class="mi">0</span><span class="p">](</span><span class="n">coords</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">():</span>
+                <span class="k">return</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">unweighted_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">sum_terms</span>
             <span class="ow">and</span> <span class="n">apply_weights</span>
@@ -1804,8 +1885,6 @@
             <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
             <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">dtype</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="n">_global_score_hooks</span><span class="p">()</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_use_weighted_fused_default</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
             <span class="ow">and</span> <span class="p">(</span>
                 <span class="n">coords</span><span class="o">.</span><span class="n">is_cuda</span>
@@ -1831,8 +1910,15 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">fused_score_weights</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_empty_score_lanes</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="n">needs_grad</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span>
         <span class="n">shared_nbrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">():</span>
+            <span class="c1"># Call each original module once, without pair fusion or sharding.</span>
+            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
+                <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_call_term</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">shared_nbrs</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">]</span>
+            <span class="p">)</span>
         <span class="n">exec_mods</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span> <span class="k">if</span> <span class="n">shared_nbrs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span>
         <span class="p">)</span>
@@ -1848,7 +1934,6 @@
         <span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span><span class="p">)</span>
             <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">active</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span>
             <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">&gt;=</span> <span class="n">min_elems</span>
         <span class="p">):</span>
@@ -1863,24 +1948,14 @@
             <span class="n">cpu_workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
                 <span class="n">cpu_workers</span><span class="p">,</span> <span class="n">_cpu_score_term_worker_count</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">exec_mods</span><span class="p">),</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span><span class="p">:</span>
-            <span class="n">cpu_workers</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_pair_shards</span> <span class="o">&gt;=</span> <span class="mi">2</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span>
-            <span class="ow">and</span> <span class="n">shared_nbrs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_pair_shards</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="ow">and</span> <span class="n">shared_nbrs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">sharded</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parallel_cpu_sharded_scores</span><span class="p">(</span>
                 <span class="n">coords</span><span class="p">,</span> <span class="n">needs_grad</span><span class="p">,</span> <span class="n">shared_nbrs</span><span class="p">,</span> <span class="n">fused_score_weights</span>
             <span class="p">)</span>
             <span class="k">if</span> <span class="n">sharded</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">return</span> <span class="n">sharded</span>
         <span class="k">if</span> <span class="n">cpu_workers</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
-            <span class="n">flat</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="kc">None</span>
-                <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">_global_score_hooks</span><span class="p">()</span>
-                <span class="k">else</span> <span class="n">coords</span><span class="o">.</span><span class="n">flatten</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
-            <span class="p">)</span>
+            <span class="n">flat</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">coords</span><span class="o">.</span><span class="n">flatten</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
                 <span class="p">[</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_call_term</span><span class="p">(</span>
@@ -2055,40 +2130,42 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"WholePoseScoringModule"</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">example_coords</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"CUDA graphs require CUDA coordinates"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"forward_backward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsupported CUDA graph mode: </span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
-
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_forward"</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_graph_capture</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">):</span>
             <span class="n">fused</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_module_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_forward_graph_uses_fused_execution</span> <span class="o">=</span> <span class="n">fused</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_forward_graph_uses_weighted_fusion</span> <span class="o">=</span> <span class="n">fused</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span> <span class="o">=</span> <span class="kc">True</span>
-            <span class="k">try</span><span class="p">:</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphed_forward</span> <span class="o">=</span> <span class="n">_InferenceCUDAGraph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">example_coords</span><span class="p">)</span>
-            <span class="k">finally</span><span class="p">:</span>
-                <span class="k">del</span> <span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span>
-
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward_backward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span>
-            <span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span>
-        <span class="p">):</span>
-            <span class="n">sample</span> <span class="o">=</span> <span class="n">example_coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
-            <span class="k">with</span> <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">example_coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">enable_grad</span><span class="p">(),</span>
-                <span class="n">warnings</span><span class="o">.</span><span class="n">catch_warnings</span><span class="p">(),</span>
-            <span class="p">):</span>
-                <span class="n">warnings</span><span class="o">.</span><span class="n">filterwarnings</span><span class="p">(</span>
-                    <span class="s2">"ignore"</span><span class="p">,</span>
-                    <span class="n">message</span><span class="o">=</span><span class="s2">"The AccumulateGrad node's stream does not match"</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphed_autograd</span> <span class="o">=</span> <span class="n">CapturedScoringGraph</span><span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(</span><span class="n">sample</span><span class="p">),</span> <span class="n">sample</span>
-                <span class="p">)</span>
+        <span class="c1"># Forward capture retains parallel term streams. The backward graph</span>
+        <span class="c1"># needs a separate module that can outlive the enclosing scorer.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">capture_scoring_graphs</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
+                <span class="n">example_coords</span><span class="p">,</span>
+                <span class="n">mode</span><span class="p">,</span>
+                <span class="n">forward</span><span class="o">=</span><span class="bp">self</span><span class="p">,</span>
+                <span class="n">autograd</span><span class="o">=</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(</span><span class="n">example_coords</span><span class="p">)</span>
+                    <span class="k">if</span> <span class="n">mode</span> <span class="o">!=</span> <span class="s2">"forward"</span>
+                    <span class="k">else</span> <span class="kc">None</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="k">del</span> <span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span>
         <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_graph_capture</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"CUDA graph capture requires fixed parameters and unmodified "</span>
+                <span class="s2">"score terms without hooks"</span>
+            <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_graph_capturable_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">example_coords</span><span class="p">,</span> <span class="n">frozen_offset</span><span class="o">=</span><span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"_DefaultWholePoseScoringModule"</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_graph_capture</span><span class="p">()</span>
         <span class="c1"># The scorer owns the capture. Retain the plan and its tensors here,</span>
         <span class="c1"># since retaining the scorer would also keep both graphs alive.</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">enable_grad</span><span class="p">():</span>
@@ -2151,10 +2228,13 @@
         <span class="k">return</span> <span class="n">scores</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_score</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_empty_score_lanes</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
         <span class="n">shared_nbrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="n">use_wf</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_fused_weight_range</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">shared_nbrs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">)</span>
             <span class="ow">and</span> <span class="n">_use_weighted_fused_score</span><span class="p">(</span>
                 <span class="n">coords</span><span class="p">,</span> <span class="n">force_for_cuda_graph</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span>
             <span class="p">)</span>
@@ -2184,41 +2264,7 @@
         <span class="p">)</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">_InferenceCUDAGraph</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Forward-only graph replay with a fixed-address input buffer."""</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">module</span><span class="p">,</span> <span class="n">example_coords</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_coords</span> <span class="o">=</span> <span class="n">example_coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="k">with</span> <span class="n">capture_guard</span><span class="p">(),</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">example_coords</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
-            <span class="n">stream</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">()</span>
-            <span class="n">stream</span><span class="o">.</span><span class="n">wait_stream</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_stream</span><span class="p">())</span>
-            <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span><span class="n">stream</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">):</span>
-                    <span class="n">module</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="p">)</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_stream</span><span class="p">()</span><span class="o">.</span><span class="n">wait_stream</span><span class="p">(</span><span class="n">stream</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">CUDAGraph</span><span class="p">()</span>
-            <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">graph</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="n">stream</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_output</span> <span class="o">=</span> <span class="n">module</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"CUDA graph coordinates must have shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">; got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"CUDA graph coordinates must have dtype </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">dtype</span><span class="si">}</span><span class="s2">; got </span><span class="si">{</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"CUDA graph coordinates must be on </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">device</span><span class="si">}</span><span class="s2">; got </span><span class="si">{</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_coords</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">replay</span><span class="p">()</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_output</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">BlockPairScoringModule</span><span class="p">(</span><span class="n">_SharedBlockNeighbors</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">BlockPairScoringModule</span><span class="p">(</span><span class="n">_SharedBlockNeighbors</span><span class="p">,</span> <span class="n">_RenderedTerms</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Rendered energy modules that retain per-block-pair scores."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -2226,16 +2272,15 @@
         <span class="n">weights</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:],</span>
         <span class="n">term_modules</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">],</span>
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">max_n_blocks</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
     <span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">=</span> <span class="n">_scoring_weights</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_modules</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span> <span class="o">=</span> <span class="n">max_n_blocks</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_terms</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">term_modules</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_interaction_lanes</span> <span class="o">=</span> <span class="n">movable_blocks</span><span class="p">,</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_init_shared_block_neighbors</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_active_term_modules</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
             <span class="n">m</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">ZeroTermPoseScoringModule</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">m</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_term_workers</span> <span class="o">=</span> <span class="n">_cpu_score_term_worker_count</span><span class="p">(</span>
             <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">),</span> <span class="n">weights</span><span class="o">.</span><span class="n">device</span>
@@ -2289,7 +2334,7 @@
         <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
             <span class="n">coords</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
         <span class="n">shared_nbrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_custom_calls</span><span class="p">():</span>
             <span class="n">parallel</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parallel_forward_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared_nbrs</span><span class="p">)</span>
             <span class="n">active_it</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">(</span><span class="n">parallel</span><span class="p">)</span> <span class="k">if</span> <span class="n">parallel</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
             <span class="n">active_scores</span><span class="p">,</span> <span class="n">active_weights</span><span class="p">,</span> <span class="n">off</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="mi">0</span>
@@ -2336,6 +2381,7 @@
             <span class="ow">not</span> <span class="n">sum_terms</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_interaction_lanes</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">block_i</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">_active_term_modules</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">max_n_blocks</span> <span class="o">**</span> <span class="mi">2</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_custom_calls</span><span class="p">()</span>
         <span class="p">):</span>
             <span class="n">nbrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
             <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_active_term_modules</span>
@@ -2361,6 +2407,8 @@
         <span class="k">return</span> <span class="n">scores</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">block_i</span><span class="p">,</span> <span class="n">block_j</span><span class="p">]</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span> <span class="k">if</span> <span class="n">sum_terms</span> <span class="k">else</span> <span class="mi">2</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">unweighted_scores</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_empty_score_lanes</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">shared_block_neighbors</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">shared_block_neighbors</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="n">parallel</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parallel_forward_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">)</span>
@@ -2428,7 +2476,8 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ljlk_module</span><span class="p">,</span> <span class="n">elec_module</span><span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span> <span class="o">=</span> <span class="n">ljlk_module</span><span class="p">,</span> <span class="n">elec_module</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">classname</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_score_types</span> <span class="o">=</span> <span class="s2">"+"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_PAIR_NAMES</span><span class="p">),</span> <span class="nb">sum</span><span class="p">(</span><span class="n">_PAIR_WIDTHS</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">classname</span> <span class="o">=</span> <span class="s2">"+"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">FUSED_PAIR_NAMES</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">n_score_types</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">_PAIR_WIDTHS</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_rots</span> <span class="o">=</span> <span class="n">ljlk_module</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">ljlk_module</span><span class="o">.</span><span class="n">n_rots</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
             <span class="n">ljlk_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span> <span class="n">elec_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span>
@@ -2439,11 +2488,6 @@
         <span class="k">return</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span> <span class="o">==</span> <span class="mf">6.0</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span> <span class="o">==</span> <span class="mf">5.5</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span>
-                <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span>
-                <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">t</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span>
-            <span class="p">)</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_native_arguments</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
@@ -2529,7 +2573,7 @@
     <span class="k">return</span> <span class="kc">None</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">RotamerScoringModule</span><span class="p">:</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">RotamerScoringModule</span><span class="p">(</span><span class="n">_RenderedTerms</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Rendered energy modules that build sparse rotamer-pair energy tables."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -2537,8 +2581,7 @@
         <span class="n">weights</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:],</span>
         <span class="n">term_modules</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">],</span>
     <span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">=</span> <span class="n">_scoring_weights</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term_modules</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_terms</span><span class="p">(</span><span class="n">weights</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">term_modules</span><span class="p">)</span>
         <span class="n">fused</span> <span class="o">=</span> <span class="n">_fused_ljlk_elec_rotamer_module</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">)</span>
         <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="p">,</span>
@@ -2546,9 +2589,6 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_weight_offset</span><span class="p">,</span>
         <span class="p">)</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">fused</span> <span class="k">if</span> <span class="n">fused</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">m</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_term_workers</span> <span class="o">=</span> <span class="n">_cpu_score_term_worker_count</span><span class="p">(</span>
             <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">),</span> <span class="n">weights</span><span class="o">.</span><span class="n">device</span>
@@ -2559,6 +2599,7 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span> <span class="ow">is</span> <span class="kc">None</span>
             <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">is_compatible</span><span class="p">()</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
         <span class="p">):</span>
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">return</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"mps"</span> <span class="ow">or</span> <span class="ow">not</span> <span class="p">(</span>
@@ -2571,10 +2612,10 @@
             <span class="k">if</span> <span class="n">use_fused</span> <span class="ow">and</span> <span class="n">i</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_index</span><span class="p">:</span>
                 <span class="n">wb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_weight_offset</span>
                 <span class="k">assert</span> <span class="n">wb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="n">terms</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                    <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="n">wb</span> <span class="p">:</span> <span class="n">wb</span> <span class="o">+</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="kc">True</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="n">i</span> <span class="o">+=</span> <span class="mi">2</span>
+                <span class="n">fused</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span>
+                <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="n">wb</span> <span class="p">:</span> <span class="n">wb</span> <span class="o">+</span> <span class="n">fused</span><span class="o">.</span><span class="n">n_score_types</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span>
+                <span class="n">terms</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">fused</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="kc">True</span><span class="p">))</span>
+                <span class="n">i</span> <span class="o">+=</span> <span class="nb">len</span><span class="p">(</span><span class="n">_PAIR_WIDTHS</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">terms</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">False</span><span class="p">))</span>
                 <span class="n">i</span> <span class="o">+=</span> <span class="mi">1</span>
@@ -2611,9 +2652,9 @@
                 <span class="k">assert</span> <span class="n">score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
                 <span class="n">result</span> <span class="o">=</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">)</span>
             <span class="k">elif</span> <span class="n">shared</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">result</span> <span class="o">=</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared</span><span class="p">)</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
-                <span class="n">result</span> <span class="o">=</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
             <span class="n">cutoff</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
             <span class="n">key</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"rotamer_dispatch_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">retain_shared_dispatch</span> <span class="ow">and</span> <span class="n">key</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -2672,6 +2713,33 @@
             <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">vals</span>
             <span class="k">del</span> <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">vals</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_packing_term_results</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="p">,</span> <span class="n">can_share</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Keep dispatch pages bounded when a hook needs the original module."""</span>
+        <span class="k">if</span> <span class="n">term</span><span class="o">.</span><span class="n">packing_score_iterator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">topology_only</span> <span class="ow">or</span> <span class="ow">not</span> <span class="p">(</span>
+                <span class="n">_global_score_hooks</span><span class="p">()</span> <span class="ow">or</span> <span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
+            <span class="p">):</span>
+                <span class="k">yield from</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
+                    <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span>
+                <span class="p">)</span>
+                <span class="k">return</span>
+            <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"accepts_shared_dispatch"</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
+                <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+                    <span class="k">yield</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
+                    <span class="k">del</span> <span class="n">idx</span>
+                <span class="k">return</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">can_share</span><span class="p">:</span>
+            <span class="k">yield</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">return</span>
+        <span class="k">for</span> <span class="n">dispatch</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">):</span>
+            <span class="k">for</span> <span class="n">begin</span><span class="p">,</span> <span class="n">count</span> <span class="ow">in</span> <span class="n">packing_windows</span><span class="p">(</span>
+                <span class="n">dispatch</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span>
+            <span class="p">):</span>
+                <span class="n">idx</span> <span class="o">=</span> <span class="n">dispatch</span><span class="p">[:,</span> <span class="n">begin</span> <span class="p">:</span> <span class="n">begin</span> <span class="o">+</span> <span class="n">count</span><span class="p">]</span>
+                <span class="k">yield</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="n">term</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
+                <span class="k">del</span> <span class="n">idx</span>
+            <span class="k">del</span> <span class="n">dispatch</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_weighted_sparse_entries</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -2698,7 +2766,7 @@
                 <span class="c1"># The widest compatible dispatch already covers topology for</span>
                 <span class="c1"># terms that score their own (possibly narrower) pages.</span>
                 <span class="n">can_share</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">use_fused</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
                     <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cuda"</span><span class="p">,</span> <span class="s2">"mps"</span><span class="p">)</span>
                     <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"accepts_shared_dispatch"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
                     <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"rotamer_dispatch_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
@@ -2710,56 +2778,20 @@
                         <span class="n">term</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span>
                     <span class="p">)</span>
                 <span class="p">)</span>
-                <span class="k">if</span> <span class="n">topology_only</span> <span class="ow">and</span> <span class="n">can_share</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">topology_only</span> <span class="ow">and</span> <span class="n">use_fused</span> <span class="ow">and</span> <span class="n">can_share</span><span class="p">:</span>
                     <span class="k">continue</span>
                 <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="n">off</span> <span class="o">-</span> <span class="n">term</span><span class="o">.</span><span class="n">n_score_types</span> <span class="p">:</span> <span class="n">off</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span>
                 <span class="n">empty</span> <span class="o">=</span> <span class="n">weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">term</span><span class="o">.</span><span class="n">packing_score_iterator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="k">for</span> <span class="n">scores</span><span class="p">,</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
-                        <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span>
-                    <span class="p">):</span>
-                        <span class="n">idx</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span>
-                        <span class="n">vals</span> <span class="o">=</span> <span class="p">(</span>
-                            <span class="n">empty</span>
-                            <span class="k">if</span> <span class="n">topology_only</span>
-                            <span class="k">else</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
-                        <span class="p">)</span>
-                        <span class="k">del</span> <span class="n">scores</span>
-                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span>
-                        <span class="k">del</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span>
-                    <span class="k">continue</span>
-                <span class="n">dispatches</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">can_share</span>
-                    <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
-                <span class="p">)</span>
-                <span class="k">for</span> <span class="n">dispatch</span> <span class="ow">in</span> <span class="n">dispatches</span><span class="p">:</span>
-                    <span class="n">windows</span> <span class="o">=</span> <span class="p">(</span>
-                        <span class="p">(</span>
-                            <span class="n">dispatch</span><span class="p">[:,</span> <span class="n">b</span> <span class="p">:</span> <span class="n">b</span> <span class="o">+</span> <span class="n">c</span><span class="p">]</span>
-                            <span class="k">for</span> <span class="n">b</span><span class="p">,</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">packing_windows</span><span class="p">(</span>
-                                <span class="n">dispatch</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span>
-                            <span class="p">)</span>
-                        <span class="p">)</span>
-                        <span class="k">if</span> <span class="n">dispatch</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                        <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
+                <span class="k">for</span> <span class="n">scores</span><span class="p">,</span> <span class="n">idx</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packing_term_results</span><span class="p">(</span>
+                    <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="p">,</span> <span class="n">can_share</span>
+                <span class="p">):</span>
+                    <span class="n">idx</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span>
+                    <span class="n">vals</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">empty</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
                     <span class="p">)</span>
-                    <span class="k">for</span> <span class="n">win</span> <span class="ow">in</span> <span class="n">windows</span><span class="p">:</span>
-                        <span class="n">scores</span><span class="p">,</span> <span class="n">idx</span> <span class="o">=</span> <span class="p">(</span>
-                            <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">win</span><span class="p">)</span>
-                            <span class="k">if</span> <span class="n">win</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                            <span class="k">else</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-                        <span class="p">)</span>
-                        <span class="n">idx</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span>
-                        <span class="n">vals</span> <span class="o">=</span> <span class="p">(</span>
-                            <span class="n">empty</span>
-                            <span class="k">if</span> <span class="n">topology_only</span>
-                            <span class="k">else</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
-                        <span class="p">)</span>
-                        <span class="k">del</span> <span class="n">scores</span>
-                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span>
-                        <span class="k">del</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span><span class="p">,</span> <span class="n">win</span>
-                    <span class="k">del</span> <span class="n">windows</span><span class="p">,</span> <span class="n">dispatch</span>
+                    <span class="k">del</span> <span class="n">scores</span>
+                    <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span>
+                    <span class="k">del</span> <span class="n">idx</span><span class="p">,</span> <span class="n">vals</span>
             <span class="k">return</span>
 
         <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_weighted_results</span><span class="p">(</span>
@@ -2776,20 +2808,18 @@
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span>
         <span class="p">)</span>
-        <span class="n">exec_terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_execution_terms</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_use_fused_ljlk_elec</span><span class="p">(</span><span class="n">coords</span><span class="p">))</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_term_workers</span> <span class="o">&gt;=</span> <span class="mi">2</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="n">differentiable</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="n">_openmp_place_cpus</span><span class="p">()</span>
         <span class="p">):</span>
+            <span class="n">exec_terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_execution_terms</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_use_fused_ljlk_elec</span><span class="p">(</span><span class="n">coords</span><span class="p">))</span>
             <span class="n">executor</span> <span class="o">=</span> <span class="n">_cpu_score_term_executor</span><span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_term_workers</span><span class="p">,</span> <span class="n">share_threads</span><span class="o">=</span><span class="kc">False</span>
             <span class="p">)</span>
             <span class="n">ctx</span> <span class="o">=</span> <span class="n">_cpu_thread_context</span><span class="p">()</span>
             <span class="n">futures</span> <span class="o">=</span> <span class="p">[</span>
-                <span class="n">executor</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span>
-                    <span class="n">_score_call_in_thread</span><span class="p">,</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">ctx</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">sw</span>
-                <span class="p">)</span>
+                <span class="n">executor</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span><span class="n">_score_call_in_thread</span><span class="p">,</span> <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">ctx</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">sw</span><span class="p">)</span>
                 <span class="k">for</span> <span class="n">term</span><span class="p">,</span> <span class="n">sw</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">exec_terms</span>
             <span class="p">]</span>
             <span class="n">weighted_entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_weighted_results</span><span class="p">(</span>

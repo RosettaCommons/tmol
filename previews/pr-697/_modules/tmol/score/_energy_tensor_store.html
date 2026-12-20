@@ -588,7 +588,8 @@
                 <span class="p">)</span>
                 <span class="n">ev</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span>
                 <span class="n">ev</span><span class="o">.</span><span class="n">record</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_prefetch_stream</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">plan</span><span class="p">,</span> <span class="n">ev</span>
+            <span class="c1"># All the record's tensors are views into one CUDA allocation.</span>
+            <span class="k">return</span> <span class="n">plan</span><span class="p">,</span> <span class="p">(</span><span class="n">ev</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">_state</span><span class="p">[</span><span class="s2">"leaf"</span><span class="p">][</span><span class="s2">"source"</span><span class="p">])</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">_from_host</span><span class="p">(</span>
                 <span class="n">parsed</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">runtime_id</span><span class="p">,</span> <span class="n">non_blocking</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span>
@@ -596,13 +597,26 @@
             <span class="kc">None</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_wait_worker_event</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ev</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_stream</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">wait_event</span><span class="p">(</span><span class="n">ev</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_wait_worker_event</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pending</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Event</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">event</span><span class="p">,</span> <span class="n">record</span> <span class="o">=</span> <span class="n">pending</span>
+        <span class="n">caller</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_stream</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">caller</span><span class="o">.</span><span class="n">wait_event</span><span class="p">(</span><span class="n">event</span><span class="p">)</span>
+        <span class="c1"># A caller may drop the plan while a kernel still reads the record.</span>
+        <span class="n">record</span><span class="o">.</span><span class="n">record_stream</span><span class="p">(</span><span class="n">caller</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">acquire_batch</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">keys</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BoundEnergyTensors</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_acquire_batch</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">keys</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BoundEnergyTensors</span><span class="p">]:</span>
         <span class="c1"># Cached indices need version counters even when validation loads them first.</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">acquire_batch</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span>
+            <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_acquire_batch</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span>
+
+<div class="viewcode-block" id="EnergyTensorStore.acquire_batch">
+<a class="viewcode-back" href="../../../api/score.html#tmol.score.EnergyTensorStore.acquire_batch">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">acquire_batch</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">keys</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BoundEnergyTensors</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return plans in key order with independent weights and shared tables."""</span>
+        <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">acquire_batch</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_batch</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

@@ -18,7 +18,10 @@ from tmol import run_cart_min
 minimized_pose_stack = run_cart_min(pose_stack, sfxn)
 ```
 
-Pass a boolean coordinate mask to restrict which atoms move:
+Pass a boolean `coord_mask` shaped `[pose, atom]` to restrict which atoms move.
+Each `True` entry moves all three coordinates of one atom. A residue mask
+used for scoring has a different shape. JAX also accepts `[pose, atom, 3]`
+for selecting individual coordinates.
 
 ```python
 coord_mask = torch.zeros(pose_stack.coords.shape[:-1], dtype=torch.bool, device=device)
@@ -43,10 +46,22 @@ minimized_pose_stack = run_cart_min(constrained_pose, sfxn)
 ```
 
 The helper uses a 0.5 Å harmonic standard deviation. For the standard amino-acid
-types, the declared main-chain atoms are N, CA, and C, not O. The lower-level
+types, the declared main-chain atoms are N, CA, and C. The lower-level
 `ConstraintSet` and `ConstraintEnergyTerm` interfaces support harmonic and
-bounded atom-pair distances, harmonic coordinates, and circular-harmonic
-four-atom torsions.
+bounded distances, coordinate restraints, harmonic angles and circular-harmonic
+torsions.
+
+Use zero-based `(pose, block, atom)` indices. The atom number is local to
+its block: for example, `pose_stack.block_type(0, 3).atom_to_idx["CA"]`
+selects the alpha carbon in block 3 of pose 0. For packing, each constraint
+can span at most two distinct blocks. Jointly sampled blocks contribute one
+entry per shared conformer. Use whole-pose scoring or minimization for a
+restraint spanning three or four blocks.
+
+If a packing task allows a change of residue type, every candidate must
+keep each restrained atom at the same local index with the same name.
+Otherwise, restrict that block to repacking or choose an atom shared by
+all candidates.
 
 ## Missing side chains and hydrogens
 
@@ -148,7 +163,8 @@ On CUDA, both minimizers capture each stage's forward/backward scoring path as
 a CUDA graph and replay it, which removes repeated kernel-launch overhead. Pass
 `cuda_graph=False` to the minimizer to force eager execution. Graph replay
 retains working tensors while a stage minimizes; measure memory for very large
-batches. CPU execution remains eager.
+batches. CPU execution remains eager. PyTorch minimizers also use eager
+scoring for custom terms and while hooks are installed on score terms.
 
 ## Examples and reference
 

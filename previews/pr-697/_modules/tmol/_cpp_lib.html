@@ -512,6 +512,11 @@
 <span class="n">_load_lock</span> <span class="o">=</span> <span class="n">RLock</span><span class="p">()</span>
 <span class="n">_native</span> <span class="o">=</span> <span class="kc">None</span>
 
+<span class="n">_SOURCE_BUILD</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s2">"Build tmol-core and the PyTorch extensions from the same checkout:</span><span class="se">\n</span><span class="s2">"</span>
+    <span class="s2">"    https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source"</span>
+<span class="p">)</span>
+
 
 <span class="k">class</span><span class="w"> </span><span class="nc">TmolExtensionNotBuiltError</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Raised when tmol's C++/CUDA extensions are not available."""</span>
@@ -519,14 +524,10 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__str__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="s2">"tmol C++/CUDA extensions are not built.</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"  Install tmol from a pre-built wheel:</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    pip install tmol</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"  Or build from source (CPU-only builds need no CUDA toolkit):</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    pip install -e .</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"  On older Linux clusters, prefer:</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"  or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "</span>
-            <span class="s2">"ninja; CUDA builds also need nvcc).</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="s2">"  To use a release, run `python -m pip install tmol` outside the checkout.</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">_SOURCE_BUILD</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="s2">"  For JIT builds in a checkout, set TMOL_JIT_FALLBACK=1 "</span>
+            <span class="s2">"(requires a C++ compiler, Ninja and, for CUDA, nvcc).</span><span class="se">\n</span><span class="s2">"</span>
         <span class="p">)</span>
 
 
@@ -557,18 +558,16 @@
             <span class="s2">"    - Load a newer GCC module and export LD_LIBRARY_PATH to its libstdc++</span><span class="se">\n</span><span class="s2">"</span>
             <span class="s2">"    - conda install -c conda-forge libstdcxx-ng (then set LD_LIBRARY_PATH)</span><span class="se">\n</span><span class="s2">"</span>
             <span class="s2">"    - Use a container with a recent base image</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    - Build tmol on this machine:</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"        TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    - Or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "</span>
-            <span class="s2">"ninja; CUDA also needs nvcc; slower first import)"</span>
+            <span class="sa">f</span><span class="s2">"    - </span><span class="si">{</span><span class="n">_SOURCE_BUILD</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="s2">"    - Use TMOL_JIT_FALLBACK=1 in a checkout with the build tools installed"</span>
         <span class="p">)</span>
 
     <span class="k">if</span> <span class="s2">"glibc_"</span> <span class="ow">in</span> <span class="n">lower</span> <span class="ow">and</span> <span class="s2">"libc.so"</span> <span class="ow">in</span> <span class="n">lower</span><span class="p">:</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">msg</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
             <span class="s2">"  System glibc is too old for this pre-built wheel.</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"  Fixes: use a newer OS/container, or build from source on this machine:</span><span class="se">\n</span><span class="s2">"</span>
-            <span class="s2">"    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."</span>
+            <span class="s2">"  Use a newer OS/container or build locally.</span><span class="se">\n</span><span class="s2">"</span>
+            <span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">_SOURCE_BUILD</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
 
     <span class="k">if</span> <span class="n">re</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="sa">r</span><span class="s2">"\bcuda\b|cudnn|cublas"</span><span class="p">,</span> <span class="n">lower</span><span class="p">):</span>
@@ -582,7 +581,7 @@
     <span class="k">return</span> <span class="p">(</span>
         <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">msg</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
         <span class="s2">"  If you installed a pre-built wheel, verify Python/platform tags, PyTorch &gt;=2.11, and the CUDA major.</span><span class="se">\n</span><span class="s2">"</span>
-        <span class="s2">"  Otherwise build on this machine: TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."</span>
+        <span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">_SOURCE_BUILD</span><span class="si">}</span><span class="s2">"</span>
     <span class="p">)</span>
 
 
