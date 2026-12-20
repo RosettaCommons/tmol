@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from tests.scientific.score import single_term
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.runtime import to_numpy
 from . import pack_and_check_score, packing_driver
@@ -94,6 +95,36 @@ def test_every_member_of_a_group_gets_the_same_rotamers(fixture, api, device):
             f"many rotamers they have: {counts}"
         )
         assert counts.pop() > 1, "the group should be sampled, not frozen"
+
+
+def test_distance_constraint_pairs_only_matching_group_conformers(api, backend, device):
+    pose, ctx = group_pose(FIXTURES["biotin"], device)
+    db = ctx.parameter_database
+    task, _ = group_task(pose, db)
+    task.set_chi_sample_budget(128, 64)
+    pose, rotamers = api.pack.build_rotamers(
+        pose, SetPackerTask.from_packer_task(task), db.chemical
+    )
+    group = rotamers.correlated_groups[0]
+    a, b = sorted(group.blocks)[:2]
+    score = single_term(api, db, device, "constraint")
+    (term,) = score.all_terms()
+    cs = api.ConstraintSet.create_empty(n_poses=1, device=device).add_constraints(
+        term.harmonic,
+        backend.array([[[0, a, 0], [0, b, 0]]], np.int32),
+        backend.array([[0.0, 1.0]], np.float32),
+    )
+    scorer = score.render_rotamer_scoring_module(
+        pose.replace(constraint_set=cs), rotamers
+    )
+    values, (_, i, j) = backend.sparse_scores(scorer, rotamers.coords)
+    n = group_counts(rotamers, group)[0]
+    assert n > 1
+    starts = to_numpy(rotamers.rot_offset_for_block)[0]
+    np.testing.assert_array_equal(i, starts[a] + np.arange(n))
+    np.testing.assert_array_equal(j, starts[b] + np.arange(n))
+    xyz = to_numpy(rotamers.coords)[to_numpy(rotamers.coord_offset_for_rot)]
+    np.testing.assert_allclose(values, ((xyz[i] - xyz[j]) ** 2).sum(-1), rtol=2e-6)
 
 
 def test_a_group_is_sampled_as_the_product_of_its_parts(api, device):

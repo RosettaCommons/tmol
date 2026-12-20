@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+import tarfile
 import tomllib
 import zipfile
 
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_packages import copy_sources, source_identity, stage_native  # noqa: E402
-from check_pure_artifacts import check_dependencies  # noqa: E402
+from check_pure_artifacts import _REQUIRED, check_dependencies, check_pure  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
 
 
@@ -54,6 +55,42 @@ def test_archive_requires_verified_revision(tmp_path):
         source_identity(tmp_path, "abcdef")
     revision = "a" * 40
     assert source_identity(tmp_path, revision) == dict(revision=revision, dirty=None)
+
+
+def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
+    root = tmp_path / "tmol_core-1.0"
+    package = root / "tmol_core"
+    for path in _REQUIRED["tmol-core"] | {"NOTICE"}:
+        (package / path).parent.mkdir(parents=True, exist_ok=True)
+        (package / path).touch()
+    (root / "VERSION").write_text("1.0\n")
+    (root / "pyproject.toml").touch()
+    wheel = tmp_path / "tmol_core-1.0-py3-none-any.whl"
+    sdist = tmp_path / "tmol_core-1.0.tar.gz"
+    revision = "a" * 40
+
+    def build(*, dirty=False, sdist_only=False):
+        source = dict(revision=revision, dirty=dirty, sha256={})
+        (package / "source.json").write_text(json.dumps(source))
+        with tarfile.open(sdist, "w:gz") as archive:
+            archive.add(root, arcname=root.name)
+        if not sdist_only:
+            with zipfile.ZipFile(wheel, "w") as archive:
+                for path in package.rglob("*"):
+                    archive.write(path, path.relative_to(root))
+                archive.writestr("tmol_core-1.0.dist-info/licenses/LICENSE", "")
+                archive.writestr("tmol_core-1.0.dist-info/METADATA", "")
+
+    build()
+    check_pure(wheel, sdist, revision=revision)
+    with pytest.raises(ValueError, match="clean revision"):
+        check_pure(wheel, sdist, revision="b" * 40)
+    build(dirty=True, sdist_only=True)
+    with pytest.raises(ValueError, match="different sources"):
+        check_pure(wheel, sdist)
+    build(dirty=True)
+    with pytest.raises(ValueError, match="clean revision"):
+        check_pure(wheel, sdist, revision=revision)
 
 
 def test_stage_sources_only_copies_requested_inputs(tmp_path):

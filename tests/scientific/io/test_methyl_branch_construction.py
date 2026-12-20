@@ -512,7 +512,7 @@ def test_near_planar_orientation_under_rigid_transform(api, backend, naming):
 
 def test_bad_mapping_and_overlap(api, backend, naming):
     x, mapping, plan = naming
-    for bad in ([0, 1, 2, 2], [0, 1, 2, -1], [0, 1, 2]):
+    for bad in ([0, 1, 2, 2], [0, 1, 2, -1], [0, 1, 2], range(5), [0, 1, 2, 3.5]):
         with pytest.raises(ValueError):
             api.io.normalize_methyl_branches(x, backend.array(bad), plan)
     with pytest.raises(ValueError, match="Overlapping"):
@@ -611,6 +611,20 @@ def test_stale_prepared_indices_are_rejected(api, backend, positive_branch):
         mapping[2], mapping[3] = 3, 2
         with pytest.raises(ValueError, match="mapping"):
             normalize(xyz, mapping, plan, prepared=prepared)
+
+
+def test_prepared_indices_recheck_numpy_mapping(api, backend, positive_branch):
+    mapping = np.arange(4)
+    xyz = _geometry(backend, 1.0, np.float32)
+    prepared = api.io.prepare_methyl_branch_indices(
+        mapping, positive_branch, device=xyz.device
+    )
+    normalize = api.io.normalize_methyl_branches
+    out, _ = normalize(xyz, mapping, positive_branch, prepared=prepared)
+    backend.assert_close(out, xyz)
+    mapping[2], mapping[3] = 3, 2
+    with pytest.raises(ValueError, match="mapping"):
+        normalize(xyz, mapping, positive_branch, prepared=prepared)
 
 
 def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates(

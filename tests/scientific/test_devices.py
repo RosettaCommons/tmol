@@ -196,6 +196,59 @@ def test_tensor_input_device_wins_over_default_device(api, counts, other_device)
     assert real.device == other_device
 
 
+@pytest.mark.jax_only
+def test_native_score_and_gradient_follow_pose_device(api, other_device):
+    pose = api.extended_pose_stack_from_sequences("LSVL", device=other_device)
+    score = api.beta2016_score_function(device=other_device)
+    energy, grad = score.jitted_value_and_grad(pose)(pose.coords)
+    assert energy.device == grad.device == other_device
+    assert np.isfinite(energy).all() and np.isfinite(grad).all()
+
+
+@pytest.mark.jax_only
+@pytest.mark.parametrize("channel", [None, "disulfide", "constraint"])
+def test_empty_scores_follow_pose_device(
+    backend, api, default_database, other_device, channel
+):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=other_device)
+    score = api.ScoreFunction(default_database, device=other_device)
+    if channel:
+        score.set_weight(api.ScoreType[channel], 1.0)
+    whole = score.render_whole_pose_scoring_module(pose)
+    pairs = score.render_block_pair_scoring_module(pose)
+    values, indices = pairs.pair_values(pose.coords)
+    assert values.device == other_device
+    assert all(idx.device == other_device for idx in indices)
+    for scorer in (whole, pairs):
+        total = backend.module.jit(scorer)(pose.coords)
+        assert total.device == other_device
+        np.testing.assert_array_equal(total, 0)
+
+
+@pytest.mark.jax_only
+@pytest.mark.parametrize("channel", [None, "na_torsion", "ref"])
+def test_constant_tensor_score_follows_bound_device(
+    backend, api, default_database, other_device, channel
+):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=other_device)
+    score = api.ScoreFunction(default_database, device=other_device)
+    if channel:
+        score.set_weight(api.ScoreType[channel], 1.0)
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose, scorer=score, optimize_hydrogens=False
+    )
+    with backend.double_precision():
+        bound = plan.bind(dtype=backend.xp.float64)
+        heavy = bound.heavy_coords(pose).astype(backend.xp.float64)
+        terms = bound(heavy, sum_terms=False, apply_weights=False)
+        assert terms.device == other_device
+        energy, grad = backend.module.value_and_grad(
+            lambda x: bound(x, apply_weights=False).sum()
+        )(heavy)
+        assert energy.device == grad.device == other_device
+        np.testing.assert_array_equal(grad, 0)
+
+
 def test_packed_block_types_infers_device_from_atom_counts(
     api, backend, counts, device, other_device
 ):

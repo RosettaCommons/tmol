@@ -42,7 +42,9 @@ register_annotation_hooks(
 )
 
 
-def _store_annotation(owner, attribute, key, value, *, fields=(), bindings=()):
+def _store_annotation(owner, attribute, key, value, *, fields=(), block_fields=()):
+    # Enumerate residue bindings only when publishing a new palette.
+    bindings = product(owner.active_block_types, block_fields) if block_fields else ()
     return _core_store_annotation(
         owner,
         attribute,
@@ -64,8 +66,6 @@ def _get_or_store_annotation(
     if attr is not None:
         setattr(owner, attr, value)
         fields = fields or (attr,)
-    # Enumerate residue bindings only when publishing a new palette.
-    bindings = product(owner.active_block_types, block_fields) if block_fields else ()
     return _store_annotation(
-        owner, attribute, key, value, fields=fields, bindings=bindings
+        owner, attribute, key, value, fields=fields, block_fields=block_fields
     )

@@ -153,9 +153,9 @@ class GenBondedDatabase:
             )
             mult = bin_count * mm4 + atom_cov
             record = ((mult, order), covered, entry)
-            # Insert under both orderings; a palindromic tuple goes in once.
-            keys = {entry.atoms, entry.atoms[::-1]}
-            for key in keys:
+            # Native table layout depends on insertion order. Index each
+            # direction once, including when the two directions coincide.
+            for key in dict.fromkeys((entry.atoms, entry.atoms[::-1])):
                 index.setdefault(key, []).append(record)
         for bucket in index.values():
             bucket.sort(key=lambda r: r[0])

@@ -60,7 +60,6 @@ class TorchBackend(Backend):
     cross = staticmethod(torch.linalg.cross)
     vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
     double_precision = staticmethod(nullcontext)
-    array_version = staticmethod(lambda x: None if x.is_inference() else x._version)
     atan2 = staticmethod(torch.atan2)
     sin = staticmethod(torch.sin)
     sqrt = staticmethod(torch.sqrt)
@@ -88,6 +87,10 @@ class TorchBackend(Backend):
     nonzero_tuple = staticmethod(lambda mask: torch.nonzero(mask, as_tuple=True))
     cumsum = staticmethod(lambda arr, axis=0: torch.cumsum(arr, dim=axis))
 
+    def array_version(self, arr: Any) -> int | None:
+        """Only regular Torch tensors track in-place writes."""
+        return arr._version if self.is_array(arr) and not arr.is_inference() else None
+
     def device_kind(self, device: Any) -> str:
         return self.resolve_device(device).type
 
@@ -113,14 +116,18 @@ class TorchBackend(Backend):
         dev = self.resolve_device(device)
         if isinstance(arr, torch.Tensor):
             return arr.to(device=dev, dtype=dtype or arr.dtype)
-        np_arr = np.asarray(arr)
+        # ascontiguousarray promotes scalars to vectors. Even a C-contiguous
+        # view can have a negative stride on an empty or singleton axis.
+        np_arr = np.asarray(arr, order="C")
+        if not np_arr.flags.writeable or min(np_arr.strides, default=0) < 0:
+            np_arr = np_arr.copy()
         if not np_arr.size:
             return torch.empty(
                 np_arr.shape,
                 dtype=dtype if dtype is not None else torch.from_numpy(np_arr).dtype,
                 device=dev,
             )
-        t = torch.from_numpy(np.ascontiguousarray(np_arr))
+        t = torch.from_numpy(np_arr)
         return t.to(device=dev, dtype=dtype or t.dtype)
 
     def to_numpy(self, arr: Any) -> np.ndarray:

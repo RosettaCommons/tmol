@@ -277,7 +277,10 @@ def prepare_tensor_leaf_plan_numpy(
             or np.unique(src).size != src.size
             or ((src < 0) | (src >= pose.max_n_pose_atoms)).any()
         ):
-            raise ValueError("Invalid heavy-atom mapping")
+            raise ValueError(
+                "Invalid heavy-atom mapping: expected a 1D array of unique "
+                f"integer indices in [0, {pose.max_n_pose_atoms})"
+            )
         src = src.astype(np.int64, copy=False)
         if virtual[0, src].any():
             raise ValueError("Source atoms must exclude virtual atoms")
@@ -331,9 +334,9 @@ def prepare_tensor_leaf_plan_numpy(
     args = (
         targets,
         mask,
-        offsets,
+        offsets.copy(),
         local,
-        conns,
+        conns.copy(),
         *(t[used] for t in tables),
         np.empty((0, 0), dtype=np.float32),
     )

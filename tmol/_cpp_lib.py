@@ -30,6 +30,11 @@ _libraries = []
 _load_lock = RLock()
 _native = None
 
+_SOURCE_BUILD = (
+    "Build tmol-core and the PyTorch extensions from the same checkout:\n"
+    "    https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source"
+)
+
 
 class TmolExtensionNotBuiltError(Exception):
     """Raised when tmol's C++/CUDA extensions are not available."""
@@ -37,14 +42,10 @@ class TmolExtensionNotBuiltError(Exception):
     def __str__(self) -> str:
         return (
             "tmol C++/CUDA extensions are not built.\n"
-            "  Install tmol from a pre-built wheel:\n"
-            "    pip install tmol\n"
-            "  Or build from source (CPU-only builds need no CUDA toolkit):\n"
-            "    pip install -e .\n"
-            "  On older Linux clusters, prefer:\n"
-            "    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .\n"
-            "  or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "
-            "ninja; CUDA builds also need nvcc).\n"
+            "  To use a release, run `python -m pip install tmol` outside the checkout.\n"
+            f"  {_SOURCE_BUILD}\n"
+            "  For JIT builds in a checkout, set TMOL_JIT_FALLBACK=1 "
+            "(requires a C++ compiler, Ninja and, for CUDA, nvcc).\n"
         )
 
 
@@ -75,18 +76,16 @@ def _extension_load_error_details(exc: OSError) -> str:
             "    - Load a newer GCC module and export LD_LIBRARY_PATH to its libstdc++\n"
             "    - conda install -c conda-forge libstdcxx-ng (then set LD_LIBRARY_PATH)\n"
             "    - Use a container with a recent base image\n"
-            "    - Build tmol on this machine:\n"
-            "        TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .\n"
-            "    - Or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "
-            "ninja; CUDA also needs nvcc; slower first import)"
+            f"    - {_SOURCE_BUILD}\n"
+            "    - Use TMOL_JIT_FALLBACK=1 in a checkout with the build tools installed"
         )
 
     if "glibc_" in lower and "libc.so" in lower:
         return (
             f"{msg}\n"
             "  System glibc is too old for this pre-built wheel.\n"
-            "  Fixes: use a newer OS/container, or build from source on this machine:\n"
-            "    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."
+            "  Use a newer OS/container or build locally.\n"
+            f"  {_SOURCE_BUILD}"
         )
 
     if re.search(r"\bcuda\b|cudnn|cublas", lower):
@@ -100,7 +99,7 @@ def _extension_load_error_details(exc: OSError) -> str:
     return (
         f"{msg}\n"
         "  If you installed a pre-built wheel, verify Python/platform tags, PyTorch >=2.11, and the CUDA major.\n"
-        "  Otherwise build on this machine: TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."
+        f"  {_SOURCE_BUILD}"
     )
 
 

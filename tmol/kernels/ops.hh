@@ -652,6 +652,11 @@ struct KernelOps<Device::CUDA> {
         n, [&](auto& ctx, T* total) { mgpu::reduce(src, n, total, op, ctx); });
   }
 
+  static int load_balance_spacing() {
+    detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
+    return mgpu::default_load_balance_launch_t::nv(ctx);
+  }
+
   template <typename Offset, typename Int>
   static void load_balance_into(
       ContextManager&, int total, const Offset* offsets, int gens, Int* out) {

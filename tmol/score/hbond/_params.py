@@ -120,6 +120,15 @@ class HBondParamResolver(_HBondResolver):
         )
 
 
+def _metal_polynomials(packed):
+    """Keep double precision coefficients as hi + lo float32 pairs on Metal."""
+    # tmol::portable::DoubleFloat<float> has the same eight-byte footprint as
+    # a double. Rounding these degree-10 fits to one float can flip their sign.
+    hi = packed.float()
+    lo = (packed - hi.double()).float()
+    return torch.stack((hi, lo), dim=-1).flatten(-2)
+
+
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class CompactedHBondDatabase(_HBondResolver):
     """Store the hbond evaluation parameters in a compact form"""
@@ -158,19 +167,7 @@ class CompactedHBondDatabase(_HBondResolver):
         packed = tensor(host["pair_poly_table"], poly_device)
 
         if device.type == "mps":
-            # Metal has no float64 at the tensor level either, so each
-            # coefficient crosses as an unevaluated hi + lo float32 pair --
-            # the layout of tmol::portable::DoubleFloat<float>, which is the
-            # same eight bytes a double occupied, so the struct keeps its
-            # footprint. Rounding to plain float32 instead costs a relative
-            # error of 1.96 on these degree-10 fits, enough to flip the sign
-            # of a near-zero value.
-            hi = packed.to(torch.float32)
-            lo = (packed - hi.to(torch.float64)).to(torch.float32)
-            packed = torch.stack([hi, lo], dim=-1).reshape(
-                packed.shape[:-1] + (2 * packed.shape[-1],)
-            )
-            packed = packed.to(device)
+            packed = _metal_polynomials(packed).to(device)
 
         pair_poly_table = torch.nn.Parameter(packed, requires_grad=False)
 

@@ -13,6 +13,7 @@ from tmol_core.pack.streaming import rotamer_pair_bound
 from tmol_core.scoring.score_function import normalized_movable_blocks
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax.pack.scoring import RotamerScorer
+from tmol_jax.score._execution import zero_scores
 
 
 @partial(jit_without_autotuning, static_argnames=("weights", "interaction_only"))
@@ -29,8 +30,10 @@ def _physical_pair_values(values, indices, blocks, *, weights, interaction_only)
 @partial(jit_without_autotuning, static_argnames=("block_shape", "sum_terms"))
 def _pair_matrix(values, indices, block_shape, sum_terms):
     p, i, j = indices
-    matrix = jnp.zeros((values.shape[0], *block_shape, block_shape[1]), values.dtype)
-    matrix = matrix.at[:, p, i, j].add(values)
+    shape = (values.shape[0], *block_shape, block_shape[1])
+    if not values.size:
+        return zero_scores(values, shape[1:] if sum_terms else shape)
+    matrix = jnp.zeros(shape, values.dtype).at[:, p, i, j].add(values)
     return matrix.sum(0) if sum_terms else matrix
 
 
@@ -128,6 +131,7 @@ class BlockPairScorer:
         _partner_mask=None,
         _fragment_blocks=(),
     ):
+        pose = pose._snapshot_host_topology()
         self.shape, self.block_shape, self.interaction_only = (
             pose.coords.shape,
             pose.block_type_ind.shape,

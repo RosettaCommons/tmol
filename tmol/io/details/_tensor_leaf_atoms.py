@@ -72,12 +72,8 @@ class _TensorLeafPlan:
     ) -> tuple[dict[str, Any], np.ndarray]:
         from .compiled._compiled import _gen_pose_leaf_atoms
 
-        if source is not None and (
-            source.dtype != torch.long
-            or source.ndim != 1
-            or source.device != pose.device
-        ):
-            raise ValueError("Invalid heavy-atom mapping")
+        if isinstance(source, torch.Tensor) and source.device != pose.device:
+            raise ValueError("Heavy-atom mapping must be on the pose device")
 
         def run_probe(
             coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]

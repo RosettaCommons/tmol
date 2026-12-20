@@ -23,7 +23,7 @@ class PDBInfo:
 
     Datamembers:
 
-    residue_labels: numpy array of strings giving residue ids for each residue.
+    residue_labels: numpy array of residue numbers from the input structure.
         shape: [n_poses x max_n_residues]
     residue_insertion_codes: numpy array of strings giving insertion codes
         for each residue.

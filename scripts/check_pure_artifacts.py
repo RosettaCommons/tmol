@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Validate core/JAX wheel and sdist ownership, dependencies and required data."""
+"""Validate core/JAX wheel and sdist provenance, contents and dependencies."""
 
 import argparse
 from email.parser import BytesParser
+import json
 from pathlib import Path
 import tarfile
 from zipfile import ZipFile
@@ -44,7 +45,7 @@ def check_dependencies(name, version, requirements):
             raise ValueError(f"{name} requires a matching tmol-core=={version} pin")
 
 
-def check_pure(wheel, sdist):
+def check_pure(wheel, sdist, *, revision=None):
     name, version, _, _ = utils.parse_wheel_filename(wheel.name)
     if name not in _REQUIRED or utils.parse_sdist_filename(sdist.name) != (
         name,
@@ -52,6 +53,7 @@ def check_pure(wheel, sdist):
     ):
         raise ValueError(f"Expected matching core or JAX artifacts: {wheel}, {sdist}")
     package = name.replace("-", "_")
+    stamp = f"{package}/source.json"
     required = {
         f"{package}/{path}" for path in _REQUIRED[name] | {"NOTICE", "source.json"}
     }
@@ -68,6 +70,13 @@ def check_pure(wheel, sdist):
         missing = (required | {f"{info}/licenses/LICENSE"}) - names
         if missing:
             raise ValueError(f"{wheel} is missing {sorted(missing)}")
+        source = archive.read(stamp)
+        if revision is not None:
+            identity = json.loads(source)
+            if identity["revision"] != revision or identity["dirty"] is not False:
+                raise ValueError(
+                    f"{wheel} was not built from clean revision {revision}"
+                )
 
     with tarfile.open(sdist) as archive:
         paths = {path.partition("/")[2] for path in archive.getnames()}
@@ -77,6 +86,8 @@ def check_pure(wheel, sdist):
         forbidden = {"tmol", "tmol_core", "tmol_jax"} - {package}
         if any(forbidden.intersection(path.split("/")) for path in paths):
             raise ValueError(f"{sdist} contains another package's files")
+        if archive.extractfile(f"{package}-{version}/{stamp}").read() != source:
+            raise ValueError(f"{wheel} and {sdist} were built from different sources")
     print(f"validated {name} {version} wheel and sdist")
 
 
@@ -84,5 +95,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("sdist", type=Path)
+    parser.add_argument("--revision", help="Require a clean build of this commit")
     args = parser.parse_args()
-    check_pure(args.wheel, args.sdist)
+    check_pure(args.wheel, args.sdist, revision=args.revision)

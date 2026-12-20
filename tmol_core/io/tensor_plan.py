@@ -1,76 +1,16 @@
 """Host layout for the portable OptH record used by both frontends."""
 
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 
 from tmol_core.runtime import to_numpy
-from tmol_core.scoring.plan import rotamer_indices
 from tmol_core.pack.chi import chi4_by_defining_atom, ring_chi_phi_c_corrections
 from tmol_core.pack.conformer_layout import prepare_conformer_layout
 from tmol_core.pack.conformer_merge import (
     prepare_conformer_merge,
     run_conformer_samplers,
 )
-
-
-def pose_score_inputs(pose):
-    """Common native scorer operands in archive order."""
-    return (
-        pose.rot_coord_offset,
-        pose.pose_ind_for_atom,
-        pose.first_rot_for_block,
-        pose.block_type_ind,
-        pose.block_ind_for_rot,
-        pose.pose_ind_for_rot,
-        pose.block_type_ind_for_rot,
-        pose.n_rots_for_pose,
-        pose.rot_offset_for_pose,
-        pose.n_rots_for_block,
-        pose.rot_offset_for_block,
-        pose.max_n_rots_per_pose,
-    )
-
-
-def rotamer_score_indices(rotamers):
-    offsets, *indices = rotamer_indices(rotamers)
-    return (
-        offsets,
-        rotamers.pose_ind_for_atom,
-        *indices,
-        rotamers.block_type_ind_for_rot,
-    )
-
-
-class RotamerScoreInputs(NamedTuple):
-    """The fields of a RotamerSet stored in the native common argument order."""
-
-    coord_offset_for_rot: Any
-    pose_ind_for_atom: Any
-    first_rot_for_block: Any
-    first_rot_block_type: Any
-    block_ind_for_rot: Any
-    pose_for_rot: Any
-    block_type_ind_for_rot: Any
-    n_rots_for_pose: Any
-    rot_offset_for_pose: Any
-    n_rots_for_block: Any
-    rot_offset_for_block: Any
-    group_for_block: Any
-    max_n_rots_per_pose: int
-
-
-def rotamer_score_inputs(rot, groups):
-    """For a rotamer set each block starts at its global rotamer offset."""
-    return RotamerScoreInputs(
-        *rotamer_score_indices(rot),
-        rot.n_rots_for_pose,
-        rot.rot_offset_for_pose,
-        rot.n_rots_for_block,
-        rot.rot_offset_for_block,
-        groups,
-        rot.max_n_rots_per_pose,
-    )
 
 
 def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None):

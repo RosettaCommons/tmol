@@ -22,12 +22,12 @@ if TYPE_CHECKING:
     from tmol_core.io.pdb_info import PDBInfo
     from tmol_core.io.split_block_mapping import SplitBlockMapping
 
-_CORE_ARRAYS = (
-    "coords",
+_TOPOLOGY_ARRAYS = (
     "block_coord_offset",
     "inter_residue_connections",
     "block_type_ind",
 )
+_CORE_ARRAYS = ("coords", *_TOPOLOGY_ARRAYS)
 
 
 def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
@@ -35,15 +35,13 @@ def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
 
     def getter(self: PoseStack) -> Array:
         src = getattr(self, src_attr)
-        cache = getattr(self, cache_attr)
-        hit = cache.get(key)
-        if hit is not None and hit[0] is src:
-            return hit[1]
-        b = self._backend()
-        out = b.cast(src, b.dtype("int64"))
-        if not b.is_tracer(out):
-            cache[key] = (src, out)
-        return out
+
+        def build():
+            b = self._backend()
+            with b.double_precision():
+                return b.cast(src, b.dtype("int64"))
+
+        return self._cached(key, build, src, cache=getattr(self, cache_attr))
 
     return property(getter)
 
@@ -58,37 +56,46 @@ def _reset_layout(pose, field, value):
 
 @attr.s(auto_attribs=True)
 class PoseStack:
-    """Batch of molecular systems with shared residue-type definitions."""
+    """Batch of molecular systems with shared residue-type definitions.
+
+    The public constructor retains the positional order of the Torch arrays.
+    Pass ``None`` for 64-bit index views to materialize them on first use.
+    """
 
     packed_block_types: PackedBlockTypes = attr.ib(on_setattr=_reset_layout)
     coords: Array = attr.ib(on_setattr=_reset_layout)
     block_coord_offset: Array = attr.ib(on_setattr=_reset_layout)
+    _block_coord_offset64: Array | None = attr.ib(
+        alias="block_coord_offset64", repr=False
+    )
     inter_residue_connections: Array = attr.ib(on_setattr=_reset_layout)
+    _inter_residue_connections64: Array | None = attr.ib(
+        alias="inter_residue_connections64", repr=False
+    )
     inter_block_bondsep: Any = attr.ib(on_setattr=_reset_layout)
     block_type_ind: Array = attr.ib(on_setattr=_reset_layout)
-    pdb_info: PDBInfo | None = attr.ib(default=None, kw_only=True)
-    constraint_set: ConstraintSet | None = attr.ib(default=None, kw_only=True)
-    _chain_id: Array | None = attr.ib(default=None, alias="chain_id", kw_only=True)
+    _block_type_ind64: Array | None = attr.ib(alias="block_type_ind64", repr=False)
+    _chain_id: Array | None = attr.ib(alias="chain_id")
+    _chain_id64: Array | None = attr.ib(alias="chain_id64", repr=False)
+    pdb_info: PDBInfo | None
+    constraint_set: ConstraintSet | None
     split_block_mapping: SplitBlockMapping | None = attr.ib(default=None, kw_only=True)
     device: Device | None = attr.ib(default=None, kw_only=True)
-
-    # Legacy compat kwargs; normalized & cleared in __attrs_post_init__ for clean evolve.
-    _block_coord_offset64: Any = attr.ib(
-        default=None, alias="block_coord_offset64", kw_only=True, repr=False
-    )
-    _inter_residue_connections64: Any = attr.ib(
-        default=None, alias="inter_residue_connections64", kw_only=True, repr=False
-    )
-    _block_type_ind64: Any = attr.ib(
-        default=None, alias="block_type_ind64", kw_only=True, repr=False
-    )
-    _chain_id64: Any = attr.ib(
-        default=None, alias="chain_id64", kw_only=True, repr=False
-    )
     _near_blocks_in: Any = attr.ib(
         default=None, alias="near_blocks", kw_only=True, repr=False
     )
     _bondsep_in: Any = attr.ib(default=None, alias="bondsep", kw_only=True, repr=False)
+
+    @classmethod
+    def _from_layout(cls, **fields):
+        """Construct from the native indices alone, without wide copies."""
+        return cls(
+            block_coord_offset64=None,
+            inter_residue_connections64=None,
+            block_type_ind64=None,
+            chain_id64=None,
+            **fields,
+        )
 
     def __attrs_post_init__(self) -> None:
         self.device = self._backend().same_device(
@@ -99,8 +106,8 @@ class PoseStack:
                 near_blocks=self._near_blocks_in, bondsep=self._bondsep_in
             )
             self._near_blocks_in = self._bondsep_in = None
-        self._i64_cache: dict[str, tuple[Any, Any]] = {}
-        self._topo_cache: dict[str, tuple[Any, Any]] = {}
+        self._i64_cache: dict[str, Any] = {}
+        self._topo_cache: dict[str, Any] = {}
         self._rot_cache: dict[str, Any] = {}
         for attr_name, src_name, cache in (
             ("_block_coord_offset64", "block_coord_offset", self._i64_cache),
@@ -114,7 +121,9 @@ class PoseStack:
         ):
             passed = getattr(self, attr_name)
             if passed is not None:
-                cache[attr_name[1:]] = (getattr(self, src_name), passed)
+                self._cached(
+                    attr_name[1:], lambda: passed, getattr(self, src_name), cache=cache
+                )
                 setattr(self, attr_name, None)
 
     def _backend(self) -> Backend:
@@ -125,18 +134,36 @@ class PoseStack:
     block_type_ind64 = _i64_prop("block_type_ind")
     chain_id64 = _i64_prop("chain_id")
 
-    def _cached(self, key: str, fn: Any) -> Any:
-        """Reuse indices for this layout without retaining traced arrays."""
-        hit = self._rot_cache.get(key)
+    def _cached(self, key: str, fn: Any, *sources: Array, cache=None) -> Any:
+        """Reuse layout indices while their source arrays remain unchanged."""
+        if cache is None:
+            cache = self._rot_cache
+        hit = cache.get(key)
+        if hit is not None and not sources:
+            return hit[2]
+        b = self._backend()
+        # NumPy arrays and inference tensors have no mutation counter.
+        versions = tuple(map(b.array_version, sources))
+        if None in versions:
+            return fn()
         if hit is not None:
-            return hit
+            previous, saved_versions, value = hit
+            if saved_versions == versions and all(
+                old is new for old, new in zip(previous, sources)
+            ):
+                return value
+
         val = fn()
-        if isinstance(val, dict):
+        if isinstance(val, InterBlockBondsep):
+            arrays = (val.near_blocks, val.bondsep)
+        elif isinstance(val, dict):
             arrays = val.values()
         else:
             arrays = val if isinstance(val, tuple) else (val,)
-        if not any(map(self._backend().is_tracer, arrays)):
-            self._rot_cache[key] = val
+        # Tracers cannot escape a JAX transformation. Torch cannot save
+        # inference tensors for a later backward pass.
+        if all(b.array_version(a) is not None for a in arrays if b.is_array(a)):
+            cache[key] = (sources, versions, val)
         return val
 
     @property
@@ -154,29 +181,62 @@ class PoseStack:
                 dtype=b.dtype("int32"),
             )
 
-        return self._cached("_derived_chain_id", build)
+        return self._cached(
+            "_derived_chain_id",
+            build,
+            self.block_type_ind,
+            self.inter_residue_connections,
+        )
 
     def _ensure_bondsep(self) -> InterBlockBondsep:
         ibb = self.inter_block_bondsep
         if isinstance(ibb, InterBlockBondsep):
             return ibb
-        hit = self._topo_cache.get("_sparse_bondsep")
-        if hit is not None and hit[0] is ibb:
-            return hit[1]
         if ibb is None:
             raise ValueError("pose requires dense or sparse connection distances")
-        b = self._backend()
-        near, dist = compact_dense_bondsep(b.to_numpy(ibb))
-        out = InterBlockBondsep(
-            near_blocks=b.from_numpy(near, device=self.device),
-            bondsep=b.from_numpy(dist, device=self.device),
-        )
-        if not b.is_tracer(ibb):
-            self._topo_cache["_sparse_bondsep"] = (ibb, out)
-        return out
+
+        def build():
+            b = self._backend()
+            near, dist = compact_dense_bondsep(b.to_numpy(ibb))
+            return InterBlockBondsep(
+                near_blocks=b.from_numpy(near, device=self.device),
+                bondsep=b.from_numpy(dist, device=self.device),
+            )
+
+        return self._cached("_sparse_bondsep", build, ibb, cache=self._topo_cache)
 
     near_blocks = property(lambda self: self._ensure_bondsep().near_blocks)
     bondsep = property(lambda self: self._ensure_bondsep().bondsep)
+
+    def _snapshot_host_topology(self, *, versioned: bool = False) -> PoseStack:
+        """Copy host indices and, for reusable tasks, unversioned device arrays."""
+        b = self._backend()
+
+        def copies(obj, names):
+            result = {}
+            for name in names:
+                value = getattr(obj, name)
+                if isinstance(value, np.ndarray):
+                    # A CPU transfer can share storage with its NumPy input.
+                    result[name] = b.from_numpy(value.copy(), device=self.device)
+                elif versioned and b.array_version(value) is None:
+                    result[name] = b.clone(value)
+            return result
+
+        indices = _TOPOLOGY_ARRAYS
+        if self._chain_id is not None:
+            indices += ("chain_id",)
+        updates = copies(self, indices)
+        sep = self.inter_block_bondsep
+        if isinstance(sep, np.ndarray):
+            updates["inter_block_bondsep"] = self._ensure_bondsep()
+        elif isinstance(sep, InterBlockBondsep):
+            fields = copies(sep, ("near_blocks", "bondsep"))
+            if fields:
+                updates["inter_block_bondsep"] = attr.evolve(sep, **fields)
+        elif versioned and sep is not None and b.array_version(sep) is None:
+            updates["inter_block_bondsep"] = b.clone(sep)
+        return self.replace(**updates) if updates else self
 
     # ---------- Lazy rotamer-view attributes ----------
 
@@ -261,6 +321,7 @@ class PoseStack:
                 self.block_coord_offset
                 + (self.coords.shape[1] * self._pose_inds())[:, None]
             ).reshape(-1),
+            self.block_coord_offset,
         )
     )
     pose_ind_for_atom = property(
@@ -303,7 +364,9 @@ class PoseStack:
                 )
                 return inds[None, :] < b.sum(self.n_ats_per_block, axis=1)[:, None]
 
-        return self._cached("_real_atoms", build)
+        return self._cached(
+            "_real_atoms", build, self.block_type_ind, self.packed_block_types.n_atoms
+        )
 
     atom_is_real = real_atoms
     n_res_per_pose = property(
@@ -519,7 +582,7 @@ register_pytree_class(
         ),
         (type(p), p.pdb_info, p.split_block_mapping),
     ),
-    lambda aux, c: aux[0](
+    lambda aux, c: aux[0]._from_layout(
         packed_block_types=c[0],
         coords=c[1],
         block_coord_offset=c[2],
