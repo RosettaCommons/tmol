@@ -24,7 +24,12 @@ energy.sum().backward()
 assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 ```
 
-Both backends accept a configured `ScoreFunction` as `scorer=` in `from_pose`.
+Plans and stores use standard beta2016 weights by default. To use your own
+weights, pass the configured `ScoreFunction` as `scorer=` to `from_pose`
+or `writer.add_pose`. Both backends take a snapshot during preparation.
+When preparing many poses with the same chemistry, reuse a `ScoreFunction`
+to avoid recreating its terms for every pose.
+
 OptH uses the same parameter database with its own search weights. Pass
 `orientation_score=` to choose a different search score. If you pass a rendered
 PyTorch scorer, keep its `ScoreFunction` or database alive until preparation
@@ -124,8 +129,7 @@ with EnergyTensorStore(root, device=device) as store:
 - `store.acquire_batch(keys)` returns a plan for each distinct key in order
   of first use. Like `store[key]`, these plans share the store's read-only
   topology and parameter tables. In PyTorch, editing `bound.scorer.weights`
-  affects only the returned plan. JAX weights are fixed at export. To change
-  the stored weights, prepare the record with an updated `ScoreFunction`.
+  affects only the returned plan. JAX weights are fixed at export.
 - Use `sum_terms=False` for per-term diagnostics. All keys must have the same
   score channels in the same order. Weights can differ. For different channels,
   request totals or call `store.score(key, coords, sum_terms=False)` per key.
@@ -168,6 +172,12 @@ a separate `shard_index` with a common `shard_count`. For `from_files` and
 `from_poses`, also pass `seal=False` and give every worker the same ordered
 inputs. Call `EnergyTensorStore.seal("store")` once after all writers finish.
 
+By default, reusing a key keeps its original record, even if the pose or
+weights changed. To replace it, call
+`writer.add_pose(key, pose, scorer=sfxn, overwrite=True)` and pass any
+`metadata` you want to keep. Call `EnergyTensorStore.seal(root)` again
+before reopening the store.
+
 Pass JSON-compatible `metadata` to `writer.add_pose` or `writer.add_file` for
 one record, or `manifest_extra` to `writer` for the whole dataset. Resumed
 writers can add new dataset fields. Existing fields must agree across shards.
@@ -178,7 +188,8 @@ PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read t
 same binary plans and sealed stores when runtime IDs match. Only PyTorch
 reads legacy `parameters.pt` tables.
 
-Rebuild plans and stores when the runtime ID changes or you change scoring
-parameters. The ID does not track custom parameters or `TMOL_JAX_DATABASE`.
-If you use that override, [refresh the JAX tables](../jax.md#install) and
-restart Python before rebuilding. Saved plans keep the tables used at export.
+Rebuild plans and stores when the runtime ID or scoring parameters change.
+Use a new store directory when the ID changes. The ID does not track custom
+parameters or `TMOL_JAX_DATABASE`. If you use that override,
+[refresh the JAX tables](../jax.md#install) and restart Python before
+rebuilding. Saved plans keep the tables used at export.

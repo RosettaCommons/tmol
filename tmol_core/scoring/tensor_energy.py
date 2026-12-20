@@ -695,7 +695,8 @@ class BaseEnergyTensorPlan(_TensorRecord):
     ) -> Self:
         """Prepare one unpadded pose for repeated scoring with new coordinates.
 
-        By default, use beta2016 and all physical heavy atoms in packed order.
+        By default, use the standard beta2016 weights and all physical heavy
+        atoms in packed order.
         Pass a configured ``ScoreFunction`` as ``scorer`` for the final energy
         or as ``orientation_score`` for OptH. Both default to the same parameter database.
         To set the input order, pass integer indices ``source_heavy_to_packed``
@@ -712,8 +713,12 @@ class BaseEnergyTensorPlan(_TensorRecord):
             is backend.default_param_db().chemical
         )
         if scorer is None:
+            # An explicit database keeps the plan independent of edits to
+            # the process-wide PyTorch score function.
+            db = getattr(orientation_score, "param_db", None)
             scorer = backend.beta2016_score_function(
-                param_db=getattr(orientation_score, "param_db", None), device=device
+                param_db=db if db is not None else backend.default_param_db(),
+                device=device,
             )
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)

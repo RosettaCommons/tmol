@@ -166,6 +166,25 @@ def test_inference_then_training(tmp_path, torch_device, monkeypatch):
         torch.testing.assert_close(bound(h), direct(h))
 
 
+def test_plan_uses_fresh_default_weights(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    shared = tmol.beta2016_score_function(device=torch_device)
+    standard = tmol.beta2016_score_function(default_database, device=torch_device)
+    channel = tmol.ScoreType.fa_ljrep
+    initial = float(shared.get_weight(channel))
+
+    def weights(scorer=None):
+        plan = EnergyTensorPlan.from_pose(pose, scorer=scorer, optimize_hydrogens=False)
+        return plan.bind(dtype=pose.coords.dtype).scorer.weights.flatten()
+
+    try:
+        shared.set_weight(channel, 0.2 * initial)
+        torch.testing.assert_close(weights(shared), shared.weights_tensor())
+        torch.testing.assert_close(weights(), standard.weights_tensor())
+    finally:
+        shared.set_weight(channel, initial)
+
+
 def test_bound_plan_prepares_weights_even_with_hooks(torch_device):
     pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
     record = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
