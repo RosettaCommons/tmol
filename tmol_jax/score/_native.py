@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ABI_VERSION = 9
+ABI_VERSION = 10
 
 
 @lru_cache(maxsize=1)
@@ -33,9 +33,11 @@ def libraries():
                 "tmol-jax-native has no ABI marker; rebuild it"
             ) from error
         marker.argtypes, marker.restype = [], ctypes.c_int
-        if marker() != ABI_VERSION:
+        version = marker()
+        if version != ABI_VERSION:
             raise RuntimeError(
-                "tmol-jax-native ABI mismatch; install matching artifacts"
+                f"tmol-jax-native ABI mismatch for {platform}: expected {ABI_VERSION}, "
+                f"got {version}. Rebuild and reinstall all three JAX wheels together."
             )
         loaded[platform] = library
     return loaded

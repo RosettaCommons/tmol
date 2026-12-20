@@ -25,6 +25,12 @@ version as the build environment.
 python -m pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
 ```
 
+After switching branches, rebuild all three wheels from the same checkout.
+If the version is unchanged, pip can keep the old builds. In an environment
+that already has the dependencies, add `--force-reinstall --no-deps` after
+`pip install` above, run `python -m pip check`, then restart Python.
+Use exact filenames if `dist/jax` contains multiple versions.
+
 `tmol-core` and `tmol-jax` contain Python code and data. Scoring needs the
 compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
 command and install the matching JAX CUDA extra, such as `jax[cuda13]`.

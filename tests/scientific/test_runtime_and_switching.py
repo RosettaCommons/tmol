@@ -279,9 +279,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
 @pytest.mark.parametrize("failure", ("missing", "abi"))
 @pytest.mark.jax_only
 def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
-    lib = SimpleNamespace(
-        tmol_jax_native_abi_version=lambda: native_runtime.ABI_VERSION + 1
-    )
+    lib = SimpleNamespace()
     plugin = SimpleNamespace(library_path=lambda _: "/unused/plugin.so")
     native_runtime.libraries.cache_clear()
     monkeypatch.setattr(
@@ -302,8 +300,11 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
             with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
                 native_runtime.register("test_missing_native")
         else:
-            with pytest.raises(RuntimeError, match="ABI mismatch"):
-                native_runtime.libraries()
+            # Older ABI 9 builds accept only one input for the finiteness check.
+            for version in (9, native_runtime.ABI_VERSION + 1):
+                lib.tmol_jax_native_abi_version = lambda v=version: v
+                with pytest.raises(RuntimeError, match=f"ABI mismatch.*got {version}"):
+                    native_runtime.libraries()
     finally:
         native_runtime.libraries.cache_clear()
 
