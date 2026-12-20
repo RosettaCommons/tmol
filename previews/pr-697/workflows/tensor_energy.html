@@ -703,9 +703,12 @@ writers can add new dataset fields. Existing fields must agree across shards.
 <code class="docutils literal notranslate"><span class="pre">store.metadata(key)</span></code> returns a copy. To persist edits, use
 <code class="docutils literal notranslate"><span class="pre">writer.update_metadata(key,</span> <span class="pre">updates)</span></code> and call <code class="docutils literal notranslate"><span class="pre">seal</span></code> again before reading.</p>
 <p>PyTorch and <a class="reference internal" href="../jax.html#shared-pytorch-jax-precompiled-energy-stores"><span class="std std-ref">JAX</span></a> read the
-same binary plans and sealed stores when runtime IDs match. Rebuild a store
-if its runtime ID changes. This protects against reusing outdated hydrogen
-geometry or scoring parameters. Only PyTorch reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
+same binary plans and sealed stores when runtime IDs match. Only PyTorch
+reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
+<p>Rebuild plans and stores when the runtime ID changes or you change scoring
+parameters. The ID does not track custom parameters or <code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code>.
+If you use that override, <a class="reference internal" href="../jax.html#install"><span class="std std-ref">refresh the JAX tables</span></a> and
+restart Python before rebuilding. Saved plans keep the tables used at export.</p>
 </section>
 </section>
 

@@ -530,6 +530,10 @@ refresh the tables separately.</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TMOL_JAX_DATABASE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/.venv/jax-db"</span>
 </pre></div>
 </div>
+<p><code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code> overrides the tables in the wheel. After switching
+branches or editing the database, rerun the export and restart Python.
+To use the installed wheel’s tables again, run <code class="docutils literal notranslate"><span class="pre">unset</span> <span class="pre">TMOL_JAX_DATABASE</span></code>
+before starting Python outside the checkout.</p>
 </section>
 <section id="switching-between-pytorch-and-jax">
 <h2>Switching between PyTorch and JAX<a class="headerlink" href="#switching-between-pytorch-and-jax" title="Link to this heading">#</a></h2>
