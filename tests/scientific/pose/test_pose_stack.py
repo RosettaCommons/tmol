@@ -270,12 +270,46 @@ def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
         "active_block_types",
         "restype_index",
     ]
-    copied = api.PackedBlockTypes(*(getattr(pbt, name) for name in fields))
+    source = list(pbt.active_block_types)
+    copied = api.PackedBlockTypes(
+        pbt.chem_db,
+        pbt.restype_set,
+        source,
+        *(getattr(pbt, name) for name in fields[3:]),
+    )
+    source.clear()
     if backend.framework == "jax":
         copied = backend.module.tree.map(lambda x: x, copied)
+    assert copied.n_types == pbt.n_types
     assert copied.restype_set is pbt.restype_set
     assert copied.restype_index is pbt.restype_index
     assert copied.n_atoms is pbt.n_atoms
+
+
+def test_packed_types_keep_the_original_order(api, default_restype_set, device):
+    types = default_restype_set
+    first, second, other = types.residue_types[:3]
+    source = [first, second]
+    packed = api.PackedBlockTypes.from_restype_list(
+        types.chem_db, types, source, device=device
+    )
+    source[:] = [second, first, other]
+    assert packed.n_types == packed.n_atoms.shape[0] == 2
+    assert packed.active_block_types[0] is first
+    assert packed.restype_index.tolist() == [first.name, second.name]
+    np.testing.assert_array_equal(packed.inds_for_restypes(source), [1, 0, -1])
+
+
+def test_packed_types_reject_ambiguous_lookup(api, default_restype_set, device):
+    from pandas.errors import InvalidIndexError
+
+    types = default_restype_set
+    first = types.residue_types[0]
+    packed = api.PackedBlockTypes.from_restype_list(
+        types.chem_db, types, [first, first], device=device
+    )
+    with pytest.raises(InvalidIndexError):
+        packed.inds_for_restypes([first])
 
 
 def test_determine_real_atoms(pbt):
