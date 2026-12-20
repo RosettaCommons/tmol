@@ -1,3 +1,5 @@
+from functools import cached_property
+
 import attr
 import torch
 
@@ -17,6 +19,7 @@ from tmol_core.scoring.hbond import (
 )
 
 from .._annotation_cache import AnnotationKey, _get_or_store_annotation
+from ._params import HBondParamResolver
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -46,6 +49,7 @@ class HBondDependentTerm(BondDependentTerm):
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
+        self._chemical_database = param_db.chemical
         self.hbond_database = param_db.scoring.hbond
         self._hbond_chemistry = HBondChemicalData.from_database(
             param_db.chemical, self.hbond_database
@@ -57,6 +61,13 @@ class HBondDependentTerm(BondDependentTerm):
             param_db.chemical,
             param_db.scoring.hbond,
             settings=(self.device, self.tile_size),
+        )
+
+    @cached_property
+    def hbond_resolver(self) -> HBondParamResolver:
+        """Expose the full parameter tables on demand; scoring uses compact tables."""
+        return HBondParamResolver.from_database(
+            self._chemical_database, self.hbond_database, self.device
         )
 
     def setup_block_type(self, block_type: RefinedResidueType) -> HBondBlockTypeParams:
