@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import operator
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Collection
 
 import attr
 import numpy as np
@@ -368,11 +368,16 @@ class PackerTask:
         )
 
     def restrict_absent_name3s(
-        self, name3s: Sequence[str], block_mask: Array | None = None
+        self, name3s: Collection[str], block_mask: Array | None = None
     ) -> None:
-        """Restrict selected blocks monotonically to block types in ``name3s``."""
+        """Keep only allowed block types whose ``name3`` is in ``name3s``.
+
+        A single string specifies one exact name. Omit ``block_mask`` to
+        restrict all blocks. If a masked block loses its last choice, raise
+        ``ValueError`` and leave the task unchanged.
+        """
         be = self._backend
-        names = frozenset(name3s)
+        names = {name3s} if isinstance(name3s, str) else frozenset(name3s)
         mask = self._validate_block_mask(block_mask) if block_mask is not None else None
         matches = be.from_numpy(
             [bt.name3 in names for bt in self.pbt.active_block_types],
