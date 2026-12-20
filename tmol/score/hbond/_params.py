@@ -10,6 +10,7 @@ from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs, ConvertAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import HBondDatabase
+from tmol.score.common._scoring_module import _reusable_setup
 from tmol_core.chemical import ChemicalDatabase
 from tmol_core.chemical.patching import PatchedChemicalDatabase
 
@@ -64,6 +65,7 @@ class _HBondResolver(ValidateAttrs):
 
     @classmethod
     @_validate_args
+    @_reusable_setup
     def from_database(
         cls,
         chemical_database: Union[ChemicalDatabase, PatchedChemicalDatabase],
