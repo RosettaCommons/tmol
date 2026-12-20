@@ -574,11 +574,16 @@ def _set_sampler_budget(sampler):
     object.__setattr__(sampler, "chi_sample_limit", limit)
 
 
+def _sampler_flag(value: bool) -> bool:
+    # attrs copies the converter's parameter type to the generated constructor.
+    return bool(value)
+
+
 @attr.s(auto_attribs=True, frozen=True, kw_only=True)
 class OptHSamplerBase(IncludeCurrentSampler):
     """Shared proton-chi and NHQ-flip conformer sampler."""
 
-    flip_NHQ: bool = attr.ib(default=True, converter=bool)
+    flip_NHQ: bool = attr.ib(default=True, converter=_sampler_flag)
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
     chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
 
@@ -825,7 +830,7 @@ class NaChiSamplerBase(ChiSampler):
     params: Any
     element_for_atom_type: dict
     chi_sample_level: int = attr.ib(default=0, kw_only=True)
-    sample_syn: bool = attr.ib(default=True, kw_only=True, converter=bool)
+    sample_syn: bool = attr.ib(default=True, kw_only=True, converter=_sampler_flag)
     chi_sample_expanded_limit: int = attr.ib(
         default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
     )

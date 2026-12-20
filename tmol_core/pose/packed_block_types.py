@@ -1,15 +1,18 @@
 """Framework-neutral packed residue-type palette backed by ``tmol_core.runtime``."""
 
-from __future__ import annotations
-
 from collections.abc import Sequence
 from functools import cached_property
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol, Self
 
 import attrs
 import numpy
 
 from tmol_core.chemical.packed import PackedBlockTypesData, PackedBlockTypesDeviceMixin
+from tmol_core.chemical.restypes import (
+    RefinedResidueType,
+    ResidueTypeSet,
+    cached_refined_from_raw,
+)
 from tmol_core.runtime import (
     Array,
     Backend,
@@ -23,6 +26,14 @@ from tmol_core.runtime import (
 MAX_N_CONN = 12
 
 
+class _ResidueIndex(Protocol):
+    """The pandas.Index operation used to look up residue names."""
+
+    def get_indexer(self, target: list[str], /) -> numpy.ndarray:
+        """Return positions in target order, with -1 for absent names."""
+        ...
+
+
 @attrs.frozen(eq=False)
 class _ResidueContext:
     """Keep array-valued collections and indexes comparable by identity in JAX."""
@@ -30,8 +41,17 @@ class _ResidueContext:
     value: Any
 
     @classmethod
-    def wrap(cls, value):
+    def wrap(cls, value: Any) -> Self | None:
         return value if value is None or isinstance(value, cls) else cls(value)
+
+
+# attrs uses these input types in the public PackedBlockTypes constructor.
+def _wrap_set(value: ResidueTypeSet | None) -> _ResidueContext | None:
+    return _ResidueContext.wrap(value)
+
+
+def _wrap_index(value: _ResidueIndex | None) -> _ResidueContext | None:
+    return _ResidueContext.wrap(value)
 
 
 class _HostArray:
@@ -95,12 +115,12 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     _default_backend: ClassVar[str | None] = None
 
     chem_db: Any
-    _restype_context: Any = attrs.field(
-        alias="restype_set", converter=_ResidueContext.wrap, repr=False
+    _restype_context: _ResidueContext | None = attrs.field(
+        alias="restype_set", converter=_wrap_set, repr=False
     )
-    active_block_types: Sequence[Any]
-    _restype_index: Any = attrs.field(
-        alias="restype_index", converter=_ResidueContext.wrap, repr=False
+    active_block_types: Sequence[RefinedResidueType]
+    _restype_index: _ResidueContext | None = attrs.field(
+        alias="restype_index", converter=_wrap_index, repr=False
     )
     max_n_atoms: int
     n_atoms: Array
@@ -156,17 +176,16 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     conn_atoms = property(lambda self: self.conn_atom)
 
     @property
-    def restype_set(self) -> Any:
+    def restype_set(self) -> ResidueTypeSet:
         if self._restype_context is None:
-            from tmol_core.chemical.restypes import ResidueTypeSet
-
             self._restype_context = _ResidueContext(
                 ResidueTypeSet.from_database(self.chem_db)
             )
         return self._restype_context.value
 
     @cached_property
-    def restype_index(self) -> Any:
+    def restype_index(self) -> _ResidueIndex:
+        """Caller-supplied lookup or a pandas.Index built on first use."""
         if self._restype_index is not None:
             return self._restype_index.value
         import pandas
@@ -207,7 +226,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     _scoring_sources = scoring_sources
 
-    def to(self, device: Device) -> PackedBlockTypes:
+    def to(self, device: Device) -> Self:
         """This PackedBlockTypes on ``device``, repacked if not there already."""
         dev = self._backend().resolve_device(device)
         if dev == self.device:
@@ -223,11 +242,11 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     def from_restype_list(
         cls,
         chem_db: Any,
-        restype_set: Any,
-        active_block_types: Sequence[Any],
+        restype_set: ResidueTypeSet | None,
+        active_block_types: Sequence[RefinedResidueType],
         *,
         device: Device | None = None,
-    ) -> PackedBlockTypes:
+    ) -> Self:
         """Pack residue types in the given order, independent of later list edits."""
         limit = MAX_N_CONN
         overfull = [
@@ -271,20 +290,19 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     @classmethod
     def from_restypes(
-        cls, chem_db: Any, active_types: Sequence[Any], *, device: Device | None = None
-    ) -> PackedBlockTypes:
+        cls,
+        chem_db: Any,
+        active_types: Sequence[RefinedResidueType],
+        *,
+        device: Device | None = None,
+    ) -> Self:
         return cls.from_restype_list(chem_db, None, tuple(active_types), device=device)
 
     @classmethod
     def default(
         cls, chem_db: Any | None = None, *, device: Device | None = None
-    ) -> PackedBlockTypes:
+    ) -> Self:
         """Build a palette from the supplied chemistry or the frontend's default."""
-        from tmol_core.chemical.restypes import (
-            RefinedResidueType,
-            ResidueTypeSet,
-            cached_refined_from_raw,
-        )
         from tmol_core.io.canonical_ordering import only_coordinates_a_metal
 
         if chem_db is None:
@@ -370,7 +388,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
             [by_name.get(rt.name, -1) for rt in res_types], dtype=numpy.int64
         )
 
-    def cpu(self) -> PackedBlockTypes:
+    def cpu(self) -> Self:
         """Transfer palette arrays to CPU while preserving chemistry context."""
         b = self._backend()
         cpu_dev = b.resolve_device("cpu")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
 from typing import Any
@@ -51,6 +51,7 @@ from tmol.score.lk_ball._params import (
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.chemical.bonds import native_bond_inputs
+from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring import constraints as _cphys
@@ -603,15 +604,17 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             block_pair,
         )
 
-    def pose_score_hbond(self, *args):
+    def pose_score_hbond(self, *args) -> list[torch.Tensor]:
         return self._score_hbond_pose(*_direct_pair_args(args, self._hbond_parameters))
 
-    def rotamer_score_hbond(self, *args):
+    def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
         return self._score_hbond_rotamers(
             *_direct_pair_args(args, self._hbond_parameters)
         )
 
-    def iter_packing_rotamer_scores(self, *args):
+    def iter_packing_rotamer_scores(
+        self, *args
+    ) -> Iterator[Sequence[torch.Tensor | None]]:
         return self._iter_hbond_scores(*_direct_pair_args(args, self._hbond_parameters))
 
     @classmethod
@@ -667,12 +670,14 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             bases,
         )
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[torch.Tensor | bool | None]:
         return self._hbond_attrs(pose_stack)
 
     def get_rotamer_score_term_attributes(
-        self, pose_stack: PoseStack, rotamer_set: Any
-    ):
+        self, pose_stack: PoseStack, rotamer_set: RotamerSet
+    ) -> list[torch.Tensor | bool | None]:
         return self._hbond_attrs(pose_stack, rotamer_set)
 
 
@@ -871,12 +876,12 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def _generate_waters(args):
         return _score_bridge("water_gen")(args[0], args[1:])
 
-    def pose_score_lk_ball(self, *args):
+    def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
         return self._score_lk_ball_pose(
             *_direct_pair_args(args, self._lk_ball_parameters)
         )
 
-    def rotamer_score_lk_ball(self, *args):
+    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
         return self._prepared_kernels().rotamer(
             *_direct_pair_args(args, self._lk_ball_parameters)
         )
@@ -899,7 +904,9 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             split_pairs=params[30],
         )
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[torch.Tensor | float | bool]:
         pbt = pose_stack.packed_block_types
         hb = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
         lk = _latest_annotation(pbt, "_lk_ball_annotation", self._lk_ball_packed_key)
@@ -1331,7 +1338,9 @@ class _PaletteEnergyTerm(EnergyTerm):
         self._annotation = f"_{name}_annotation"
         self._host = f"{name}_host"
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, ...]:
         tables = self._tables(packed_block_types)
         return tuple(tables.values()) if isinstance(tables, dict) else tables
 
@@ -1371,7 +1380,7 @@ class _PaletteEnergyTerm(EnergyTerm):
             self._tables(pose_stack.packed_block_types),
         )
 
-    def _validate_pose(self, pose_stack):
+    def _validate_pose(self, pose_stack: PoseStack) -> None:
         self.validate(
             pose_stack.block_type_ind64.detach().cpu().numpy(),
             pose_stack.inter_residue_connections64.detach().cpu().numpy(),
@@ -1426,7 +1435,7 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
             attr="disulfide_connections",
         )
 
-    def prepare_native(self, pbt):
+    def prepare_native(self, pbt: PackedBlockTypes) -> dict[str, numpy.ndarray]:
         return self._connection_tables(
             pbt, map(self.setup_block_type, pbt.active_block_types)
         )
@@ -1545,7 +1554,7 @@ def _eval_residue_energy_for_rotamers(*args):
 # ---------------------------------------------------------------------------
 
 
-def _constraint_torsion(tensor):
+def _constraint_torsion(tensor: torch.Tensor) -> torch.Tensor:
     from tmol.score.constraint.potentials._compiled import _get_torsion_angle
 
     return _get_torsion_angle(tensor)
@@ -1708,7 +1717,9 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
             None if cs is None else _ConstraintScoringPlan.build(pose_stack, cs),
         ]
 
-    def get_rotamer_score_term_attributes(self, pose_stack, rotamer_set):
+    def get_rotamer_score_term_attributes(
+        self, pose_stack: PoseStack, rotamer_set: RotamerSet
+    ) -> list[ConstraintSet | None]:
         cs = pose_stack.get_constraint_set()
         if cs is not None:
             prepare_geometric_constraint_groups(pose_stack, cs, rotamers=rotamer_set)

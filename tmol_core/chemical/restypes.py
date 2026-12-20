@@ -9,8 +9,6 @@ import attr
 import cattr
 
 import numpy
-import scipy.sparse
-import scipy.sparse.csgraph as csgraph
 
 from tmol_core.chemical import RawResidueType, _l_base_name  # noqa: F401
 from tmol_core.chemical.constants import (
@@ -420,14 +418,17 @@ class RefinedResidueType(RawResidueType):
 
     @path_distance.default
     def _setup_path_distance(self):
-        bonds_sparse = scipy.sparse.coo_matrix(
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import dijkstra
+
+        bonds_sparse = coo_matrix(
             (
                 numpy.full(self.bond_indices.shape[0], True),
                 (self.bond_indices[:, 0], self.bond_indices[:, 1]),
             ),
             shape=(self.n_atoms, self.n_atoms),
         )
-        path_distance = csgraph.dijkstra(
+        path_distance = dijkstra(
             bonds_sparse, directed=False, unweighted=True, limit=MAX_SIG_BOND_SEPARATION
         )
         path_distance[path_distance == numpy.inf] = MAX_SIG_BOND_SEPARATION

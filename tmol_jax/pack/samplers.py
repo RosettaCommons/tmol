@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import copy
 from types import SimpleNamespace
+from typing import Any  # noqa: F401 - inherited constructor annotations
 
 import attr
 import jax
