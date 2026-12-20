@@ -7,8 +7,30 @@ import attr
 import pytest
 import torch
 
+from tmol.score import HBondEnergyTerm, LKBallEnergyTerm
 from tmol.score.hbond._params import HBondParamResolver, CompactedHBondDatabase
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
+
+
+def test_terms_share_the_full_resolver_only_on_request(
+    default_database, torch_device, monkeypatch
+):
+    cache = WeakIdentityLRU()
+    monkeypatch.setattr(HBondParamResolver, "_from_db_cache", cache)
+    db = attr.evolve(default_database, chemical=attr.evolve(default_database.chemical))
+    hb = HBondEnergyTerm(db, device=torch_device)
+    lk = LKBallEnergyTerm(db, device=torch_device)
+    assert len(cache) == 0
+    with torch.inference_mode():
+        assert hb.hbond_resolver is lk.hbond_resolver
+    assert hb.hbond_resolver is HBondParamResolver.from_database(
+        db.chemical, db.scoring.hbond, torch_device
+    )
+    # A first lookup during inference must leave the tables usable in training.
+    weights = lk.hbond_resolver.pair_params.donor_weight
+    x = torch.ones_like(weights, requires_grad=True)
+    (grad,) = torch.autograd.grad((x * weights).sum(), x)
+    torch.testing.assert_close(grad, weights)
 
 
 @pytest.mark.parametrize("resolver", [HBondParamResolver, CompactedHBondDatabase])
@@ -35,7 +57,8 @@ def test_parameter_tables_are_bounded_and_either_owner_can_expire(
     # Refill exactly one entry so expiry of either source must remove it.
     cache = WeakIdentityLRU(2)
     monkeypatch.setattr(resolver, "_from_db_cache", cache)
-    retained = resolver.from_database(chemical, hb, torch_device)
+    with torch.inference_mode():
+        retained = resolver.from_database(chemical, hb, torch_device)
     del chemicals, hbs
     reference = weakref.ref(chemical if expire == "chemical" else hb)
     if expire == "chemical":
@@ -50,6 +73,7 @@ def test_parameter_tables_are_bounded_and_either_owner_can_expire(
         if resolver is HBondParamResolver
         else retained.pair_poly_table
     )
+    assert not tensors.is_inference()
     assert torch.isfinite(tensors).all()
 
 
