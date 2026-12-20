@@ -180,7 +180,7 @@ def load_parity_manifest(
 def default_dataset_manifest(root: str | Path | None = None) -> Path:
     """Return the conventional dataset manifest path.
 
-    Defaults to ``tests/data/ligand_test/ligand_ground_truth/manifest.json``.
+    Defaults to ``tmol/tests/data/ligand_test/ligand_ground_truth/manifest.json``.
     """
     base = Path(root) if root is not None else _DATASET_ROOT
     return base / "manifest.json"
