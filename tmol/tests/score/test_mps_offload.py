@@ -98,6 +98,8 @@ def test_lk_ball_metal_water_derivatives(offload, default_database, ubq_stack):
 def test_masked_whole_pose_offloads_and_matches_host(
     offload, default_database, ubq_stack
 ):
+    from tmol.score import render_scoring_module
+
     # A movable-block mask must reach both halves of the split rather than
     # being dropped, and the restored frozen energy must match the host's.
     mask = torch.zeros(ubq_stack.block_type_ind.shape, dtype=torch.bool)
@@ -111,6 +113,8 @@ def test_masked_whole_pose_offloads_and_matches_host(
     assert isinstance(offloaded, OffloadedWholePoseScoringModule)
     assert offloaded.gpu.movable_blocks is not None
     assert offloaded.host.movable_blocks is not None
+    with pytest.raises(ValueError, match="movable_blocks"):
+        render_scoring_module(ubq_stack, offloaded)
 
     results = []
     for scorer in (host, offloaded):
@@ -342,19 +346,24 @@ def test_packer_energy_tables_match_host(
         )
 
 
-def test_explicit_offload_exports_live_weights_in_score_order(offload, ubq_pdb):
+def test_explicit_offload_exports_live_weights_in_score_order(
+    offload, ubq_pdb, default_database
+):
     from tmol.score import EnergyTensorPlan
 
     pose = pose_stack_from_file(
         ubq_pdb, residue_end=12, device=CPU, optimize_hydrogens=False
     )
-    score = beta2016_score_function(device=CPU)
+    score = beta2016_score_function(device=CPU, param_db=default_database)
     host, split = _host_and_offloaded(
         lambda: score.render_whole_pose_scoring_module(pose)
     )
     assert type(split) is OffloadedWholePoseScoringModule
     split.weights.mul_(torch.linspace(0.25, 1, split.weights.numel())[:, None])
     host.weights.copy_(split.weights)
+    # Export must use the rendered terms even if the source is reconfigured.
+    score.set_option("soft_rep", True)
+    score.pre_work_initialization(pose)
     plan = EnergyTensorPlan.from_pose(pose, scorer=split, optimize_hydrogens=False)
     bound = plan.bind(device=CPU, dtype=torch.float64)
     coords = pose.coords.double().requires_grad_()
@@ -370,20 +379,29 @@ def test_explicit_offload_exports_live_weights_in_score_order(offload, ubq_pdb):
         EnergyTensorPlan.from_pose(pose, scorer=split, optimize_hydrogens=False)
 
 
-def test_offload_export_rejects_trainable_native_inputs(
-    offload, default_database, ubq_stack
-):
+def test_offload_export_checks_gpu_only_scorer(offload, default_database, ubq_stack):
     from tmol.score import render_scoring_module
 
     score = ScoreFunction(default_database, device=CPU)
     score.set_weight(ScoreType.fa_ljatr, 1)
     split = score.render_whole_pose_scoring_module(ubq_stack)
     assert split.host is None
+    changed = ubq_stack.clone()
+    changed.bondsep.view(-1)[0] += 1
+    with pytest.raises(ValueError, match="topology"):
+        render_scoring_module(changed, split)
+
+    term = split.gpu.term_modules[0]
+    with term.register_forward_hook(lambda m, args, score: score + 1):
+        with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
+            render_scoring_module(ubq_stack, split)
+
     table = next(
-        p
-        for p in split.gpu.term_modules[0].term_parameters
-        if isinstance(p, torch.Tensor) and p.is_floating_point()
+        p for p in term.term_parameters if torch.is_tensor(p) and p.is_floating_point()
     )
     table.requires_grad_()
     with pytest.raises(ValueError, match="trainable"):
+        render_scoring_module(ubq_stack, split)
+    table.requires_grad_(False).mul_(0.95)
+    with pytest.raises(ValueError, match="TMOL_MPS_OFFLOAD=0"):
         render_scoring_module(ubq_stack, split)
