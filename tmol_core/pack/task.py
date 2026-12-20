@@ -349,7 +349,11 @@ class PackerTask:
 
     @property
     def bump_check(self) -> bool:
-        """Whether bump checking eliminates high-energy background rotamers."""
+        """Whether to discard rotamers with high estimated interaction energies.
+
+        Off by default. Call ``or_bump_check()`` to reduce the search space.
+        This heuristic can exclude the best assignment.
+        """
         return self._bump_check
 
     def restrict_to_repacking(self, block_mask: Array | None = None) -> None:

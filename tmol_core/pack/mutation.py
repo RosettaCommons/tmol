@@ -133,7 +133,13 @@ def mutate_residue(
     seed: int | None = None,
     param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
-    """Change one block's residue identity via the packer."""
+    """Return a pose stack with one residue changed by the packer.
+
+    Pass a three-letter code such as ``"LEU"`` for ``new_identity``. Only
+    ``block`` in ``pose_index`` is repacked. The default score is beta2016
+    on the pose device. The sampler uses the score function's database
+    unless you supply ``param_db``.
+    """
     return _mutate_blocks(
         pose_stack, pose_index, {block: new_identity}, score_function, param_db, seed
     )
@@ -148,7 +154,12 @@ def mutate_to_sequence(
     seed: int | None = None,
     param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
-    """Mutate every real block of one pose whose identity doesn't match ``sequence``."""
+    """Repack the positions in one pose that differ from ``sequence``.
+
+    Supply one amino acid letter per non-padding block in ``pose_index``,
+    in block order. The packer changes all differing positions together.
+    If the sequence already matches, this returns the input pose stack.
+    """
     be = backend_for_pose(pose_stack)
     be.same_device(("pose_stack", pose_stack), ("score_function", score_function))
     name3_by_block = sequence_mutations(

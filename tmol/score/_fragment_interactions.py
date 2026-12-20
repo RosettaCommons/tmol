@@ -98,7 +98,16 @@ def calculate_fragment_interactions(
     mapping: SplitBlockMapping | _LegacyFragmentMapping | None = None,
     sum_terms: bool = False,
 ) -> FragmentInteractionScores:
-    """Return each ligand fragment's interaction with ``partner_mask``."""
+    """Score each ligand fragment against the blocks selected by ``partner_mask``.
+
+    Use the pose's parameter database for ``sfxn``. The boolean mask must
+    match ``pose_stack.block_type_ind`` in shape and device and exclude all
+    ligand fragments. Each pose must have the same fragment layout.
+
+    The result's ``mapping`` identifies the fragment columns of ``scores``.
+    Scores have shape ``[term, pose, fragment]``, or ``[pose, fragment]``
+    with ``sum_terms=True``.
+    """
     _, data = validate_fragment_interaction_request(
         pose_stack,
         partner_mask,

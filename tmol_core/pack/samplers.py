@@ -178,17 +178,19 @@ class ConformerSampler:
 
     @classmethod
     def sampler_name(cls) -> str:
+        """Return the sampler name used to identify its conformers."""
         raise NotImplementedError()
 
     def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
-        pass
+        """Prepare any sampling data needed for this residue type."""
 
     def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
-        pass
+        """Prepare sampling data for the packed residue types on their device."""
 
     def defines_rotamers_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> bool:
+        """Return whether the sampler supports this residue type."""
         raise NotImplementedError()
 
     def defines_rotamers_for_block_types(
@@ -219,14 +221,22 @@ class ConformerSampler:
     def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> tuple[str, ...]:
+        """Name the atoms where the sampled part of this residue begins."""
         raise NotImplementedError()
 
     def create_samples_for_poses(
         self, pose_stack: PoseStack, task: SetPackerTask
     ) -> ConformerSample:
+        """Return sample counts, the block choice for each rotamer and sampler data.
+
+        Counts follow the task's considered block types. Each rotamer's index
+        points into that list. ``fill_dofs_for_samples`` uses the sampler data
+        to build the corresponding conformers.
+        """
         raise NotImplementedError()
 
     def fill_dofs_for_samples(self, *args, **kwargs) -> None:
+        """Fill the conformer degrees of freedom for this sampler's rotamers."""
         raise NotImplementedError()
 
 
@@ -376,6 +386,7 @@ class IncludeCurrentSampler(ConformerSampler):
 class FallbackSampler(IncludeCurrentSampler):
     """Include the input conformation only for blocks no other sampler covered."""
 
+    #: Run last so the sampler can use the number of rotamers actually built.
     samples_after_other_samplers: ClassVar[bool] = True
 
     def create_samples_for_poses(
@@ -385,6 +396,11 @@ class FallbackSampler(IncludeCurrentSampler):
         *,
         built_rotamer_counts: Array | None = None,
     ) -> ConformerSample:
+        """Copy the input at fixed blocks and wherever other samplers built nothing.
+
+        ``built_rotamer_counts`` gives the number of rotamers already built for
+        each considered block type. Omitting it assumes no previous samples.
+        """
         be, task, index = _selection_inputs(self, pose_stack, task)
         poses, blocks, samplers, slots, original, allowed = _choice_arrays(
             be,
@@ -503,12 +519,14 @@ class SidechainSampler:
     def from_database(
         cls, param_db: ParameterDatabase, *, device: Device | None = None
     ) -> SidechainSampler:
+        """Combine Dunbrack and fixed amino acid sampling on the chosen device."""
         be = get_runtime(
             backend_name_for_object(device) or backend_name_for_object(param_db)
         )
         return cls((be.dunbrack_sampler(param_db, device=device), FixedAAChiSampler()))
 
     def expand_into_task(self, task: PackerTask) -> None:
+        """Add each side-chain sampler to the packing task."""
         for sampler in self.samplers:
             task.add_conformer_sampler(sampler)
 
@@ -520,6 +538,7 @@ class ConjugatedSCSampler:
     sidechain: SidechainSampler
 
     def expand_into_task(self, task: PackerTask) -> None:
+        """Add side-chain and joint covalent-group sampling to the task."""
         self.sidechain.expand_into_task(task)
         backend_for_pose(task.pose_stack).add_conjugated_group_sampler(
             task, task.pose_stack

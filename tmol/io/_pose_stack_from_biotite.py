@@ -600,7 +600,13 @@ def build_context_from_atom_array(
     strict_ligands: bool = True,
     device: torch.device | None = None,
 ) -> PoseBuildContext:
-    """Build the structure-independent construction context."""
+    """Prepare a reusable context for structures with the same chemistry.
+
+    The context holds the parameter database, canonical ordering, residue
+    types and packed tables. Set ``prepare_ligands=True`` to include ligands
+    from the input. Reuse the context on the same device and pass its
+    ``parameter_database`` to the score function.
+    """
     device = resolve_device(device)
 
     def _prepare_ligands(*args, **kwargs):
@@ -676,6 +682,14 @@ def pose_stack_from_atom_array(  # noqa: C901
     Residues missing from the active ordering are omitted with a warning.
     Pass ``unknown_residues="raise"`` to reject them, or ``prepare_ligands=True``
     to prepare ligand parameters before checking the ordering.
+
+    Use ``return_context=True`` to get the pose and its build context.
+    For another structure with the same chemistry, pass ``context=`` and
+    omit ``param_db``, ``ligand_params_files`` and ``prepare_ligands``.
+
+    Set ``optimize_hydrogens=False`` to skip hydrogen optimization.
+    Missing side chains may still require packing. For differentiable input
+    with a supplied topology, see :func:`tmol.io.pose_stack_from_atom37_and_topology`.
     """
     device = _check_same_device(
         ("device", device),
@@ -1024,6 +1038,11 @@ def canonical_form_from_biotite(
 
     Pass ``unknown_residues="raise"`` to reject residues absent from
     ``canonical_ordering`` instead of warning and dropping them.
+
+    The result includes chain and residue indices, connectivity, labels and
+    coordinates in canonical atom order. With ``atom37_coords``, the array
+    defines the topology and its integer ``token_id`` and ``atom37_slot``
+    annotations select coordinates from the tensor.
     """
     device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
     if canonical_ordering is None:
@@ -1158,7 +1177,12 @@ def atom_array_from_pose_stack(
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack."""
+    """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack.
+
+    By default, reassemble fragmented ligands and omit virtual atoms.
+    Set ``merge_fragments=False`` to inspect individual fragments, or
+    ``include_virtual_atoms=True`` to retain virtual sites.
+    """
     return _core_atom_array_from_pose_stack(
         pose_stack,
         canonical_ordering=canonical_ordering,
@@ -1178,7 +1202,13 @@ def pose_stack_from_file(
     device: Optional[torch.device | str] = None,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, object]:
-    """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure."""
+    """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
+
+    Pass a path, text or stream. Use ``model`` to select a PDB or CIF model,
+    ``assembly_id`` for a CIF assembly, or ``residue_start`` and
+    ``residue_end`` for a zero-based slice with an exclusive end.
+    Other keywords go to :func:`tmol.pose_stack_from_atom_array`.
+    """
     return _structure_io_shared.pose_stack_from_file(
         source,
         file_format,
@@ -1213,7 +1243,12 @@ def atom37_slot_map_for_ordering(
     *,
     device: torch.device | None = None,
 ) -> torch.Tensor:
-    """Map each residue type's Atom37 slots to canonical atom indices."""
+    """Map each residue type's Atom37 slots to canonical atom indices.
+
+    Supply a sequence of atom names per residue name, in input slot order.
+    The integer result is indexed by ``[residue_type, slot]``. Empty,
+    unknown and terminus-only names map to ``-1``.
+    """
     return torch.as_tensor(
         _core_atom37_slot_map(canonical_ordering, atom_names_by_slot),
         device=resolve_device(device),
@@ -1281,7 +1316,17 @@ def pose_stack_from_atom37(
     backprop_compatible_rebuild: bool = True,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a differentiable PoseStack from Atom37 tensors alone."""
+    """Build a differentiable PoseStack from Atom37 tensors alone.
+
+    Provide coordinates shaped ``[pose, token, slot, 3]`` and ``[pose, token]``
+    arrays for ``res_types`` and ``chain_id``. Residue indices refer to
+    ``context.canonical_ordering``; use ``-1`` for padding. All inputs must
+    share the context's device.
+
+    Slots default to AtomWorks protein order. For other layouts, build a
+    ``slot_map`` with :func:`tmol.io.atom37_slot_map_for_ordering`. Use
+    ``covalent_bonds`` for connections outside the polymer chains.
+    """
     _check_same_device(
         ("atom37_coords", atom37_coords),
         ("res_types", res_types),
@@ -1395,7 +1440,12 @@ def pose_stack_from_canonical_aa_atom37(
     backprop_compatible_rebuild: bool = True,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict]:
-    """Build a PoseStack from AtomWorks UNIFIED_ATOM37_ENCODING tensors."""
+    """Build a PoseStack from AtomWorks ``UNIFIED_ATOM37_ENCODING`` tensors.
+
+    Supply ``[pose, token, 37, 3]`` coordinates, residue tokens 1–20 (0 for
+    padding) and a chain ID per token. For a custom residue ordering, use
+    :func:`tmol.io.pose_stack_from_atom37`.
+    """
     _check_same_device(
         ("coords", coords), ("residue_type", residue_type), ("chain_iid", chain_iid)
     )
@@ -1420,7 +1470,17 @@ def pose_stack_from_atom37_and_topology(
     backprop_compatible_rebuild: bool = True,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a differentiable PoseStack from Atom37 coordinates and a topology."""
+    """Build a differentiable PoseStack from Atom37 coordinates and a topology.
+
+    The Biotite structure supplies residue identities and connectivity. Its
+    integer ``token_id`` and ``atom37_slot`` annotations select entries in the
+    ``[pose, token, 37, 3]`` tensor. Unmapped atoms use reference coordinates.
+    Each mapped triplet must be finite or entirely NaN. An all-NaN triplet
+    marks a missing atom even if the reference supplies a coordinate.
+
+    The default differentiable path rejects missing heavy atoms that would
+    require side-chain packing.
+    """
     _check_same_device(
         ("atom37_coords", atom37_coords),
         ("context", context.packed_block_types.device),
@@ -1438,7 +1498,10 @@ def pose_stack_from_atom37_and_topology(
 
 
 def atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple:
-    """Convert a PoseStack back to AtomWorks UNIFIED_ATOM37_ENCODING tensors."""
+    """Return AtomWorks coordinates, residue tokens and chain IDs on the pose device.
+
+    Coordinates have shape ``[pose, token, 37, 3]``. Unused slots contain zeros.
+    """
     return _core_atomworks_from_pose_stack(pose_stack)
 
 
@@ -1475,7 +1538,14 @@ def extended_pose_stack_from_sequences(
     return_context: bool = False,
     device: Optional[torch.device] = None,
 ) -> PoseStack | tuple[PoseStack, PoseBuildContext]:
-    """Build a PoseStack from sequences with ideal geometry and extended torsions."""
+    """Build a PoseStack from sequences with ideal geometry and extended torsions.
+
+    Pass one string or a sequence of strings, one per pose. Uppercase letters
+    select amino acids, lowercase letters select DNA and ``:`` starts a new
+    chain. Use ``X[NAME]`` for an explicit residue type. Pass ``context`` or
+    ``param_db`` to supply the chemistry, and ``return_context=True`` to get
+    the context alongside the pose.
+    """
     return _extended.extended_pose_stack_from_sequences(
         seqs,
         context=context,

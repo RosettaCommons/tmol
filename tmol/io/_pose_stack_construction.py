@@ -456,7 +456,14 @@ def redetect_metal_coordination(
     drop_existing: bool | Sequence[int] = False,
     canonical_ordering: Optional[CanonicalOrdering] = None,
 ) -> PoseStack:
-    """Redeclare metal coordination sites on ``pose_stack`` from its coordinates."""
+    """Update metal coordination from the current coordinates.
+
+    By default, fill open sites and keep existing bonds. Set ``drop_existing``
+    to ``True`` to reconsider all donors, or pass the block indices of just
+    the donors to reconsider. ``only_donor_blocks`` limits which blocks can
+    fill open sites. Use a boolean ``[pose, block]`` mask in
+    ``protonated_donors`` to allow donors that still carry a hydrogen.
+    """
     if not _holds_a_metal(pose_stack):
         return pose_stack
     co = canonical_ordering or CanonicalOrdering.from_chemdb(

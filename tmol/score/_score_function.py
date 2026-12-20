@@ -591,7 +591,9 @@ class ScoreFunction(ScoreTermLifecycle):
         self._prepared_packed_annotation_names = ()
         self._setup_token = object()
 
-    device = property(lambda self: self._device)
+    device = property(
+        lambda self: self._device, doc="Device holding the score weights."
+    )
 
     def _prepare_weight(self, weight):
         dtype = self._weights.dtype
@@ -660,7 +662,21 @@ class ScoreFunction(ScoreTermLifecycle):
         *,
         include_frozen_energy: bool = True,
     ) -> "WholePoseScoringModule":
-        """Render a callable that repeatedly scores one fixed pose topology."""
+        """Render a callable that repeatedly scores one fixed pose topology.
+
+        Pass coordinates shaped like ``pose_stack.coords`` to get one weighted
+        total per pose. Use ``sum_terms=False`` for individual contributions in
+        ``all_score_types()`` order. Render again after changing the topology.
+
+        ``movable_blocks`` marks blocks that can change. By default the scorer
+        includes the constant energy of the frozen context at render time.
+        Set ``include_frozen_energy=False`` to omit that offset.
+
+        For a fixed CUDA layout, ``cuda_graph`` accepts ``"forward"`` for
+        inference, ``"forward_backward"`` for gradients, or ``True`` for both.
+        Replay reuses buffers. Clone inference outputs you need to keep and
+        use ``cuda_graph=False`` for multiple forwards before backward.
+        """
         pose_stack = self._prepare_pose(pose_stack)
         plan = (
             None
@@ -691,6 +707,13 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         interaction_only: bool = False,
     ) -> "BlockPairScoringModule":
+        """Render a scorer returning weighted block-pair energies.
+
+        The result has shape ``[n_poses, max_n_blocks, max_n_blocks]``.
+        Use ``interaction_only=True`` when reading only off-diagonal entries:
+        this skips terms that contribute only to the diagonal. With
+        ``movable_blocks``, entries for fixed blocks can omit constant terms.
+        """
         pose_stack = self._prepare_pose(pose_stack)
         term_modules = self._render_terms(
             self.all_terms(),
@@ -733,6 +756,11 @@ class ScoreFunction(ScoreTermLifecycle):
         pose_stack: PoseStack,
         rotamer_set: "RotamerSet",  # noqa: F821
     ) -> "RotamerScoringModule":
+        """Render a weighted scorer for the candidate conformers in ``rotamer_set``.
+
+        Pass rotamer coordinates to get a sparse COO tensor of pair energies.
+        Call ``coalesce()`` before reading its indices or values.
+        """
         pose_stack = self._prepare_pose(pose_stack)
         plan = self._mps_offload_plan(
             pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
@@ -768,6 +796,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     @_reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
+        """Prepare active terms for the pose, reusing compatible block annotations."""
         _check_same_device(("pose_stack", pose_stack), ("score function", self))
         terms = self.configured_terms()
 
@@ -836,6 +865,11 @@ class ScoreFunction(ScoreTermLifecycle):
         *,
         device: torch.device | None = None,
     ) -> "ScoreFunction":
+        """Read a YAML ``.sfxn`` file with ``version``, ``weights`` and optional ``options``.
+
+        Map score type names to numeric weights in ``weights``. Use the same
+        ``param_db`` and device as the pose you intend to score.
+        """
         return cls(param_db, device=device)._load_weights(path)
 
 

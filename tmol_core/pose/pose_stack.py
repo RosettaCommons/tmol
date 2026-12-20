@@ -58,6 +58,12 @@ def _reset_layout(pose, field, value):
 class PoseStack:
     """Batch of molecular systems with shared residue-type definitions.
 
+    Each row of ``coords`` stores one pose's atoms consecutively, with
+    padding at the end. Use ``real_atoms`` to select its atoms, or
+    ``expand_coords()`` for coordinates grouped by residue. For each block,
+    ``block_coord_offset`` gives its first atom and ``block_type_ind`` indexes
+    ``packed_block_types.active_block_types``. A negative type marks padding.
+
     The public constructor retains the positional order of the Torch arrays.
     Pass ``None`` for 64-bit index views to materialize them on first use.
     """
@@ -338,17 +344,28 @@ class PoseStack:
     def __len__(self) -> int:
         return int(self.coords.shape[0])
 
-    n_poses = property(lambda self: int(self.coords.shape[0]))
-    max_n_blocks = property(lambda self: int(self.block_coord_offset.shape[1]))
+    n_poses = property(
+        lambda self: int(self.coords.shape[0]), doc="Poses in the batch."
+    )
+    max_n_blocks = property(
+        lambda self: int(self.block_coord_offset.shape[1]),
+        doc="Padded number of blocks per pose.",
+    )
     max_n_rots_per_pose = max_n_blocks
-    max_n_atoms = property(lambda self: int(self.packed_block_types.max_n_atoms))
+    max_n_atoms = property(
+        lambda self: int(self.packed_block_types.max_n_atoms),
+        doc="Largest atom count among the packed block types.",
+    )
     max_n_block_atoms = max_n_atoms
     max_n_atoms_per_block = max_n_atoms
-    max_n_pose_atoms = property(lambda self: int(self.coords.shape[1]))
+    max_n_pose_atoms = property(
+        lambda self: int(self.coords.shape[1]), doc="Padded atom count per pose."
+    )
     max_n_atoms_per_pose = max_n_pose_atoms
 
     @property
     def n_ats_per_block(self) -> Array:
+        """Atom count for each block, with zero for padding."""
         b = self._backend()
         safe = b.cast(b.clip_min(self.block_type_ind, 0), b.idx_dtype)
         counts = b.cast(self.packed_block_types.n_atoms, b.idx_dtype)
@@ -356,6 +373,8 @@ class PoseStack:
 
     @property
     def real_atoms(self) -> Array:
+        """Boolean mask selecting the non-padding atoms in ``coords``."""
+
         def build() -> Array:
             b = self._backend()
             with b.device_scope(self.device):
@@ -370,7 +389,8 @@ class PoseStack:
 
     atom_is_real = real_atoms
     n_res_per_pose = property(
-        lambda self: self._backend().sum(self.block_type_ind >= 0, axis=1)
+        lambda self: self._backend().sum(self.block_type_ind >= 0, axis=1),
+        doc="Number of non-padding residues in each pose.",
     )
 
     def is_real_block(self, pose_ind: int, block_ind: int) -> Array:
@@ -403,7 +423,7 @@ class PoseStack:
             )
 
     def expand_coords(self) -> tuple[Array, Array]:
-        """Expand packed coordinates into ``[pose, residue, residue_atom, 3]``."""
+        """Return ``[pose, residue, residue_atom, 3]`` coordinates and a real-atom mask."""
         b = self._backend()
         with b.device_scope(self.device):
             local = b.arange(
@@ -491,7 +511,12 @@ class PoseStack:
         return self._clone_fields(share_topology=False)
 
     def clone_sharing_topology(self) -> PoseStack:
-        """Copy per-pose state while sharing immutable bond topology."""
+        """Copy mutable pose state while sharing bond topology.
+
+        Use this for coordinate updates. Treat inter-residue connections and
+        bond separations as read-only in both poses. Use ``clone()`` if you
+        need to edit them. Immutable JAX poses return themselves.
+        """
         return self._clone_fields(share_topology=True)
 
     def replace(self, **updates: Any) -> PoseStack:

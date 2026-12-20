@@ -684,6 +684,7 @@ class DunbrackChiSampler(ChiSampler):
 def create_dunbrack_sampler_from_database(
     param_db: ParameterDatabase, *, device: torch.device | None = None
 ) -> DunbrackChiSampler:
+    """Build a Dunbrack side-chain sampler using the pose's database and device."""
     return DunbrackChiSampler.from_database(
         DunbrackParamResolver.from_database(
             param_db.scoring.dun, resolve_device(device)
@@ -835,6 +836,11 @@ class NaChiRotamerSampler(NaChiSamplerBase):
         sample_syn: bool = True,
         device: torch.device | None = None,
     ) -> "NaChiRotamerSampler":
+        """Build a nucleic-acid chi sampler from the chemical and scoring tables.
+
+        ``chi_sample_level=0`` samples the well centers. Levels 1–4 add
+        offsets from the centers. Set ``sample_syn=False`` to skip syn states.
+        """
         device = resolve_device(device)
         return cls(
             params=NaTorsionParams.from_database(param_db.scoring.na_torsion, device),

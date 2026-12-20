@@ -34,6 +34,9 @@ const server = http.createServer((request, response) => {
   try {
     const api = await browser.newPage({ javaScriptEnabled: false });
     for (const [doc, name] of [
+      ["chemical", "tmol.chemical.ResidueTypeSet.extended"],
+      ["pack", "tmol.pack.ChiSampler.create_samples_for_poses"],
+      ["top_level", "tmol.MoveMap.set_move_all_mc_tors_for_blocks"],
       ["top_level", "tmol.PackerTask"],
       ["top_level", "tmol.PackerTask.restrict_to_repacking"],
       ["top_level", "tmol.pose_stack_from_file"],
@@ -44,6 +47,15 @@ const server = http.createServer((request, response) => {
       await api.locator(":target .viewcode-link").click();
       await api.locator(":target > .viewcode-back").click();
       assert.equal(api.url(), url, `return to the public definition of ${name}`);
+    }
+    // Inherited methods and properties can have help without a source link.
+    for (const [doc, name] of [
+      ["top_level", "tmol.ScoreFunction.set_weight"],
+      ["top_level", "tmol.PoseStack.real_atoms"],
+      ["optimization", "tmol.optimization.KinForestSfxnNetwork.full_dofs"],
+    ]) {
+      await api.goto(`${base}/api/${doc}.html#${name}`);
+      assert.ok(await api.locator(":target + dd p").count(), `API help for ${name}`);
     }
     await api.close();
     console.log("PASS API definitions link to source and back");

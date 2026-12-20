@@ -122,9 +122,11 @@ class ScoreTermLifecycle:
         return apply_score_function_record(self, data, self._score_type)
 
     def set_option(self, key: str, value: object) -> None:
+        """Set one term option, keeping the others for the next render."""
         self.set_options({**self.term_options, key: value})
 
     def set_options(self, options: dict) -> None:
+        """Replace all term options for the next render."""
         self.term_options = options
         self._options_version += 1
 
@@ -152,7 +154,11 @@ class ScoreTermLifecycle:
         return channel
 
     def set_weight(self, score_type: Enum, weight: float) -> None:
-        """Set a finite weight. Term membership follows the stored precision."""
+        """Set a finite weight for one score channel.
+
+        The first nonzero weight activates its term. Setting the last active
+        channel of a term to zero removes it. Render again to use the new weights.
+        """
         channel = self._weight_channel(score_type)
         weight, value = self._prepare_weight(weight)
         if not math.isfinite(value):
@@ -168,6 +174,7 @@ class ScoreTermLifecycle:
         raise NotImplementedError
 
     def get_weight(self, score_type: Enum) -> SupportsFloat:
+        """Return the current weight for one score channel."""
         return self._read_weight(self._weight_channel(score_type))
 
     def _read_weight(self, channel):
@@ -202,6 +209,7 @@ class ScoreTermLifecycle:
             self.remove_term_for_score_type(score_type)
 
     def score_type_covered_by_contained_term(self, score_type: Any) -> bool:
+        """Return whether an active term provides this channel, even at zero weight."""
         return self._by_channel[score_type.value] is not None
 
     def _term_for_channel(self, score_type):
@@ -262,12 +270,15 @@ class ScoreTermLifecycle:
         return self._by_body[count]
 
     def one_body_terms(self) -> list[Any]:
+        """Return active terms that score individual blocks."""
         return self._body_terms(1)
 
     def two_body_terms(self) -> list[Any]:
+        """Return active terms that score pairs of blocks."""
         return self._body_terms(2)
 
     def multi_body_terms(self) -> list[Any]:
+        """Return active terms outside the one-body and two-body groups."""
         return self._body_terms(None)
 
 
