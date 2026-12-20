@@ -68,6 +68,13 @@ def test_failed_backend_switch_preserves_default(monkeypatch):
         import pytest
         import tmol
 
+        # A PyPI 1.1.0 wheel can coexist with a newer JAX frontend.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.delattr(tmol, "_torch_backend_view")
+            with pytest.raises(ImportError, match="same checkout"):
+                tmol.set_backend("torch")
+            assert tmol.active_backend() == "jax"
+
         sys.modules["tmol._load_ext"] = None
         for _ in range(2):
             with pytest.raises(ModuleNotFoundError) as error:

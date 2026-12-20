@@ -88,7 +88,16 @@ def _frontend(target: str):
             f"Backend {target!r} requires module {missing!r}", name=missing
         )
     frontend = import_module(_FRONTENDS[target])
-    return frontend._torch_backend_view() if target == "torch" else frontend
+    if target != "torch":
+        return frontend
+    # A missing attribute on tmol can be forwarded to the active frontend.
+    view = vars(frontend).get("_torch_backend_view")
+    if view is None:
+        raise ImportError(
+            "The installed tmol package lacks backend switching. "
+            "Install tmol and tmol-jax from the same checkout."
+        )
+    return view()
 
 
 def set_backend(name: str) -> str:
