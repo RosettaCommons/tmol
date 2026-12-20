@@ -2567,11 +2567,17 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_use_fused_ljlk_elec</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="n">fused</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span>
         <span class="k">if</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">is_compatible</span><span class="p">()</span>
+            <span class="n">fused</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="n">fused</span><span class="o">.</span><span class="n">is_compatible</span><span class="p">()</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
-            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="n">_parameters_changed</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
+            <span class="c1"># Only these two calls are replaced. Other terms keep their hooks</span>
+            <span class="c1"># and can still reuse the pair's dispatch during packing.</span>
+            <span class="ow">or</span> <span class="n">_global_score_hooks</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">fused</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">fused</span><span class="o">.</span><span class="n">elec_module</span><span class="p">)</span>
         <span class="p">):</span>
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">return</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"mps"</span> <span class="ow">or</span> <span class="ow">not</span> <span class="p">(</span>
