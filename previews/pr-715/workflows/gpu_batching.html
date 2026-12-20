@@ -598,8 +598,16 @@ and device, capture the launches once and replay them:</p>
 </pre></div>
 </div>
 <p>Forward-only replay reuses its output buffer. Clone <code class="docutils literal notranslate"><span class="pre">scores</span></code> when it must remain
-unchanged across the next call. CUDA graphs mainly reduce launch overhead; they
-do not replace batching or improve kernels that already dominate runtime.</p>
+unchanged across the next call. To reweight a captured scorer, update
+<code class="docutils literal notranslate"><span class="pre">graphed_scorer.weights</span></code> in place with <code class="docutils literal notranslate"><span class="pre">copy_()</span></code> under <code class="docutils literal notranslate"><span class="pre">torch.no_grad()</span></code>.
+Replacing the tensor switches scoring back to eager execution. Call
+<code class="docutils literal notranslate"><span class="pre">graphed_scorer.enable_cuda_graphs(batch.coords,</span> <span class="pre">mode=&quot;forward&quot;)</span></code> to capture
+again with the new weights.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">cuda_graph=&quot;forward_backward&quot;</span></code>, finish each backward pass before
+scoring again. Clone any results of <code class="docutils literal notranslate"><span class="pre">torch.autograd.grad</span></code> that you need
+after another replay. If your loss combines multiple calls to the same
+scorer before backward, use <code class="docutils literal notranslate"><span class="pre">cuda_graph=False</span></code> (see
+<a class="reference external" href="https://github.com/RosettaCommons/tmol/issues/734">issue #734</a>).</p>
 </section>
 <section id="chunk-larger-workloads">
 <h2>Chunk larger workloads<a class="headerlink" href="#chunk-larger-workloads" title="Link to this heading">#</a></h2>

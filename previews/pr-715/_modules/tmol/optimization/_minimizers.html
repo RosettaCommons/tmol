@@ -486,7 +486,6 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attrs</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
@@ -501,12 +500,17 @@
     <span class="n">PoseStackKinematicsModule</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._lbfgs_armijo</span><span class="w"> </span><span class="kn">import</span> <span class="n">LBFGS_Armijo</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">CapturedScoringGraph</span><span class="p">,</span> <span class="n">capture_guard</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span><span class="p">,</span> <span class="n">_RenderedTopology</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.common._cuda_graph</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">capture_guard</span><span class="p">,</span>
+    <span class="n">capture_scoring_graphs</span><span class="p">,</span>
+    <span class="n">replay_scoring_graph</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_ReusableSfxnNetwork</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
@@ -522,6 +526,24 @@
             <span class="n">score_function</span><span class="o">.</span><span class="n">_options_version</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
+        <span class="c1"># A reset may replace the pose, but the scorer still reads the tensors</span>
+        <span class="c1"># from this render. Packing can replace the two block arrays by equal copies.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_constraints</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_connections</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_coord_dtype</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span>
+        <span class="n">distances</span> <span class="o">=</span> <span class="p">()</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="p">,</span> <span class="n">InterBlockBondsep</span><span class="p">):</span>
+            <span class="n">distances</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"near_blocks"</span><span class="p">,</span> <span class="s2">"bondsep"</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">distances</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"inter_block_bondsep"</span><span class="p">,)</span>
+            <span class="c1"># Pair terms also hold the compact tables derived from dense input.</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
+                <span class="nb">getattr</span><span class="p">(</span><span class="n">t</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">wpsm</span><span class="o">.</span><span class="n">term_modules</span>
+            <span class="p">):</span>
+                <span class="n">distances</span> <span class="o">+=</span> <span class="p">(</span><span class="s2">"near_blocks"</span><span class="p">,</span> <span class="s2">"bondsep"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_layout</span> <span class="o">=</span> <span class="n">_RenderedTopology</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">distances</span><span class="o">=</span><span class="n">distances</span><span class="p">)</span>
 
         <span class="c1"># Line searches amplify rounding in the sum of atomic forces.</span>
         <span class="c1"># Configure this minimizer's plan before either CUDA graph is captured.</span>
@@ -541,24 +563,11 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span><span class="o">.</span><span class="n">_terms_version</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span><span class="o">.</span><span class="n">_options_version</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
-            <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_has_matching_block_layout</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
-        <span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
-            <span class="p">)</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_constraints</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_coord_dtype</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_connections</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_layout</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_copy_score_weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_function</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -602,11 +611,21 @@
         <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="c1"># Scoring also accepts block masks, but the optimizer indexes atoms.</span>
+        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"coord_mask must select atoms with shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">])</span><span class="si">}</span><span class="s2">, "</span>
+                <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
         <span class="n">wpsm</span> <span class="o">=</span> <span class="n">score_function</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">coord_mask</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_init_score_tracking</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">wpsm</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">cuda_graph</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">wpsm</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
+        <span class="p">):</span>
             <span class="n">enable_plan</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">wpsm</span><span class="p">,</span> <span class="s2">"enable_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">enable_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">enable_plan</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)):</span>
                 <span class="n">mode</span> <span class="o">=</span> <span class="n">cuda_graph</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="s2">"forward_backward"</span>
@@ -646,13 +665,11 @@
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="p">(</span><span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="n">coord_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span><span class="p">)</span>
-        <span class="p">):</span>
-            <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_matching_block_layout</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span>
+            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span><span class="p">)</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_reset</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">score_function</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">coord_mask</span><span class="o">=</span><span class="kc">None</span>
@@ -871,7 +888,9 @@
             <span class="o">|</span> <span class="kc">None</span>
         <span class="p">)</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="k">if</span> <span class="n">cuda_graph</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">and</span> <span class="n">wpsm</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
+        <span class="p">):</span>
             <span class="n">mode</span> <span class="o">=</span> <span class="s2">"forward_backward"</span> <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">cuda_graph</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
                 <span class="n">mode</span> <span class="o">==</span> <span class="s2">"forward_backward"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span>
@@ -963,6 +982,8 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">direct_value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">():</span>
+                <span class="k">return</span> <span class="kc">None</span>
             <span class="n">graph</span><span class="p">,</span> <span class="n">static_in</span><span class="p">,</span> <span class="n">static_e</span><span class="p">,</span> <span class="n">static_g</span><span class="p">,</span> <span class="n">captured_weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">weights</span> <span class="ow">is</span> <span class="n">captured_weights</span><span class="p">:</span>
                 <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
@@ -989,10 +1010,6 @@
 <span class="w">        </span><span class="sd">"""Capture DOF-to-score evaluation for this fixed topology."""</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"CUDA graphs require CUDA degrees of freedom"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"forward_backward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsupported CUDA graph mode: </span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">_InferenceCUDAGraph</span>
-
         <span class="n">graph_module</span> <span class="o">=</span> <span class="n">_KinematicScoringModule</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(</span>
@@ -1003,24 +1020,14 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_atom_idx</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"forward"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">[</span><span class="s2">"forward"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_InferenceCUDAGraph</span><span class="p">(</span>
-                <span class="n">graph_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"forward_backward"</span><span class="p">,</span> <span class="s2">"both"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"autograd"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span>
-            <span class="n">sample</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
-            <span class="k">with</span> <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">sample</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">enable_grad</span><span class="p">(),</span>
-                <span class="n">warnings</span><span class="o">.</span><span class="n">catch_warnings</span><span class="p">(),</span>
-            <span class="p">):</span>
-                <span class="n">warnings</span><span class="o">.</span><span class="n">filterwarnings</span><span class="p">(</span>
-                    <span class="s2">"ignore"</span><span class="p">,</span>
-                    <span class="n">message</span><span class="o">=</span><span class="s2">"The AccumulateGrad node's stream does not match"</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">[</span><span class="s2">"autograd"</span><span class="p">]</span> <span class="o">=</span> <span class="n">CapturedScoringGraph</span><span class="p">(</span>
-                    <span class="n">graph_module</span><span class="p">,</span> <span class="n">sample</span>
-                <span class="p">)</span>
+        <span class="n">capture_scoring_graphs</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">,</span>
+            <span class="n">mode</span><span class="p">,</span>
+            <span class="n">forward</span><span class="o">=</span><span class="n">graph_module</span><span class="p">,</span>
+            <span class="n">autograd</span><span class="o">=</span><span class="n">graph_module</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1050,7 +1057,6 @@
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">_same_fold_forest</span><span class="p">(</span><span class="n">fold_forest</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest_copy</span><span class="p">)</span>
             <span class="ow">and</span> <span class="n">_same_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_matching_block_layout</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_reset</span><span class="p">(</span>
@@ -1088,15 +1094,12 @@
 <div class="viewcode-block" id="KinForestSfxnNetwork.forward">
 <a class="viewcode-back" href="../../../api/optimization.html#tmol.optimization.KinForestSfxnNetwork.forward">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">():</span>
-            <span class="n">graph</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"autograd"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">graph</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">return</span> <span class="n">graph</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">graph</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"forward"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">graph</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">return</span> <span class="n">graph</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">)</span></div>
+        <span class="n">scores</span> <span class="o">=</span> <span class="n">replay_scoring_graph</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">scores</span> <span class="k">if</span> <span class="n">scores</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">)</span>
+        <span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_dofs</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
@@ -1391,7 +1394,7 @@
 
 
 <div class="viewcode-block" id="run_kin_min">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.optimization.run_kin_min">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.run_kin_min">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">run_kin_min</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span>
@@ -1426,7 +1429,7 @@
 
 
 <div class="viewcode-block" id="run_cart_min">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.optimization.run_cart_min">[docs]</a>
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.run_cart_min">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">run_cart_min</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span>
@@ -1437,7 +1440,11 @@
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Run minimization on a PoseStack in Cartesian coordinate space."""</span>
+<span class="w">    </span><span class="sd">"""Minimize Cartesian coordinates, optionally moving only selected atoms.</span>
+
+<span class="sd">    Set ``coord_mask`` to a boolean array shaped ``[pose, atom]`` on the</span>
+<span class="sd">    pose's device. Each true entry allows all three coordinates to move.</span>
+<span class="sd">    """</span>
     <span class="n">use_graph</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="ow">and</span> <span class="n">optimizer_cls</span> <span class="ow">is</span> <span class="n">LBFGS_Armijo</span>
         <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">None</span>

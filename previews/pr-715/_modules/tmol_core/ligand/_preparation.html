@@ -909,10 +909,10 @@
     <span class="n">ligand_info</span><span class="p">:</span> <span class="n">NonStandardResidueInfo</span><span class="p">,</span>
     <span class="n">name_source</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NonStandardResidueInfo</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
+    <span class="n">geometry</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">assign_ring_chis</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">generate_heavy_chi_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">input_hydrogen_names</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-    <span class="n">geometry</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparation</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build a :class:`LigandPreparation` from a SMILES-derived ligand.</span>
 
@@ -940,12 +940,14 @@
 <span class="sd">            adopt (mapped to the prepared heavy atoms via the atom-order map). On</span>
 <span class="sd">            the unified CIF path this is the original CIF ligand. Defaults to</span>
 <span class="sd">            ``ligand_info``.</span>
-<span class="sd">        input_hydrogen_names: Name hydrogens after name_source's where they pair</span>
-<span class="sd">            up parent by parent; otherwise name them by parent.</span>
 <span class="sd">        geometry: By default the supplied conformer is already optimized and</span>
 <span class="sd">            only generated-geometry corrections apply. Use ``"optimize"`` to</span>
 <span class="sd">            relax a copy first, or ``"keep"`` to use the coordinates from</span>
 <span class="sd">            ``name_source`` (by default ``ligand_info``) directly.</span>
+<span class="sd">        assign_ring_chis: Include single bonds in non-aromatic rings as chi angles.</span>
+<span class="sd">        generate_heavy_chi_samples: Generate samples for heavy-atom chi angles.</span>
+<span class="sd">        input_hydrogen_names: Reuse hydrogen names from ``name_source`` when</span>
+<span class="sd">            they match by parent atom. Otherwise name hydrogens by parent.</span>
 
 <span class="sd">    Raises:</span>
 <span class="sd">        ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative</span>

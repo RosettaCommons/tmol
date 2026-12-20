@@ -104,8 +104,14 @@ Key scoring notes:
 - `beta2016_score_function()` retains all 25 beta2016 score channels and runs
   native CPU/CUDA kernels with first-order JVP and reverse gradients in
   `float32` and `float64`.
-- Rendered scorers snapshot weights, term options, and topology; reuse them as
-  coordinates move and re-render if weights or topology change.
+- Rendered scorers snapshot weights, term options, and topology. Reuse them as
+  coordinates move, call `scorer.with_weights(sfxn)` for updated weights, and
+  re-render after topology changes. If you edit residue types or connections
+  in NumPy arrays, rebuild the packing task and rotamers too.
+- For a custom whole-pose `EnergyTerm`, override `evaluate` and forward any
+  `neighbors` or `movable_blocks` keywords so that movement masks still apply.
+  Block-pair and rotamer scoring require [registered terms](shared_core.md#registering-a-native-score)
+  because they use separate kernels for individual pairs.
 - Pass `sum_terms=False` (and optionally `apply_weights=False`) or call
   `scorer.unweighted_scores(coords)` for per-term energies.
 - `ScoreFunction` accepts `ScoreType` members from either `tmol` or `tmol_jax`.

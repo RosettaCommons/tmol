@@ -552,7 +552,10 @@ when the pose is on CUDA and the optimizer is <code class="docutils literal notr
 <span class="n">minimized_pose_stack</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>Pass a boolean coordinate mask to restrict which atoms move:</p>
+<p>Pass a boolean <code class="docutils literal notranslate"><span class="pre">coord_mask</span></code> shaped <code class="docutils literal notranslate"><span class="pre">[pose,</span> <span class="pre">atom]</span></code> to restrict which atoms move.
+Each <code class="docutils literal notranslate"><span class="pre">True</span></code> entry moves all three coordinates of one atom. A residue mask
+used for scoring has a different shape. JAX also accepts <code class="docutils literal notranslate"><span class="pre">[pose,</span> <span class="pre">atom,</span> <span class="pre">3]</span></code>
+for selecting individual coordinates.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">coord_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 <span class="n">coord_mask</span><span class="p">[:,</span> <span class="n">ligand_atom_indices</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
 <span class="n">minimized_pose_stack</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="o">=</span><span class="n">coord_mask</span><span class="p">)</span>
@@ -595,10 +598,20 @@ type’s declared main-chain atom coordinates:</p>
 </pre></div>
 </div>
 <p>The helper uses a 0.5 Å harmonic standard deviation. For the standard amino-acid
-types, the declared main-chain atoms are N, CA, and C, not O. The lower-level
+types, the declared main-chain atoms are N, CA, and C. The lower-level
 <code class="docutils literal notranslate"><span class="pre">ConstraintSet</span></code> and <code class="docutils literal notranslate"><span class="pre">ConstraintEnergyTerm</span></code> interfaces support harmonic and
-bounded atom-pair distances, harmonic coordinates, and circular-harmonic
-four-atom torsions.</p>
+bounded distances, coordinate restraints, harmonic angles and circular-harmonic
+torsions.</p>
+<p>Use zero-based <code class="docutils literal notranslate"><span class="pre">(pose,</span> <span class="pre">block,</span> <span class="pre">atom)</span></code> indices. The atom number is local to
+its block: for example, <code class="docutils literal notranslate"><span class="pre">pose_stack.block_type(0,</span> <span class="pre">3).atom_to_idx[&quot;CA&quot;]</span></code>
+selects the alpha carbon in block 3 of pose 0. For packing, each constraint
+can span at most two distinct blocks. Jointly sampled blocks contribute one
+entry per shared conformer. Use whole-pose scoring or minimization for a
+restraint spanning three or four blocks.</p>
+<p>If a packing task allows a change of residue type, every candidate must
+keep each restrained atom at the same local index with the same name.
+Otherwise, restrict that block to repacking or choose an atom shared by
+all candidates.</p>
 </section>
 <section id="missing-side-chains-and-hydrogens">
 <h2>Missing side chains and hydrogens<a class="headerlink" href="#missing-side-chains-and-hydrogens" title="Link to this heading">#</a></h2>
@@ -687,7 +700,8 @@ uses <code class="docutils literal notranslate"><span class="pre">PackerPalette(
 a CUDA graph and replay it, which removes repeated kernel-launch overhead. Pass
 <code class="docutils literal notranslate"><span class="pre">cuda_graph=False</span></code> to the minimizer to force eager execution. Graph replay
 retains working tensors while a stage minimizes; measure memory for very large
-batches. CPU execution remains eager.</p>
+batches. CPU execution remains eager. PyTorch minimizers also use eager
+scoring for custom terms and while hooks are installed on score terms.</p>
 </section>
 <section id="examples-and-reference">
 <h2>Examples and reference<a class="headerlink" href="#examples-and-reference" title="Link to this heading">#</a></h2>
