@@ -125,19 +125,23 @@ and are applied by atom index. There is no charge-mode switch.
 
 ## Containers
 
+Use a base image that meets the [build requirements](#local-setup). These
+recipes install development dependencies. Inside the container, run the
+local setup commands from `/tmol_host` starting with `python -m pip install`.
+This builds the matching `tmol-core` from the mounted checkout.
+
 Docker:
 
 ```bash
 docker build -t tmol-dev -f containers/docker/tmol-dev.Dockerfile .
-docker run --gpus all -it -v "$(pwd):/tmol_host" -w /tmol_host tmol-dev bash
-python -m pip install --no-build-isolation -e .
+docker run --gpus all -it -v "$PWD:/tmol_host" --entrypoint bash tmol-dev
 ```
 
 Apptainer:
 
 ```bash
 apptainer build tmol-dev.sif containers/apptainer/tmol-dev.def
-apptainer run --nv --bind "$(pwd):/tmol_host" tmol-dev.sif
+apptainer shell --nv --bind "$PWD:/tmol_host" --pwd /tmol_host tmol-dev.sif
 ```
 
 ## CI
@@ -181,23 +185,25 @@ can differ from releases before this refactor.
 Versioned wheel and sdist publication happens from `v*` tags. The tag version
 must match `[project].version` in `pyproject.toml`.
 
-`scripts/release_matrix.py` defines 21 wheels: 9 CPU/API wheels and 12 CUDA
+`scripts/release_matrix.py` defines 21 native wheels: 9 CPU/API wheels and 12 CUDA
 operator wheels across Python 3.12–3.14 and supported platforms. CUDA builds
 use a toolkit floor of 12.8 or 13.0, independent of the build-time Torch minor.
-All three project versions and the extras/dependencies must agree.
+The source build also produces one platform-independent `tmol-core` wheel
+and its source distribution. All install checks and publication use the same
+core wheel. Recovery requires the original run's `core-dist`, `sdist` and
+native wheel artifacts. Keep the root, CUDA and JAX versions and dependency
+pins in sync; the core package takes its version from the root project.
 
-CI audits each wheel for unstable PyTorch C++ imports and tests the **same
+CI audits native wheels for unstable PyTorch C++ imports and tests the **same
 binary** against PyTorch 2.11 and 2.14 where CUDA availability permits. It also
 checks native scoring/gradients, actual pip resolution through staging indexes,
-source metadata, wheel contents, and RECORD hashes before publication. All
-three distributions go to PyPI without renaming wheels or adding local versions.
-The existing `PYPI_API_TOKEN` repository secret must cover `tmol-ops-cu12` and
-`tmol-ops-cu13` as well as `tmol`. For the first upload, an account-scoped token
-can create both new projects; a token scoped only to `tmol` cannot. The workflow
-uploads both CUDA distributions before the base release, so missing project
-access stops publication before new base extras become visible. No separate
-package index or user-side build is needed. Publication remains gated on the
-complete wheel matrix and CPU/GPU installation checks.
+source metadata, wheel contents, and RECORD hashes before publication.
+
+The `PYPI_API_TOKEN` repository secret must cover `tmol-core`, `tmol-ops-cu12`,
+`tmol-ops-cu13` and `tmol`, including permission to create any new project
+on its first upload. The workflow publishes the core and both CUDA distributions
+before `tmol` so all pinned dependencies are available. For JAX packages,
+follow the [source build instructions](../jax.md).
 
 ## Code style
 

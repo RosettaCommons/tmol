@@ -24,8 +24,12 @@ energy.sum().backward()
 assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 ```
 
-Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
-for the final energy and `orientation_score=` for the OptH search.
+Both backends accept a configured `ScoreFunction` as `scorer=` in `from_pose`.
+OptH uses the same parameter database with its own search weights. Pass
+`orientation_score=` to choose a different search score. If you pass a rendered
+PyTorch scorer, keep its `ScoreFunction` or database alive until preparation
+finishes, or pass `orientation_score=` explicitly.
+
 For custom ligands, load with `prepare_ligands=True, return_context=True` and
 unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
 to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
@@ -34,11 +38,18 @@ To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
 
+To share tables across a few plans, create `params = ScoringTensorParameters()`
+from the same score package. Pass `parameters=params` to each `from_pose` or
+`from_file` call, then use `plan.bind(params)`. A failed preparation leaves
+the bundle available for the other plans. Save it once with `params.save("parameters.bin")`
+and pass the loaded bundle to `EnergyTensorPlan.load` along with each plan file.
+
 ## Use the stages independently
 
 For a custom loss, render only the stages you need. Both frontends accept
 the same calls. The builder takes heavy coordinates in angstroms. OptH and
-the scorer take complete coordinates shaped `[1, n_atoms, 3]`.
+the scorer take complete coordinates shaped `[1, n_atoms, 3]`. For a custom
+search score, use `render_opt_h_module(pose, orientation_sfxn)`.
 
 ```python
 from tmol import beta2016_score_function
@@ -57,22 +68,44 @@ opth.save("opth.bin")
 opth = TensorModule.load("opth.bin", device=device)
 ```
 
-The standalone stages use float32 coordinates. To save the scorer, use
-`score = render_scoring_module(pose, sfxn)` from the same score package.
+The standalone stages use float32 coordinates. To save a full-pose scorer,
+pass a `ScoreFunction` to `render_scoring_module(pose, sfxn)` from the same
+score package. PyTorch also accepts a whole-pose scorer rendered for that
+topology. Export takes a snapshot of the topology, parameters and weights.
+After changing any of them, pass the `ScoreFunction` again to prepare
+fresh tables.
 The builder, OptH and this portable scorer each support `.save(path)` and
 `.to(device)`. Load each file with `TensorModule.load` in either frontend.
-OptH keeps heavy atoms fixed (`flip_NHQ=False`). In JAX use eager
-`jax.value_and_grad`.
+OptH keeps heavy atoms fixed (`flip_NHQ=False`). In PyTorch you can prepare
+or load these modules and plans in `torch.inference_mode()` and reuse them
+for training. Create the differentiable input coordinates outside inference
+mode. In JAX use eager `jax.value_and_grad`.
+
+Use the live scorer for custom scoring code, constraint callbacks or a
+`movable_blocks` mask. Portable plans store registered kernels and their
+parameters. They cannot preserve Python overrides, restricted neighbor
+selection or a frozen-energy offset.
 
 For repeated training calls use the plan or store. The plan prepares the
 shared leaf geometry once and preserves float64 heavy coordinates for scoring.
 Plans preserve the score function's weight precision on disk. Bind with
 `dtype=torch.float64` or `dtype=jnp.float64` to score in double precision.
-Enable JAX x64 first. The store can anneal several poses together on CUDA.
+Enable JAX x64 first. PyTorch defaults to float64. JAX defaults to float64
+when x64 is enabled and float32 otherwise. After `bound = plan.bind(...)`:
+
+- `bound(heavy)` accepts float32 or float64 heavy-atom coordinates and handles
+  reconstruction, optional OptH and conversion to the scoring precision.
+- `bound.scorer(full)` scores a complete pose directly. Use the shape of
+  `pose.coords` and the dtype and device you selected when binding.
+- In PyTorch, call `bound.scorer.weights.requires_grad_(True)` to train the
+  score weights and coordinates together. The total score then keeps the
+  reconstruction graph until backward. With fixed weights, the plan saves
+  only the heavy-atom gradient. JAX uses the weights fixed at export.
 
 ## Score a batch
 
-Prepare the store once offline. Here two coordinate samples share one plan.
+Prepare the store once offline. The store can anneal several poses together
+on CUDA. Here two coordinate samples share one plan.
 
 ```python
 root = EnergyTensorStore.from_poses("store", {"example": pose})
@@ -87,23 +120,59 @@ with EnergyTensorStore(root, device=device) as store:
   `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
   `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
 - Keys, samples, per-pose seeds and energies follow batch order. A single seed
-  applies to every sample. Use `sum_terms=False` for per-term diagnostics only.
+  applies to every sample.
+- `store.acquire_batch(keys)` returns a plan for each distinct key in order
+  of first use. Like `store[key]`, these plans share the store's read-only
+  topology and parameter tables. In PyTorch, editing `bound.scorer.weights`
+  affects only the returned plan. JAX weights are fixed at export. To change
+  the stored weights, prepare the record with an updated `ScoreFunction`.
+- Use `sum_terms=False` for per-term diagnostics. All keys must have the same
+  score channels in the same order. Weights can differ. For different channels,
+  request totals or call `store.score(key, coords, sum_terms=False)` per key.
 - Total-score gradients include how hydrogens move with their heavy atoms.
   OptH chooses an orientation once per evaluation. Both backends hold that
   choice fixed while differentiating the hydrogen positions. The energy can
   change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
-  Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
+  Group structures of similar size and check `store.stats()` when tuning memory use.
 - To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
   Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
 
+### Set memory limits
+
+Pass byte limits when opening `EnergyTensorStore`:
+
+- `max_batch_bytes` limits the decoded records for distinct keys in a batch.
+- `max_parameter_bytes` covers shared tables, including conversions for the
+  scoring precision and native indices.
+- `max_cached_gpu_bytes` limits cached plans and layouts for batched OptH.
+  Plans take priority. Each plan counts for at least its decoded record
+  size. Both backends include the device arrays they retain for coordinate
+  building, OptH and scoring. A plan larger than the limit can still run
+  without entering the cache. Set the limit to zero to disable caching.
+
+Leave room for input coordinates, active batches, working memory and any
+plans you keep after the store evicts them.
+
 ## Prepare a dataset
 
-`EnergyTensorStore.from_files("store", "structures/")` uses relative paths without
-extensions as keys. Pass a mapping of unique keys to paths if names collide.
-For incremental preparation use `EnergyTensorStore.writer`. For parallel preparation
-pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
-Call `EnergyTensorStore.seal("store")` after all writers finish.
+`EnergyTensorStore.from_files("store", "structures/")` finds PDB and CIF files
+recursively, including `.ent`, `.mmcif`, `.bcif` and files compressed with gzip
+or Zstandard. Keys omit the format and compression suffixes:
+`structures/set.1/sample.v2.pdb.gz` becomes `set.1/sample.v2`.
+Pass a mapping of unique keys to paths if names collide.
+For incremental preparation, open one `EnergyTensorStore.writer` per worker.
+Writers sharing a shard merge their parameter tables when they save. To
+avoid waiting for other workers to write the same file, assign each worker
+a separate `shard_index` with a common `shard_count`. For `from_files` and
+`from_poses`, also pass `seal=False` and give every worker the same ordered
+inputs. Call `EnergyTensorStore.seal("store")` once after all writers finish.
+
+Pass JSON-compatible `metadata` to `writer.add_pose` or `writer.add_file` for
+one record, or `manifest_extra` to `writer` for the whole dataset. Resumed
+writers can add new dataset fields. Existing fields must agree across shards.
+`store.metadata(key)` returns a copy. To persist edits, use
+`writer.update_metadata(key, updates)` and call `seal` again before reading.
 
 PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
 same binary plans and sealed stores when runtime IDs match. Rebuild a store

@@ -90,7 +90,7 @@ The layout selects the existing chemistry, parameter tables, neighbor search
 and C++ namespace. Use `CHARGE_PAIR` for partial charges and electrostatic
 bond paths, with the potential in `tmol/score/elec/potentials/elec.hh`.
 
-Set `channels` to the number of outputs. Implement
+List one name in `channels` for each output, in kernel order. Implement
 `evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
 with the layout's atom parameters. Return an `AtomPairResult` with
 energies and, when requested, derivatives with respect to distance in
@@ -143,6 +143,11 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
+New connection scores start with the connection table. Leave
+`block_type_prefix` at its default. This flag preserves the leading block
+types in two older layouts. The registry supplies the same offset to the
+Python renderer and the generated native dispatch.
+
 For terms that support `movable_blocks`, share the native dependency check
 between whole-pose and block-pair scoring. A torsion can depend on a movable
 neighbor even if both blocks in its output pair are frozen. Compare the sum
@@ -173,11 +178,15 @@ preserve annotation identity and mutable parameters. A new execution
 family needs an adapter for its calling convention.
 
 [Tensor modules and plans](workflows/tensor_energy.md) use the same registry.
-A term using an existing pattern works through the ordinary scorer, including
-when other terms are fused. The fixed layout in `tmol_core/scoring/plan.py`
-only changes when extending fusion. The shared `test_individual_native_module`
+`tmol_core/scoring/score_record.py` derives the portable topology and shared
+tables from each execution pattern. A new term using an existing pattern
+works alongside fused terms. Only a change to fusion requires updating the
+fixed layout in `tmol_core/scoring/plan.py`. The shared `test_individual_native_module`
 in `tests/scientific/test_shared_tensor_energy_store.py` compares each registered
 native term's energy and coordinate gradient with its portable module.
+It selects a test structure by preparation class. If your new preparation
+needs chemistry absent from the default ubiquitin fragment, add a case
+that exercises the term.
 
 Rebuild both native extensions and run the stock term contract in
 `tests/scientific/test_scoring_and_ad.py` on both frontends. Check the
@@ -239,9 +248,10 @@ changes with `tests/scientific/test_kinematics_and_optimization.py` and
   planning; both frontends rebuild moved hydrogens through the same native
   `gen_pose_leaf_atoms` + hydrogen-completion kernels.
 - **Torch-free JAX execution**: Plain PDB loading (`pose_stack_from_pdb`),
-  sequence construction, and `TMOL_BACKEND=jax` import neither `torch` nor
-  `atomworks`. Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
-  `atomworks>=3.1.0` without requiring PyTorch when PyTorch is absent.
+  polymer sequence construction (`extended_pose_stack_from_sequences`) and
+  `TMOL_BACKEND=jax` import neither `torch` nor `atomworks`.
+  Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
+  `atomworks>=3.1.2`. AtomWorks can import PyTorch if it is installed.
 - **Bounded host caches**: `PreparationCache(max_entries=8)` retains prepared
   host metadata under weak source identity without owning device synchronization.
 
