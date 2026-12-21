@@ -11,6 +11,7 @@ from typing import Callable, Sequence, TypeVar
 import weakref
 
 import torch
+from torch.nn.modules import module as nn_module
 
 from tmol._load_ext import _load_bridge
 from tmol.database import ParameterDatabase
@@ -461,7 +462,7 @@ class _RenderedTerms:
     def _has_custom_calls(self):
         # Hooks can be installed on individual terms after rendering or capture.
         return _global_score_hooks() or any(
-            _score_module_has_custom_call(m) for m in self.term_modules
+            map(_score_module_has_custom_call, self.term_modules)
         )
 
     def _requires_eager_terms(self):
@@ -985,13 +986,11 @@ def _score_module_has_custom_call(module):
 
 
 def _global_score_hooks():
-    from torch.nn.modules import module
-
     return bool(
-        module._global_forward_pre_hooks
-        or module._global_forward_hooks
-        or module._global_backward_pre_hooks
-        or module._global_backward_hooks
+        nn_module._global_forward_pre_hooks
+        or nn_module._global_forward_hooks
+        or nn_module._global_backward_pre_hooks
+        or nn_module._global_backward_hooks
     )
 
 
@@ -1166,7 +1165,9 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         if sum_terms and apply_weights:
-            captured = self._masked._score_with_cuda_graph(coords)
+            captured = replay_scoring_graph(
+                self._masked._cuda_graphs, self._masked, coords
+            )
             if captured is not None:
                 return captured + self.offset
             plan = self._masked._get_whole_pose_plan(coords)
@@ -1353,9 +1354,6 @@ class WholePoseScoringModule(
             self._whole_pose_plan_checked = True
         return self._whole_pose_plan
 
-    def _score_with_cuda_graph(self, coords: torch.Tensor) -> torch.Tensor | None:
-        return replay_scoring_graph(self._cuda_graphs, self, coords)
-
     def enable_plan_cuda_graph(self, example_coords: torch.Tensor) -> bool:
         plan = self._get_whole_pose_plan(example_coords)
         if plan is not None and not plan._extra_terms:
@@ -1369,8 +1367,8 @@ class WholePoseScoringModule(
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> torch.Tensor:
-        if sum_terms and apply_weights:
-            captured = self._score_with_cuda_graph(coords)
+        if self._cuda_graphs and sum_terms and apply_weights:
+            captured = replay_scoring_graph(self._cuda_graphs, self, coords)
             if captured is not None:
                 return captured
         if not torch.is_grad_enabled() and coords.requires_grad:

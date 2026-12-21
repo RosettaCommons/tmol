@@ -1032,7 +1032,18 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     bool compute_grad,
     bool precise) {
   TORCH_CHECK(inputs.size() >= 11, "WholePosePlan requires >= 11 inputs");
-  for (auto& t : inputs) t = tmol::torch_bridge::ensure_contig(t);
+  std::array<TensorRef, 160> refs{};
+  TORCH_CHECK(inputs.size() <= refs.size(), "WholePosePlan operand overflow");
+  auto const device = inputs[0].device();
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    auto& input = inputs[i];
+    TORCH_CHECK(
+        input.device() == device,
+        "WholePosePlan operands must all live on the same device");
+    if (!input.is_contiguous()) input = input.contiguous();
+    refs[i] = tmol::torch_bridge::to_ref(input);
+  }
+  TensorSpan span{refs.data(), inputs.size()};
   auto const& coords = inputs[0];
   auto const& block_type = inputs[4];
   TORCH_CHECK(coords.dim() == 3, "WholePosePlan coords must be 3D");
@@ -1042,11 +1053,6 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
       st == tmol::native::ScalarType::Float
           || st == tmol::native::ScalarType::Double,
       "WholePosePlan requires float32 or float64 coordinates");
-  for (size_t i = 1; i < inputs.size(); ++i) {
-    TORCH_CHECK(
-        inputs[i].device() == coords.device(),
-        "WholePosePlan operands must all live on the same device");
-  }
   int64_t const poses = coords.size(0);
   int64_t const atoms = coords.size(1);
   int64_t const blocks = block_type.size(1);
@@ -1057,12 +1063,6 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
       is_cuda || coords.device().is_cpu(),
       "WholePosePlan supports CPU and CUDA tensors only");
   int const bits = st == tmol::native::ScalarType::Double ? 64 : 32;
-
-  std::array<TensorRef, 160> refs{};
-  TORCH_CHECK(inputs.size() <= refs.size(), "WholePosePlan operand overflow");
-  for (size_t i = 0; i < inputs.size(); ++i)
-    refs[i] = tmol::torch_bridge::to_ref(inputs[i]);
-  TensorSpan span{refs.data(), inputs.size()};
 
   uint64_t ws_bytes = whole_pose_plan_workspace_bytes(
       term_mask,

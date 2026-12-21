@@ -6,16 +6,6 @@ import numpy
 
 from tmol.tests import gradcheck
 
-from tmol.score.ljlk._params import LJLKParamResolver
-
-
-@pytest.fixture
-def params(default_database):
-    return LJLKParamResolver.from_database(
-        default_database.chemical, default_database.scoring.ljlk, torch.device("cpu")
-    )
-
-
 CARBON_LK_TYPES = ("CH1", "CH2", "CH3", "Caro")
 
 parametrize_atom_pairs = pytest.mark.parametrize(
@@ -26,15 +16,15 @@ parametrize_atom_pairs = pytest.mark.parametrize(
 
 @pytest.mark.parametrize("bonded_path_length", [2, 4, 5])
 @parametrize_atom_pairs
-def test_lk_isotropic_gradcheck(params, iname, jname, bonded_path_length):
+def test_lk_isotropic_gradcheck(ljlk_params, iname, jname, bonded_path_length):
     import tmol.tests.score.ljlk.potentials._compiled as compiled
 
-    iidx = params.atom_type_index.get_loc(iname)
-    jidx = params.atom_type_index.get_loc(jname)
-    i_params = params.type_params[iidx]
-    j_params = params.type_params[jidx]
+    iidx = ljlk_params.atom_type_index.get_loc(iname)
+    jidx = ljlk_params.atom_type_index.get_loc(jname)
+    i_params = ljlk_params.type_params[iidx]
+    j_params = ljlk_params.type_params[jidx]
 
-    global_params = params.global_params
+    global_params = ljlk_params.global_params
 
     gradcheck(
         lambda dist: compiled.LKScore.apply(
@@ -48,17 +38,17 @@ def test_lk_isotropic_gradcheck(params, iname, jname, bonded_path_length):
 
 
 @parametrize_atom_pairs
-def test_lk_spotcheck(params, iname, jname):
+def test_lk_spotcheck(ljlk_params, iname, jname):
     """Check boundary conditionas and invarients in lj potential."""
 
     import tmol.tests.score.ljlk.potentials._compiled as compiled
 
-    iidx = params.atom_type_index.get_loc(iname)
-    jidx = params.atom_type_index.get_loc(jname)
+    iidx = ljlk_params.atom_type_index.get_loc(iname)
+    jidx = ljlk_params.atom_type_index.get_loc(jname)
 
-    i = params.type_params[iidx]
-    j = params.type_params[jidx]
-    g = params.global_params
+    i = ljlk_params.type_params[iidx]
+    j = ljlk_params.type_params[jidx]
+    g = ljlk_params.global_params
 
     sigma = compiled.lj_sigma(i, j, g)
 

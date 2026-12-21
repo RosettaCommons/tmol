@@ -33,10 +33,10 @@ from tmol._load_ext import _load_bridge
 from tmol.score._energy_term import EnergyTerm, _ScoreKernels
 from tmol_core.scoring.channels import bind_score_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
-from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
     _diagonal_rotamer_scores,
+    _float64_parameters,
     _iter_rotamer_dispatches,
     _parameter_versions,
     _parameters_changed,
@@ -165,10 +165,7 @@ def _direct_pair_args(args, prepare):
         args = (*args[:-2], None, *args[-2:])
     if isinstance(args[-5], PoseStack):
         args = (*args[:-5], *prepare(*args[-5:-2]), *args[-2:])
-    if args[0].dtype == torch.float64:
-        args = list(args)
-        _convert_float64(args)
-    return args
+    return _float64_parameters(args) if args[0].dtype == torch.float64 else args
 
 
 class _PairEnergyTerm(BondDependentTerm):
