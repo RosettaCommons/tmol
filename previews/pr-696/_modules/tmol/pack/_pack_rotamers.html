@@ -549,44 +549,19 @@
 <span class="w">    </span><span class="sd">"""One- and two-body energy tables plus their packed rotamer indexing."""</span>
 
     <span class="n">max_n_rotamers_per_pose</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">chunk_size</span><span class="p">:</span> <span class="nb">int</span>
     <span class="n">pose_n_res</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
     <span class="n">pose_n_rotamers</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
     <span class="n">pose_rotamer_offset</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
     <span class="n">nrotamers_for_res</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">oneb_offsets</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">res_for_rot</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-    <span class="n">chunk_size</span><span class="p">:</span> <span class="nb">int</span>
     <span class="n">neighbor_row_offsets</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span>
     <span class="n">neighbor_blocks</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
     <span class="n">neighbor_chunk_offset_offsets</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span>
     <span class="n">chunk_offsets</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span>
     <span class="n">energy1b</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:]</span>
     <span class="n">energy2b</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:]</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_run_simulated_annealing</span><span class="p">(</span>
-    <span class="n">energy_tables</span><span class="p">:</span> <span class="n">PackerEnergyTables</span><span class="p">,</span>
-    <span class="n">n_trajectories</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:],</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]]:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_pack_anneal</span>
-
-    <span class="k">return</span> <span class="n">_pack_anneal</span><span class="p">(</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">max_n_rotamers_per_pose</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">pose_n_res</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">pose_n_rotamers</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">pose_rotamer_offset</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">nrotamers_for_res</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">oneb_offsets</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">res_for_rot</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">chunk_size</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">neighbor_row_offsets</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">neighbor_blocks</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">neighbor_chunk_offset_offsets</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">chunk_offsets</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">energy1b</span><span class="p">,</span>
-        <span class="n">energy_tables</span><span class="o">.</span><span class="n">energy2b</span><span class="p">,</span>
-        <span class="n">validate_anneal_trajectories</span><span class="p">(</span><span class="n">n_trajectories</span><span class="p">),</span>
-    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_impose_top_rotamer_assignments</span><span class="p">(</span>
@@ -839,18 +814,16 @@
 
         <span class="k">if</span> <span class="n">mps_offload_enabled</span><span class="p">():</span>
             <span class="n">anneal_device</span> <span class="o">=</span> <span class="s2">"mps"</span>
-    <span class="k">if</span> <span class="n">anneal_device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_run_simulated_annealing</span><span class="p">(</span><span class="n">energy_tables</span><span class="p">,</span> <span class="n">n_trajectories</span><span class="p">)</span>
-    <span class="n">anneal_device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">anneal_device</span><span class="p">)</span>
-    <span class="n">moved</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-        <span class="n">energy_tables</span><span class="p">,</span>
-        <span class="o">**</span><span class="p">{</span>
-            <span class="n">k</span><span class="p">:</span> <span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">anneal_device</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">asdict</span><span class="p">(</span><span class="n">energy_tables</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-            <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
-        <span class="p">},</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_bridge</span>
+
+    <span class="n">maximum</span><span class="p">,</span> <span class="n">width</span><span class="p">,</span> <span class="o">*</span><span class="n">arrays</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">astuple</span><span class="p">(</span><span class="n">energy_tables</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">anneal_device</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">arrays</span> <span class="o">=</span> <span class="p">[</span><span class="n">t</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">anneal_device</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">]</span>
+    <span class="n">scores</span><span class="p">,</span> <span class="n">assignments</span> <span class="o">=</span> <span class="n">_bridge</span><span class="o">.</span><span class="n">pack_anneal</span><span class="p">(</span>
+        <span class="n">maximum</span><span class="p">,</span> <span class="n">width</span><span class="p">,</span> <span class="n">validate_anneal_trajectories</span><span class="p">(</span><span class="n">n_trajectories</span><span class="p">),</span> <span class="n">arrays</span>
     <span class="p">)</span>
-    <span class="n">scores</span><span class="p">,</span> <span class="n">assignments</span> <span class="o">=</span> <span class="n">_run_simulated_annealing</span><span class="p">(</span><span class="n">moved</span><span class="p">,</span> <span class="n">n_trajectories</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">anneal_device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">scores</span><span class="p">,</span> <span class="n">assignments</span>
     <span class="k">return</span> <span class="n">scores</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose_device</span><span class="p">),</span> <span class="n">assignments</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pose_device</span><span class="p">)</span>
 
 
@@ -907,7 +880,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_calculate_packer_energies</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">stream_ig</span><span class="o">=</span><span class="kc">None</span>
 <span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_interaction_graph</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_annealing_inputs</span><span class="p">,</span> <span class="n">_build_interaction_graph</span>
 
     <span class="n">rsm</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_rotamer_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">stream_ig</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -948,48 +921,18 @@
             <span class="n">energy_values</span><span class="p">,</span>
             <span class="n">n_unique</span><span class="p">,</span>
         <span class="p">)</span>
-    <span class="p">(</span>
-        <span class="n">max_n_bc_rots_t</span><span class="p">,</span>
-        <span class="n">n_molten</span><span class="p">,</span>
-        <span class="n">n_bc_rots</span><span class="p">,</span>
-        <span class="n">bc_rot_off</span><span class="p">,</span>
-        <span class="n">n_bc_for_mb</span><span class="p">,</span>
-        <span class="n">bc_off_for_mb</span><span class="p">,</span>
-        <span class="n">mb_for_bc</span><span class="p">,</span>
-        <span class="n">rot_nonmolten</span><span class="p">,</span>
-        <span class="n">bc_to_orig</span><span class="p">,</span>
-        <span class="n">bg_bg</span><span class="p">,</span>
-        <span class="n">energy1b</span><span class="p">,</span>
-        <span class="n">nbr_rows</span><span class="p">,</span>
-        <span class="n">nbr_blocks</span><span class="p">,</span>
-        <span class="n">nbr_chunk_off_off</span><span class="p">,</span>
-        <span class="n">chunk_pair_off</span><span class="p">,</span>
-        <span class="n">energy2b</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">=</span> <span class="n">graph_result</span>
+    <span class="n">maximum</span><span class="p">,</span> <span class="n">arrays</span> <span class="o">=</span> <span class="n">_annealing_inputs</span><span class="p">(</span><span class="n">graph_result</span><span class="p">)</span>
+    <span class="n">rot_nonmolten</span><span class="p">,</span> <span class="n">bc_to_orig</span><span class="p">,</span> <span class="n">bg_bg</span> <span class="o">=</span> <span class="n">graph_result</span><span class="p">[</span><span class="mi">7</span><span class="p">:</span><span class="mi">10</span><span class="p">]</span>
+    <span class="n">tables</span> <span class="o">=</span> <span class="n">PackerEnergyTables</span><span class="p">(</span><span class="n">maximum</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="o">*</span><span class="n">arrays</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">t3</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
 
     <span class="k">return</span> <span class="p">(</span>
-        <span class="n">PackerEnergyTables</span><span class="p">(</span>
-            <span class="n">max_n_rotamers_per_pose</span><span class="o">=</span><span class="n">max_n_bc_rots_t</span><span class="o">.</span><span class="n">item</span><span class="p">(),</span>
-            <span class="n">pose_n_res</span><span class="o">=</span><span class="n">n_molten</span><span class="p">,</span>
-            <span class="n">pose_n_rotamers</span><span class="o">=</span><span class="n">n_bc_rots</span><span class="p">,</span>
-            <span class="n">pose_rotamer_offset</span><span class="o">=</span><span class="n">bc_rot_off</span><span class="p">,</span>
-            <span class="n">nrotamers_for_res</span><span class="o">=</span><span class="n">n_bc_for_mb</span><span class="p">,</span>
-            <span class="n">oneb_offsets</span><span class="o">=</span><span class="n">bc_off_for_mb</span><span class="p">,</span>
-            <span class="n">res_for_rot</span><span class="o">=</span><span class="n">mb_for_bc</span><span class="p">,</span>
-            <span class="n">chunk_size</span><span class="o">=</span><span class="n">chunk_size</span><span class="p">,</span>
-            <span class="n">neighbor_row_offsets</span><span class="o">=</span><span class="n">nbr_rows</span><span class="p">,</span>
-            <span class="n">neighbor_blocks</span><span class="o">=</span><span class="n">nbr_blocks</span><span class="p">,</span>
-            <span class="n">neighbor_chunk_offset_offsets</span><span class="o">=</span><span class="n">nbr_chunk_off_off</span><span class="p">,</span>
-            <span class="n">chunk_offsets</span><span class="o">=</span><span class="n">chunk_pair_off</span><span class="p">,</span>
-            <span class="n">energy1b</span><span class="o">=</span><span class="n">energy1b</span><span class="p">,</span>
-            <span class="n">energy2b</span><span class="o">=</span><span class="n">energy2b</span><span class="p">,</span>
-        <span class="p">),</span>
+        <span class="n">tables</span><span class="p">,</span>
         <span class="n">rot_nonmolten</span><span class="p">,</span>
-        <span class="n">n_molten</span><span class="p">,</span>
-        <span class="n">bc_off_for_mb</span><span class="p">,</span>
+        <span class="n">graph_result</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
+        <span class="n">graph_result</span><span class="p">[</span><span class="mi">5</span><span class="p">],</span>
         <span class="n">bc_to_orig</span><span class="p">,</span>
         <span class="n">collapse</span><span class="p">,</span>
         <span class="n">bg_bg</span><span class="p">,</span>
