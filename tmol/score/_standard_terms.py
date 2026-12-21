@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import cache
 from operator import attrgetter
 from typing import Any
 import weakref
@@ -201,7 +202,6 @@ class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
             resolver.global_params,
         )
         self._max_dis = float(param_db.scoring.ljlk.global_parameters.max_dis)
-        self.tile_size = LJLKEnergyTerm.tile_size
         self.rosetta_typed = frozenset(param_db.scoring.genbonded.rosetta_typed)
         self._ljlk_block_key = AnnotationKey.from_sources(
             param_db.chemical, settings=(self.tile_size,)
@@ -472,28 +472,34 @@ class ElecEnergyTerm(_PairEnergyTerm, BondDependentTerm):
         )
 
 
+@cache
+def _hbond_neighbor_reach():
+    return _score_bridge("hbond_neighbor_reach")()
+
+
 def _hbond_bases(common, connections, bonds, tiles, is_hydrogen):
+    coords, offsets, _, first, first_types, blocks, poses, types = common[:8]
     args = (
-        *common[:2],
-        *common[3:8],
+        offsets,
+        first,
+        first_types,
+        blocks,
+        poses,
         connections,
         *bonds,
-        *hbond_base_tiles(tiles),
         is_hydrogen,
+        *hbond_base_tiles(tiles),
+        types,
     )
-    with torch.no_grad():
-        return _score_bridge("hbond_bases")(False, args)[1]
+    return _score_bridge("hbond_base_indices")(coords.numel() // 3, args)
 
 
 def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
     if rotamer_set is None:
-        common = (
-            pose_stack.coords.reshape(-1, 3).contiguous(),
-            *pose_score_inputs(pose_stack),
-        )
+        common = (pose_stack.coords, *pose_score_inputs(pose_stack))
     else:
         common = (
-            rotamer_set.coords.reshape(-1, 3),
+            rotamer_set.coords,
             *(t.to(torch.int32) for t in rotamer_score_indices(rotamer_set)),
         )
     return _hbond_bases(
@@ -506,7 +512,6 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
 
 
 class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
-    tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
     def __init__(
@@ -514,11 +519,10 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
-        self.tile_size = HBondEnergyTerm.tile_size
         self.hb_param_db = CompactedHBondDatabase.from_database(
             param_db.chemical, param_db.scoring.hbond, device
         )
-        self._max_dis = _score_bridge("hbond_neighbor_reach")()
+        self._max_dis = _hbond_neighbor_reach()
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
 
@@ -563,10 +567,11 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             )
         return (
             *common,
-            *params[:21],
-            common[0].new_empty((0, 3, 3)),
+            *params[1:6],
+            *params[9:17],
+            *params[18:21],
             bases,
-            _score_bridge("hbond_neighbor_reach")(),
+            _hbond_neighbor_reach(),
             block_pair,
         )
 
@@ -606,17 +611,14 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         for idx in _iter_rotamer_dispatches(
             common,
             params[3],
-            _score_bridge("hbond_neighbor_reach")(),
+            _hbond_neighbor_reach(),
             _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
         ):
             yield (None, idx) if topology_only else cls._score_ops.rotamer(*prep, idx)
 
     def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
         pbt = pose_stack.packed_block_types
-        hb = _latest_annotation(pbt, "_hbond_annotation", self._hbond_packed_key)
-        if hb is None:
-            self.setup_packed_block_types(pbt)
-            hb = pbt.hbpbt_params
+        hb = _scoring_annotation(self, pbt, "_hbond_annotation", self._hbond_packed_key)
         bases = _hbond_base_indices(pose_stack, hb, rotamer_set)
         return self._hbond_parameters(pose_stack, hb, bases)
 
@@ -697,7 +699,6 @@ class _LKBallRotamers:
 
 
 class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
-    tile_size: int = HBondDependentTerm.tile_size
     ljlk_param_resolver: LJLKParamResolver
 
     def __init__(
@@ -715,7 +716,6 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         self.ljlk_param_resolver = LJLKParamResolver._from_host(
             atoms, param_db.scoring.ljlk, host
         )
-        self.tile_size = LKBallEnergyTerm.tile_size
         srcs = (param_db.chemical, param_db.scoring.hbond, param_db.scoring.ljlk)
         self._lk_ball_block_key = AnnotationKey.from_sources(
             *srcs, settings=(self.tile_size,)

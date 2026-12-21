@@ -116,24 +116,21 @@ auto bind_hbond_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a) {
       GradReal>
       c{};
   constexpr auto o = term_offset<OutRank>;
-  bind_pair_inputs(c, rot_coords, a, o + 1);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  // a[o+6..o+8] are bond tables (unused by pairwise scorer).
-  c.block_type_path_distance = TCAST(a[o + 9]);
-  c.block_type_tile_n_donH = TCAST(a[o + 10]);
-  c.block_type_tile_n_acc = TCAST(a[o + 11]);
-  c.block_type_tile_donH_inds = TCAST(a[o + 12]);
-  c.block_type_tile_acc_inds = TCAST(a[o + 13]);
-  c.block_type_tile_donor_type = TCAST(a[o + 14]);
-  c.block_type_tile_acceptor_type = TCAST(a[o + 15]);
-  c.block_type_tile_hybridization = TCAST(a[o + 16]);
-  // a[o+17] is block_type_atom_is_hydrogen (unused by pairwise scorer).
-  c.pair_params = TCAST(a[o + 18]);
-  c.pair_polynomials = TCAST(a[o + 19]);
-  c.global_params = TCAST(a[o + 20]);
-  c.derived_coords = TCAST(a[o + 21]);
-  c.derived_atom_inds = TCAST(a[o + 22]);
+  bind_pair_inputs(c, rot_coords, a, o);
+  c.block_type_n_interblock_bonds = TCAST(a[o + 3]);
+  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 4]);
+  c.block_type_path_distance = TCAST(a[o + 5]);
+  c.block_type_tile_n_donH = TCAST(a[o + 6]);
+  c.block_type_tile_n_acc = TCAST(a[o + 7]);
+  c.block_type_tile_donH_inds = TCAST(a[o + 8]);
+  c.block_type_tile_acc_inds = TCAST(a[o + 9]);
+  c.block_type_tile_donor_type = TCAST(a[o + 10]);
+  c.block_type_tile_acceptor_type = TCAST(a[o + 11]);
+  c.block_type_tile_hybridization = TCAST(a[o + 12]);
+  c.pair_params = TCAST(a[o + 13]);
+  c.pair_polynomials = TCAST(a[o + 14]);
+  c.global_params = TCAST(a[o + 15]);
+  c.derived_atom_inds = TCAST(a[o + 16]);
   return c;
 }
 

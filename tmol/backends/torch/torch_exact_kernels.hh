@@ -1747,8 +1747,8 @@ struct ExactDispatch {
       const Tensor& doftype);
   static std::vector<Tensor> kin_stencil(
       int64_t op, const std::vector<Tensor>& args, int64_t i0, int64_t i1);
-  static std::vector<Tensor> hbond_bases(
-      bool compute_coords, const std::vector<Tensor>& a);
+  static Tensor hbond_base_indices(
+      int64_t n_atoms, const std::vector<Tensor>& a);
   static Tensor water_gen_fwd(
       const Tensor& rot_coords, const std::vector<Tensor>& a);
   static Tensor water_gen_bwd(
@@ -2107,24 +2107,13 @@ std::vector<Tensor> ExactDispatch<D>::kin_stencil(
 }
 
 template <Device D>
-std::vector<Tensor> ExactDispatch<D>::hbond_bases(
-    bool compute_coords, const std::vector<Tensor>& a) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(a[0], [&](auto real_tag) -> std::vector<Tensor> {
-    using Real = decltype(real_tag);
-    using Int = int32_t;
-    using namespace score::hbond::potentials;
-    return detail::hbond_bases<D, Real>(compute_coords, a, [&](auto& c) {
-      if (compute_coords)
-        launch_hbond_bases<score::common::DeviceOperations, D, Real, Int, true>(
-            mgr, c);
-      else
-        launch_hbond_bases<
-            score::common::DeviceOperations,
-            D,
-            Real,
-            Int,
-            false>(mgr, c);
+Tensor ExactDispatch<D>::hbond_base_indices(
+    int64_t n_atoms, const std::vector<Tensor>& a) {
+  return with_device_ret<D>(a[0], [&] {
+    return detail::hbond_base_indices<D>(n_atoms, a, [](auto& c) {
+      score::hbond::potentials::
+          launch_hbond_bases<score::common::DeviceOperations, D>(
+              shared_ctx_mgr(), c);
     });
   });
 }

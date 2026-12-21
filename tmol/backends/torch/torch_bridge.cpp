@@ -729,23 +729,10 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
               && output_gradients.device() == rot_coords.device()),
       "fused rotamer output gradients must be an empty or matching vector");
   TORCH_CHECK(
-      shared_dispatch_indices.dim() == 2
-          && (shared_dispatch_indices.size(0) == 3
-              || (shared_dispatch_indices.size(0) == 0
-                  && shared_dispatch_indices.size(1) == 0)),
-      "shared rotamer dispatch indices must have shape [3, nnz] or [0, 0]");
-  TORCH_CHECK(
-      shared_dispatch_indices.scalar_type() == tmol::native::kInt32,
-      "shared rotamer dispatch indices must have dtype int32");
-  TORCH_CHECK(
-      shared_dispatch_indices.device() == rot_coords.device(),
-      "shared rotamer dispatch indices must be on the coordinate device");
-  TORCH_CHECK(
-      (shared_dispatch_indices.size(0) == 0 && output_gradients.numel() == 0)
-          || (shared_dispatch_indices.size(0) == 3
-              && (output_gradients.numel() == 0
-                  || output_gradients.numel()
-                         == shared_dispatch_indices.size(1))),
+      output_gradients.numel() == 0
+          || (shared_dispatch_indices.dim() == 2
+              && shared_dispatch_indices.size(0) == 3
+              && output_gradients.numel() == shared_dispatch_indices.size(1)),
       "fused rotamer output gradients require the matching forward dispatch");
   auto out = dispatch_with_mps(rot_coords, [&](auto d) {
     return d.ljlk_elec_weighted_rot(
@@ -762,11 +749,14 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
   return out;
 }
 
-std::vector<Tensor> hbond_bases_op(
-    bool compute_coords, std::vector<Tensor> args) {
-  TORCH_CHECK(args.size() == 20, "Invalid hydrogen-bond base inputs");
-  return dispatch_with_mps(
-      args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
+Tensor hbond_base_indices_op(int64_t n_atoms, std::vector<Tensor> args) {
+  TORCH_CHECK(
+      args.size() == 19 && n_atoms >= 0
+          && n_atoms <= std::numeric_limits<int32_t>::max() / 3,
+      "Invalid hydrogen-bond base inputs");
+  return dispatch_with_mps(args[0], [&](auto d) {
+    return d.hbond_base_indices(n_atoms, detail::exact_args(args[0], args));
+  });
 }
 
 void check_pack_inputs(
@@ -1005,7 +995,7 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def(
       "hbond_neighbor_reach",
       TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
-  m.def("hbond_bases", TMOL_FN(&hbond_bases_op));
+  m.def("hbond_base_indices", TMOL_FN(&hbond_base_indices_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));
 #define TMOL_REGISTER_WATER_PAIR(name, type)                                  \
   m.def(                                                                      \

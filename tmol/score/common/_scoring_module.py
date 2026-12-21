@@ -306,27 +306,6 @@ def _iter_rotamer_dispatches(common, n_atoms, reach, window):
         )
 
 
-def _shared_rotamer_tensors(coords, args, *, param_end):
-    """Pack the tensor arguments for terms that can reuse a pair list.
-
-    The first 12 tensors describe the rotamer set. Skip the scalar
-    max_n_rots_per_pose and any options after the term parameters.
-    [0, 0] requests a search. [3, 0] is a valid list containing no pairs.
-    """
-    shared = args[-1]
-    if shared.ndim != 2 or (shared.size(0) != 3 and shared.shape != (0, 0)):
-        raise RuntimeError(
-            "shared rotamer dispatch indices must have shape [3, nnz] or [0, 0]"
-        )
-    if shared.dtype != torch.int32:
-        raise RuntimeError("shared rotamer dispatch indices must have dtype int32")
-    if shared.device != coords.device:
-        raise RuntimeError(
-            "shared rotamer dispatch indices must be on the coordinate device"
-        )
-    return [*args[:12], *args[13:param_end], shared]
-
-
 class TermRotamerScoringModule(TermScoringModule):
     def __init__(
         self,

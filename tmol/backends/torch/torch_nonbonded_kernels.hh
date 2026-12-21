@@ -374,12 +374,12 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     int64_t n_atoms = rot_coords.size(0);
     int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
     bool accum_derivs = compute_derivs && !output_block_pair;
+    auto nb = detail::resolve_pose_nb<D, Real>(
+        mgr, rot_coords, a, a[13], Real(max_dis));
     detail::dispatch_nonbonded<Real>(
         op_id,
         [&](auto potential) {
           using namespace score::hbond::potentials;
-          auto nb = detail::resolve_pose_nb<D, Real>(
-              mgr, rot_coords, a, a[14], a[34], Real(hbond_neighbor_reach()));
           auto tup = score::common::with_pose_energy_accumulation<D, Real>(
               output_block_pair, [&](auto prec) {
                 using EReal = decltype(prec);
@@ -415,7 +415,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
                     c,
                     int(n_poses),
                     int(nb.view.size(0) - 1),
-                    allow_split_pairs && a[34].size(0) == 0,
+                    allow_split_pairs && a.back().size(0) == 0,
                     launch);
                 return std::make_tuple(
                     sc.template cast<Real>().tensor,
@@ -425,13 +425,6 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
         },
         [&](auto pair) {
           using Pair = decltype(pair);
-          auto nb = detail::resolve_pose_nb<D, Real>(
-              mgr,
-              rot_coords,
-              a,
-              a[13],
-              a[Pair::charged ? 21 : 23],
-              Real(max_dis));
           auto dV =
               accum_derivs
                   ? TPack<Vec<Real, 3>, 2, D>::zeros({Pair::channels, n_atoms})
@@ -491,7 +484,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
         [&](auto potential) {
           using namespace score::hbond::potentials;
           auto disp = detail::resolve_rot_dispatch<D, Real>(
-              mgr, rot_coords, a, a[15], a[35], Real(hbond_neighbor_reach()));
+              mgr, rot_coords, a, a[14], a.back(), Real(max_dis));
           auto dV = compute_derivs
                         ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                         : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
@@ -516,7 +509,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
               rot_coords,
               a,
               a[14],
-              Pair::charged ? a[22] : Tensor(),
+              Pair::charged ? a.back() : Tensor(),
               Real(max_dis));
           auto dV = TPack<Vec<Real, 3>, 2, D>::empty({Pair::channels, 0});
           auto sc = output_block_pair
@@ -726,7 +719,7 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_fwd(
     using namespace score::lk_ball::potentials;
     int64_t n_poses = a[7].size(0), max_blocks = a[2].size(1);
     auto nb = detail::resolve_pose_nb<D, Real>(
-        mgr, rot_coords, a, a[14], a[23], Real(max_dis));
+        mgr, rot_coords, a, a[14], Real(max_dis));
     auto sc =
         output_block_pair
             ? TPack<Accum, 4, D>::zeros(
@@ -744,7 +737,7 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_fwd(
         c,
         nb.view,
         int(n_poses),
-        !output_block_pair && a[23].size(0) == 0);
+        !output_block_pair && a.back().size(0) == 0);
     out = {sc.template cast<Real>().tensor, nb.tensor};
   });
   return out;
@@ -784,7 +777,7 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_bwd(
             max_blocks, true, "LK-ball derivative block-pair dispatch");
         c.block_pair_scoring = block_pair_scoring;
         c.output_block_pair_energies = false;
-        allow_split_pairs = allow_split_pairs && a[23].size(0) == 0;
+        allow_split_pairs = allow_split_pairs && a.back().size(0) == 0;
         if constexpr (D == Device::CUDA && std::is_same_v<Real, float>) {
           if (!water_meta.empty()) {
             auto wctx = torch_bridge::detail::bind_water_inputs<D, Real>(
@@ -827,7 +820,7 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_rot_fwd(
     using namespace score::lk_ball::potentials;
     int64_t n_poses = a[7].size(0);
     auto disp = detail::resolve_rot_dispatch<D, Real>(
-        mgr, rot_coords, a, a[15], a[24], Real(max_dis));
+        mgr, rot_coords, a, a[15], a.back(), Real(max_dis));
     auto sc = output_block_pair
                   ? TPack<Accum, 2, D>::zeros(
                         {n_lk_ball_score_types, disp.view.size(1)})

@@ -24,7 +24,6 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _RotamerInputs,
     _reusable_setup,
-    _shared_rotamer_tensors,
 )
 
 if TYPE_CHECKING:
@@ -74,11 +73,11 @@ def _pair_pose(key, coords, *args, split_pairs=False, waters=None, water_meta=()
 
 def _pair_rotamer(key, shared, coords, *args, waters=None):
     if shared:
-        tensors = _shared_rotamer_tensors(coords, args, param_end=-3)
-        reach, pairs = args[-3:-1]
+        reach, pairs, indices = args[-3:]
+        tensors = [*args[:12], *args[13:-3], indices]
     else:
-        tensors = [*args[:12], *args[13:-2]]
         reach, pairs = args[-2:]
+        tensors = [*args[:12], *args[13:-2]]
     op = _score_bridge("rotamer_" + key)
     if waters is not None:
         return op(coords, waters, tensors, float(reach), bool(pairs))

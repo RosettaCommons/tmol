@@ -381,15 +381,6 @@ def prepare_bond_metadata(pbt):
     )
 
 
-def _hbond_base_indices(operands, *, op, n_coords):
-    return dlpack_call_ffi(
-        "tmol_hbond_base_indices",
-        operands,
-        jax.ShapeDtypeStruct((n_coords, 3), np.int32),
-        attrs={"operation": op, "extent": n_coords, "width": 0},
-    )
-
-
 def prepare_hbond(pose, database, *, rotamers=None):
     pbt, device = pose.packed_block_types, pose.coords.device
     topo = _pose_topology(pose)
@@ -422,10 +413,11 @@ def prepare_hbond(pose, database, *, rotamers=None):
         extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
         n_coords = rotamers.coords.shape[0]
     base = (*rotamer_indices(view), topo.connections)
-    inds = _hbond_base_indices(
+    inds = dlpack_call_ffi(
+        "tmol_hbond_base_indices",
         (*base, *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
-        op=0 if rotamers is None else 1,
-        n_coords=n_coords,
+        jax.ShapeDtypeStruct((n_coords, 3), np.int32),
+        attrs={"operation": int(rotamers is not None), "extent": n_coords, "width": 0},
     )
     layout = (*base, topo.near_blocks, topo.bondsep)
     return (*layout, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
