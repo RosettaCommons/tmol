@@ -560,8 +560,12 @@ device to <code class="docutils literal notranslate"><span class="pre">&quot;cud
 <span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">energy</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">grad</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
 </pre></div>
 </div>
-<p>Both backends accept a configured <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> as <code class="docutils literal notranslate"><span class="pre">scorer=</span></code> in <code class="docutils literal notranslate"><span class="pre">from_pose</span></code>.
-OptH uses the same parameter database with its own search weights. Pass
+<p>Plans and stores use standard beta2016 weights by default. To use your own
+weights, pass the configured <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> as <code class="docutils literal notranslate"><span class="pre">scorer=</span></code> to <code class="docutils literal notranslate"><span class="pre">from_pose</span></code>
+or <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code>. Both backends take a snapshot during preparation.
+When preparing many poses with the same chemistry, reuse a <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code>
+to avoid recreating its terms for every pose.</p>
+<p>OptH uses the same parameter database with its own search weights. Pass
 <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> to choose a different search score. If you pass a rendered
 PyTorch scorer, keep its <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> or database alive until preparation
 finishes, or pass <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> explicitly.</p>
@@ -649,12 +653,12 @@ on CUDA. Here two coordinate samples share one plan.</p>
 <code class="docutils literal notranslate"><span class="pre">heavy_coords</span></code>. Use a list of <code class="docutils literal notranslate"><span class="pre">[n_heavy,</span> <span class="pre">3]</span></code> arrays or a padded
 <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">max_n_heavy,</span> <span class="pre">3]</span></code> array. Trailing padding is ignored.</p></li>
 <li><p>Keys, samples, per-pose seeds and energies follow batch order. A single seed
-applies to every sample.</p></li>
+applies to every sample. Use integers in <code class="docutils literal notranslate"><span class="pre">[-2**63,</span> <span class="pre">2**64)</span></code> for plans,
+stores and standalone OptH. Booleans and floating-point values are rejected.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">store.acquire_batch(keys)</span></code> returns a plan for each distinct key in order
 of first use. Like <code class="docutils literal notranslate"><span class="pre">store[key]</span></code>, these plans share the store’s read-only
 topology and parameter tables. In PyTorch, editing <code class="docutils literal notranslate"><span class="pre">bound.scorer.weights</span></code>
-affects only the returned plan. JAX weights are fixed at export. To change
-the stored weights, prepare the record with an updated <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code>.</p></li>
+affects only the returned plan. JAX weights are fixed at export.</p></li>
 <li><p>Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics. All keys must have the same
 score channels in the same order. Weights can differ. For different channels,
 request totals or call <code class="docutils literal notranslate"><span class="pre">store.score(key,</span> <span class="pre">coords,</span> <span class="pre">sum_terms=False)</span></code> per key.</p></li>
@@ -663,9 +667,12 @@ OptH chooses an orientation once per evaluation. Both backends hold that
 choice fixed while differentiating the hydrogen positions. The energy can
 change abruptly where OptH switches orientations.</p></li>
 <li><p>For training, open the store once and iterate over <code class="docutils literal notranslate"><span class="pre">store.prefetch_loader(loader,</span> <span class="pre">&quot;ids&quot;)</span></code>.
-Group structures of similar size and check <code class="docutils literal notranslate"><span class="pre">store.stats()</span></code> when tuning memory use.</p></li>
+Group structures of similar size and check <code class="docutils literal notranslate"><span class="pre">store.stats()</span></code> when tuning memory use.
+Use a <code class="docutils literal notranslate"><span class="pre">with</span></code> block to stop prefetching and clear the cache on exit.
+Plans you already acquired remain usable. Open a new store for further reads.</p></li>
 <li><p>To normalize VAL/LEU labels on either backend, pass <code class="docutils literal notranslate"><span class="pre">methyl_branches</span></code> to <code class="docutils literal notranslate"><span class="pre">score_batch</span></code>.
-Map each key to a tuple of <code class="docutils literal notranslate"><span class="pre">MethylBranch</span></code> entries from <code class="docutils literal notranslate"><span class="pre">tmol.io</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol_jax.io</span></code>, possibly empty.</p></li>
+Map only the keys you want to normalize to lists or tuples of <code class="docutils literal notranslate"><span class="pre">MethylBranch</span></code>
+entries from <code class="docutils literal notranslate"><span class="pre">tmol.io</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol_jax.io</span></code>. Other samples keep their atom order.</p></li>
 </ul>
 <section id="set-memory-limits">
 <h3>Set memory limits<a class="headerlink" href="#set-memory-limits" title="Link to this heading">#</a></h3>
@@ -697,15 +704,26 @@ avoid waiting for other workers to write the same file, assign each worker
 a separate <code class="docutils literal notranslate"><span class="pre">shard_index</span></code> with a common <code class="docutils literal notranslate"><span class="pre">shard_count</span></code>. For <code class="docutils literal notranslate"><span class="pre">from_files</span></code> and
 <code class="docutils literal notranslate"><span class="pre">from_poses</span></code>, also pass <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> and give every worker the same ordered
 inputs. Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code> once after all writers finish.</p>
+<p>By default, reusing a key keeps its original record, even if the pose or
+weights changed. To replace it, call
+<code class="docutils literal notranslate"><span class="pre">writer.add_pose(key,</span> <span class="pre">pose,</span> <span class="pre">scorer=sfxn,</span> <span class="pre">overwrite=True)</span></code> and pass any
+<code class="docutils literal notranslate"><span class="pre">metadata</span></code> you want to keep. Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(root)</span></code> again
+before reopening the store.</p>
 <p>Pass JSON-compatible <code class="docutils literal notranslate"><span class="pre">metadata</span></code> to <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_file</span></code> for
 one record, or <code class="docutils literal notranslate"><span class="pre">manifest_extra</span></code> to <code class="docutils literal notranslate"><span class="pre">writer</span></code> for the whole dataset. Resumed
 writers can add new dataset fields. Existing fields must agree across shards.
 <code class="docutils literal notranslate"><span class="pre">store.metadata(key)</span></code> returns a copy. To persist edits, use
-<code class="docutils literal notranslate"><span class="pre">writer.update_metadata(key,</span> <span class="pre">updates)</span></code> and call <code class="docutils literal notranslate"><span class="pre">seal</span></code> again before reading.</p>
+<code class="docutils literal notranslate"><span class="pre">writer.update_metadata(key,</span> <span class="pre">updates)</span></code> and call <code class="docutils literal notranslate"><span class="pre">seal</span></code> again before reading.
+For SQLite indexes, keep each JSON row, including its record descriptor,
+within 16 MiB before compression.</p>
 <p>PyTorch and <a class="reference internal" href="../jax.html#shared-pytorch-jax-precompiled-energy-stores"><span class="std std-ref">JAX</span></a> read the
-same binary plans and sealed stores when runtime IDs match. Rebuild a store
-if its runtime ID changes. This protects against reusing outdated hydrogen
-geometry or scoring parameters. Only PyTorch reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
+same binary plans and sealed stores when runtime IDs match. Only PyTorch
+reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
+<p>Rebuild plans and stores when the runtime ID or scoring parameters change.
+Use a new store directory when the ID changes. The ID does not track custom
+parameters or <code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code>. If you use that override,
+<a class="reference internal" href="../jax.html#install"><span class="std std-ref">refresh the JAX tables</span></a> and restart Python before
+rebuilding. Saved plans keep the tables used at export.</p>
 </section>
 </section>
 

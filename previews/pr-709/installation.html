@@ -645,7 +645,8 @@ fixtures automatically.</p>
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
 A direct Git URL installs only the root project and asks the package index
 for its dependencies. For unreleased changes, build the matching <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>
-wheel from the checkout and pass it to pip alongside the root project.</p>
+wheel from the checkout and pass it to pip alongside the root project. If
+<code class="docutils literal notranslate"><span class="pre">dist/core</span></code> contains several versions, use the new wheel’s exact filename.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"torch&gt;=2.14"</span><span class="w"> </span><span class="s2">"scikit-build-core&gt;=0.10"</span><span class="w"> </span><span class="s2">"cmake&gt;=3.24,&lt;4"</span><span class="w"> </span><span class="s2">"pybind11&gt;=2.12"</span><span class="w"> </span>ninja<span class="w"> </span>packaging<span class="w"> </span>build
 python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>core<span class="w"> </span>--outdir<span class="w"> </span>dist/core
 python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>dist/core/tmol_core-*.whl<span class="w"> </span>-e<span class="w"> </span>.
@@ -661,7 +662,19 @@ python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </sp
 <p>The toolkit minor need not match PyTorch’s CUDA minor. See
 <a class="reference internal" href="user_guide/development.html"><span class="doc">Development</span></a> for compiler requirements,
 test extensions, JIT compilation, and build flags.</p>
+<section id="refresh-the-core-wheel">
+<h3>Refresh the core wheel<a class="headerlink" href="#refresh-the-core-wheel" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">.</span></code> makes <code class="docutils literal notranslate"><span class="pre">tmol</span></code> editable. Outside the checkout, Python loads <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>
+from its installed wheel. After you edit <code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code> or switch branches,
+pip can keep an older build with the same version. To replace just that
+wheel in an existing environment, run these commands from the checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>core<span class="w"> </span>--outdir<span class="w"> </span>dist/core
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--force-reinstall<span class="w"> </span>--no-deps<span class="w"> </span>dist/core/tmol_core-*.whl
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>check
+</pre></div>
+</div>
 <p><span id="linux-runtime-notes"></span></p>
+</section>
 </section>
 <section id="troubleshooting">
 <h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading">#</a></h2>
@@ -831,7 +844,10 @@ not repair an installed wheel.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#upgrade-or-change-backends">Upgrade or change backends</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#use-tmol-in-another-package">Use TMol in another package</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#google-colab-and-notebooks">Google Colab and notebooks</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#build-from-source">Build from source</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#build-from-source">Build from source</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#refresh-the-core-wheel">Refresh the core wheel</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-driver-errors">CUDA driver errors</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#linux-arm64-dependency-metadata">Linux ARM64 dependency metadata</a></li>

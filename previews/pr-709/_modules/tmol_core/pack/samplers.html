@@ -660,17 +660,19 @@
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return the sampler name used to identify its conformers."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">pass</span>
+<span class="w">        </span><span class="sd">"""Prepare any sampling data needed for this residue type."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">pass</span>
+<span class="w">        </span><span class="sd">"""Prepare sampling data for the packed residue types on their device."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return whether the sampler supports this residue type."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
@@ -701,14 +703,22 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Name the atoms where the sampled part of this residue begins."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return sample counts, the block choice for each rotamer and sampler data.</span>
+
+<span class="sd">        Counts follow the task's considered block types. Each rotamer's index</span>
+<span class="sd">        points into that list. ``fill_dofs_for_samples`` uses the sampler data</span>
+<span class="sd">        to build the corresponding conformers.</span>
+<span class="sd">        """</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Fill the conformer degrees of freedom for this sampler's rotamers."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
 
@@ -720,6 +730,8 @@
 
     <span class="n">_cast_chi_to_coords_dtype</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
 
+<div class="viewcode-block" id="ChiSampler.create_samples_for_poses">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ChiSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
@@ -731,13 +743,16 @@
             <span class="n">n_rots</span><span class="p">,</span>
             <span class="n">gbt</span><span class="p">,</span>
             <span class="nb">dict</span><span class="p">(</span><span class="n">chi_defining_atom_for_rotamer</span><span class="o">=</span><span class="n">chi_atoms</span><span class="p">,</span> <span class="n">chi_for_rotamers</span><span class="o">=</span><span class="n">chi</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
+<div class="viewcode-block" id="ChiSampler.fill_dofs_for_samples">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ChiSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -770,6 +785,7 @@
             <span class="n">sample_dict</span><span class="p">,</span>
             <span class="n">conf_dofs_kto</span><span class="p">,</span>
         <span class="p">)</span></div>
+</div>
 
 
 
@@ -779,14 +795,20 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">IncludeCurrentSampler</span><span class="p">(</span><span class="n">ConformerSampler</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Add each packable residue's current conformation to its rotamer set."""</span>
 
+<div class="viewcode-block" id="IncludeCurrentSampler.sampler_name">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__name__</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__name__</span></div>
 
+
+<div class="viewcode-block" id="IncludeCurrentSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="kc">True</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
@@ -796,16 +818,21 @@
             <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">block_type_inds</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
 
+<div class="viewcode-block" id="IncludeCurrentSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
+
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_result</span><span class="p">(</span><span class="n">be</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">selected</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">Device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
         <span class="n">counts</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="n">_i32_indices</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">counts</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="p">{</span><span class="s2">"copy_input_coordinates"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>
 
+<div class="viewcode-block" id="IncludeCurrentSampler.create_samples_for_poses">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
@@ -820,8 +847,11 @@
         <span class="n">selected</span> <span class="o">=</span> <span class="n">include_current_mask</span><span class="p">(</span>
             <span class="n">original</span><span class="p">[</span><span class="n">poses</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">slots</span><span class="p">],</span> <span class="n">allowed</span><span class="p">,</span> <span class="n">samplers</span><span class="p">[</span><span class="n">poses</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="IncludeCurrentSampler.fill_dofs_for_samples">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -857,6 +887,7 @@
             <span class="n">orig_dofs_kto</span><span class="p">,</span>
             <span class="n">conf_dofs_kto</span><span class="p">,</span>
         <span class="p">)</span></div>
+</div>
 
 
 
@@ -866,8 +897,11 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">FallbackSampler</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Include the input conformation only for blocks no other sampler covered."""</span>
 
+    <span class="c1">#: Run last so the sampler can use the number of rotamers actually built.</span>
     <span class="n">samples_after_other_samplers</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
 
+<div class="viewcode-block" id="FallbackSampler.create_samples_for_poses">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FallbackSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -875,6 +909,11 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">built_rotamer_counts</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Copy the input at fixed blocks and wherever other samplers built nothing.</span>
+
+<span class="sd">        ``built_rotamer_counts`` gives the number of rotamers already built for</span>
+<span class="sd">        each considered block type. Omitting it assumes no previous samples.</span>
+<span class="sd">        """</span>
         <span class="n">be</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">index</span> <span class="o">=</span> <span class="n">_selection_inputs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
         <span class="n">poses</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">slots</span><span class="p">,</span> <span class="n">original</span><span class="p">,</span> <span class="n">allowed</span> <span class="o">=</span> <span class="n">_choice_arrays</span><span class="p">(</span>
             <span class="n">be</span><span class="p">,</span>
@@ -911,6 +950,7 @@
             <span class="n">samplers</span><span class="p">[</span><span class="n">poses</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">index</span><span class="p">],</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span></div>
+</div>
 
 
 
@@ -922,14 +962,20 @@
 
     <span class="n">_cast_chi_to_coords_dtype</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
 
+<div class="viewcode-block" id="FixedAAChiSampler.sampler_name">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"FixedAAChiSampler"</span>
+        <span class="k">return</span> <span class="s2">"FixedAAChiSampler"</span></div>
 
+
+<div class="viewcode-block" id="FixedAAChiSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
@@ -941,15 +987,23 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
+<div class="viewcode-block" id="FixedAAChiSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="n">fixed_amino_acid_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">fixed_amino_acid_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="FixedAAChiSampler.annotate_residue_type">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.annotate_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
-            <span class="n">block_type</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span> <span class="o">=</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
+            <span class="n">block_type</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span> <span class="o">=</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="FixedAAChiSampler.annotate_packed_block_types">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.annotate_packed_block_types">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
         <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
@@ -959,7 +1013,8 @@
             <span class="p">[</span><span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
             <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
@@ -995,18 +1050,26 @@
 
     <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ConformerSampler</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
 
+<div class="viewcode-block" id="SidechainSampler.from_database">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.SidechainSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">Device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SidechainSampler</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Combine Dunbrack and fixed amino acid sampling on the chosen device."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="n">get_runtime</span><span class="p">(</span>
             <span class="n">backend_name_for_object</span><span class="p">(</span><span class="n">device</span><span class="p">)</span> <span class="ow">or</span> <span class="n">backend_name_for_object</span><span class="p">(</span><span class="n">param_db</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="p">((</span><span class="n">be</span><span class="o">.</span><span class="n">dunbrack_sampler</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="n">FixedAAChiSampler</span><span class="p">()))</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">((</span><span class="n">be</span><span class="o">.</span><span class="n">dunbrack_sampler</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="n">FixedAAChiSampler</span><span class="p">()))</span></div>
 
+
+<div class="viewcode-block" id="SidechainSampler.expand_into_task">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.SidechainSampler.expand_into_task">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Add each side-chain sampler to the packing task."""</span>
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">samplers</span><span class="p">:</span>
             <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span></div>
+</div>
 
 
 
@@ -1018,11 +1081,15 @@
 
     <span class="n">sidechain</span><span class="p">:</span> <span class="n">SidechainSampler</span>
 
+<div class="viewcode-block" id="ConjugatedSCSampler.expand_into_task">
+<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ConjugatedSCSampler.expand_into_task">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Add side-chain and joint covalent-group sampling to the task."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sidechain</span><span class="o">.</span><span class="n">expand_into_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
         <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">add_conjugated_group_sampler</span><span class="p">(</span>
             <span class="n">task</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span>
         <span class="p">)</span></div>
+</div>
 
 
 
@@ -1055,11 +1122,16 @@
     <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="n">sampler</span><span class="p">,</span> <span class="s2">"chi_sample_limit"</span><span class="p">,</span> <span class="n">limit</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_sampler_flag</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="c1"># attrs copies the converter's parameter type to the generated constructor.</span>
+    <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+
+
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">OptHSamplerBase</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Shared proton-chi and NHQ-flip conformer sampler."""</span>
 
-    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">converter</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">converter</span><span class="o">=</span><span class="n">_sampler_flag</span><span class="p">)</span>
     <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span>
     <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
 
@@ -1306,7 +1378,7 @@
     <span class="n">params</span><span class="p">:</span> <span class="n">Any</span>
     <span class="n">element_for_atom_type</span><span class="p">:</span> <span class="nb">dict</span>
     <span class="n">chi_sample_level</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">converter</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">converter</span><span class="o">=</span><span class="n">_sampler_flag</span><span class="p">)</span>
     <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span>
         <span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span>
     <span class="p">)</span>

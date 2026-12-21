@@ -600,13 +600,14 @@ your own mmCIF containing a nonstandard polymer:</p>
 
 <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="s2">"modified_polymer.cif"</span><span class="p">)</span>
 <span class="n">pose</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
-    <span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span>
+    <span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">ligand_params_output</span><span class="o">=</span><span class="s2">"modified.tmol"</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">context.parameter_database</span></code> carries the generated chemistry, and
-<a class="reference internal" href="../api/ligand.html#tmol.ligand.write_params_file" title="tmol.ligand.write_params_file"><code class="xref py py-func docutils literal notranslate"><span class="pre">tmol.ligand.write_params_file()</span></code></a> persists it as <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> so a later run reads
-it back instead of regenerating. Reuse the context across structures that share
+<p><code class="docutils literal notranslate"><span class="pre">context.parameter_database</span></code> carries the generated chemistry. On a later
+run, replace <code class="docutils literal notranslate"><span class="pre">ligand_params_output</span></code> with <code class="docutils literal notranslate"><span class="pre">ligand_params_files=[&quot;modified.tmol&quot;]</span></code>
+to reuse the saved parameters. Reuse the context across structures that share
 the same components; see <a class="reference internal" href="#reuse-a-prepared-context"><span class="std std-ref">Reuse a prepared context</span></a>.</p>
 <p>For a covalent attachment, the <code class="docutils literal notranslate"><span class="pre">gen_torsions</span></code> term scores torsions with three atoms
 in the residue and one in its partner when a generic parameter matches
@@ -739,7 +740,9 @@ set, and packed block types for every structure.</p>
 <span class="p">)</span>
 </pre></div>
 </div>
-<p>The same prepared files can be passed through IO:</p>
+<p>If you already have a <code class="docutils literal notranslate"><span class="pre">LigandPreparation</span></code> or a list of them, pass it to
+<a class="reference internal" href="../api/ligand.html#tmol.ligand.write_params_file" title="tmol.ligand.write_params_file"><code class="xref py py-func docutils literal notranslate"><span class="pre">tmol.ligand.write_params_file()</span></code></a> to write the same format.</p>
+<p>To load the saved parameters when building a pose:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
     <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
@@ -753,13 +756,14 @@ set, and packed block types for every structure.</p>
 </section>
 <section id="prepare-from-smiles">
 <h2>Prepare from SMILES<a class="headerlink" href="#prepare-from-smiles" title="Link to this heading">#</a></h2>
-<p>The ligand-prep script writes a TMol <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> parameter bundle:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/ligand_prep/smiles_to_params.py<span class="w"> </span><span class="s2">"&lt;SMILES&gt;"</span><span class="w"> </span>&lt;out_prefix&gt;<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--res-name<span class="w"> </span>L_1<span class="w"> </span>--ph<span class="w"> </span><span class="m">7</span>.4
+<p>From the root of a TMol checkout, this example writes <code class="docutils literal notranslate"><span class="pre">ethanol.tmol</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/ligand_prep/smiles_to_params.py<span class="w"> </span><span class="s1">'CCO'</span><span class="w"> </span>ethanol<span class="w"> </span>--seed<span class="w"> </span><span class="m">17</span>
 </pre></div>
 </div>
-<p>Useful flags include <code class="docutils literal notranslate"><span class="pre">--no-protonate</span></code>, <code class="docutils literal notranslate"><span class="pre">--heavy-chi-samples</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">--seed</span></code> for a reproducible conformer.</p>
+<p>The first argument is the SMILES string. The second is the output path
+without the <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> extension. The default residue name is <code class="docutils literal notranslate"><span class="pre">L_1</span></code>. Use
+<code class="docutils literal notranslate"><span class="pre">--res-name</span></code> to match your structure and <code class="docutils literal notranslate"><span class="pre">--seed</span></code> for a reproducible conformer.
+See <code class="docutils literal notranslate"><span class="pre">--help</span></code> for <code class="docutils literal notranslate"><span class="pre">--ph</span></code>, <code class="docutils literal notranslate"><span class="pre">--no-protonate</span></code> and <code class="docutils literal notranslate"><span class="pre">--heavy-chi-samples</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">.tmol</span></code> is TMol’s YAML parameter format. Its optional <code class="docutils literal notranslate"><span class="pre">chemical</span></code>, <code class="docutils literal notranslate"><span class="pre">elec</span></code>, and
 <code class="docutils literal notranslate"><span class="pre">cartbonded</span></code> sections must be mappings or <code class="docutils literal notranslate"><span class="pre">null</span></code>; omitted and <code class="docutils literal notranslate"><span class="pre">null</span></code> sections
 mean no entries. Record sections such as <code class="docutils literal notranslate"><span class="pre">chemical.residues</span></code> and

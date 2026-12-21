@@ -38,13 +38,14 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 
 array = atom_array_from_file("modified_polymer.cif")
 pose, context = pose_stack_from_atom_array(
-    array, device=torch.device("cuda"), prepare_ligands=True, return_context=True
+    array, device=torch.device("cpu"), prepare_ligands=True,
+    ligand_params_output="modified.tmol", return_context=True,
 )
 ```
 
-`context.parameter_database` carries the generated chemistry, and
-{func}`tmol.ligand.write_params_file` persists it as `.tmol` so a later run reads
-it back instead of regenerating. Reuse the context across structures that share
+`context.parameter_database` carries the generated chemistry. On a later
+run, replace `ligand_params_output` with `ligand_params_files=["modified.tmol"]`
+to reuse the saved parameters. Reuse the context across structures that share
 the same components; see [Reuse a prepared context](#reuse-a-prepared-context).
 
 For a covalent attachment, the `gen_torsions` term scores torsions with three atoms
@@ -198,7 +199,10 @@ param_db, co = prepare_ligands(
 )
 ```
 
-The same prepared files can be passed through IO:
+If you already have a `LigandPreparation` or a list of them, pass it to
+{func}`tmol.ligand.write_params_file` to write the same format.
+
+To load the saved parameters when building a pose:
 
 ```python
 pose_stack, context = pose_stack_from_atom_array(
@@ -214,15 +218,16 @@ pose_stack, context = pose_stack_from_atom_array(
 
 ## Prepare from SMILES
 
-The ligand-prep script writes a TMol `.tmol` parameter bundle:
+From the root of a TMol checkout, this example writes `ethanol.tmol`:
 
 ```bash
-python scripts/ligand_prep/smiles_to_params.py "<SMILES>" <out_prefix> \
-    --res-name L_1 --ph 7.4
+python scripts/ligand_prep/smiles_to_params.py 'CCO' ethanol --seed 17
 ```
 
-Useful flags include `--no-protonate`, `--heavy-chi-samples`, and
-`--seed` for a reproducible conformer.
+The first argument is the SMILES string. The second is the output path
+without the `.tmol` extension. The default residue name is `L_1`. Use
+`--res-name` to match your structure and `--seed` for a reproducible conformer.
+See `--help` for `--ph`, `--no-protonate` and `--heavy-chi-samples`.
 
 `.tmol` is TMol's YAML parameter format. Its optional `chemical`, `elec`, and
 `cartbonded` sections must be mappings or `null`; omitted and `null` sections

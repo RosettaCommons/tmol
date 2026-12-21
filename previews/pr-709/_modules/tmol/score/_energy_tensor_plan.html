@@ -513,6 +513,7 @@
     <span class="n">ZeroTermPoseScoringModule</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_seed</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_record</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ScoreRecord</span><span class="p">,</span>
     <span class="n">score_term_class</span><span class="p">,</span>
@@ -589,6 +590,8 @@
 <a class="viewcode-back" href="../../../api/score.html#tmol.score.ScoringTensorParameters">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">ScoringTensorParameters</span><span class="p">(</span><span class="n">BaseScoringTensorParameters</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Deduplicated global and block-type score tables loaded once per device."""</span>
+
+    <span class="n">_backend_name</span> <span class="o">=</span> <span class="s2">"torch"</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">nbytes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
@@ -913,6 +916,7 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">optimize_hydrogens</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="n">seed</span> <span class="o">=</span> <span class="n">validate_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_opth_layout</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
@@ -1181,7 +1185,7 @@
         <span class="n">h</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">)</span>
         <span class="n">e</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_pose_unchecked</span><span class="p">(</span>
             <span class="n">h</span><span class="p">,</span>
-            <span class="nb">int</span><span class="p">(</span><span class="n">seed</span><span class="p">),</span>
+            <span class="n">validate_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">),</span>
             <span class="n">sum_terms</span><span class="o">=</span><span class="n">sum_terms</span><span class="p">,</span>
             <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">,</span>
         <span class="p">)</span>

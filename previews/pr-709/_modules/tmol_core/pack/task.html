@@ -486,7 +486,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">operator</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Collection</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -851,7 +851,11 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">bump_check</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Whether bump checking eliminates high-energy background rotamers."""</span>
+<span class="w">        </span><span class="sd">"""Whether to discard rotamers with high estimated interaction energies.</span>
+
+<span class="sd">        Off by default. Call ``or_bump_check()`` to reduce the search space.</span>
+<span class="sd">        This heuristic can exclude the best assignment.</span>
+<span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bump_check</span>
 
 <div class="viewcode-block" id="PackerTask.restrict_to_repacking">
@@ -871,11 +875,16 @@
 <div class="viewcode-block" id="PackerTask.restrict_absent_name3s">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PackerTask.restrict_absent_name3s">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">restrict_absent_name3s</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">name3s</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">name3s</span><span class="p">:</span> <span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Restrict selected blocks monotonically to block types in ``name3s``."""</span>
+<span class="w">        </span><span class="sd">"""Keep only allowed block types whose ``name3`` is in ``name3s``.</span>
+
+<span class="sd">        A single string specifies one exact name. Omit ``block_mask`` to</span>
+<span class="sd">        restrict all blocks. If a masked block loses its last choice, raise</span>
+<span class="sd">        ``ValueError`` and leave the task unchanged.</span>
+<span class="sd">        """</span>
         <span class="n">be</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span>
-        <span class="n">names</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">name3s</span><span class="p">)</span>
+        <span class="n">names</span> <span class="o">=</span> <span class="p">{</span><span class="n">name3s</span><span class="p">}</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">name3s</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">name3s</span><span class="p">)</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_block_mask</span><span class="p">(</span><span class="n">block_mask</span><span class="p">)</span> <span class="k">if</span> <span class="n">block_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="n">matches</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
             <span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">name3</span> <span class="ow">in</span> <span class="n">names</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>

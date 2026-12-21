@@ -501,7 +501,13 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes">[docs]</a>
 <span class="nd">@attrs</span><span class="o">.</span><span class="n">define</span><span class="p">(</span><span class="n">slots</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">PackedBlockTypes</span><span class="p">(</span><span class="n">_CorePackedBlockTypes</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Ordered palette of refined residue types defaulting to PyTorch."""</span>
+<span class="w">    </span><span class="sd">"""Ordered residue types and their atom, bond and torsion tables on one device.</span>
+
+<span class="sd">    A pose's block type indices refer to entries in ``active_block_types``.</span>
+<span class="sd">    Use ``from_restype_list`` to pack a new palette. It preserves the input</span>
+<span class="sd">    order and requires unique residue type names. Changing the original list</span>
+<span class="sd">    later leaves the palette and its tables intact.</span>
+<span class="sd">    """</span>
 
     <span class="n">_default_backend</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"torch"</span></div>
 

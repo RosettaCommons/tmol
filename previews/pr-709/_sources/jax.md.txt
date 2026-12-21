@@ -17,6 +17,11 @@ python -m pip install build "setuptools>=77" wheel "jax>=0.11.2"
 python scripts/build_packages.py jax --outdir dist/jax
 ```
 
+The native wheel requires `jaxlib` at least as new as the one that supplied
+its XLA headers. If you need JAX 0.11.2, use `jax==0.11.2` in the build
+command above. For several environments, build with the oldest JAX version
+you plan to use.
+
 Install the three wheels together in a fresh environment for **JAX only**, or
 in your PyTorch environment for **both**. Use the same platform and Python
 version as the build environment.
@@ -24,6 +29,12 @@ version as the build environment.
 ```sh
 python -m pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
 ```
+
+After switching branches, rebuild all three wheels from the same checkout.
+If the version is unchanged, pip can keep the old builds. In an environment
+that already has the dependencies, add `--force-reinstall --no-deps` after
+`pip install` above, run `python -m pip check`, then restart Python.
+Use exact filenames if `dist/jax` contains multiple versions.
 
 `tmol-core` and `tmol-jax` contain Python code and data. Scoring needs the
 compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
@@ -38,11 +49,22 @@ python scripts/build_packages.py export --outdir .venv/jax-db
 export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 ```
 
+`TMOL_JAX_DATABASE` overrides the tables in the wheel. After switching
+branches or editing the database, rerun the export and restart Python.
+To use the installed wheel's tables again, run `unset TMOL_JAX_DATABASE`
+before starting Python outside the checkout.
+
 ## Switching between PyTorch and JAX
 
-For JAX alone, use `import tmol_jax as tmol`. With both frontends installed,
-`import tmol` defaults to PyTorch. You can switch frontends in a scope
-or change the process default.
+For JAX alone, use `import tmol_jax as tmol`. To switch frontends, install
+`tmol` and the three JAX wheels from the same checkout. The `tmol` 1.1.0
+wheel on PyPI predates switching and ignores `TMOL_BACKEND=jax`, even if
+`python -m pip check` passes.
+
+With both frontends installed, `import tmol` defaults to PyTorch.
+`tmol.available_backends()` checks for the packages without importing them.
+If a framework or frontend is missing, `set_backend()` raises
+`ModuleNotFoundError`. A failed switch keeps the previous default.
 
 ```python
 import tmol
