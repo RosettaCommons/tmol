@@ -849,7 +849,7 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     (void)cpu_threads;
     (void)parallel_for;
     AnnealerTrajectoryCounts counts{int(n_trajectories)};
-    auto scores = Pack<float, 2, D>::zeros({poses, counts.final});
+    auto scores = Pack<float, 2, D>::empty({poses, counts.final});
     auto assign = Pack<int32_t, 3, D>::zeros({poses, counts.final, res});
     size_t ws_bytes = size_t(
         CudaAnnealerWorkspace(
@@ -865,7 +865,6 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
         ws_bytes,
         counts.high);
     CudaInteractionGraph<D, int, float> graph{
-        int(max_rotamers),
         pose_n,
         n_rot_p,
         off_p,
