@@ -520,6 +520,11 @@ version as the build environment.</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
 </pre></div>
 </div>
+<p>After switching branches, rebuild all three wheels from the same checkout.
+If the version is unchanged, pip can keep the old builds. In an environment
+that already has the dependencies, add <code class="docutils literal notranslate"><span class="pre">--force-reinstall</span> <span class="pre">--no-deps</span></code> after
+<code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span></code> above, run <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">check</span></code>, then restart Python.
+Use exact filenames if <code class="docutils literal notranslate"><span class="pre">dist/jax</span></code> contains multiple versions.</p>
 <p><code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol-jax</span></code> contain Python code and data. Scoring needs the
 compiled kernels in <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>. For CUDA, add <code class="docutils literal notranslate"><span class="pre">--cuda</span></code> to the build
 command and install the matching JAX CUDA extra, such as <code class="docutils literal notranslate"><span class="pre">jax[cuda13]</span></code>.
@@ -537,9 +542,14 @@ before starting Python outside the checkout.</p>
 </section>
 <section id="switching-between-pytorch-and-jax">
 <h2>Switching between PyTorch and JAX<a class="headerlink" href="#switching-between-pytorch-and-jax" title="Link to this heading">#</a></h2>
-<p>For JAX alone, use <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol_jax</span> <span class="pre">as</span> <span class="pre">tmol</span></code>. With both frontends installed,
-<code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> defaults to PyTorch. You can switch frontends in a scope
-or change the process default.</p>
+<p>For JAX alone, use <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol_jax</span> <span class="pre">as</span> <span class="pre">tmol</span></code>. To switch frontends, install
+<code class="docutils literal notranslate"><span class="pre">tmol</span></code> and the three JAX wheels from the same checkout. The <code class="docutils literal notranslate"><span class="pre">tmol</span></code> 1.1.0
+wheel on PyPI predates switching and ignores <code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code>, even if
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">check</span></code> passes.</p>
+<p>With both frontends installed, <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> defaults to PyTorch.
+<code class="docutils literal notranslate"><span class="pre">tmol.available_backends()</span></code> checks for the packages without importing them.
+If a framework or frontend is missing, <code class="docutils literal notranslate"><span class="pre">set_backend()</span></code> raises
+<code class="docutils literal notranslate"><span class="pre">ModuleNotFoundError</span></code>. A failed switch keeps the previous default.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
 
 <span class="c1"># 1. Scoped switch (automatically restores previous backend)</span>

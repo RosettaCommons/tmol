@@ -1081,7 +1081,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_packed_annotation_names</span> <span class="o">=</span> <span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_setup_token</span> <span class="o">=</span> <span class="nb">object</span><span class="p">()</span>
 
-    <span class="n">device</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">)</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">,</span> <span class="n">doc</span><span class="o">=</span><span class="s2">"Device holding the score weights."</span>
+    <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">weight</span><span class="p">):</span>
         <span class="n">dtype</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="o">.</span><span class="n">dtype</span>
@@ -1153,7 +1155,21 @@
         <span class="n">include_frozen_energy</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">_allow_mps_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"WholePoseScoringModule"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Render a callable that repeatedly scores one fixed pose topology."""</span>
+<span class="w">        </span><span class="sd">"""Render a callable that repeatedly scores one fixed pose topology.</span>
+
+<span class="sd">        Pass coordinates shaped like ``pose_stack.coords`` to get one weighted</span>
+<span class="sd">        total per pose. Use ``sum_terms=False`` for individual contributions in</span>
+<span class="sd">        ``all_score_types()`` order. Render again after changing the topology.</span>
+
+<span class="sd">        ``movable_blocks`` marks blocks that can change. By default the scorer</span>
+<span class="sd">        includes the constant energy of the frozen context at render time.</span>
+<span class="sd">        Set ``include_frozen_energy=False`` to omit that offset.</span>
+
+<span class="sd">        For a fixed CUDA layout, ``cuda_graph`` accepts ``"forward"`` for</span>
+<span class="sd">        inference, ``"forward_backward"`` for gradients, or ``True`` for both.</span>
+<span class="sd">        Replay reuses buffers. Clone inference outputs you need to keep and</span>
+<span class="sd">        use ``cuda_graph=False`` for multiple forwards before backward.</span>
+<span class="sd">        """</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="p">(</span>
             <span class="kc">None</span>
@@ -1185,6 +1201,8 @@
         <span class="k">return</span> <span class="n">scoring_module</span></div>
 
 
+<div class="viewcode-block" id="ScoreFunction.render_block_pair_scoring_module">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.render_block_pair_scoring_module">[docs]</a>
     <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">render_block_pair_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1193,6 +1211,13 @@
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">interaction_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"BlockPairScoringModule"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Render a scorer returning weighted block-pair energies.</span>
+
+<span class="sd">        The result has shape ``[n_poses, max_n_blocks, max_n_blocks]``.</span>
+<span class="sd">        Use ``interaction_only=True`` when reading only off-diagonal entries:</span>
+<span class="sd">        this skips terms that contribute only to the diagonal. With</span>
+<span class="sd">        ``movable_blocks``, entries for fixed blocks can omit constant terms.</span>
+<span class="sd">        """</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">term_modules</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_render_terms</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span>
@@ -1227,8 +1252,11 @@
                 <span class="n">module</span><span class="o">.</span><span class="n">_interaction_lanes</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">lanes</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
                     <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">non_blocking</span><span class="o">=</span><span class="kc">True</span>
                 <span class="p">)</span>
-        <span class="k">return</span> <span class="n">module</span>
+        <span class="k">return</span> <span class="n">module</span></div>
 
+
+<div class="viewcode-block" id="ScoreFunction.render_rotamer_scoring_module">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.render_rotamer_scoring_module">[docs]</a>
     <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">render_rotamer_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1237,6 +1265,11 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">_allow_mps_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"RotamerScoringModule"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Render a weighted scorer for the candidate conformers in ``rotamer_set``.</span>
+
+<span class="sd">        Pass rotamer coordinates to get a sparse COO tensor of pair energies.</span>
+<span class="sd">        Call ``coalesce()`` before reading its indices or values.</span>
+<span class="sd">        """</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_mps_offload_plan</span><span class="p">(</span>
@@ -1259,7 +1292,8 @@
             <span class="n">cpu</span><span class="p">,</span>
             <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">host_lanes</span><span class="p">],</span> <span class="n">host</span><span class="p">)</span> <span class="k">if</span> <span class="n">host</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
             <span class="n">RotamerScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">plan</span><span class="o">.</span><span class="n">gpu_lanes</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">),</span> <span class="n">gpu</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_mps_offload_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">offloadable</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
         <span class="k">if</span> <span class="p">(</span>
@@ -1274,8 +1308,11 @@
             <span class="k">return</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="n">OffloadPlan</span><span class="o">.</span><span class="n">for_terms</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">(),</span> <span class="n">offloadable</span><span class="p">)</span>
 
+<div class="viewcode-block" id="ScoreFunction.pre_work_initialization">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.pre_work_initialization">[docs]</a>
     <span class="nd">@_reusable_setup</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">pre_work_initialization</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Prepare active terms for the pose, reusing compatible block annotations."""</span>
         <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"score function"</span><span class="p">,</span> <span class="bp">self</span><span class="p">))</span>
         <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">configured_terms</span><span class="p">()</span>
 
@@ -1318,7 +1355,8 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_prepared_versions</span> <span class="o">=</span> <span class="n">versions</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_score_setup_token</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_setup_token</span>
         <span class="k">for</span> <span class="n">energy_term</span> <span class="ow">in</span> <span class="n">terms</span><span class="p">:</span>
-            <span class="n">energy_term</span><span class="o">.</span><span class="n">setup_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="n">energy_term</span><span class="o">.</span><span class="n">setup_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span></div>
+
 
 <div class="viewcode-block" id="ScoreFunction.weights_tensor">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.weights_tensor">[docs]</a>
@@ -1339,6 +1377,8 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor</span></div>
 
 
+<div class="viewcode-block" id="ScoreFunction.from_sfxn_file">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.from_sfxn_file">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span>
@@ -1347,7 +1387,13 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ScoreFunction"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Read a YAML ``.sfxn`` file with ``version``, ``weights`` and optional ``options``.</span>
+
+<span class="sd">        Map score type names to numeric weights in ``weights``. Use the same</span>
+<span class="sd">        ``param_db`` and device as the pose you intend to score.</span>
+<span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">_load_weights</span><span class="p">(</span><span class="n">path</span><span class="p">)</span></div>
+</div>
 
 
 

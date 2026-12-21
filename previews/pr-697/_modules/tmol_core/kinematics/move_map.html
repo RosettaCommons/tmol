@@ -595,6 +595,8 @@
     <span class="n">move_atom_dof</span><span class="p">:</span> <span class="n">ArrayT</span>
     <span class="n">move_atom_dof_mask</span><span class="p">:</span> <span class="n">ArrayT</span>
 
+<div class="viewcode-block" id="MoveMap.set_move_all_jump_dofs_for_jump">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_jump_dofs_for_jump">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_jump_dofs_for_jump</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -602,8 +604,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set all degrees of freedom for selected jumps."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_jumps"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">jump_selection</span><span class="p">,</span> <span class="n">paired</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_jumps"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">jump_selection</span><span class="p">,</span> <span class="n">paired</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_all_jump_dofs_for_root_jump">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_jump_dofs_for_root_jump">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_jump_dofs_for_root_jump</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -613,8 +618,11 @@
 <span class="w">        </span><span class="sd">"""Set all degrees of freedom for selected root jumps."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span>
             <span class="s2">"move_root_jumps"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">root_jump_selection</span><span class="p">,</span> <span class="n">paired</span><span class="o">=</span><span class="kc">False</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_all_mc_tors_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_mc_tors_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_mc_tors_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -622,8 +630,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set all main-chain torsions for selected blocks."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_mcs"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_mcs"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_all_sc_tors_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_sc_tors_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_sc_tors_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -631,8 +642,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set all side-chain torsions for selected blocks."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_scs"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_scs"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_all_named_torsions_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_named_torsions_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_named_torsions_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -640,8 +654,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set all named torsions for selected blocks."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_named_torsions"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_named_torsions"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_mc_tor_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_mc_tor_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_mc_tor_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -650,8 +667,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set individual main-chain torsions for selected blocks."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_mc"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_mc"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_sc_tor_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_sc_tor_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_sc_tor_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -660,8 +680,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set individual side-chain torsions for selected blocks."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_sc"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_sc"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_named_torsion_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_named_torsion_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_named_torsion_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -672,8 +695,11 @@
 <span class="w">        </span><span class="sd">"""Set individual named torsions for selected blocks."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span>
             <span class="s2">"move_named_torsion"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_jump_dof_for_jumps">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_jump_dof_for_jumps">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_jump_dof_for_jumps</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -682,8 +708,11 @@
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set individual degrees of freedom for selected jumps."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_jump_dof"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">jump_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set</span><span class="p">(</span><span class="s2">"move_jump_dof"</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">pose_selection</span><span class="p">,</span> <span class="n">jump_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_jump_dof_for_root_jumps">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_jump_dof_for_root_jumps">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_jump_dof_for_root_jumps</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -698,8 +727,11 @@
             <span class="n">pose_selection</span><span class="p">,</span>
             <span class="n">root_jump_selection</span><span class="p">,</span>
             <span class="n">dof_selection</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MoveMap.set_move_atom_dof_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_atom_dof_for_blocks">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_atom_dof_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
@@ -720,7 +752,8 @@
             <span class="n">atom_selection</span><span class="p">,</span>
             <span class="n">dof_selection</span><span class="p">,</span>
             <span class="n">paired</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
+
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">n_poses</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>

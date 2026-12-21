@@ -589,8 +589,10 @@ the in-memory coordinates before PDB rounding.</p>
 <section id="jax-packing-adapter-builds">
 <h2>JAX packing adapter builds<a class="headerlink" href="#jax-packing-adapter-builds" title="Link to this heading">#</a></h2>
 <p>Record the native adapter’s source revision alongside the JAX frontend version.
-Rebuild <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> with the frontend. ABI 9 adds a mobility mask to
-sparse block-pair scoring and retains eager packing, paging and support for
+<a class="reference internal" href="../jax.html#install"><span class="std std-ref">Rebuild <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> with the frontend</span></a>. ABI 10
+supports selected hydrogen coordinates, batched finiteness checks and
+per-pose seeds for CUDA annealing. It retains ABI 9’s mobility mask for
+sparse block-pair scoring, eager packing, paging and support for
 double-precision accumulation buffers larger than 2 GiB in FastRelax.</p>
 </section>
 <section id="compare-revisions">
