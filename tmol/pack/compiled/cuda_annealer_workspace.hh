@@ -25,11 +25,9 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   AnnealerTrajectoryCounts counts;
   static constexpr Device D = Device::CUDA;
   TView<float, 2, D> scores_hitemp, scores_lotemp;
-  TView<int32_t, 3, D> current_rotamer_assignments_hitemp,
-      best_rotamer_assignments_hitemp;
-  TView<int32_t, 3, D> current_rotamer_assignments_lotemp,
-      best_rotamer_assignments_lotemp;
-  TView<int32_t, 3, D> current_rotamer_assignments_fullquench;
+  // The high and low phases keep only their survivors. Scratch holds
+  // high's working state, then low's best state, then the full quench.
+  TView<int32_t, 3, D> high_survivors, low_survivors, scratch;
   TView<int32_t, 2, D> sorted_hitemp_traj, sorted_lotemp_traj,
       sorted_fullquench_traj;
   TView<int32_t, 1, D> segment_heads_hitemp, segment_heads_lotemp,
@@ -37,7 +35,7 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   TView<int32_t, 3, D> quench_lite_order, fullquench_order;
   TView<int64_t, 1, D> reverse_offsets;
   void* sort_data = nullptr;
-  int64_t zero_bytes = 0, sort_bytes = 0;
+  int64_t sort_bytes = 0;
 
   CudaAnnealerWorkspace(
       int64_t poses,
@@ -58,20 +56,16 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
     int const l = counts.low;
     int const q = counts.final;
     scores_hitemp = take<float, 2>({poses, h});
-    current_rotamer_assignments_hitemp = take<int32_t, 3>({poses, h, residues});
-    best_rotamer_assignments_hitemp = take<int32_t, 3>({poses, h, residues});
+    high_survivors = take<int32_t, 3>({poses, h, residues});
+    low_survivors = take<int32_t, 3>({poses, l, residues});
+    scratch = take<int32_t, 3>({poses, l, residues});
     sorted_hitemp_traj = take<int32_t, 2>({poses, h});
     segment_heads_hitemp = take<int32_t, 1>({poses});
     segment_heads_lotemp = take<int32_t, 1>({poses});
     segment_heads_fullquench = take<int32_t, 1>({poses});
     scores_lotemp = take<float, 2>({poses, l});
-    current_rotamer_assignments_lotemp = take<int32_t, 3>({poses, l, residues});
-    best_rotamer_assignments_lotemp = take<int32_t, 3>({poses, l, residues});
     sorted_lotemp_traj = take<int32_t, 2>({poses, l});
-    current_rotamer_assignments_fullquench =
-        take<int32_t, 3>({poses, q, residues});
     sorted_fullquench_traj = take<int32_t, 2>({poses, q});
-    zero_bytes = bytes;
     int64_t lite =
         (rotamers - 1) / FunnelSchedule::quench_lite_stride + residues;
     int64_t lite_size = poses * l * lite, full_size = poses * q * rotamers;

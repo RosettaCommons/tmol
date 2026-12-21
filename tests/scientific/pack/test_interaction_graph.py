@@ -512,6 +512,9 @@ def test_annealer_determinism_and_empty_pose(backend, counts):
     np.testing.assert_array_equal(scores, again)
     np.testing.assert_array_equal(assignments, repeated)
     np.testing.assert_array_equal(scores[0], 0.0)
+    np.testing.assert_array_equal(assignments[0], 0)
+    if backend.requested_device == "cuda" and not any(counts):
+        np.testing.assert_array_equal(assignments[1], 0)
     np.testing.assert_allclose(scores[1], 5.0 * sum(c > 0 for c in counts), atol=1e-5)
 
 
