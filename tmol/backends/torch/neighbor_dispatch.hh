@@ -142,12 +142,6 @@ struct NeighborDispatch {
       double reach,
       int64_t cand_begin,
       int64_t cand_end);
-  static Tensor ljlk_elec_rotamer_dispatch(
-      const Tensor& rot_coords,
-      const std::vector<Tensor>& a,
-      double max_dis,
-      int64_t cand_begin,
-      int64_t cand_count);
 };
 
 template <Device D>
@@ -210,38 +204,6 @@ Tensor NeighborDispatch<D>::rotamer_dispatch_page(
               decltype(r)(reach),
               cand_begin,
               cand_end - cand_begin)
-                .tensor;
-  });
-}
-
-template <Device D>
-Tensor NeighborDispatch<D>::ljlk_elec_rotamer_dispatch(
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
-    double max_dis,
-    int64_t cand_begin,
-    int64_t cand_count) {
-  auto& mgr = shared_ctx_mgr();
-  return with_real(rot_coords, __func__, [&](auto r) {
-    using Real = decltype(r);
-    auto [rs, bs] = detail::compute_rot_and_block_spheres<D, Real>(
-        mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[6]);
-    return score::common::sphere_overlap::
-        rot_neighbor_indices_from_block_neighbors<
-               detail::NeighborOps,
-               D,
-               Real,
-               int32_t>::
-            f(mgr,
-              TCAST(a[1]),
-              bs.view,
-              TCAST(a[3]),
-              TCAST(a[4]),
-              rs.view,
-              TCAST(a[5]),
-              Real(max_dis),
-              cand_begin,
-              cand_count)
                 .tensor;
   });
 }

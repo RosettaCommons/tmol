@@ -690,20 +690,6 @@ Tensor rotamer_dispatch_page_op(
   });
 }
 
-Tensor ljlk_elec_rotamer_dispatch_op(
-    Tensor rot_coords,
-    std::vector<Tensor> args,
-    double max_dis,
-    int64_t cand_begin,
-    int64_t cand_count) {
-  TORCH_CHECK(
-      args.size() == 7, "ljlk_elec_rotamer_dispatch expects 7 input tensors");
-  return dispatch_with_mps(rot_coords, [&](auto d) {
-    return d.ljlk_elec_rotamer_dispatch(
-        rot_coords, args, max_dis, cand_begin, cand_count);
-  });
-}
-
 std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
     Tensor rot_coords,
     std::vector<Tensor> args,
@@ -711,6 +697,9 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
     Tensor score_weights,
     Tensor output_gradients,
     Tensor shared_dispatch_indices) {
+  TORCH_CHECK(
+      args.size() == 26,
+      "ljlk_elec_weighted_rotamer_scores expects 26 input tensors");
   TORCH_CHECK(
       !tmol::native::GradMode::is_enabled()
           || (!rot_coords.requires_grad() && !score_weights.requires_grad()),
@@ -832,7 +821,8 @@ std::vector<Tensor> na_torsion_native_op(
 }
 
 std::vector<Tensor> na_rotamer_topology_op(std::vector<Tensor> args) {
-  TORCH_CHECK(!args.empty(), "kin_stencil requires at least one tensor");
+  TORCH_CHECK(
+      args.size() == 12, "na_rotamer_topology expects 12 input tensors");
   return dispatch_device(args[0], [&](auto d) { return d.na_topo(args); });
 }
 
@@ -848,19 +838,21 @@ std::tuple<Tensor, Tensor, Tensor> expand_constraint_op(
 
 std::vector<Tensor> armijo_op(
     int64_t op, std::vector<Tensor> args, double f0, double f1) {
+  TORCH_CHECK(args.size() >= 2, "armijo requires tensor inputs");
   return dispatch_device(
       args[1], [&](auto d) { return d.armijo(op, args, f0, f1); });
 }
 
 void lbfgs_op(int64_t op, std::vector<Tensor> args, int64_t i0, int64_t i1) {
+  TORCH_CHECK(!args.empty(), "lbfgs_op requires tensor operands");
   dispatch_device(args[0], [&](auto d) { d.lbfgs_op(op, args, i0, i1); });
 }
 
 std::vector<Tensor> io_op(
     int64_t op, std::vector<Tensor> args, double f0, int64_t i0) {
-  const Tensor& anchor = (op == 2) ? args[1] : args[0];
+  TORCH_CHECK(!args.empty(), "io_op requires tensor inputs");
   return dispatch_device(
-      anchor, [&](auto d) { return d.io_op(op, args, f0, i0); });
+      args[0], [&](auto d) { return d.io_op(op, args, f0, i0); });
 }
 
 void conformer_inplace_op(
@@ -887,13 +879,6 @@ std::vector<Tensor> dun_sample_chi_op(
   TORCH_CHECK(!args.empty(), "kin_stencil requires at least one tensor");
   return dispatch_device(
       args[0], [&](auto d) { return d.dun_sample_chi(args, max_samples); });
-}
-
-Tensor kin_forward_only_op(
-    Tensor dofs, Tensor nodes, Tensor scans, Tensor gens, Tensor kintree) {
-  return dispatch_device(dofs, [&](auto d) {
-    return d.kin_fwd(dofs, nodes, scans, gens, kintree)[0];
-  });
 }
 
 std::tuple<Tensor, Tensor> kin_forward_with_ht_op(
@@ -976,7 +961,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("conformer_op", TMOL_FN(&conformer_op));
   m.def("dun_sample_chi", TMOL_FN(&dun_sample_chi_op));
   m.def("kin_forward", TMOL_FN(&kin_op_binding::call));
-  m.def("kin_forward_only", TMOL_FN(&kin_forward_only_op));
   m.def("kin_forward_with_ht", TMOL_FN(&kin_forward_with_ht_op));
   m.def("kin_deriv", TMOL_FN(&kin_deriv_op));
   m.def("kin_inverse", TMOL_FN(&kin_inverse_op));
@@ -988,7 +972,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
       TMOL_FN(&build_compact_block_neighbors_op));
   m.def("rotamer_spheres", TMOL_FN(&rotamer_spheres_op));
   m.def("rotamer_dispatch_page", TMOL_FN(&rotamer_dispatch_page_op));
-  m.def("ljlk_elec_rotamer_dispatch", TMOL_FN(&ljlk_elec_rotamer_dispatch_op));
   m.def(
       "ljlk_elec_weighted_rotamer_scores",
       TMOL_FN(&ljlk_elec_weighted_rotamer_scores_op));

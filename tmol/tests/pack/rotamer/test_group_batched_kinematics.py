@@ -4,7 +4,7 @@ import numpy
 import pytest
 import torch
 
-from tmol.kinematics.compiled._compiled_ops import _forward_only_op, _inverse_kin
+from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op, _inverse_kin
 from tmol.pack.rotamer._samplers import (
     ConjugatedChiSampler,
     _fold_group_conformers,
@@ -56,7 +56,9 @@ def test_group_and_member_batches_match_scalar_calls(fixture, dtype, torch_devic
                 continue
             expected = torch.stack(
                 [
-                    _forward_only_op(d, nodes, scans, gens, tree)[1:][original_order]
+                    _forward_with_ht_op(d, nodes, scans, gens, tree)[0][1:][
+                        original_order
+                    ]
                     for d in dofs
                 ]
             )

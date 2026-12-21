@@ -29,7 +29,7 @@ from tmol.pack.rotamer._samplers import (
 from tmol import PackedBlockTypes, PoseStackBuilder, PackerTask, PackerPalette
 from tmol.pack import SetPackerTask
 
-from tmol.kinematics.compiled._compiled_ops import _forward_only_op
+from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
 from tmol_core.array import exclusive_cumsum
 
@@ -200,13 +200,13 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
         ).to(torch_device)
     )
 
-    new_coords = _forward_only_op(
+    new_coords = _forward_with_ht_op(
         dofs_new,
         _p(_t(leu_rt.rotamer_kinforest.nodes)),
         _p(_t(leu_rt.rotamer_kinforest.scans)),
         _p(torch.tensor(leu_rt.rotamer_kinforest.gens, dtype=torch.int32)),  # CPU!
         leu_kinforest,
-    )
+    )[0]
     assert new_coords.shape == (leu_rt.n_atoms + 1, 3)
 
     reordered_coords = torch.zeros(
@@ -277,13 +277,13 @@ def test_measure_original_dofs(
         ),
         dim=1,
     )
-    refolded = _forward_only_op(
+    refolded = _forward_with_ht_op(
         dofs,
         torch.as_tensor(nodes, dtype=torch.int32, device=torch_device),
         torch.as_tensor(scans, dtype=torch.int32, device=torch_device),
         torch.as_tensor(gens, dtype=torch.int32, device="cpu"),
         stacked,
-    )
+    )[0]
     # Skip the virtual root and check the full packed range of every block.
     ids = forest.id[1:].long()
     expected = torch.repeat_interleave(

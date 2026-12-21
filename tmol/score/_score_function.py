@@ -12,6 +12,7 @@ import weakref
 
 import torch
 
+from tmol._load_ext import _load_bridge
 from tmol.database import ParameterDatabase
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pose.constraints import ConstraintSet
@@ -416,15 +417,9 @@ def _weighted_score_sum(weights: torch.Tensor, scores: torch.Tensor) -> torch.Te
 def _reduce_weighted_fused(
     score_lanes: torch.Tensor, weights: torch.Tensor, weight_range: tuple[int, int]
 ) -> torch.Tensor:
-    from tmol.score.ljlk.potentials._compiled import _weighted_fused_score_sum
-
     wb, we = weight_range
-    sw = (
-        weights.to(dtype=score_lanes.dtype)
-        if weights.dtype != score_lanes.dtype
-        else weights
-    )
-    return _weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
+    sw = weights.to(dtype=score_lanes.dtype)
+    return _load_bridge().weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
 
 
 class _RenderedTerms:
@@ -878,14 +873,12 @@ def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):
     ljlk_tail = ljlk._static_tail_for_coords(coords)
     elec_tail = elec._static_tail_for_coords(coords)
     n_common = len(ljlk.common_parameters)
-    common = ljlk_tail[:n_common]
     lp = ljlk_tail[n_common:-1]
     ep = elec_tail[len(elec.common_parameters) : -1]
     return (
         coords.flatten(start_dim=0, end_dim=-2) if flat_coords is None else flat_coords,
-        *common,
-        *lp[:3],
-        *ljlk_elec_payload(lp, ep),
+        # The final common parameter is max_n_rots_per_pose, not a tensor.
+        [*ljlk_tail[: n_common - 1], *lp[:3], *ljlk_elec_payload(lp, ep)],
     )
 
 
@@ -912,15 +905,14 @@ class _FusedLJLKAndElecWholePoseModule(torch.nn.Module):
             coords, reach, movable_blocks
         )
 
-    def _native_arguments(self, coords, shared_block_neighbors, flat_coords=None):
-        return (
-            *_ljlk_elec_native_arguments(
-                self.ljlk_module, self.elec_module, coords, flat_coords
-            ),
-            shared_block_neighbors,
-        )
-
-    def forward(self, coords, shared_block_neighbors=None, *, flat_coords=None):
+    def forward(
+        self,
+        coords,
+        shared_block_neighbors=None,
+        score_weights=None,
+        *,
+        flat_coords=None,
+    ):
         if shared_block_neighbors is None:
             return torch.cat(
                 (self.ljlk_module(coords), self.elec_module(coords)), dim=0
@@ -933,24 +925,16 @@ class _FusedLJLKAndElecWholePoseModule(torch.nn.Module):
                 ),
                 dim=0,
             )
-        from tmol.score.ljlk.potentials._compiled import _ljlk_elec_pose_scores
-
-        return _ljlk_elec_pose_scores(
-            *self._native_arguments(coords, shared_block_neighbors, flat_coords),
-            self.n_valid_rots,
-        )[0]
-
-    def forward_weighted(
-        self, coords, shared_block_neighbors, score_weights, *, flat_coords=None
-    ):
-        from tmol.score.ljlk.potentials._compiled import _ljlk_elec_weighted_pose_scores
-
-        if score_weights.dtype != coords.dtype:
-            score_weights = score_weights.to(dtype=coords.dtype)
-        return _ljlk_elec_weighted_pose_scores(
-            *self._native_arguments(coords, shared_block_neighbors, flat_coords),
-            score_weights,
-            self.n_valid_rots,
+        flat, tensors = _ljlk_elec_native_arguments(
+            self.ljlk_module, self.elec_module, coords, flat_coords
+        )
+        tensors.append(shared_block_neighbors)
+        weighted = score_weights is not None
+        weights = (
+            score_weights.to(dtype=coords.dtype) if weighted else coords.new_empty(0)
+        )
+        return _load_bridge().ljlk_elec_pose_score(
+            flat, tensors, weights, weighted, self.n_valid_rots
         )[0]
 
 
@@ -1280,24 +1264,20 @@ class WholePoseScoringModule(
         *,
         flat_coords=None,
     ):
+        if fused_score_weights is not None:
+            return term.forward(
+                coords,
+                shared_block_neighbors,
+                fused_score_weights,
+                flat_coords=flat_coords,
+            )
         if (
             flat_coords is not None
             and type(term)
             in (TermWholePoseScoringModule, _FusedLJLKAndElecWholePoseModule)
             and not _score_module_has_custom_call(term)
         ):
-            if fused_score_weights is not None:
-                return term.forward_weighted(
-                    coords,
-                    shared_block_neighbors,
-                    fused_score_weights,
-                    flat_coords=flat_coords,
-                )
             return term.forward(coords, shared_block_neighbors, flat_coords=flat_coords)
-        if fused_score_weights is not None:
-            return term.forward_weighted(
-                coords, shared_block_neighbors, fused_score_weights
-            )
         if (
             shared_block_neighbors is not None
             and getattr(term, "block_neighbor_cutoff", None) is not None
@@ -1324,11 +1304,6 @@ class WholePoseScoringModule(
             return True
         return self._cpu_pair_shards >= 2 and (
             needs_gradient or self._cpu_pair_shards <= 2
-        )
-
-    def _reduce_weighted_fused_lanes(self, score_lanes: torch.Tensor) -> torch.Tensor:
-        return _reduce_weighted_fused(
-            score_lanes, self.weights, self._fused_ljlk_elec_weight_range
         )
 
     def _get_whole_pose_plan(self, coords: torch.Tensor):
@@ -1413,7 +1388,9 @@ class WholePoseScoringModule(
             fused_w = self.weights[wb:we, 0]
         unweighted = self.unweighted_scores(coords, fused_score_weights=fused_w)
         if fused_w is not None:
-            return self._reduce_weighted_fused_lanes(unweighted)
+            return _reduce_weighted_fused(
+                unweighted, self.weights, self._fused_ljlk_elec_weight_range
+            )
         weighted = unweighted.mul_(self.weights) if apply_weights else unweighted
         return torch.sum(weighted, dim=0) if sum_terms else weighted
 
@@ -1942,45 +1919,27 @@ class _FusedLJLKAndElecRotamerFunction(torch.autograd.Function):
     """Differentiate the compact fused table by one fused recomputation."""
 
     @staticmethod
-    def forward(ctx, *args):
-        from tmol.score.ljlk.potentials._compiled import (
-            _ljlk_elec_weighted_rotamer_scores,
-        )
-
-        max_dis, score_weights, empty_dispatch = args[-3:]
-        scores, indices, _ = _ljlk_elec_weighted_rotamer_scores(
-            *args[:-3],
+    def forward(ctx, coords, tensors, max_dis, score_weights, dispatch):
+        scores, indices, _ = _load_bridge().ljlk_elec_weighted_rotamer_scores(
+            coords,
+            tensors,
             max_dis,
             score_weights,
             score_weights.new_empty(0),
-            empty_dispatch,
+            dispatch,
         )
-        saved, ctx.scalar_args = [], {}
-        for i, arg in enumerate(args):
-            if isinstance(arg, torch.Tensor):
-                saved.append(arg)
-            else:
-                ctx.scalar_args[i] = arg
-        ctx.save_for_backward(*saved, indices)
-        ctx.n_inputs = len(args)
+        ctx.max_dis = max_dis
+        ctx.save_for_backward(coords, *tensors, score_weights, indices)
         ctx.mark_non_differentiable(indices)
         return scores, indices
 
     @staticmethod
     def backward(ctx, score_gradients, _):
-        from tmol.score.ljlk.potentials._compiled import (
-            _ljlk_elec_weighted_rotamer_scores,
+        coords, *tensors, weights, indices = ctx.saved_tensors
+        _, _, grad = _load_bridge().ljlk_elec_weighted_rotamer_scores(
+            coords, tensors, ctx.max_dis, weights, score_gradients.reshape(-1), indices
         )
-
-        saved = iter(ctx.saved_tensors[:-1])
-        args = [
-            ctx.scalar_args[i] if i in ctx.scalar_args else next(saved)
-            for i in range(ctx.n_inputs)
-        ]
-        _, _, grad = _ljlk_elec_weighted_rotamer_scores(
-            *args[:-1], score_gradients.reshape(-1), ctx.saved_tensors[-1]
-        )
-        return (grad,) + (None,) * (ctx.n_inputs - 1)
+        return grad, None, None, None, None
 
 
 class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
@@ -2004,28 +1963,19 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         )
 
     def _native_arguments(self, coords):
-        ljlk, elec = self.ljlk_module, self.elec_module
         return (
-            *_ljlk_elec_native_arguments(ljlk, elec, coords),
-            max(ljlk.block_neighbor_cutoff, elec.block_neighbor_cutoff),
+            *_ljlk_elec_native_arguments(self.ljlk_module, self.elec_module, coords),
+            self.block_neighbor_cutoff,
         )
 
     def forward(self, coords, score_weights):
-        from tmol.score.ljlk.potentials._compiled import (
-            _ljlk_elec_weighted_rotamer_scores,
-        )
-
-        if score_weights.dtype != coords.dtype:
-            score_weights = score_weights.to(dtype=coords.dtype)
-        args = (
-            *self._native_arguments(coords),
-            score_weights,
-            self.ljlk_module._empty_dispatch_indices,
-        )
+        weights = score_weights.to(dtype=coords.dtype)
+        dispatch = self.ljlk_module._empty_dispatch_indices
+        args = self._native_arguments(coords)
         if torch.is_grad_enabled() and coords.requires_grad:
-            return _FusedLJLKAndElecRotamerFunction.apply(*args)
-        scores, indices, _ = _ljlk_elec_weighted_rotamer_scores(
-            *args[:-1], score_weights.new_empty(0), args[-1]
+            return _FusedLJLKAndElecRotamerFunction.apply(*args, weights, dispatch)
+        scores, indices, _ = _load_bridge().ljlk_elec_weighted_rotamer_scores(
+            *args, weights, weights.new_empty(0), dispatch
         )
         return scores, indices
 
@@ -2040,12 +1990,7 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         )
 
     def iter_packing_entries(self, coords, score_weights, *, topology_only):
-        from tmol.score.ljlk.potentials._compiled import (
-            _ljlk_elec_weighted_rotamer_scores,
-        )
-
-        if score_weights.dtype != coords.dtype:
-            score_weights = score_weights.to(dtype=coords.dtype)
+        score_weights = score_weights.to(dtype=coords.dtype)
         na = None if topology_only else self._native_arguments(coords)
         empty = score_weights.new_empty(0)
         for dispatch in self.iter_packing_dispatches(coords):
@@ -2056,7 +2001,7 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
                 if topology_only:
                     yield idx, empty
                 else:
-                    scores, idx, _ = _ljlk_elec_weighted_rotamer_scores(
+                    scores, idx, _ = _load_bridge().ljlk_elec_weighted_rotamer_scores(
                         *na, score_weights, empty, idx
                     )
                     yield idx, scores[0]

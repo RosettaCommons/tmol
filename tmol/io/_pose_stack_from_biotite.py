@@ -12,6 +12,7 @@ import biotite.structure
 import numpy
 import toolz
 import torch
+from tmol._load_ext import _load_bridge
 
 from tmol.chemical import ResidueTypeSet
 from tmol.database import ParameterDatabase
@@ -224,7 +225,6 @@ class _PreparedAtom37PoseTopology:
     def pose_from_canonical(
         self, canonical_coords: torch.Tensor
     ) -> tuple[PoseStack, torch.Tensor]:
-        from tmol.io.details.compiled._compiled import _gen_pose_leaf_atoms
 
         mapping, pose_mapping = self.canonical_atom_mapping, self.pose_atom_mapping
         source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
@@ -280,20 +280,22 @@ class _PreparedAtom37PoseTopology:
 
         pbt = self.pose_stack.packed_block_types
         ann = pbt.build_missing_leaf_atom_icoor_ann
-        coords = _gen_pose_leaf_atoms(
+        coords = _load_bridge().leaf_atoms(
             coords,
-            block_leaf_missing,
-            pose_missing,
-            self.pose_stack.block_coord_offset,
-            self.pose_stack.block_type_ind,
-            self.pose_stack.inter_residue_connections,
-            pbt.n_atoms,
-            pbt.atom_downstream_of_conn,
-            ann.anc_uaids,
-            ann.geom,
-            ann.anc_uaids_backup,
-            ann.geom_backup,
-            coords.new_empty((0, 0)),
+            [
+                block_leaf_missing,
+                pose_missing,
+                self.pose_stack.block_coord_offset,
+                self.pose_stack.block_type_ind,
+                self.pose_stack.inter_residue_connections,
+                pbt.n_atoms,
+                pbt.atom_downstream_of_conn,
+                ann.anc_uaids,
+                ann.geom,
+                ann.anc_uaids_backup,
+                ann.geom_backup,
+                coords.new_empty((0, 0)),
+            ],
         )
         coords = _apply_h_geometric_completion(
             pbt,

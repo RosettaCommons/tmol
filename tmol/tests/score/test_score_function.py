@@ -1,4 +1,5 @@
 import torch
+from tmol._load_ext import _load_bridge
 import os
 import subprocess
 import sys
@@ -27,7 +28,6 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _coordinate_independent_score,
 )
-from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
 
 
 def _separate_unweighted_scores(scorer, coords):
@@ -152,7 +152,7 @@ def test_fused_compact_specialization_preserves_subsets(
         coords.requires_grad_(gradient)
         with torch.set_grad_enabled(gradient):
             scores = (
-                term.forward_weighted(coords, neighbor_list, score_weights)
+                term(coords, neighbor_list, score_weights)
                 if weighted
                 else term(coords, neighbor_list)
             )
@@ -618,15 +618,17 @@ def test_compact_block_neighbor_capacity_checks(shape, message):
     first_rot_block_type = torch.empty(shape, dtype=torch.int32)
 
     with pytest.raises(RuntimeError, match=message):
-        _build_compact_block_neighbors(
+        _load_bridge().build_compact_block_neighbors(
             empty_float,
-            empty_int,
-            first_rot_block_type,
-            empty_int,
-            empty_int,
-            empty_int,
-            empty_int,
-            torch.empty((0, 0), dtype=torch.int32),
+            [
+                empty_int,
+                first_rot_block_type,
+                empty_int,
+                empty_int,
+                empty_int,
+                empty_int,
+                torch.empty((0, 0), dtype=torch.int32),
+            ],
             6.0,
         )
 
@@ -1741,7 +1743,6 @@ def test_packing_releases_previous_page_before_allocating_next(
     monkeypatch, topology_only
 ):
     import weakref
-    from tmol.score.ljlk.potentials import _compiled as potentials
 
     class Term(torch.nn.Module):
         def __init__(self, name, width, cutoff):
@@ -1783,7 +1784,7 @@ def test_packing_releases_previous_page_before_allocating_next(
         return scores, indices, torch.empty(0)
 
     monkeypatch.setattr(fused, "iter_packing_dispatches", dispatches)
-    monkeypatch.setattr(potentials, "_ljlk_elec_weighted_rotamer_scores", score)
+    monkeypatch.setattr(_load_bridge(), "ljlk_elec_weighted_rotamer_scores", score)
     n_pages = 0
     with torch.no_grad():
         for _, indices, values in scorer._iter_weighted_sparse_entries(

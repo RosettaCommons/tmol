@@ -34,7 +34,6 @@ from tmol.dock.ligand_dofs import (
 )
 from tmol.kinematics._kinematics import KinForest, MinimizerMap, NodeType
 from tmol.kinematics.compiled._compiled_ops import (
-    _forward_only_op,
     _forward_with_ht_op,
     _inverse_kin,
     _kin_deriv_op,
@@ -774,13 +773,13 @@ class _LightweightGridObjective:
 
     def _forward_only(self, masked_dofs: torch.Tensor) -> torch.Tensor:
         self._set_masked_dofs(masked_dofs)
-        return _forward_only_op(
+        return _forward_with_ht_op(
             self.full_dofs,
             self.nodes_f,
             self.scans_f,
             self.gens_f,
             self.kintree,
-        )
+        )[0]
 
     def energy_and_gradient(
         self, masked_dofs: torch.Tensor

@@ -21,6 +21,8 @@ import torch
 from .._energy_term import EnergyTerm, _ScoreKernels
 from .._annotation_cache import AnnotationKey, _get_or_store_annotation
 
+from tmol._load_ext import _load_bridge
+from tmol.score.common._scoring_module import _diagonal_rotamer_scores
 from tmol.database import ParameterDatabase
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
@@ -222,45 +224,12 @@ def _pose_indices(*args):
     )
 
 
-def _rotamer_indices(
-    block_type_ind_for_rot,
-    pose_ind_for_rot,
-    block_ind_for_rot,
-    rot_coord_offset,
-    first_rot_for_block,
-    first_rot_block_type,
-    inter_residue_connections,
-    atom_downstream_of_conn,
-    bt_base,
-    bt_uaids,
-    bt_ring,
-    bt_down,
-):
-    """Resolve candidate topology with the common native background convention.
-
-    Inactive atom indices use -1; valid indices and masks retain their meaning.
-    Host metadata preparation supports devices without a native topology launch.
-    """
-    from .potentials._compiled import _na_rotamer_topology
-
-    device = block_type_ind_for_rot.device
-    execution_device = device if device.type in ("cpu", "cuda") else torch.device("cpu")
-    inputs = (
-        block_type_ind_for_rot,
-        pose_ind_for_rot,
-        block_ind_for_rot,
-        rot_coord_offset,
-        first_rot_for_block,
-        first_rot_block_type,
-        inter_residue_connections,
-        atom_downstream_of_conn,
-        bt_base,
-        bt_uaids,
-        bt_ring,
-        bt_down,
-    )
-    result = _na_rotamer_topology(
-        *(value.to(device=execution_device, dtype=torch.int64) for value in inputs)
+def _rotamer_indices(*inputs):
+    """Use host topology preparation for devices without a native launch."""
+    device = inputs[0].device
+    target = device if device.type in ("cpu", "cuda") else torch.device("cpu")
+    result = _load_bridge().na_rotamer_topology(
+        [value.to(device=target, dtype=torch.int64) for value in inputs]
     )
     return tuple(value.to(device=device) for value in result)
 
@@ -268,19 +237,13 @@ def _rotamer_indices(
 def _eval_na_torsion_for_rotamers(*args):
     rot_coords, pose_ind_for_rot, n_rots_for_pose = args[0], args[6], args[8]
     has_na, *params, output_bp = args[14:]
-    device, dtype = rot_coords.device, rot_coords.dtype
     n_rots, n_poses = pose_ind_for_rot.shape[0], n_rots_for_pose.shape[0]
     score = (
         _na_scores(rot_coords, *params, reduce=False)[0]
         if has_na
         else rot_coords.new_zeros((2, n_rots))
     )
-    if output_bp:
-        rot_ind = torch.arange(n_rots, dtype=torch.int32, device=device)
-        return score, torch.stack([pose_ind_for_rot.to(torch.int32), rot_ind, rot_ind])
-    out = torch.zeros((2, n_poses), dtype=dtype, device=device)
-    out.index_add_(1, pose_ind_for_rot.to(torch.int64), score)
-    return out, torch.zeros((0,), dtype=torch.int32, device=device)
+    return _diagonal_rotamer_scores(score, pose_ind_for_rot, n_poses, output_bp)
 
 
 def _na_scores(
@@ -296,9 +259,9 @@ def _na_scores(
         return (scores.sum(-1) if reduce else scores), None
 
     if reduce:
-        from .potentials._compiled import _na_torsion_pose_score
-
-        return _na_torsion_pose_score(coords, *topology, *params)
+        return _load_bridge().na_torsion_pose(
+            coords, [*topology, *params[:-2]], *params[-2:]
+        )
 
     # Atom and previous-block indices are flat, so a row per entry skips
     # reduction while preserving derivatives through neighboring residues.
@@ -309,25 +272,25 @@ def _na_scores(
 
 class _NativeNaEntryScore(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, *args):
-        from .potentials._compiled import _na_torsion_native_score
-
-        ctx.save_for_backward(*args[:-2])
-        ctx.constants = args[-2:]
+    def forward(ctx, coords, *args):
+        tables, ctx.constants = args[:-2], args[-2:]
+        ctx.save_for_backward(coords, *tables)
         # The unused cotangent input avoids an allocation on the forward path.
-        return _na_torsion_native_score(*args, args[0], False)[0]
+        return _load_bridge().na_torsion_native(
+            coords, tables, *ctx.constants, coords, False
+        )[0]
 
     @staticmethod
     def backward(ctx, grad_output):
-        args = (*ctx.saved_tensors, *ctx.constants)
+        coords, *tables = ctx.saved_tensors
         if torch.is_grad_enabled():
             # Preserve higher coordinate derivatives through the portable path.
-            score = na_torsion_scores(*args).squeeze(-1)
+            score = na_torsion_scores(coords, *tables, *ctx.constants).squeeze(-1)
             gradient = torch.autograd.grad(
-                score, args[0], grad_output, create_graph=True
+                score, coords, grad_output, create_graph=True
             )[0]
         else:
-            from .potentials._compiled import _na_torsion_native_score
-
-            gradient = _na_torsion_native_score(*args, grad_output, True)[1]
-        return (gradient,) + (None,) * (len(args) - 1)
+            gradient = _load_bridge().na_torsion_native(
+                coords, tables, *ctx.constants, grad_output, True
+            )[1]
+        return (gradient,) + (None,) * (len(tables) + len(ctx.constants))

@@ -20,6 +20,7 @@ def copy_mainchain_dofs(
         0,
         target_dofs,
         [
+            source_dofs,
             source_types,
             source_offsets,
             target_types,
@@ -28,7 +29,6 @@ def copy_mainchain_dofs(
             source_atoms,
             target_atoms,
             kinematic_index,
-            source_dofs,
         ],
         int(sampler),
         0,
@@ -41,7 +41,7 @@ def assign_chi_dofs(
     _bridge.conformer_inplace(
         1,
         dofs,
-        [types, offsets, conformers, atoms, chi, kinematic_index, ring_corrections],
+        [chi, types, offsets, conformers, atoms, kinematic_index, ring_corrections],
         0,
         0,
     )
@@ -59,7 +59,7 @@ def copy_conformer_rows(
     _bridge.conformer_inplace(
         2,
         target_values,
-        [source_offsets, target_offsets, packed_offsets, source_values],
+        [source_values, source_offsets, target_offsets, packed_offsets],
         int(n_rows),
         int(root_shift),
     )
@@ -80,12 +80,12 @@ def correct_chi_dofs(
         3,
         dofs,
         [
+            chi,
+            trial_coords,
             types,
             offsets,
             conformers,
             atoms,
-            chi,
-            trial_coords,
             chi_atoms,
             kinematic_index,
         ],

@@ -1249,24 +1249,31 @@ auto bind_na_context(
       1};
 }
 
+template <typename Int>
+int64_t na_pose_blocks(TensorSpan a, int64_t poses) {
+  auto i = ElemSpec<Int>::dtype, b = DType::Bool;
+  require_shape(a[1], i, {poses, -1});
+  auto blocks = a[1].shape[1];
+  score::common::checked_dispatch_product(poses, blocks, "NA blocks");
+  require_shape(a[2], b, {poses, blocks});
+  require_shape(a[3], i, {poses, blocks, 10, 4});
+  require_shape(a[4], b, {poses, blocks, 10});
+  require_shape(a[5], i, {poses, blocks, 5});
+  require_shape(a[6], b, {poses, blocks, 5});
+  require_shape(a[7], i, {poses, blocks});
+  return blocks;
+}
+
 struct NaTorsionKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k, double pucker_temp, double blend_sdev) {
     check(k.a.size() == 23, "NA kernel expects 23 operands");
-    auto real = ElemSpec<Real>::dtype, i = DType::I32, b = DType::Bool;
+    auto real = ElemSpec<Real>::dtype;
     require_shape(k.a[0], real, {-1, -1, 3});
     auto poses = k.a[0].shape[0], atoms = k.a[0].shape[1];
-    require_shape(k.a[1], i, {poses, -1});
-    auto blocks = k.a[1].shape[1];
+    auto blocks = na_pose_blocks<int32_t>(k.a, poses);
     auto natoms =
         score::common::checked_dispatch_product(poses, atoms, "NA atoms");
-    score::common::checked_dispatch_product(poses, blocks, "NA blocks");
-    require_shape(k.a[2], b, {poses, blocks});
-    require_shape(k.a[3], i, {poses, blocks, 10, 4});
-    require_shape(k.a[4], b, {poses, blocks, 10});
-    require_shape(k.a[5], i, {poses, blocks, 5});
-    require_shape(k.a[6], b, {poses, blocks, 5});
-    require_shape(k.a[7], i, {poses, blocks});
     require_shape(k.energy, real, {2, poses});
     if (k.gradient) require_shape(*k.gradient, real, {2, poses, atoms, 3});
     auto ctx = bind_na_context<Real, int32_t>(
@@ -1289,9 +1296,8 @@ struct NaTorsionKernel : KernelBase {
 };
 
 struct NaRotamerTopologyStage : StageBase {
-  template <template <Device> class Ops, Device D>
+  template <template <Device> class Ops, Device D, typename I = int32_t>
   static void run(const StageCtx& s) {
-    using I = int32_t;
     check(
         s.op == 0 && s.a.size() == 12 && s.out.size() == 8,
         "invalid NA candidate topology operands");
@@ -1303,6 +1309,9 @@ struct NaRotamerTopologyStage : StageBase {
     auto a6 = in.template v<Vec<I, 2>, 3>(6, {p, n, -1});
     auto a8 = in.template v<I, 1>(8, {-1});
     auto t = a8.size(0);
+    auto rings = in.template v<I, 2>(10, {t, -1});
+    auto torsions = in.template v<Vec<I, 3>, 3>(9, {t, -1, 4});
+    auto nr = rings.size(1), nt = torsions.size(1);
     score::na_torsion::potentials::NARotamerTopology<I, D> ctx{
         a0,
         in(1, {r}),
@@ -1312,18 +1321,18 @@ struct NaRotamerTopologyStage : StageBase {
         in(11, {t}),
         a4,
         in(5, {p, n}),
-        in(10, {t, 5}),
+        rings,
         a6,
-        in(7, {t, a6.size(2), -1}),
-        in(9, {t, 10, 4}),
+        in(7, {t, -1, -1}),
+        torsions,
         out(0, {r}),
         out(1, {r}),
         out(2, {r}),
-        out(3, {r, 10, 4}),
-        out(4, {r, 10, 4}),
-        out(5, {r, 10}),
-        out(7, {r, 5}),
-        out(6, {r, 5})};
+        out(3, {r, nt, 4}),
+        out(4, {r, nt, 4}),
+        out(5, {r, nt}),
+        out(7, {r, nr}),
+        out(6, {r, nr})};
     s.clear();
     ContextManager mgr;
     score::na_torsion::potentials::na_torsion_rotamer_topology_native<Ops, D>(
