@@ -17,6 +17,11 @@ python -m pip install build "setuptools>=77" wheel "jax>=0.11.2"
 python scripts/build_packages.py jax --outdir dist/jax
 ```
 
+The native wheel requires `jaxlib` at least as new as the one that supplied
+its XLA headers. If you need JAX 0.11.2, use `jax==0.11.2` in the build
+command above. For several environments, build with the oldest JAX version
+you plan to use.
+
 Install the three wheels together in a fresh environment for **JAX only**, or
 in your PyTorch environment for **both**. Use the same platform and Python
 version as the build environment.
