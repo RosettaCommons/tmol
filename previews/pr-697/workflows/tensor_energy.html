@@ -541,7 +541,11 @@
 <h1>Fixed-topology energy batches<a class="headerlink" href="#fixed-topology-energy-batches" title="Link to this heading">#</a></h1>
 <p>Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code> for one structure or <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> for a dataset.
 Prepare one unpadded pose per topology. Reuse it while only coordinates change.
-Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.</p>
+Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.
+For ions and metal clusters, supply the real heavy atoms only. The plan refits
+virtual sites from the current coordinates using the original donor assignments.
+Gradients follow translation of the metal center. The fitted orientation is held
+fixed during differentiation.</p>
 <section id="score-one-structure">
 <h2>Score one structure<a class="headerlink" href="#score-one-structure" title="Link to this heading">#</a></h2>
 <p>Run these examples in order in a fresh directory. For CUDA, change the PyTorch

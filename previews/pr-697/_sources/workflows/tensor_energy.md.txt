@@ -3,6 +3,10 @@
 Use `EnergyTensorPlan` for one structure or `EnergyTensorStore` for a dataset.
 Prepare one unpadded pose per topology. Reuse it while only coordinates change.
 Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.
+For ions and metal clusters, supply the real heavy atoms only. The plan refits
+virtual sites from the current coordinates using the original donor assignments.
+Gradients follow translation of the metal center. The fitted orientation is held
+fixed during differentiation.
 
 ## Score one structure
 

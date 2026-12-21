@@ -1263,17 +1263,13 @@
         <span class="c1"># 2. add atoms</span>
         <span class="n">newres</span><span class="o">.</span><span class="n">atoms</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">newres</span><span class="o">.</span><span class="n">atoms</span><span class="p">,</span> <span class="o">*</span><span class="n">variant</span><span class="o">.</span><span class="n">add_atoms</span><span class="p">)</span>
 
-        <span class="c1"># 2b. add atom alias; a source name the base residue already aliases keeps</span>
-        <span class="c1">#     that meaning, since input names are read per name3 (1MWI D:7 AAB O3P)</span>
-        <span class="n">claimed</span> <span class="o">=</span> <span class="p">{</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">:</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">atom_aliases</span><span class="p">}</span>
-        <span class="n">newres</span><span class="o">.</span><span class="n">atom_aliases</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="o">*</span><span class="n">newres</span><span class="o">.</span><span class="n">atom_aliases</span><span class="p">,</span>
-            <span class="o">*</span><span class="p">(</span>
-                <span class="n">a</span>
-                <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_atom_aliases</span>
-                <span class="k">if</span> <span class="n">claimed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">,</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">)</span> <span class="o">==</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span>
-            <span class="p">),</span>
-        <span class="p">)</span>
+        <span class="c1"># A patch cannot repurpose a real atom name or an existing alias.</span>
+        <span class="k">if</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_atom_aliases</span><span class="p">:</span>
+            <span class="n">claimed</span> <span class="o">=</span> <span class="p">{</span><span class="n">a</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">newres</span><span class="o">.</span><span class="n">atoms</span><span class="p">}</span>
+            <span class="n">claimed</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">atom_aliases</span><span class="p">)</span>
+            <span class="n">newres</span><span class="o">.</span><span class="n">atom_aliases</span> <span class="o">+=</span> <span class="nb">tuple</span><span class="p">(</span>
+                <span class="n">a</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_atom_aliases</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">alt_name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">claimed</span>
+            <span class="p">)</span>
 
         <span class="c1"># 3. add connections</span>
         <span class="n">newconnections</span> <span class="o">=</span> <span class="p">[]</span>
