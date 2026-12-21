@@ -495,7 +495,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResidueTypeSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">GEOMETRY_NAMES</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.alternates</span><span class="w"> </span><span class="kn">import</span> <span class="n">_records_with_one_alternate</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.pdb_info</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_ATOM_B_FACTOR</span><span class="p">,</span> <span class="n">DEFAULT_ATOM_OCCUPANCY</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
@@ -719,6 +718,8 @@
     <span class="n">residue_end</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">2</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.alternates</span><span class="w"> </span><span class="kn">import</span> <span class="n">_records_with_one_alternate</span>
+
     <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_records_with_one_alternate</span><span class="p">(</span><span class="n">_parse_pdb</span><span class="p">(</span><span class="n">pdb_lines_or_fname</span><span class="p">))</span>
     <span class="k">if</span> <span class="n">residue_start</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">residue_end</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_select_atom_records_res_subset</span><span class="p">(</span>

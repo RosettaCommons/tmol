@@ -514,6 +514,10 @@ repository’s tables. The resulting wheels run without PyTorch.</p>
 python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>jax<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 </pre></div>
 </div>
+<p>The native wheel requires <code class="docutils literal notranslate"><span class="pre">jaxlib</span></code> at least as new as the one that supplied
+its XLA headers. If you need JAX 0.11.2, use <code class="docutils literal notranslate"><span class="pre">jax==0.11.2</span></code> in the build
+command above. For several environments, build with the oldest JAX version
+you plan to use.</p>
 <p>Install the three wheels together in a fresh environment for <strong>JAX only</strong>, or
 in your PyTorch environment for <strong>both</strong>. Use the same platform and Python
 version as the build environment.</p>
