@@ -332,7 +332,8 @@ def _val5_indices(pose):
 
 def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
     store_cls = api.score.EnergyTensorStore
-    store_cls.from_poses(tmp_path, {"a": pose, "b": pose}, optimize_hydrogens=False)
+    poses = {"a": pose, "b": pose, "unmapped": pose}
+    store_cls.from_poses(tmp_path, poses, optimize_hydrogens=False)
     with backend.double_precision(), store_cls(tmp_path, device=device) as store:
         bound = store["a"]
         h = backend.numpy(bound.heavy_coords(pose)).astype(np.float64)
@@ -351,31 +352,49 @@ def test_methyl_order_is_per_sample(backend, api, pose, device, tmp_path):
         other, flipped = evaluate(bound, backend.array(h[swap]))
 
         def normalized(x):
-            return store.score_batch(["a", "b", "a"], x, methyl_branches=branches)
+            keys = ["a", "b", "unmapped", "a"]
+            return store.score_batch(keys, x, methyl_branches=branches)
 
-        result = evaluate(normalized, backend.array(np.stack([h, h, h[swap]])))
-        expected = ([e.item(), other.item(), e.item()], [g, flipped[swap], g[swap]])
+        result = evaluate(normalized, backend.array(np.stack([h, h, h[swap], h[swap]])))
+        expected = (
+            [e.item(), other.item(), other.item(), e.item()],
+            [g, flipped[swap], flipped, g[swap]],
+        )
         _compare(result, expected, rtol=1e-5, atol=1e-8)
 
 
 def test_methyl_branches_partial_mapping_and_list_cache(
-    api, backend, device, tmp_path, pose
+    api, backend, device, tmp_path, pose, monkeypatch
 ):
     gly = api.extended_pose_stack_from_sequences(["GGG"], device=device)
     poses = {"gly": gly, "ubq": pose}
     store_cls = api.score.EnergyTensorStore
     store_cls.from_poses(tmp_path, poses, optimize_hydrogens=False)
     with store_cls(tmp_path, device=device) as store:
-        coords = [store[k].heavy_coords(p) for k, p in poses.items()]
-        branches = {"ubq": [api.io.MethylBranch("VAL", _val5_indices(pose), 1)]}
         keys = list(poses)
-        first = store.score_batch(keys, coords, methyl_branches=branches)
-        cached = store._gpu_cache["ubq"][1]._methyl
-        assert cached is not None
-        second = store.score_batch(keys, coords, methyl_branches=branches)
-        assert store._gpu_cache["ubq"][1]._methyl is cached
-        backend.assert_close(first, second)
-        backend.assert_close(first[:1], store.score("gly", coords[0]))
+        plans = store.acquire_batch(keys)
+        coords = [plans[k].heavy_coords(p) for k, p in poses.items()]
+        branches = {"ubq": [api.io.MethylBranch("VAL", _val5_indices(pose), 1)]}
+        expected, _ = api.io.normalize_methyl_branches(
+            coords[1], plans["ubq"].source_heavy_to_packed, tuple(branches["ubq"])
+        )
+        assert not np.array_equal(backend.numpy(expected), backend.numpy(coords[1]))
+        evaluate = store._evaluate_batch
+        cached = []
+
+        # Check the permutation exactly before CUDA reductions can round differently.
+        def check_order(keys, bounds, heavies, seeds, **options):
+            backend.assert_close(heavies[0], coords[0])
+            backend.assert_close(heavies[1], expected)
+            assert bounds[0]._methyl is None
+            cached.append(bounds[1]._methyl)
+            return evaluate(keys, bounds, heavies, seeds, **options)
+
+        monkeypatch.setattr(store, "_evaluate_batch", check_order)
+        store.score_batch(keys, coords, methyl_branches=branches)
+        store.score_batch(keys, coords, methyl_branches=branches)
+        first, second = cached
+        assert first is not None and second is first
 
 
 @pytest.mark.parametrize("optimize", [False, True])
