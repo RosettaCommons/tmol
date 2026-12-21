@@ -16,7 +16,7 @@ from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     FUSED_PAIR_NAMES,
     PairTopology,
-    PLAN_BONDED_SPECS,
+    PLAN_BONDED_BITS,
     PLAN_SPATIAL,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
@@ -34,8 +34,6 @@ from tmol_core.scoring.plan import (
 from tmol_core.scoring.score_record import (
     ScoreRecord,
     NA_PARAMETER_SLOTS,
-    PAIR_LAYOUT,
-    RESIDUE_NAMES,
     score_term_class,
     score_topology,
     term_channel_count,
@@ -72,7 +70,6 @@ from tmol_jax.score._native import (
 )
 from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.terms import (
-    NonbondedState,
     NaTorsionTermState,
     pose_block_neighbors,
     radial_payload,
@@ -297,11 +294,7 @@ class _JaxRotamerScorer:
         common = next(iter(by_name.values()))[0]["common"]
         self.rot = rot = RotamerScoreInputs(*(dec(x, "i32") for x in common))
 
-        for name, layout in PAIR_LAYOUT.items():
-            if name in by_name:
-                slot = {"lk_ball": 1, "hbond": 3}.get(layout, 2)
-                self._n_atoms = dec(by_name[name][0]["arguments"][slot], "i32")
-                break
+        self._n_atoms = None
 
         fuse_nb = all(name in by_name for name in FUSED_PAIR_NAMES)
         precise = "_precise" if self.is_gpu else ""
@@ -311,6 +304,10 @@ class _JaxRotamerScorer:
             p = term["arguments"]
             cls = score_term_class(EnergyTerm, cname)
             family = cls._execution_family
+            layout = cls._native.pair_layout if cls._native else None
+            if layout and self._n_atoms is None:
+                slot = {"lk_ball": 1, "hbond": 3}.get(layout, 2)
+                self._n_atoms = dec.index(p[slot])
             if fuse_nb and cname in FUSED_PAIR_NAMES:
                 if cname != FUSED_PAIR_NAMES[0]:
                     continue
@@ -331,8 +328,8 @@ class _JaxRotamerScorer:
                     _SparseScore(target, 1, params, reach),
                     (1.0,),
                 )
-            elif cname in PAIR_LAYOUT:
-                params = dec.pair(PAIR_LAYOUT[cname], common, p)
+            elif layout:
+                params = dec.pair(layout, common, p)
                 state = _SparseScore.pair(
                     cls,
                     params,
@@ -361,7 +358,7 @@ class _JaxRotamerScorer:
                 params = dec.native(cname, p)
                 dummy = jax.device_put(np.zeros((n_rot_atoms, 3), np.float32), dev)
                 add(sparse_bonded_scores, _bind_connection(rot, cls, params, dummy), tw)
-            elif cname == "NaTorsion":
+            elif family == "na_torsion":
                 if not bool(dec.raw(p[0])):
                     continue
                 params, attrs = dec.na_torsion(p)
@@ -370,7 +367,7 @@ class _JaxRotamerScorer:
                     (params, tuple(attrs.items()), rot.pose_for_rot),
                     tw,
                 )
-            elif cname in RESIDUE_NAMES:
+            elif family == "residue":
                 per_type = np.asarray(dec.raw(p[2]), dtype=np.float32)
                 state = _residue_state(
                     per_type, dec.raw(common[6]), dec.raw(common[5]), dev
@@ -406,32 +403,25 @@ class _JaxRotamerScorer:
 def _bind_pose_term(term, dec):
     """Prepare standalone channels before a JAX transform can trace any tables."""
     cname = term["name"]
-    if term["zero"] or (cname == "NaTorsion" and not dec.raw(term["arguments"][0])):
+    cls = score_term_class(EnergyTerm, cname)
+    family = cls._execution_family
+    if term["zero"] or (family == "na_torsion" and not dec.raw(term["arguments"][0])):
         width = term_channel_count(term)
         return lambda x, _: (zero_scores(x, x.shape[:1]),) * width
     cp, p = term["common"], term["arguments"]
-    is_gpu = dec.device.platform == "gpu"
-    cls = score_term_class(EnergyTerm, cname)
-    if cls._native is not None:
-        register(cls._target)
-    layout = PAIR_LAYOUT.get(cname)
-    if layout:
-        params = dec.pair(layout, cp, p)
-        if layout == "hbond":
-            state = PreciseTermState(params, is_gpu)
-        else:
-            state = NonbondedState(
-                params, float(term["cutoff"]), is_gpu and layout != "elec"
-            )
+    if cls._native and cls._native.pair_layout:
+        params = dec.pair(cls._native.pair_layout, cp, p)
+        state = cls._bind_pair(params, dec.device, float(term["cutoff"]))
         return lambda x, nb: cls.evaluate(state, x, neighbors=nb).values()
     if cls._native is not None:
+        register(cls._target)
         state = (*dec.many(cp, (0, 2, 3), "i32"), *dec.native(cname, p))
-        if cls._native.family != "connection":
-            state = PreciseTermState(state, is_gpu)
-    elif cname == "NaTorsion":
+        if family != "connection":
+            state = PreciseTermState(state, dec.device.platform == "gpu")
+    elif family == "na_torsion":
         register("tmol_na_torsion")
         state = dec.na_torsion(p)
-    elif cname in RESIDUE_NAMES:
+    elif family == "residue":
         state = dec.flat_float(p[1])
     else:
         raise ValueError(f"Unsupported whole-pose term {cname}")
@@ -489,11 +479,9 @@ def _build_jax_plan_operands(
         payloads[PLAN_LK_BALL] = dec.lk_ball(args["lk_ball"], fused=True)
     if term_mask & PLAN_HBOND:
         payloads[PLAN_HBOND] = dec.hbond(args["hbond"])
-    for spec in PLAN_BONDED_SPECS:
-        if term_mask & spec.bit:
-            payloads[spec.bit] = dec.native(
-                term_name(spec.key), args[spec.key], fused=True
-            )
+    for key, bit in PLAN_BONDED_BITS.items():
+        if term_mask & bit:
+            payloads[bit] = dec.native(term_name(key), args[key], fused=True)
     head, tail, flags = assemble_plan_operands(
         header=header,
         term_mask=term_mask,

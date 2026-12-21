@@ -63,6 +63,7 @@ def test_stock_term_contract(backend):
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
         assert term.class_name() == channels.term_name(key)
+        assert channels.TERM_KEY_BY_NAME[term.class_name()] == key
         assert (
             tuple(st.name for st in term.score_types()) == channels.TERM_CHANNELS[key]
         )

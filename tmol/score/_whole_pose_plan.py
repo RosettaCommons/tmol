@@ -15,7 +15,7 @@ from tmol.score.common._scoring_module import (
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.channels import NATIVE_SCORES
 from tmol_core.scoring.plan import (
-    PLAN_BONDED_SPECS,
+    PLAN_BONDED_BITS,
     PLAN_GENBONDED,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
@@ -59,13 +59,13 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
     return torch.nn.functional.pad(t, pad, value=fill).contiguous()
 
 
-def _bonded_payload(module, spec, ports):
-    start = 1 + NATIVE_SCORES[spec.key].block_type_prefix
+def _bonded_payload(module, key, ports):
+    start = 1 + NATIVE_SCORES[key].block_type_prefix
     tables = getattr(module, "_plan_parameters", module.term_parameters)
     params = tables[start : module._movable_blocks_slot]
     table = _pad_dim1(_i32(params[0]), ports, -1)
     arrays = [_f_or_i32(t) for t in params[1:]]
-    if spec.bit == PLAN_GENBONDED:
+    if PLAN_BONDED_BITS[key] == PLAN_GENBONDED:
         for i in (5, 6):
             arrays[i] = _pad_dim1(arrays[i], ports, 0)
     return (table, *arrays)
@@ -369,11 +369,9 @@ class WholePosePlan:
             for key, bit in (("lk_ball", PLAN_LK_BALL), ("hbond", PLAN_HBOND)):
                 if term_mask & bit:
                     payloads[bit] = _hydrogen_bond_payload(by_key[key][0], bit, ports)
-            for spec in PLAN_BONDED_SPECS:
-                if term_mask & spec.bit:
-                    payloads[spec.bit] = _bonded_payload(
-                        by_key[spec.key][0], spec, ports
-                    )
+            for key, bit in PLAN_BONDED_BITS.items():
+                if term_mask & bit:
+                    payloads[bit] = _bonded_payload(by_key[key][0], key, ports)
         except _UnsupportedPlan:
             return None
         head, tail, flags = assemble_plan_operands(

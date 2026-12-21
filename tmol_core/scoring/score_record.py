@@ -3,10 +3,9 @@
 from tmol_core.scoring.channels import (
     MOVABLE_BLOCK_TERMS,
     NATIVE_SCORES,
-    PAIR_LAYOUTS,
     RESIDUE_SCORES,
     TERM_CHANNELS,
-    term_name,
+    TERM_KEY_BY_NAME,
 )
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
@@ -28,13 +27,6 @@ def _check_na_arguments(count):
         )
 
 
-_TERM_KEYS = {
-    term_name(key): key for key in (*NATIVE_SCORES, *RESIDUE_SCORES, "na_torsion")
-}
-PAIR_LAYOUT = {term_name(key): layout for key, layout in PAIR_LAYOUTS.items()}
-RESIDUE_NAMES = frozenset(map(term_name, RESIDUE_SCORES))
-MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
-
 # Global tables and additional palette tables by argument layout. Terms using
 # an existing layout inherit its sharing policy, including new pair potentials.
 _SHARED_SLOTS = {
@@ -46,16 +38,21 @@ _SHARED_SLOTS = {
 }
 
 
-def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozenset[int]:
+def _term_key(name):
+    key = TERM_KEY_BY_NAME.get(name)
+    if key in NATIVE_SCORES or key in RESIDUE_SCORES or key == "na_torsion":
+        return key
+    raise ValueError(f"Unsupported score kernel: {name}")
+
+
+def _shared_slots(key: str, count: int, share_blocks: bool) -> frozenset[int]:
     """Indices into the on-disk argument list, shared by both exporters."""
-    if name == "NaTorsion":
+    if key == "na_torsion":
         _check_na_arguments(count)
         return frozenset(NA_PARAMETER_SLOTS)
-    if name in RESIDUE_NAMES:
+    if key in RESIDUE_SCORES:
         return frozenset((2,)) if share_blocks else frozenset()
-    spec = NATIVE_SCORES.get(_TERM_KEYS.get(name))
-    if spec is None:
-        return frozenset()
+    spec = NATIVE_SCORES[key]
     if spec.family in ("bonded", "connection", "dunbrack"):
         # All tables following the pose connections can share a palette.
         if share_blocks:
@@ -65,12 +62,6 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
         spec.pair_layout or spec.family, ((), ())
     )
     return frozenset((*global_args, *block_args) if share_blocks else global_args)
-
-
-def _term_key(name):
-    if name not in _TERM_KEYS:
-        raise ValueError(f"Unsupported score kernel: {name}")
-    return _TERM_KEYS[name]
 
 
 def score_term_class(base, name):
@@ -121,10 +112,11 @@ class ScoreRecord:
             raise ValueError("Incompatible tensor scoring schema or runtime")
         for term in state["terms"]:
             name = term["name"]
-            width = len(TERM_CHANNELS[_term_key(name)])
+            key = _term_key(name)
+            width = len(TERM_CHANNELS[key])
             if term_channel_count(term) != width:
                 raise ValueError(f"{name} requires {width} score channels")
-            if name == "NaTorsion" and not term["zero"]:
+            if key == "na_torsion" and not term["zero"]:
                 _check_na_arguments(len(term["arguments"]))
 
     def _encode(self, value, shared=False, *, slot=None):
@@ -144,8 +136,9 @@ class ScoreRecord:
 
     def term(self, name, channels, common, args, cutoff, n_atoms):
         # A pose's trailing mobility mask is local even for a shared palette.
-        count = len(args) - int(not self.rotamers and name in MOVABLE_NAMES)
-        shared = shared_score_arguments(name, count, self.share_blocks)
+        key = _term_key(name)
+        count = len(args) - int(not self.rotamers and key in MOVABLE_BLOCK_TERMS)
+        shared = _shared_slots(key, count, self.share_blocks)
         entry = {
             "name": name,
             "zero": False,

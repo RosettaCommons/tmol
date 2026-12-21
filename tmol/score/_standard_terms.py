@@ -55,12 +55,11 @@ from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring import constraints as _cphys
-from tmol_core.scoring.backbone_torsion import (  # noqa: F401
+from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionBlockTypeParams,
     BackboneTorsionPackedBlockTypesParams,
 )
-from tmol_core.scoring.cartbonded import (  # noqa: F401
-    CROSS_RES_PREFIX,
+from tmol_core.scoring.cartbonded import (
     CartBondedBlockAnnotations,
     CartBondedPackedData,
     CartBondedPreparation,
@@ -71,27 +70,23 @@ from tmol_core.scoring.disulfide import (
     DisulfidePreparation,
     disulfide_connections,
 )
-from tmol_core.scoring.dunbrack_topology import (  # noqa: F401
+from tmol_core.scoring.dunbrack_topology import (
     DunbrackBlockAttrs,
-    _empty_dunbrack_attrs,
     dunbrack_torsion,
     pack_dunbrack_blocks,
     pack_dunbrack_field,
     prepare_dunbrack_block,
 )
-from tmol_core.scoring.elec import (  # noqa: F401
-    ElecBlockGeometry as _BlockGeometry,
+from tmol_core.scoring.elec import (
     ElecBlockParameters as _BlockParameters,
     charge_override_settings,
     native_elec_global_parameters,
     pack_elec_parameters,
     prepare_elec_block,
 )
-from tmol_core.scoring.genbonded import (  # noqa: F401
-    MAX_HIER_DEPTH,
+from tmol_core.scoring.genbonded import (
     GenBondedPreparation,
     has_generic_atoms,
-    _linear_centers,
 )
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
@@ -116,13 +111,7 @@ from tmol_core.scoring.lk_ball import (
     pack_lk_ball_blocks,
     prepare_lk_ball_block,
 )
-from tmol_core.scoring.metal import (  # noqa: F401
-    MAX_INTERNAL_METALS,
-    NOT_A_SITE,
-    NO_VIRTUAL,
-    MetalCoordinationPreparation,
-    validate_donors,
-)
+from tmol_core.scoring.metal import MetalCoordinationPreparation
 from tmol_core.scoring.plan import (
     RotamerScoreInputs,
     elec_tables,
@@ -186,14 +175,17 @@ def _direct_pair_args(args, prepare):
     return args
 
 
-# ---------------------------------------------------------------------------
-# LJLK
-# ---------------------------------------------------------------------------
-
-
-class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
-    _term_key = "ljlk"
+class _PairEnergyTerm(AtomTypeDependentTerm):
     _rotamer_dispatch_key = "sphere_overlap"
+    _shared_rotamer_dispatch = True
+
+    def get_block_neighbor_cutoff(self) -> float:
+        return self._max_dis
+
+
+class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
+    _term_key = "ljlk"
+    _shared_rotamer_dispatch = False
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
     tile_size: int = LJLK_TILE_SIZE
@@ -226,9 +218,6 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
                 self.rosetta_typed,
             ),
         )
-
-    def get_block_neighbor_cutoff(self) -> float:
-        return self._max_dis
 
     def setup_block_type(
         self, block_type: RefinedResidueType
@@ -321,11 +310,6 @@ class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, BondDependentTerm):
         ]
 
 
-# ---------------------------------------------------------------------------
-# Elec
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class _PackedElecParameters:
     rosetta_typed: frozenset
@@ -348,10 +332,8 @@ def _elec_key(key, block_types):
     return AnnotationKey(key.sources, key.settings + settings) if settings else key
 
 
-class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
+class ElecEnergyTerm(_PairEnergyTerm, BondDependentTerm):
     _term_key = "elec"
-    _rotamer_dispatch_key = "sphere_overlap"
-    _shared_rotamer_dispatch = True
     score_only_in_no_grad = True
     param_resolver: ElecParamResolver
 
@@ -378,9 +360,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
         self._scoring_global_params = None
         self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
-
-    def get_block_neighbor_cutoff(self) -> float:
-        return self._max_dis
 
     def setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters:
         super().setup_block_type(block_type)
@@ -490,11 +469,6 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
 
 
-# ---------------------------------------------------------------------------
-# HBond
-# ---------------------------------------------------------------------------
-
-
 def _hbond_bases(common, connections, bonds, tiles, is_hydrogen):
     args = (
         *common[:2],
@@ -528,10 +502,8 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
     )
 
 
-class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
+class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     _term_key = "hbond"
-    _rotamer_dispatch_key = "sphere_overlap"
-    _shared_rotamer_dispatch = True
     tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
@@ -547,9 +519,6 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         self._max_dis = _score_bridge("hbond_neighbor_reach")()
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
-
-    def get_block_neighbor_cutoff(self) -> float:
-        return self._max_dis
 
     @classmethod
     def _prepared_kernels(cls):
@@ -676,11 +645,6 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         return self._hbond_attrs(pose_stack, rotamer_set)
 
 
-# ---------------------------------------------------------------------------
-# LKBall
-# ---------------------------------------------------------------------------
-
-
 def _lk_ball_args(common, params, pairs):
     # The first 20 parameters generate waters. Scoring reuses their connection tables.
     return (*common, params[0], *params[20:22], *params[1:4], *params[22:29], pairs)
@@ -730,10 +694,8 @@ class _LKBallRotamers:
         )
 
 
-class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
+class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     _term_key = "lk_ball"
-    _rotamer_dispatch_key = "sphere_overlap"
-    _shared_rotamer_dispatch = True
     tile_size: int = HBondDependentTerm.tile_size
     ljlk_param_resolver: LJLKParamResolver
 
@@ -772,9 +734,6 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         self._lk_ball_water_gen_global_params = torch.from_numpy(
             native_water_gen_global_parameters(gp)
         ).to(device)
-
-    def get_block_neighbor_cutoff(self) -> float:
-        return self._max_dis
 
     @classmethod
     def _prepared_kernels(cls):
@@ -924,11 +883,6 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             getattr(pose_stack, "_lk_ball_no_lockstep", False),
             getattr(pose_stack, "_lk_ball_allow_split_backward", False),
         )
-
-
-# ---------------------------------------------------------------------------
-# CartBonded & GenBonded
-# ---------------------------------------------------------------------------
 
 
 class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
@@ -1141,11 +1095,6 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
                 self, pbt, "_genbonded_annotation", self._packed_annotation_key
             ),
         ]
-
-
-# ---------------------------------------------------------------------------
-# BackboneTorsion, Disulfide, Dunbrack, MetalCoordination, Ref
-# ---------------------------------------------------------------------------
 
 
 class BackboneTorsionEnergyTerm(EnergyTerm):
@@ -1542,11 +1491,6 @@ def _eval_residue_energy_for_rotamers(*args):
     return _coordinate_independent_score(rot_coords, out.unsqueeze(0)), torch.zeros(
         (0,), dtype=torch.int32, device=dev
     )
-
-
-# ---------------------------------------------------------------------------
-# Constraint
-# ---------------------------------------------------------------------------
 
 
 def _constraint_torsion(tensor: torch.Tensor) -> torch.Tensor:
