@@ -494,11 +494,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.patching</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">ConjugatedGroup</span><span class="p">,</span>
-    <span class="n">_find_conjugated_groups</span><span class="p">,</span>
-    <span class="n">_lockstep_group_for_block</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">_find_conjugated_groups</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -517,16 +513,7 @@
     <span class="n">repeat_local_kinforest</span><span class="p">,</span>
     <span class="n">repeat_local_scan_plan</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.chi</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span>
-    <span class="n">apply_chi_sample_budget</span> <span class="k">as</span> <span class="n">_apply_chi_sample_budget</span><span class="p">,</span>
-    <span class="n">budgeted_chi_samples</span> <span class="k">as</span> <span class="n">_budgeted_chi_samples</span><span class="p">,</span>
-    <span class="n">checked_sample_count</span><span class="p">,</span>
-    <span class="n">chi_depths</span> <span class="k">as</span> <span class="n">_chi_depths</span><span class="p">,</span>
-    <span class="n">chi_moving_roots</span> <span class="k">as</span> <span class="n">_chi_moving_roots</span><span class="p">,</span>
-    <span class="n">n_conformers</span> <span class="k">as</span> <span class="n">_n_conformers</span><span class="p">,</span>
-    <span class="n">sidechain_roots_for_chis</span> <span class="k">as</span> <span class="n">_sc_roots_for_chis</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.chi</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">cached_group_sampling_topology</span><span class="p">,</span>
     <span class="n">group_torsion_nodes</span><span class="p">,</span>
@@ -545,52 +532,20 @@
     <span class="n">prepare_dunbrack_sampler_residue</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.fingerprint</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">AtomFingerprint</span><span class="p">,</span>
-    <span class="n">MCFingerprint</span><span class="p">,</span>
-    <span class="n">MCFingerprints</span><span class="p">,</span>
-    <span class="n">_mainchain_region</span><span class="p">,</span>
-    <span class="n">_mc_inds_for_chiral_mc_atom</span><span class="p">,</span>
     <span class="n">annotate_residue_type_with_sampler_fingerprints</span> <span class="k">as</span> <span class="n">_annotate_residue_type_with_sampler_fingerprints</span><span class="p">,</span>  <span class="c1"># noqa: E501</span>
     <span class="n">create_mainchain_fingerprint</span><span class="p">,</span>
     <span class="n">create_non_sidechain_fingerprint</span><span class="p">,</span>
-    <span class="n">fingerprint_mapping_layout</span><span class="p">,</span>
-    <span class="n">pack_fingerprint_rows</span><span class="p">,</span>
     <span class="n">prepare_pbt_atom_copy_plan</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">PackedRotamerKintree</span><span class="p">,</span>
-    <span class="n">RotamerKintree</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">,</span>
-    <span class="n">pack_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_block_group_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_rotamer_kinematics</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">CHI_STEPS</span><span class="p">,</span>
-    <span class="n">MAX_SYN_WELL</span><span class="p">,</span>
-    <span class="n">annotate_na_sampler_residue</span><span class="p">,</span>
-    <span class="n">expanded_samples</span> <span class="k">as</span> <span class="n">_expanded_samples</span><span class="p">,</span>
-    <span class="n">na_chi_counts</span><span class="p">,</span>
-    <span class="n">pack_na_sampler_params</span><span class="p">,</span>
-    <span class="n">proton_combinations</span> <span class="k">as</span> <span class="n">_proton_combinations</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">OptHSamplerPackedBlockTypeCache</span><span class="p">,</span>
-    <span class="n">OptHSamplerRTCache</span><span class="p">,</span>
-    <span class="n">_build_empty_proton_cache</span><span class="p">,</span>
-    <span class="n">_compute_nhq_downstream_kfo</span><span class="p">,</span>
-    <span class="n">annotate_opth_residue</span><span class="p">,</span>
-    <span class="n">opth_builds_residue</span><span class="p">,</span>
-    <span class="n">opth_sampling_counts</span><span class="p">,</span>
-    <span class="n">opth_sampling_fill</span><span class="p">,</span>
-    <span class="n">opth_sampling_proton</span><span class="p">,</span>
-    <span class="n">pack_opth_metadata</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_sampling_proton</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">ChiSampler</span><span class="p">,</span>
-    <span class="n">ConformerSample</span><span class="p">,</span>
-    <span class="n">ConformerSampler</span><span class="p">,</span>
     <span class="n">ConjugatedChiSamplerBase</span><span class="p">,</span>
     <span class="n">ConjugatedSCSampler</span><span class="p">,</span>
     <span class="n">FallbackSampler</span><span class="p">,</span>
@@ -600,17 +555,13 @@
     <span class="n">OptHSamplerBase</span><span class="p">,</span>
     <span class="n">SidechainSampler</span><span class="p">,</span>
     <span class="n">_check_task_sample_budget</span><span class="p">,</span>
-    <span class="n">_checked_sample_count</span><span class="p">,</span>
     <span class="n">_sampler_for_task</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sampling_request</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">backbone_dihedral_indices</span><span class="p">,</span>
     <span class="n">build_dunbrack_request</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sidechain</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">sidechain_atoms_from_parents</span> <span class="k">as</span> <span class="n">_bfs_sidechain_atoms_jit</span><span class="p">,</span>
-    <span class="n">sidechain_region</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sidechain</span><span class="w"> </span><span class="kn">import</span> <span class="n">sidechain_region</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
