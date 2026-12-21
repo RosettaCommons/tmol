@@ -4,6 +4,7 @@
 #include <vector>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/counting.hh>
 #include <tmol/score/common/uaid_util.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 
@@ -2750,44 +2751,28 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   int const max_n_input_conn_types = bt_uaid_for_torsion.size(1);
   int const max_n_torsions = bt_uaid_for_torsion.size(2);
   int const max_n_atoms_per_block = move_atom_dof.size(2);
-  int const max_n_atoms_per_pose = max_n_atoms_per_pose_in;  // HACK!
+  using score::common::checked_dispatch_product;
+  int const max_n_atoms_per_pose = score::common::checked_dispatch_size(
+      max_n_atoms_per_pose_in, "minimizer map pose width");
+  int const n_pose_atoms = checked_dispatch_product(
+      n_poses, max_n_atoms_per_pose, "minimizer map atoms");
+  int const n_pose_blocks =
+      checked_dispatch_product(n_poses, n_blocks, "minimizer map blocks");
+  int const n_torsions_total = checked_dispatch_product(
+      n_pose_blocks, max_n_torsions, "minimizer map torsions");
+  int const n_jumps = checked_dispatch_product(
+      n_poses, max_n_jumps_per_pose, "minimizer map jumps");
+  int const n_block_atoms = checked_dispatch_product(
+      n_pose_blocks, max_n_atoms_per_block, "minimizer map block atoms");
 
   auto pose_atom_ordered_minimizer_map_t =
-      Pack<bool, 2, D>::zeros({n_poses * max_n_atoms_per_pose, 9});
+      Pack<bool, 2, D>::zeros({n_pose_atoms, 9});
   auto pose_atom_ordered_minimizer_map = pose_atom_ordered_minimizer_map_t.view;
   auto minimizer_map_t = Pack<bool, 2, D>::zeros({n_kinforest_atoms, 9});
   auto minimizer_map = minimizer_map_t.view;
 
-  // Step 1:
-  // resolve where all the torsions live on all the blocks.
-  // Dunbrack does this.
-
-  // Step 2: torsions
-  // For each torsion, set move status based on whether it is
-  // mainchain or sidechain: look at all three levels of status
-  // and pick the one that is most restrictive
-
-  // Step 3: jumps
-  // For each jump, set its move status based on all three
-  // levels of status and pick the one that's most restrictive
-
-  // Step 4: root jumps
-  // For each residue, determine if it's a root jump, and if so,
-  // activate its jump-atom DOFs according to the
-  // "move_all_root_jumps", "moove_root_jumps," and "move_root_jump_dof"
-  // instructions.
-
-  // Step 5: atoms
-  // For each DOF on each atom, look at whether the "move_atom_dof"
-  // parameter has been set, and if so, override whatever else has
-  // been set for that DOF.
-
-  // Step 6: reindex
-  // Finally, map the DOFs from their pose-stack order to their kinforest
-  // order in the minimizer_map tensor; while doing this, override any
-  // setting for if keep_dof_fixed is set to true.
-
-  // Step 1:
+  // Resolve torsions before setting freedom in pose order. Explicit atom
+  // choices override torsions and jumps. Fixed DOFs win during reindexing.
   auto atom_for_torsion_t =
       Pack<Int, 4, D>::full({n_poses, n_blocks, max_n_torsions, 2}, -1);
   auto atom_for_torsion = atom_for_torsion_t.view;
@@ -2829,9 +2814,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   });
 
   DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * n_blocks * max_n_torsions, resolve_torsion_location);
+      mgr, n_torsions_total, resolve_torsion_location);
 
-  // Step 2:
   auto set_torsion_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / (n_blocks * max_n_torsions);
     i = i - pose * n_blocks * max_n_torsions;
@@ -2901,9 +2885,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     }
   });
   DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * n_blocks * max_n_torsions, set_torsion_freedom);
+      mgr, n_torsions_total, set_torsion_freedom);
 
-  //  Step 3:
   auto set_jump_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / max_n_jumps_per_pose;
     int const jump = i % max_n_jumps_per_pose;
@@ -2931,10 +2914,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       }
     }
   });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_jumps_per_pose, set_jump_freedom);
+  DeviceDispatch<D>::template forall<launch_t>(mgr, n_jumps, set_jump_freedom);
 
-  //  Step 4:
   auto set_root_jump_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / n_blocks;
     int const block = i % n_blocks;
@@ -2962,9 +2943,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     }
   });
   DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * n_blocks, set_root_jump_freedom);
+      mgr, n_pose_blocks, set_root_jump_freedom);
 
-  // Step 5:
   auto set_atom_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / (n_blocks * max_n_atoms_per_block);
     i = i - pose * n_blocks * max_n_atoms_per_block;
@@ -2981,14 +2961,11 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     }
   });
   DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * n_blocks * max_n_atoms_per_block, set_atom_freedom);
+      mgr, n_block_atoms, set_atom_freedom);
 
-  // Step 6:
   auto reindex_minimizer_map = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose_atom = kinforest_id[i];
     if (i > 0) {
-      int const pose = pose_atom / max_n_atoms_per_pose;
-      int const atom = pose_atom % max_n_atoms_per_pose;
       for (int dof = 0; dof < 9; ++dof) {
         if (keep_dof_fixed[i][dof]) {
           minimizer_map[i][dof] = 0;
