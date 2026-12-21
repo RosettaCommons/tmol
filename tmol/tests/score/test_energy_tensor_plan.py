@@ -1,4 +1,4 @@
-"""Torch-specific integration with native packing, autograd and legacy tables."""
+"""Torch-specific integration with native packing, autograd and direct scoring."""
 
 import gc
 import weakref
@@ -490,44 +490,23 @@ def test_lk_ball_direct_calls_match_rendered_tables(
         _check_grad(direct, expected, coords)
 
 
-def test_opth_water_cache_lifetime(torch_device, monkeypatch):
+def test_opth_water_cache_lifetime(torch_device):
     pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch_device)
     packed = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)._opth
     term = next(t for t in packed.scorer.term_modules if t.classname == "LKBall")
-    generate = tmol.score.LKBallEnergyTerm._generate_waters
-    waters = []
-
-    def observe(args):
-        result = generate(args)
-        waters.append(weakref.ref(result))
-        return result
-
-    monkeypatch.setattr(
-        tmol.score.LKBallEnergyTerm, "_generate_waters", staticmethod(observe)
-    )
+    scorer = term.term_score_poses
     with torch.no_grad():
         coords = packed.conformers.build(pose.coords)
         term(coords)
+        first = weakref.ref(scorer._cache[-1])
         term(coords)
-        assert len(waters) == 1 and waters[0]() is not None
+        assert scorer._cache[-1] is first()
         coords.add_(0.01)
         term(coords)
-        assert len(waters) == 2 and waters[0]() is None and waters[1]() is not None
+        assert first() is None
+        second = weakref.ref(scorer._cache[-1])
         del coords
-        assert waters[1]() is None
-
-
-def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
-    pose = pdb_fragment(tmol, DATA / "pdb/1ubq.pdb", torch_device, 10)
-    plan = EnergyTensorPlan.from_pose(pose)
-    ref_bound = plan.bind()
-    for term in plan._state["scoring"]["terms"]:
-        if term["name"] == "HBond":
-            assert len(term["arguments"]) == 23
-            term["arguments"] = term["arguments"][:22]
-    legacy_bound = plan.bind()
-    heavy = ref_bound.heavy_coords(pose).double().requires_grad_()
-    _check_grad(legacy_bound(heavy, seed=7), ref_bound(heavy, seed=7), heavy)
+        assert second() is None
 
 
 def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatch):

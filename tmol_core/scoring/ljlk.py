@@ -5,10 +5,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from tmol_core.scoring.atom_types import atom_type_parameters
-from tmol_core.scoring.tiling import tile_subset_indices
+from .atom_types import atom_type_parameters
 
-LJLK_TILE_SIZE = 32
 LJLK_FIELDS = ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
 
 LJLK_TYPE_FLAGS = (
@@ -21,22 +19,6 @@ LJLK_TYPE_FLAGS = (
 LJLK_GRID_TYPE_FIELDS = LJLK_FIELDS + LJLK_TYPE_FLAGS
 LJLK_NATIVE_TYPE_FIELDS = (*LJLK_GRID_TYPE_FIELDS, "is_hydrogen")
 LJ_HBOND_FIELDS = ("lj_hbond_dis", "lj_hbond_OH_donor_dis", "lj_hbond_hdis")
-
-
-def pack_ljlk_tiles(pbt, tile_size=LJLK_TILE_SIZE, *, blocks=None):
-    """Pack heavy-atom indices for native Torch and portable score records."""
-    if blocks is None:
-        host = pbt.host_data
-        heavy = host.atom_is_real & (host.atom_is_hydrogen == 0)
-        blocks = (tile_subset_indices(np.flatnonzero(row), tile_size) for row in heavy)
-
-    n_tiles = (pbt.max_n_atoms + tile_size - 1) // tile_size
-    counts = np.zeros((pbt.n_types, n_tiles), dtype=np.int32)
-    indices = np.full((pbt.n_types, n_tiles * tile_size), -1, dtype=np.int32)
-    for i, (atoms, sizes) in enumerate(blocks):
-        indices[i, : atoms.size] = atoms
-        counts[i, : sizes.size] = sizes
-    return counts, indices
 
 
 class LJLKOptions:

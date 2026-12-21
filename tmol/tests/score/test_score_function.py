@@ -81,7 +81,12 @@ def test_custom_hbond_pose_call_is_preserved(ubq_pdb, default_database, torch_de
 def test_rendered_pair_tables_are_independent(ubq_pdb, default_database, torch_device):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
     score = ScoreFunction(default_database, device=torch_device)
-    for channel in (ScoreType.fa_elec, ScoreType.hbond, ScoreType.lk_ball):
+    for channel in (
+        ScoreType.fa_ljatr,
+        ScoreType.fa_elec,
+        ScoreType.hbond,
+        ScoreType.lk_ball,
+    ):
         score.set_weight(channel, 1)
     score.pre_work_initialization(pose)
     for term in score.all_terms():

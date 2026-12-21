@@ -13,7 +13,7 @@ import weakref
 import numpy as np
 import pytest
 
-from tests.data import DATA, tile_examples
+from tests.data import DATA
 from tmol_core import backend as backend_registry, relax
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.chemical import default as chem_default, packed, restypes
@@ -46,7 +46,6 @@ from tmol_core.scoring import (
     ljlk,
     metal,
 )
-from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -586,14 +585,6 @@ def test_find_connection_pairs_for_residue_subset_w_errors1(chemistry):
 
 def test_find_connection_pairs_for_residue_subset_w_errors2(chemistry):
     _check_bad_port(chemistry, "dslf", "gslf", "gslf")
-
-
-@tile_examples([0, 1, 2, 3])
-@pytest.mark.parametrize("dtype", [np.int32, np.int64])
-def test_host_tiles(indices, return_args, limit, padded, counts, dtype):
-    values, sizes = tile_subset_indices(np.array(indices, dtype), 8, return_args, limit)
-    np.testing.assert_array_equal(values, np.array(padded, dtype), strict=True)
-    np.testing.assert_array_equal(sizes, np.array(counts, dtype), strict=True)
 
 
 def test_leaf_icoor_can_reference_any_declared_connection():

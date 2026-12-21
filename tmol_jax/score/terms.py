@@ -323,15 +323,6 @@ class _PairEnergyTerm(_NativeEnergyTerm):
         )
 
 
-def radial_payload(layout, tables):
-    """The standalone JAX kernels take connection metadata before atom data."""
-    if layout == "elec":
-        charges, n_conn, conn, inter, intra, flags, gp = tables
-        return n_conn, conn, flags, charges, inter, intra, gp
-    types, n_conn, conn, paths, flags, params, gp = tables
-    return n_conn, conn, flags, types, paths, params, gp
-
-
 class _IndependentNonbondedTerm(_PairEnergyTerm):
     soft_repulsive = False
 
@@ -343,11 +334,9 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
         return _ljlk_chemistry(pose_stack, self.param_db, self.soft_repulsive)
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
-        layout = self._native.pair_layout
         topo = _radial_inputs(pose_stack)
         chem, reach = self._radial_tables(pose_stack)
-        params = (*topo, *radial_payload(layout, chem))
-        return self._bind_pair(params, pose_stack.coords.device, reach)
+        return self._bind_pair((*topo, *chem), pose_stack.coords.device, reach)
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
@@ -452,7 +441,6 @@ def _lk_ball_parameters(pose, database):
     def build_chem():
         def meta():
             hb_b, hb_p = prepare_hbond_metadata(pbt, database)
-            _validate_native_connections(pbt)
             lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
             return hb_p, lk
 

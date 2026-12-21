@@ -12,7 +12,7 @@ from tmol_core.scoring.na_torsion_params import (
     NA_SCALAR_ATTRIBUTE_FIELDS,
 )
 
-TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v1"
+TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v2"
 
 # Both records start with a presence flag and seven topology arrays, then
 # the native parameter tables and scalar attributes.
@@ -33,7 +33,7 @@ _SHARED_SLOTS = {
     "backbone_torsion": (range(9, 13), range(2, 9)),
     "elec": ((9,), range(2, 9)),
     "hbond": (range(18, 21), range(3, 18)),
-    "ljlk": ((10, 11), range(2, 10)),
+    "ljlk": ((8, 9), range(2, 8)),
     "lk_ball": ((16, 17, 18, 19, 27), (*range(1, 16), *range(22, 27))),
 }
 

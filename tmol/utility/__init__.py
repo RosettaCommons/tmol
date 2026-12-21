@@ -5,7 +5,6 @@ from . import _attr  # noqa: F401
 from . import _auto_number  # noqa: F401
 from . import _categorical  # noqa: F401
 from . import _cpp_extension  # noqa: F401
-from . import _cumsum  # noqa: F401
 from ._device import resolve_device  # noqa: F401
 from ._dicttoolz import _vals  # noqa: F401
 from . import _log  # noqa: F401

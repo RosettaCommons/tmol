@@ -20,22 +20,6 @@ struct AtomPairKernel {
   static constexpr int accum_channels = charged ? 0 : channels;
   using Mode = score::common::PairEvaluationMode;
 
-  template <Device D, typename Real, int Rank, typename GradReal = Real>
-  using Context = std::conditional_t<
-      charged,
-      score::elec::potentials::ElecCtxT<
-          score::common::TViewBinder<D>::template View,
-          Real,
-          int32_t,
-          Rank,
-          GradReal>,
-      score::ljlk::potentials::LJLKCtxT<
-          score::common::TViewBinder<D>::template View,
-          Real,
-          int32_t,
-          Rank,
-          GradReal>>;
-
   template <
       Mode M,
       template <Device> class Ops,

@@ -1588,7 +1588,7 @@ inline std::vector<Tensor> pack_build_ig_typed(
   auto [ret, graph, bg_tp, e1_tp, e2_tp] =
       kernels::build_complete_ig<D, Real, Int, TorchPack>(
           mgr,
-          GraphViews<D>{a},
+          TorchViews<D>{a},
           int(chunk_size_in),
           bump_check,
           n_unique_entries,
@@ -1628,7 +1628,7 @@ inline std::vector<Tensor> pack_stream_ig_typed(
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
   using namespace pack::compiled;
-  GraphViews<D> in{a};
+  TorchViews<D> in{a};
   int const cs = int(chunk_size_in);
   LAUNCH_BOX_32;
   if (op == 0) {
@@ -2219,7 +2219,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         max_n_rots_per_pose,
         chunk_size_in,
         n_hitemp_traj,
-        GraphViews<D>{a},
+        TorchViews<D>{a},
         to_ref(seeds),
         D == Device::CPU ? native::get_num_threads() : 1,
         [](int64_t begin, int64_t end, int64_t grain, auto fn) {

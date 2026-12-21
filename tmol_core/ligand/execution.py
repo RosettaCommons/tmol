@@ -73,7 +73,7 @@ class ConformerExecution(Protocol):
 
 
 def make_frontend_execution_decorator(
-    get_default_param_db, get_conformer_execution, get_ordering_cls
+    get_default_param_db, conformer_execution, ordering_cls
 ):
     """Build a frontend decorator supplying param_db, conformer executor, and ordering."""
     from functools import wraps
@@ -84,7 +84,6 @@ def make_frontend_execution_decorator(
     )
 
     def _convert_ordering(result):
-        ordering_cls = get_ordering_cls()
         if isinstance(result, CoreCanonicalOrdering) and not isinstance(
             result, ordering_cls
         ):
@@ -109,12 +108,9 @@ def make_frontend_execution_decorator(
                 bound.arguments["param_db"] = get_default_param_db()
             exec_obj = bound.arguments.get("conformer_execution")
             if exec_obj is None:
-                exec_obj = get_conformer_execution()
-            if (
-                "conformer_execution" in sig.parameters
-                and bound.arguments.get("conformer_execution") is None
-            ):
-                bound.arguments["conformer_execution"] = exec_obj
+                exec_obj = conformer_execution
+                if "conformer_execution" in sig.parameters:
+                    bound.arguments["conformer_execution"] = exec_obj
             if (
                 "atom_array_reader" in sig.parameters
                 and bound.arguments.get("atom_array_reader") is None

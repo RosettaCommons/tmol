@@ -56,6 +56,18 @@ static_assert(sizeof(bool) == 1);
 FORALL_SCALAR_TYPES_EXCEPT_HALF(SCALAR_VIEW)
 #undef SCALAR_VIEW
 
+// Packed records occupy one trailing dimension, measured in primitive
+// scalar slots. On Metal a DoubleFloat coefficient occupies two float slots.
+template <template <typename> class Record, typename T>
+struct PackedTensorView : enable_tensor_view<T> {
+  using Primitive = typename enable_tensor_view<T>::PrimitiveType;
+  static_assert(sizeof(Record<T>) % sizeof(Primitive) == 0);
+  static constexpr int nconsumed_dims = 1;
+  static constexpr int consumed_dims(int i) {
+    return i == 0 ? sizeof(Record<T>) / sizeof(Primitive) : 0;
+  }
+};
+
 // tmol::portable::Mat mirrors Eigen's fixed-size layout and is the element
 // type of tmol's device-side tensors. Mat<T, M, 1> consumes one [M] dimension,
 // Mat<T, M, N> consumes two.

@@ -1,6 +1,7 @@
 """Torch numerical execution for shared ligand distance geometry."""
 
 import contextlib
+from functools import partial
 import sys
 import numpy as np
 import torch
@@ -22,24 +23,8 @@ class _TorchRefinement:
 _OPERATIONS = _TorchRefinement()
 
 
-def _parameters(L0, U0, L, U, components, chirals):
-    return _refinement.prepare_refinement(
-        L0,
-        U0,
-        L,
-        U,
-        components,
-        chirals,
-        index_array=lambda a: torch.as_tensor(a, dtype=torch.long),
-        float_array=lambda a: torch.as_tensor(a, dtype=TORCH_DTYPE),
-    )
-
-
 def __getattr__(name):
     return getattr(_core, name)
-
-
-TORCH_DTYPE = torch.float32
 
 
 @contextlib.contextmanager
@@ -99,7 +84,9 @@ class _LigandLBFGS:
 
 
 class _TorchConformerExecution:
-    prepare = staticmethod(_parameters)
+    index_array = staticmethod(partial(torch.as_tensor, dtype=torch.long))
+    float_array = staticmethod(partial(torch.as_tensor, dtype=torch.float32))
+    double_array = staticmethod(partial(torch.as_tensor, dtype=torch.float64))
     to_numpy = staticmethod(lambda coordinates: coordinates.detach().numpy())
 
     @staticmethod
@@ -108,14 +95,6 @@ class _TorchConformerExecution:
             np.ascontiguousarray(values),
             dtype=torch.float32 if dtype == np.float32 else torch.float64,
             requires_grad=True,
-        )
-
-    @staticmethod
-    def prepare_planar(target_pairs):
-        return (
-            torch.tensor([p[0] for p in target_pairs]),
-            torch.tensor([p[1] for p in target_pairs]),
-            torch.tensor([p[2] for p in target_pairs], dtype=torch.double),
         )
 
     @staticmethod

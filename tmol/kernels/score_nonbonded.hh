@@ -369,25 +369,12 @@ void bind_independent_ctx(
   c.pose_stack_near_blocks = p.near_blocks;
   c.pose_stack_inter_block_bondsep = p.bondsep;
   c.block_type_n_atoms = p.type_n_atoms;
-  c.block_type_n_interblock_bonds = in(t0, {p.types});
-  c.block_type_atoms_forming_chemical_bonds = in(t0 + 1, {p.types, p.ports});
-  c.block_type_all_atoms_ligand_typed = in(t0 + 2, {p.types});
   c.max_n_blocks = p.blocks;
-  if constexpr (Electrostatic) {
-    c.block_type_partial_charge = in(t0 + 3, {p.types, -1});
-    auto w = c.block_type_partial_charge.size(1);
-    c.block_type_inter_repr_path_distance = in(t0 + 4, {p.types, w, w});
-    c.block_type_intra_repr_path_distance = in(t0 + 5, {p.types, w, w});
-    c.global_params = in(t0 + 6, {1});
-  } else {
+  if constexpr (!Electrostatic) {
     c.pose_ind_for_rot = p.pose_ind;
     c.first_rot_block_type = p.first_type;
-    c.block_type_atom_types = in(t0 + 3, {p.types, -1});
-    auto w = c.block_type_atom_types.size(1);
-    c.block_type_path_distance = in(t0 + 4, {p.types, w, w});
-    c.type_params = in(t0 + 5, {-1});
-    c.global_params = in(t0 + 6, {1});
   }
+  bind_radial_tables<Electrostatic>(c, in.tail(t0));
 }
 
 template <class Pair, bool PreciseGradient = false>
@@ -410,7 +397,7 @@ struct IndependentNonbondedKernel : KernelBase {
     constexpr bool precise = PreciseGradient && std::is_same_v<Real, float>;
     using GradReal = std::conditional_t<precise, double, Real>;
     auto p = bind_nonbonded_pose<D, Real>(k, 16, channels);
-    using Ctx = typename Pair::template Context<D, Real, 4, GradReal>;
+    using Ctx = AtomPairContext<Electrostatic, D, Real, 4, GradReal>;
     Ctx c{};
     bind_independent_ctx<Electrostatic>(c, p, Views<D>{k.a}, 9);
     bool has_nb = k.a.size() > 16;
@@ -479,7 +466,7 @@ struct RotamerNonbondedStage : StageBase {
     using I = int32_t;
     using OptGrad = OptionalAccumulator<PreciseGradient && Bwd, Ops, D, Real>;
     using GradReal = typename OptGrad::Value;
-    using Ctx = typename Pair::template Context<D, Real, 2, GradReal>;
+    using Ctx = AtomPairContext<Electrostatic, D, Real, 2, GradReal>;
     TView<I, 2, D> entries;
     TView<Real, 2, D> dtdv;
     auto p = bind_rotamer_nonbonded<D, Real>(
@@ -610,17 +597,15 @@ struct HBondWorkspace {
 };
 
 struct HBondDims {
-  int64_t poses, blocks, rots, ports, types, type_atoms, tiles;
+  int64_t poses, blocks, rots, ports, types, type_atoms;
 };
 
 template <Device D>
-HBondDims bind_hbond_bases(
+HBondDims bind_hbond_topology(
     Views<D> in,
     score::hbond::potentials::HBondBasesCtxT<TViewBinder<D>::template View>& b,
     int i0,
     int i1,
-    int i2,
-    int i3,
     bool sparse,
     int sparse_type_idx,
     int64_t expected_poses = -1) {
@@ -649,13 +634,20 @@ HBondDims bind_hbond_bases(
   b.block_type_atom_all_bond_ranges = in(i1 + 5, {types, -1});
   auto type_atoms = b.block_type_atom_all_bond_ranges.size(1);
   b.block_type_atom_is_hydrogen = in(i1 + 6, {types, type_atoms});
-  b.block_type_tile_n_donH = in(i2, {types, -1});
+  return {poses, blocks, rots, ports, types, type_atoms};
+}
+
+template <Device D>
+auto bind_hbond_bases(Views<D> in, bool sparse) {
+  score::hbond::potentials::HBondBasesCtxT<TViewBinder<D>::template View> b{};
+  auto d = bind_hbond_topology<D>(in, b, 0, 6, sparse, 18);
+  b.block_type_tile_n_donH = in(13, {d.types, -1});
   auto tiles = b.block_type_tile_n_donH.size(1);
-  b.block_type_tile_n_acc = in(i2 + 1, {types, tiles});
-  b.block_type_tile_donH_inds = in(i2 + 2, {types, tiles, 32});
-  b.block_type_tile_acc_inds = in(i2 + 3, {types, tiles, 32});
-  b.block_type_tile_hybridization = in(i3, {types, tiles, 32});
-  return {poses, blocks, rots, ports, types, type_atoms, tiles};
+  b.block_type_tile_n_acc = in(14, {d.types, tiles});
+  b.block_type_tile_donH_inds = in(15, {d.types, tiles, 32});
+  b.block_type_tile_acc_inds = in(16, {d.types, tiles, 32});
+  b.block_type_tile_hybridization = in(17, {d.types, tiles, 32});
+  return b;
 }
 
 template <
@@ -692,8 +684,8 @@ struct HBondKernel : KernelBase {
       atoms = c.size(1);
     }
     HBondBasesCtxT<TViewBinder<D>::template View> bases{};
-    auto d = bind_hbond_bases<D>(
-        in, bases, 1, 9, 17, 23, Sparse, 28, expected_poses);
+    auto d =
+        bind_hbond_topology<D>(in, bases, 1, 9, Sparse, 28, expected_poses);
     auto count = Sparse ? atoms
                         : score::common::checked_dispatch_product(
                               d.poses, atoms, "HBond atoms");
@@ -731,20 +723,7 @@ struct HBondKernel : KernelBase {
     score.block_type_n_interblock_bonds = bases.block_type_n_interblock_bonds;
     score.block_type_atoms_forming_chemical_bonds =
         bases.block_type_atoms_forming_chemical_bonds;
-    score.block_type_path_distance =
-        in(16, {d.types, d.type_atoms, d.type_atoms});
-    score.block_type_tile_n_donH = bases.block_type_tile_n_donH;
-    score.block_type_tile_n_acc = bases.block_type_tile_n_acc;
-    score.block_type_tile_donH_inds = bases.block_type_tile_donH_inds;
-    score.block_type_tile_acc_inds = bases.block_type_tile_acc_inds;
-    score.block_type_tile_donor_type = in(21, {d.types, d.tiles, 32});
-    score.block_type_tile_acceptor_type = in(22, {d.types, d.tiles, 32});
-    score.block_type_tile_hybridization = bases.block_type_tile_hybridization;
-    score.pair_params = in(24, {-1, -1});
-    score.pair_polynomials =
-        in(25, {score.pair_params.size(0), score.pair_params.size(1)});
-    score.global_params = in(26, {1});
-    score.derived_atom_inds = in(27, {count, 3});
+    bind_hbond_tables<D, Real>(score, in.tail(16), d.type_atoms);
 
     auto dtype = ElemSpec<Real>::dtype;
     if constexpr (Sparse) {
@@ -850,8 +829,7 @@ struct HBondBaseIndicesStage : StageBase {
         (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 19 : 18)
             && s.out.size() == 1 && s.extent >= 0 && s.extent <= INT32_MAX / 3,
         "invalid HBond base-indices operands");
-    HBondBasesCtxT<TViewBinder<D>::template View> b{};
-    bind_hbond_bases<D>(Views<D>{s.a}, b, 0, 6, 13, 17, s.op == 1, 18);
+    auto b = bind_hbond_bases<D>(Views<D>{s.a}, s.op == 1);
     b.derived_atom_inds = Views<D>{s.out}(0, {s.extent, 3});
     s.clear();
     ContextManager ctx;
@@ -995,25 +973,7 @@ struct LKBallKernel : KernelBase {
         ports <= lk_max_n_conn, "LK-ball native connection capacity exceeded");
     water.block_type_n_atoms = in(7, {-1});
     auto ntypes = water.block_type_n_atoms.size(0);
-    water.block_type_atoms_forming_chemical_bonds = in(9, {ntypes, ports});
-    water.block_type_n_all_bonds = in(10, {ntypes});
-    water.block_type_all_bonds = in(11, {ntypes, -1});
-    water.block_type_atom_all_bond_ranges = in(12, {ntypes, -1});
-    auto ta = water.block_type_atom_all_bond_ranges.size(1);
-    water.block_type_atom_is_hydrogen = in(13, {ntypes, ta});
-    water.block_type_tile_n_donH = in(14, {ntypes, -1});
-    auto tiles = water.block_type_tile_n_donH.size(1);
-    water.block_type_tile_n_acc = in(15, {ntypes, tiles});
-    water.block_type_tile_donH_inds = in(16, {ntypes, tiles, 32});
-    water.block_type_tile_don_hvy_inds = in(17, {ntypes, tiles, 32});
-    water.block_type_tile_which_donH_for_hvy = in(18, {ntypes, tiles, 32});
-    water.block_type_tile_acc_inds = in(19, {ntypes, tiles, 32});
-    water.block_type_tile_hybridization = in(20, {ntypes, tiles, 32});
-    water.block_type_tile_acc_n_attached_H = in(21, {ntypes, tiles, 32});
-    water.global_params = in(22, {1});
-    water.sp2_water_tors = in(23, {-1});
-    water.sp3_water_tors = in(24, {-1});
-    water.ring_water_tors = in(25, {-1});
+    bind_water_tables<Real>(water, in.tail(9));
 
     LKBallCtx<Real, I, D, Sparse ? 2 : 4, AccumReal, AccumReal> score{};
     score.rot_coords = xyz;
@@ -1032,12 +992,11 @@ struct LKBallKernel : KernelBase {
     score.block_type_n_interblock_bonds = in(8, {ntypes});
     score.block_type_atoms_forming_chemical_bonds =
         water.block_type_atoms_forming_chemical_bonds;
-    score.block_type_path_distance = in(28, {ntypes, ta, ta});
-    score.block_type_tile_n_polar_atoms = in(29, {ntypes, tiles});
-    score.block_type_tile_n_occluder_atoms = in(30, {ntypes, tiles});
-    score.block_type_tile_pol_occ_inds = in(31, {ntypes, tiles, 32});
-    score.block_type_tile_lk_ball_params = in(32, {ntypes, tiles, 32});
-    score.global_params = in(33, {1});
+    bind_lk_ball_tables<Real>(
+        score,
+        in.tail(28),
+        water.block_type_atom_all_bond_ranges.size(1),
+        water.block_type_tile_n_donH.size(1));
     score.max_n_blocks = blocks;
 
     auto dtype = ElemSpec<Real>::dtype;

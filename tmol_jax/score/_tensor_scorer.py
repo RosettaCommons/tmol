@@ -71,7 +71,6 @@ from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.terms import (
     NaTorsionTermState,
     pose_block_neighbors,
-    radial_payload,
 )
 
 if TYPE_CHECKING:
@@ -254,7 +253,7 @@ class _RefDecoder:
             self(p[0], "i32"),
             self(p[1]),
             self.index(p[2]),
-            *map(self.radial, radial_payload(layout, p[RADIAL_TABLES])),
+            *map(self.radial, p[RADIAL_TABLES]),
         )
 
 

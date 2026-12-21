@@ -698,6 +698,13 @@ def test_scalar_and_vector_parameters_keep_distinct_shapes(
     assert loaded._tables[vector_key].shape == (1,)
 
 
+def test_obsolete_score_layout_requires_reexport(api, pose):
+    plan = api.score.EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    plan._state["scoring"]["schema"] = "tmol.tensor-scoring.v1"
+    with pytest.raises(ValueError, match="schema"):
+        plan.bind()
+
+
 def test_score_record_requires_registered_channel_counts(api, default_database, pose):
     score = api.ScoreFunction(default_database, device=pose.coords.device)
     score.set_weight(api.ScoreType.fa_ljatr, 1.0)

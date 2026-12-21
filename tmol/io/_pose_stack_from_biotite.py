@@ -619,7 +619,6 @@ def build_context_from_atom_array(
         chem_comp_types=chem_comp_types,
         ligand_seed=ligand_seed,
         ligand_hydrogens=ligand_hydrogens,
-        input_hydrogens=_with_input_hydrogens,
         ligand_preparer=_prepare_ligands,
     )
     if prepared.use_default_context:
@@ -693,7 +692,6 @@ def pose_stack_from_atom_array(  # noqa: C901
         context,
         build_context=build_context_from_atom_array,
         default_database=ParameterDatabase.get_default,
-        input_hydrogens=_with_input_hydrogens,
         atom37_coords=atom37_coords,
         find_metal_coordination=kwargs.get("find_additional_metal_coordination", True),
         device=device,
@@ -1003,17 +1001,6 @@ def _validate_atom37_coords(
     _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
 
 
-def _with_input_hydrogens(biotite_structure, ph, co, chemdb, find_metal_coordination):
-    return _structure_context._with_input_hydrogens(
-        biotite_structure,
-        ph,
-        co,
-        chemdb,
-        find_metal_coordination,
-        default_canonical_ordering=_canonical_ordering_for_biotite,
-    )
-
-
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     missing_density_distance_threshold: float = 2.4,
@@ -1038,7 +1025,7 @@ def canonical_form_from_biotite(
     """
     device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
     if canonical_ordering is None:
-        canonical_ordering = _canonical_ordering_for_biotite()
+        canonical_ordering = _default_canonical_ordering()
     if atom37_coords is not None:
         _validate_atom37_coords(atom37_coords, device)
     plan = prepare_canonical_atom_array(
@@ -1079,28 +1066,12 @@ def _canonical_form_from_host_plan(plan, device, coordinates=None):
     return CanonicalForm(**fields)
 
 
-def _paramdb_for_biotite() -> ParameterDatabase:
-    return ParameterDatabase.get_default()
-
-
-def _restype_set_for_biotite() -> ResidueTypeSet:
-    return ResidueTypeSet.get_default()
-
-
-def _canonical_ordering_for_biotite() -> CanonicalOrdering:
-    return _default_canonical_ordering()
-
-
-def _packed_block_types_for_biotite(device: torch.device) -> PackedBlockTypes:
-    return _default_packed_block_types(device)
-
-
 @_validate_args
 @toolz.functoolz.memoize
 def _packed_block_types_for_biotite_with_metals(
     device: torch.device,
 ) -> PackedBlockTypes:
-    rts = _restype_set_for_biotite()
+    rts = ResidueTypeSet.get_default()
     return PackedBlockTypes.from_restype_list(
         rts.chem_db, rts, rts.residue_types, device=device
     )
@@ -1114,7 +1085,7 @@ def _default_pose_build_context_for(
 
 def _restype_set_sharing_default(chemical_db) -> ResidueTypeSet:
     try:
-        return _restype_set_for_biotite().extended(chemical_db)
+        return ResidueTypeSet.get_default().extended(chemical_db)
     except ValueError:
         return ResidueTypeSet.from_database(chemical_db)
 
@@ -1127,13 +1098,13 @@ def _default_pose_build_context(
     packed = (
         _packed_block_types_for_biotite_with_metals
         if with_metals
-        else _packed_block_types_for_biotite
+        else _default_packed_block_types
     )
     return PoseBuildContext(
-        canonical_ordering=_canonical_ordering_for_biotite(),
+        canonical_ordering=_default_canonical_ordering(),
         packed_block_types=packed(device),
-        parameter_database=_paramdb_for_biotite(),
-        restype_set=_restype_set_for_biotite(),
+        parameter_database=ParameterDatabase.get_default(),
+        restype_set=ResidueTypeSet.get_default(),
     )
 
 

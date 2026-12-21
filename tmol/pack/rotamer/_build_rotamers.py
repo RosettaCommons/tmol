@@ -510,10 +510,6 @@ def _correct_phi_c_from_measured_chi(
         )
 
 
-def _exc_cumsum_from_inc_cumsum(cumsum):
-    return numpy.concatenate((numpy.zeros(1, dtype=numpy.int64), cumsum[:-1]))
-
-
 def _annotate_restype(
     restype: RefinedResidueType,
     samplers: tuple[ChiSampler, ...],

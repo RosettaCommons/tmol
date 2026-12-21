@@ -144,11 +144,11 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
           source, accum_derivs ? shader.derivatives : shader.pose, c, nb.view);
     };
     if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_elec_ctx<D, Real, 4>(rot_coords, a);
+      auto c = detail::bind_atom_pair<true, D, Real, 4>(rot_coords, a);
       c.block_neighbors = nb.view;
       launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
     } else {
-      auto c = detail::bind_ljlk_ctx<D, Real, 4>(rot_coords, a);
+      auto c = detail::bind_atom_pair<false, D, Real, 4>(rot_coords, a);
       c.shared_compact_block_neighbors = nb.view;
       c.require_gradient = compute_derivs;
       c.max_dis = Real(max_dis);
@@ -249,10 +249,10 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
           source, shader.rotamers, c, disp.view.size(1), true);
     };
     if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_elec_ctx<D, Real, 2>(rot_coords, a);
+      auto c = detail::bind_atom_pair<true, D, Real, 2>(rot_coords, a);
       launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
     } else {
-      auto c = detail::bind_ljlk_ctx<D, Real, 2>(rot_coords, a);
+      auto c = detail::bind_atom_pair<false, D, Real, 2>(rot_coords, a);
       c.max_dis = Real(max_dis);
       launch(c, TMOL_MPS_SOURCE(kLJLKMetalShaderSource));
     }
@@ -480,7 +480,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
 std::vector<Tensor> MpsDispatch::pack_stream_ig(
     int64_t op, int64_t chunk_size, const std::vector<Tensor>& a) {
   detail::check_mps_f32(a.back(), "pack_stream_ig");
-  GraphViews<D> in{a};
+  TorchViews<D> in{a};
   auto launch = [&](char const* shader, auto c) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),

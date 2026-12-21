@@ -541,7 +541,7 @@ class LKBallPoseAutograd
               && rot_coords.scalar_type() == tmol::native::kFloat32,
           "Joint LK-ball water derivatives require CUDA float32");
       TORCH_CHECK(
-          args.size() == 24 && water_meta.size() == 33,
+          args.size() == 24 && water_meta.size() == detail::water_input_count,
           "Invalid LK-ball score/water metadata");
     }
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {

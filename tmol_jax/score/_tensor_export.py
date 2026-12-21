@@ -12,17 +12,14 @@ from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.scoring.channels import RESIDUE_SCORES, TERM_CHANNELS
-from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
-    archive_hbond_blocks,
     pose_score_inputs,
     rotamer_score_inputs,
 )
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
-from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
     _validate_native_connections,
     na_block_parameters,
@@ -70,16 +67,10 @@ def _export_term_numpy(  # noqa: C901
         tables, cutoff = term._radial_tables(pose_stack)
         # Reuse the common connection tables in each record.
         atoms, *tail = jax.device_get((tables[0], *tables[3:]))
-        tiles = ()
-        if layout == "ljlk":
-            tiles = prepared_palette(
-                pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
-            )
         args = (
             near_blocks,
             bondsep,
             n_atoms_bt,
-            *tiles,
             np.ascontiguousarray(atoms),
             n_conn_bt,
             conn_atom_bt,
@@ -96,7 +87,7 @@ def _export_term_numpy(  # noqa: C901
             conns,
             near_blocks,
             bondsep,
-            *map(_as_host_i32, archive_hbond_blocks(hb[8:23])),
+            *map(_as_host_i32, hb[8:23]),
             np.ascontiguousarray(hb[23], np.float32),
             poly,
             np.ascontiguousarray(hb[25], np.float32),
@@ -108,17 +99,13 @@ def _export_term_numpy(  # noqa: C901
         cutoff = float(lk_reach)
         args = (
             conns,
-            *map(_as_host_i32, archive_hbond_blocks(lk_params[6:21])),
+            *map(_as_host_i32, lk_params[6:21]),
             *(np.ascontiguousarray(value, np.float32) for value in lk_params[21:25]),
             near_blocks,
             bondsep,
-            _as_host_i32(lk_params[28]),
-            _as_host_i32(lk_params[29]),
-            _as_host_i32(lk_params[30]),
-            np.ascontiguousarray(lk_params[31], np.float32),
-            _as_host_i32(lk_params[27]),
-            np.ascontiguousarray(lk_params[32], np.float32),
-            float(lk_reach),
+            *map(_as_host_i32, lk_params[27:31]),
+            *(np.ascontiguousarray(value, np.float32) for value in lk_params[31:33]),
+            cutoff,
             False,
             False,
         )
