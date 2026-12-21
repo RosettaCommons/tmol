@@ -306,6 +306,31 @@ def test_resumed_writer_preserves_metadata(
         assert dataset.metadata("example") == original
 
 
+@pytest.mark.parametrize(
+    "stem", ["sf4_ferredoxin_2fdn", "feo_myohemerythrin_2mhr", "cua_ba3_2cua"]
+)
+def test_cluster_virtuals_follow_their_anchors(api, backend, metal_fixture, stem):
+    from tmol_core.chemical import _is_metal_cluster
+
+    pose, _ = metal_fixture(stem)
+    builder = api.score.render_leaf_atom_module(pose)
+    ids = builder.source_heavy_to_packed
+    virtual = [
+        int(pose.block_coord_offset[0, r]) + bt.atom_to_idx[name]
+        for r in range(pose.max_n_blocks)
+        if _is_metal_cluster(bt := pose.block_type(0, r))
+        for name in bt.properties.virtual
+    ]
+    assert virtual and set(virtual).isdisjoint(backend.numpy(ids))
+    heavy = pose.coords[0, ids]
+    expected = pose.coords[:, virtual]
+    backend.assert_close(builder(heavy)[:, virtual], expected, rtol=0, atol=1e-5)
+    moved = builder(heavy[:, [1, 2, 0]] + 1)
+    backend.assert_close(
+        moved[:, virtual], expected[..., [1, 2, 0]] + 1, rtol=0, atol=2e-5
+    )
+
+
 def test_missing_zinc_donor_moves_with_its_frame(api, backend, metal_fixture):
     from .io.metal_fixtures import residue_index
 

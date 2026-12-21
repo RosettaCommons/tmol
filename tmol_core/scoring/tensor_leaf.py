@@ -7,9 +7,10 @@ from typing import Any
 
 import numpy as np
 
-from tmol_core.chemical import _metal_table
+from tmol_core.chemical import _is_metal_cluster, _metal_table
 from tmol_core.runtime import Array, to_numpy
 from tmol_core.io.context import _BlockBuild, _geometry, context_frame_xyz
+from tmol_core.io.metal_detection import _metal_rotation
 from tmol_core.io.metal_geometry import _best_rotation, _unit
 from tmol_core.io.missing_atoms import (
     prepare_h_completion_metadata,
@@ -18,54 +19,73 @@ from tmol_core.io.missing_atoms import (
 )
 
 
-def _free_ion_frames_numpy(pbt, types, offsets, conns, shape):
-    """Build free-ion frames from the host arrays already used by the leaf plan."""
+def _metal_frames_numpy(pose, types, offsets, conns):
+    """Build metal frames from the host arrays already used by the leaf plan."""
     vertices = {g["name"]: g["vertices"] for g in _metal_table()["geometries"]}
-    virtual = np.zeros(shape, dtype=bool)
-    frames = []
+    pbt = pose.packed_block_types
+    virtual = np.zeros(pose.coords.shape[:2], dtype=bool)
+    anchors, centers, targets, sites = [], [], [], []
     for block, tidx in enumerate(types):
         if tidx < 0 or not (bt := pbt.active_block_types[tidx]).properties.virtual:
             continue
-        if len(bt.metal_sites) != 1:
+        if set(bt.properties.virtual) != {
+            v for site in bt.metal_sites for v in site.site_virts
+        }:
             raise ValueError("Virtual atoms require unsupported live context")
-        site = bt.metal_sites[0]
-        if (
-            site.internal_satisfiers
-            or set(bt.properties.virtual) != set(site.site_virts)
-            or {a.name for a in bt.atoms} != {site.metal_atom, *site.site_virts}
-        ):
-            raise ValueError("Virtual atoms require unsupported live context")
-        targets = tuple(
-            int(offsets[block] + bt.atom_to_idx[v]) for v in site.site_virts
-        )
-        virtual[0, list(targets)] = True
-        metal = int(offsets[block] + bt.atom_to_idx[site.metal_atom])
-        donors, filled = [], []
-        for idx, name in enumerate(site.site_connections):
-            other, port = conns[block][bt.connection_to_cidx[name]]
-            if other >= 0:
-                partner = pbt.active_block_types[types[other]]
-                donors.append(
-                    int(
-                        offsets[other]
-                        + partner.atom_to_idx[partner.connections[port].atom]
-                    )
+        offset = int(offsets[block])
+        for site in bt.metal_sites:
+            if not site.site_virts:
+                continue
+            atoms = [offset + bt.atom_to_idx[v] for v in site.site_virts]
+            names = (site.metal_atom, *site.internal_satisfiers)
+            frame = [offset + bt.atom_to_idx[name] for name in names]
+            filled = []
+            for idx, name in enumerate(site.site_connections):
+                other, port = conns[block, bt.connection_to_cidx[name]]
+                if other >= 0:
+                    partner = pbt.active_block_types[types[other]]
+                    atom = partner.connections[port].atom
+                    frame.append(offsets[other] + partner.atom_to_idx[atom])
+                    filled.append(idx)
+            if _is_metal_cluster(bt):
+                verts = [
+                    bt.ideal_coords[bt.icoors_index[n]]
+                    for n in (*names, *site.site_virts)
+                ]
+                distances = None
+                # Without internal anchors the fit aligns its first donor exactly.
+                # Recover that choice from the pose, independent of port order.
+                if len(names) == 1 and len(filled) > 1:
+                    xyz = to_numpy(pose.coords)[0]
+                    rays = _unit(xyz[atoms] - xyz[frame[0]])
+                    donors = _unit(xyz[frame[1:]] - xyz[frame[0]])
+                    first = int(np.argmax((rays[filled] * donors).sum(axis=1)))
+                    frame[1], frame[first + 1] = frame[first + 1], frame[1]
+                    filled[0], filled[first] = filled[first], filled[0]
+            else:
+                verts = vertices[site.geometry]
+                distances = tuple(
+                    float(bt.icoors[bt.icoors_index[v]].d) for v in site.site_virts
                 )
-                filled.append(int(idx))
-        dists = {ic.name: float(ic.d) for ic in bt.icoors}
-        anchors = np.asarray([metal, *donors], dtype=np.int64)
-        verts = tuple(tuple(float(x) for x in v) for v in vertices[site.geometry])
-        frames.append(
-            (
-                metal,
-                targets,
-                anchors,
-                tuple(filled),
-                verts,
-                tuple(dists[v] for v in site.site_virts),
+            anchors.extend(frame)
+            targets.extend(atoms)
+            centers.extend([frame[0]] * len(atoms))
+            sites.append(
+                (
+                    len(frame),
+                    tuple(filled),
+                    tuple(tuple(map(float, v)) for v in verts),
+                    distances,
+                )
             )
-        )
-    return tuple(frames), virtual
+
+    if not sites:
+        return (), virtual
+    virtual[0, targets] = True
+    indices = tuple(
+        np.asarray(ids, dtype=np.int64) for ids in (anchors, centers, targets)
+    )
+    return (*indices, tuple(sites)), virtual
 
 
 def _fixed_context_frames_numpy(
@@ -217,21 +237,31 @@ def hydrogen_positions(coords, frames, xp):
     return pose, target, parent - distance * acc / norm(acc)
 
 
-def compute_free_ion_displacements_numpy(
-    anchor_xyz: list[np.ndarray], frames: tuple[Any, ...]
-) -> list[tuple[int, tuple[int, ...], np.ndarray]]:
+def metal_displacements_numpy(
+    anchors: np.ndarray, sites: tuple[Any, ...]
+) -> np.ndarray:
+    """Refit all sites on the host with a single gather and scatter per pose."""
     out = []
-    for xyz, (metal, targets, _anchors, filled, vertices, distances) in zip(
-        anchor_xyz, frames, strict=True
-    ):
+    anchors = np.asarray(anchors, dtype=np.float64)
+    for size, filled, vertices, distances in sites:
+        xyz, anchors = anchors[:size], anchors[size:]
         verts = np.asarray(vertices, dtype=np.float64)
-        rot = np.eye(3, dtype=np.float64)
-        if filled:
-            rot = _best_rotation(_unit(xyz[1:] - xyz[0]), _unit(verts[list(filled)]))
-        verts = verts / np.linalg.norm(verts, axis=1, keepdims=True)
-        disp = (verts @ rot.T) * np.asarray(distances, dtype=np.float64)[:, None]
-        out.append((metal, targets, disp.astype(np.float32)))
-    return out
+        if distances is None:
+            n = len(xyz) - len(filled)
+            rot = _metal_rotation(verts, xyz[:n], xyz[n:], filled)
+            if rot is None:
+                raise ValueError("Unresolved metal cluster anchors")
+            disp = (verts[n:] - verts[0]) @ rot
+        else:
+            rot = np.eye(3)
+            if filled:
+                rot = _best_rotation(
+                    _unit(xyz[1:] - xyz[0]), _unit(verts[list(filled)])
+                )
+            disp = (_unit(verts) @ rot.T) * np.asarray(distances)[:, None]
+            disp = disp.astype(np.float32)
+        out.append(disp)
+    return np.concatenate(out)
 
 
 def prepare_tensor_leaf_plan_numpy(
@@ -254,9 +284,7 @@ def prepare_tensor_leaf_plan_numpy(
     types = to_numpy(pose.block_type_ind, dtype=np.int32)
     offsets = to_numpy(pose.block_coord_offset, dtype=np.int32)
     conns = to_numpy(pose.inter_residue_connections, dtype=np.int32)
-    metal_frames, virtual = _free_ion_frames_numpy(
-        pbt, types[0], offsets[0], conns[0], real_atoms.shape
-    )
+    metal_frames, virtual = _metal_frames_numpy(pose, types[0], offsets[0], conns[0])
     bt = np.maximum(types, 0)
     grid = np.arange(pbt.max_n_atoms)[None, None, :]
     real = (types >= 0)[..., None] & (grid < host.n_atoms[bt][..., None])

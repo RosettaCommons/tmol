@@ -8,10 +8,11 @@ from typing import Any
 import numpy as np
 import torch
 from tmol._load_ext import _load_bridge
+from tmol.io.details._canonical_details import _translated
 
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
-    compute_free_ion_displacements_numpy,
+    metal_displacements_numpy,
     hydrogen_positions,
     place_context_frames,
     prepare_tensor_leaf_plan_numpy,
@@ -30,23 +31,6 @@ def _move_tensor_state(value: Any, device: torch.device) -> Any:
     if type(value) in (int, float, bool, str, type(None)):
         return value
     raise ValueError(f"Unexpected tensor state value: {type(value).__name__}")
-
-
-def _place_free_ions(coords: torch.Tensor, frames: tuple[Any, ...]) -> torch.Tensor:
-    if not frames:
-        return coords
-    anchor_xyz = [
-        coords[0, torch.as_tensor(anchors, dtype=torch.long, device=coords.device)]
-        .detach()
-        .cpu()
-        .numpy()
-        for (_metal, _targets, anchors, *_rest) in frames
-    ]
-    for metal, targets, disp in compute_free_ion_displacements_numpy(
-        anchor_xyz, frames
-    ):
-        coords[0, list(targets)] = coords[0, metal] + coords.new_tensor(disp)
-    return coords
 
 
 @dataclass(frozen=True)
@@ -101,7 +85,13 @@ class _TensorLeafPlan:
         if self.hydrogen_frames:
             pose, target, xyz = hydrogen_positions(built, self.hydrogen_frames, torch)
             built[pose, target] = xyz
-        result = _place_free_ions(built, self.metal_frames)
-        if _check_finite and not bool(torch.isfinite(result).all()):
+        if self.metal_frames:
+            anchors, centers, targets, sites = self.metal_frames
+            xyz = built[0, anchors].detach().cpu().numpy()
+            disp = metal_displacements_numpy(xyz, sites)
+            built[0, targets] = _translated(
+                built[0, centers], disp, disp.dtype == np.float64
+            )
+        if _check_finite and not bool(torch.isfinite(built).all()):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
-        return result
+        return built

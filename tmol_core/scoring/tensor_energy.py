@@ -97,6 +97,7 @@ def tensor_runtime_id() -> str:
     for io_name in (
         "missing_atoms.py",
         "methyl_branches.py",
+        "metal_detection.py",
         "metal_geometry.py",
         "context.py",
         "tensor_plan.py",

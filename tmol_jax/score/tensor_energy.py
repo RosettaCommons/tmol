@@ -14,7 +14,7 @@ from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import flat_chi_correction
 from tmol_core.pack.tensor_opth import BaseTensorOptH, run_batch_opth, validate_seed
 from tmol_core.scoring.tensor_leaf import (
-    compute_free_ion_displacements_numpy,
+    metal_displacements_numpy,
     hydrogen_positions,
     place_context_frames,
     prepare_tensor_leaf_plan_numpy,
@@ -133,10 +133,9 @@ def _place_hydrogens_jax(coords, frames):
     return coords.at[pose, target].set(xyz)
 
 
-def _place_free_ions_jax(coords, placements):
-    for metal, targets, disp in placements:
-        coords = coords.at[0, targets].set(coords[0, metal] + disp)
-    return coords
+def _place_metals_jax(coords, placements):
+    centers, targets, disp = placements
+    return coords.at[0, targets].set((coords[0, centers] + disp).astype(coords.dtype))
 
 
 def _place_frames(fn, coords, frames, pullbacks):
@@ -219,6 +218,9 @@ class _JaxLeafPlan:
         self.terminal_frames = tuple(leaf_state["terminal_frames"])
         self.hydrogen_frames = stage(leaf_state["hydrogen_frames"])
         self.metal_frames = leaf_state.get("metal_frames", ())
+        if self.metal_frames:
+            *indices, sites = self.metal_frames
+            self.metal_frames = (*stage(indices), sites)
         self.post_leaf_steps = tuple(
             (kind, stage(payload) if kind == "icoor" else payload)
             for kind, payload in leaf_state.get("post_leaf_steps", ())
@@ -253,20 +255,11 @@ class _JaxLeafPlan:
             _place_hydrogens_jax, built, self.hydrogen_frames, pullbacks
         )
         if self.metal_frames:
-            # The fitted ion orientation is discrete. Its center stays live.
-            xyz = np.asarray(result)
-            anchors = [xyz[0, f[2]] for f in self.metal_frames]
-            placements = [
-                (
-                    m,
-                    np.asarray(t, np.int32),
-                    jax.device_put(np.asarray(d, np.float32), self.device),
-                )
-                for m, t, d in compute_free_ion_displacements_numpy(
-                    anchors, self.metal_frames
-                )
-            ]
-            result = _place_frames(_place_free_ions_jax, result, placements, pullbacks)
+            anchors, centers, targets, sites = self.metal_frames
+            disp = metal_displacements_numpy(np.asarray(result[0, anchors]), sites)
+            with jax.enable_x64(True):
+                placements = (centers, targets, jax.device_put(disp, self.device))
+                result = _place_frames(_place_metals_jax, result, placements, pullbacks)
         if _check_finite and not dlpack_all_finite(result.reshape(-1, 3)):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
         return result
