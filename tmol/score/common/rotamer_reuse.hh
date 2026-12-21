@@ -3,7 +3,7 @@
 #include <tmol/score/common/block_pair.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <cstdint>
-#include <cstring>
+#include <tmol/utility/tensor/context_manager.hh>
 
 namespace tmol::score::common::detail {
 
@@ -28,9 +28,9 @@ TMOL_HOST_DEVICE_FUNC bool same_xyz(Vec const& a, Vec const& b) {
 // For multi-tile pairs, changes outside the cutoff leave every summand
 // unchanged. Test both positions so moving out of range also invalidates the
 // score. Each worker only reuses the preceding result in its own range.
-template <bool Waters = false, typename Ctx, typename Real>
+template <typename Ctx, typename Real, typename Changed>
 TMOL_DEVICE_FUNC bool unchanged_interactions(
-    Ctx const& c, int candidate, Real reach) {
+    Ctx const& c, int candidate, Real reach, Changed changed_column) {
   BlockPair pair, prev;
   if (!pair.load_sparse(c, candidate) || pair.block1 == pair.block2
       || !prev.load_sparse(c, candidate - 1) || !same_rotamer_row(prev, pair))
@@ -43,7 +43,6 @@ TMOL_DEVICE_FUNC bool unchanged_interactions(
   int const n2 = c.block_type_n_atoms[pair.type2];
   if (n1 <= atom_pair_tile_size && n2 <= atom_pair_tile_size) return false;
 #ifdef __CUDACC__
-  static_assert(!Waters, "CUDA LK-Ball evaluates each candidate independently");
   int const lane = threadIdx.x;
   constexpr int stride = atom_pair_tile_size;
 #else
@@ -52,23 +51,16 @@ TMOL_DEVICE_FUNC bool unchanged_interactions(
   // CUDA ballots identify the changed columns. The whole warp then
   // checks each of those columns against the first rotamer.
   for (int start = 0; start < n2; start += stride) {
-    int const j = start + lane;
-    bool changed =
-        j < n2 && !same_xyz(c.rot_coords[old + j], c.rot_coords[now + j]);
+    int const j = start + lane < n2
+                      ? changed_column(pair.type2, old, now, start + lane)
+                      : -1;
 #ifdef __CUDACC__
-    unsigned mask = __ballot_sync(0xffffffff, changed);
+    unsigned mask = __ballot_sync(0xffffffff, j >= 0);
     while (mask) {
-      int const col = start + __ffs(mask) - 1;
+      int const col = __shfl_sync(0xffffffff, j, __ffs(mask) - 1);
       mask &= mask - 1;
 #else
-    if constexpr (Waters) {
-      changed |= std::memcmp(
-                     &c.water_coords[old + j][0],
-                     &c.water_coords[now + j][0],
-                     c.water_coords.size(1) * 3 * sizeof(Real))
-                 != 0;
-    }
-    if (changed) {
+    if (j >= 0) {
       int const col = j;
 #endif
       auto const a = c.rot_coords[old + col];
@@ -90,5 +82,30 @@ TMOL_DEVICE_FUNC bool unchanged_interactions(
   }
   return true;
 }
+
+#ifdef __NVCC__
+template <
+    template <Device> class Ops,
+    Device D,
+    class Launch,
+    class Eval,
+    class Reuse>
+void launch_rotamer_pairs(
+    ContextManager& mgr, int n, bool wide, Eval eval, Reuse reuse) {
+  if (!wide || !n) {
+    Ops<D>::template foreach_independent_workgroup<Launch>(mgr, n, eval);
+    return;
+  }
+  constexpr int batch = atom_pair_tile_size;
+  auto eval_range = [=] TMOL_DEVICE_FUNC(int group) {
+    int const begin = group * batch;
+    int const end = begin + min(batch, n - begin);
+    for (int i = begin; i < end; ++i)
+      if (i == begin || !reuse(i)) eval(i);
+  };
+  Ops<D>::template foreach_independent_workgroup<Launch>(
+      mgr, (n - 1) / batch + 1, eval_range);
+}
+#endif
 
 }  // namespace tmol::score::common::detail

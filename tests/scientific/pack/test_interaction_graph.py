@@ -363,14 +363,13 @@ def _torch_rng(backend, seed):
 
 def _anneal_graph(backend, graph, width, seed):
     """Run the native schedule using the graph's retained rotamers."""
-    tables = (*graph[1:7], *graph[11:15], graph[10], graph[15])
     if backend.framework == "torch":
-        driver = packing_driver(backend)
-        prepared = driver.PackerEnergyTables(
-            graph[0].item(), *tables[:6], width, *tables[6:]
-        )
+        from tmol.pack.compiled._compiled import _annealing_inputs, _bridge
+
+        maximum, tables = _annealing_inputs(graph)
         with _torch_rng(backend, seed):
-            return driver._run_simulated_annealing(prepared)
+            return _bridge.pack_anneal(maximum, width, 128, tables)
+    tables = (*graph[1:7], *graph[11:15], graph[10], graph[15])
     maximum = int(_host(graph[2]).max()) if backend.requested_device == "cuda" else 0
     run = _jax_annealer(backend, tables, width, maximum, seed, 128)
     return run()
@@ -404,6 +403,24 @@ def test_recorded_annealing(backend, api, ubiquitin, device, batch):
     scores = to_numpy(scores)
     assert np.all(np.isfinite(scores))
     assert np.all(np.diff(scores, axis=1) >= 0)
+
+
+def test_cuda_ranks_finalists_before_rounding(backend, device):
+    """A common offset hides a one-unit gap between two local minima."""
+    if backend.requested_device != "cuda":
+        pytest.skip("CUDA finalist ranking")
+    graph = _complete(
+        backend,
+        graph_metadata([[2, 2, 2]], device),
+        backend.array([[0] * 5, [0, 0, 1, 4, 5], [0, 3, 2, 4, 5]], np.int32),
+        backend.array([1, 100, 100, 2**24, 2**24], np.float32),
+        32,
+    )
+    scores, assignments = _anneal_graph(backend, graph, 32, 42)
+    np.testing.assert_array_equal(to_numpy(scores), 2**24)
+    choices = to_numpy(assignments)[0, :, 0]
+    assert choices[0] == 1 and choices[-1] == 0
+    assert np.all(np.diff(choices) <= 0)
 
 
 def _annealer_tables(counts, width, *, independent=False):
@@ -477,7 +494,7 @@ def _annealer(backend, counts, width, seed, *, independent=False):
     cuda = backend.requested_device == "cuda"
     trials = 16 if independent else 128
     if backend.framework == "torch":
-        from tmol.pack.compiled._compiled import _pack_anneal
+        from tmol.pack.compiled._compiled import _bridge
 
         torch = backend.module
         args = tuple(map(backend.array, tables))
@@ -485,8 +502,8 @@ def _annealer(backend, counts, width, seed, *, independent=False):
 
         def run():
             with _torch_rng(backend, seed):
-                scores, assignments = _pack_anneal(
-                    sum(counts), *args[:6], width, *args[6:], trials
+                scores, assignments = _bridge.pack_anneal(
+                    sum(counts), width, trials, args
                 )
                 return scores, assignments, rng.get_rng_state()
 

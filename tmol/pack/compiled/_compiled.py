@@ -3,10 +3,11 @@ from tmol._load_ext import _load_bridge
 _bridge = _load_bridge()
 
 
-def _pack_anneal(max_n_rots, *rest):
-    return _bridge.pack_anneal(
-        int(max_n_rots), int(rest[6]), int(rest[13]), list(rest[:6]) + list(rest[7:13])
-    )
+def _annealing_inputs(graph):
+    """Order retained indices, neighbor tables and energies for pack_anneal."""
+    counts = (t.int() for t in graph[1:7])
+    one_body, *neighbors, two_body = graph[10:]
+    return graph[0].item(), (*counts, *neighbors, one_body, two_body)
 
 
 def _build_interaction_graph(

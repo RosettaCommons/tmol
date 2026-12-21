@@ -45,11 +45,9 @@ struct RotamerTileCache {
   void prepare(common::BlockPair pair, Coords coords, int offset, int count) {
     bool const same = common::detail::same_rotamer_row(previous, pair);
     for (int j = 0; j < count; ++j) {
-      reuse[j] = same;
-      if (!same) continue;
-      auto const& a = coords[previous_offset + j];
-      auto const& b = coords[offset + j];
-      reuse[j] = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+      reuse[j] = same
+                 && common::detail::same_xyz(
+                     coords[previous_offset + j], coords[offset + j]);
     }
     previous = pair;
     previous_offset = offset;
@@ -363,7 +361,14 @@ auto ljlk_elec_native_forward(
       auto reuse = [=] TMOL_DEVICE_FUNC(int i) {
         auto const reach = max(
             c.ljlk.global_params[0].max_dis, c.elec.global_params[0].max_dis);
-        if (!common::detail::unchanged_interactions(c, i, reach)) return false;
+        auto changed = [&](int, int old, int now, int j) {
+          return common::detail::same_xyz(
+                     c.rot_coords[old + j], c.rot_coords[now + j])
+                     ? -1
+                     : j;
+        };
+        if (!common::detail::unchanged_interactions(c, i, reach, changed))
+          return false;
         DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
             [&](int tid) {
               if (!tid) c.output[0][0][0][i] = c.output[0][0][0][i - 1];
@@ -371,20 +376,8 @@ auto ljlk_elec_native_forward(
         return true;
       };
 #ifdef __NVCC__
-      if (wide && n_outputs) {
-        constexpr int batch = tile_size;
-        auto eval_range = ([=] TMOL_DEVICE_FUNC(int group) {
-          int const begin = group * batch;
-          int const end = begin + min(batch, n_outputs - begin);
-          for (int i = begin; i < end; ++i)
-            if (i == begin || !reuse(i)) eval_neighbor(i);
-        });
-        DeviceOperations<D>::template foreach_independent_workgroup<launch_t>(
-            mgr, (n_outputs - 1) / batch + 1, eval_range);
-      } else {
-        DeviceOperations<D>::template foreach_independent_workgroup<launch_t>(
-            mgr, n_outputs, eval_neighbor);
-      }
+      common::detail::launch_rotamer_pairs<DeviceOperations, D, launch_t>(
+          mgr, n_outputs, wide, eval_neighbor, reuse);
 #else
       DeviceOperations<D>::foreach_independent_range(
           n_outputs, [&](int begin, int end) {

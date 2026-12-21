@@ -393,23 +393,37 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
   auto const block_rot_offsets = ret.block_rotamer_offsets.view;
   int64_t const poses = block_rot_counts.size(0);
   int64_t const max_m = ret.max_molten_blocks;
-  int n_entries = score::common::checked_dispatch_size(
-      sparse_inds.size(1), "build_ig sparse entries");
   auto adj = Pack<int32_t, 3, D>::zeros({poses, max_m, (max_m + 31) / 32});
   auto adj_v = adj.view;
+  int n_entries = score::common::checked_dispatch_size(
+      sparse_inds.size(1), "build_ig sparse entries");
   LAUNCH_BOX_128;
+  // Both passes need only one mark per run within a retained chunk.
+  // Unordered entries can repeat a mark. Energy accumulation visits them all.
+  auto visit = [=] TMOL_DEVICE_FUNC(int idx, auto mark) {
+    int const p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+              r2 = sparse_inds[2][idx];
+    if (!keep_rot[r1] || !keep_rot[r2]) return;
+    int const br1 = old_to_new_rot[r1], br2 = old_to_new_rot[r2];
+    int const mb1 = block_for_rot[br1], mb2 = block_for_rot[br2];
+    if (mb1 == mb2) return;
+    auto const b = ig_chunk(
+        br2 - block_rot_offsets[p][mb2], block_rot_counts[p][mb2], chunk_size);
+    if (b.offset && idx && sparse_inds[1][idx - 1] == r1
+        && sparse_inds[2][idx - 1] == r2 - 1 && keep_rot[r2 - 1])
+      return;
+    auto const a = ig_chunk(
+        br1 - block_rot_offsets[p][mb1], block_rot_counts[p][mb1], chunk_size);
+    mark(p, mb1, mb2, a, b);
+  };
   KernelOps<D>::template forall_independent<launch_t>(
       mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
-        int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-            r2 = sparse_inds[2][idx];
-        if (!keep_rot[r1] || !keep_rot[r2]) return;
-        int mb1 = int(block_for_rot[old_to_new_rot[r1]]);
-        int mb2 = int(block_for_rot[old_to_new_rot[r2]]);
-        if (mb1 == mb2) return;
-        KernelOps<D>::bitwise_or(
-            adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
-        KernelOps<D>::bitwise_or(
-            adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+        visit(idx, [&](int p, int mb1, int mb2, IgChunk, IgChunk) {
+          KernelOps<D>::bitwise_or(
+              adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
+          KernelOps<D>::bitwise_or(
+              adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+        });
       });
 
   auto [nb_row_off, nb_blks, nb_ch_off, counts, chunks] =
@@ -423,25 +437,13 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
       nb_row_off.view, nb_blks.view, nb_ch_off.view, adj_v, int(max_m)};
   KernelOps<D>::template forall_independent<launch_t>(
       mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
-        int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-            r2 = sparse_inds[2][idx];
-        if (!keep_rot[r1] || !keep_rot[r2]) return;
-        int br1 = int(old_to_new_rot[r1]), br2 = int(old_to_new_rot[r2]);
-        int mb1 = int(block_for_rot[br1]), mb2 = int(block_for_rot[br2]);
-        if (mb1 == mb2) return;
-        auto const a = ig_chunk(
-            br1 - int(block_rot_offsets[p][mb1]),
-            int(block_rot_counts[p][mb1]),
-            chunk_size);
-        auto const b = ig_chunk(
-            br2 - int(block_rot_offsets[p][mb2]),
-            int(block_rot_counts[p][mb2]),
-            chunk_size);
-        int64_t const size = int64_t(a.size) * b.size;
-        KernelOps<D>::store_idempotent(
-            ch_adj_v[edges.chunk_start(p, mb1, mb2) + a.pair(b)], size);
-        KernelOps<D>::store_idempotent(
-            ch_adj_v[edges.chunk_start(p, mb2, mb1) + b.pair(a)], size);
+        visit(idx, [&](int p, int mb1, int mb2, IgChunk a, IgChunk b) {
+          int64_t const size = int64_t(a.size) * b.size;
+          KernelOps<D>::store_idempotent(
+              ch_adj_v[edges.chunk_start(p, mb1, mb2) + a.pair(b)], size);
+          KernelOps<D>::store_idempotent(
+              ch_adj_v[edges.chunk_start(p, mb2, mb1) + b.pair(a)], size);
+        });
       });
 
   auto ch_off = Pack<int64_t, 1, D>::zeros({n_ch_tot});
@@ -662,9 +664,13 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
 
   int64_t const n_kept = ret.n_kept_rotamers;
   int64_t const n_2b = graph.n_2b;
-  auto bg = Pack<Real, 1, D>::zeros({poses});
-  auto e1b = Pack<Real, 1, D>::zeros({n_kept});
-  auto e2b = Pack<Real, 1, D>::zeros({n_2b});
+  bool const wide =
+      wide_cuda && D == Device::CUDA && std::is_same_v<Real, float>;
+  auto output = [=](int64_t n) {
+    using Buffer = Pack<Real, 1, D>;
+    return wide ? Buffer::empty({n}) : Buffer::zeros({n});
+  };
+  auto bg = output(poses), e1b = output(n_kept), e2b = output(n_2b);
   auto accumulate = [&](auto& background, auto& one_body, auto& two_body) {
     accumulate_build_ig_entries(
         mgr,
@@ -679,7 +685,7 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
         one_body.view,
         two_body.view);
   };
-  if (wide_cuda && D == Device::CUDA && std::is_same_v<Real, float>) {
+  if (wide) {
     auto w_bg = Pack<double, 1, D>::zeros({poses});
     auto w_1b = Pack<double, 1, D>::zeros({n_kept});
     auto w_2b = Pack<double, 1, D>::zeros({n_2b});

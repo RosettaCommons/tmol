@@ -8,10 +8,9 @@
 #include <stdexcept>
 
 namespace tmol::pack::compiled {
-// Conservative storage for the existing ModernGPU float/int segmented sort.
-// Its smallest default tile is 128*11. All allocations are made once before
-// merge passes; the bound covers both arrays, merge/copy metadata, partitions,
-// and alignment. The native arena rejects any future contract mismatch.
+// The low phase bounds the ModernGPU sort scratch (float/int, >= 1408
+// entries per tile). The final double/int sort has at most a quarter
+// as many entries. The arena checks the bound on every allocation.
 inline int64_t cuda_annealer_sort_bytes(int64_t count) {
   if (count < 0 || count > INT32_MAX)
     throw std::invalid_argument("CUDA annealer sort count exceeds int32");
@@ -25,13 +24,13 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   AnnealerTrajectoryCounts counts;
   static constexpr Device D = Device::CUDA;
   TView<float, 2, D> scores_hitemp, scores_lotemp;
+  TView<double, 2, D> final_scores;
   // The high and low phases keep only their survivors. Scratch holds
   // high's working state, then low's best state, then the full quench.
   TView<int32_t, 3, D> high_survivors, low_survivors, scratch;
   TView<int32_t, 2, D> sorted_hitemp_traj, sorted_lotemp_traj,
       sorted_fullquench_traj;
-  TView<int32_t, 1, D> segment_heads_hitemp, segment_heads_lotemp,
-      segment_heads_fullquench;
+  TView<int32_t, 1, D> segment_heads;
   TView<int32_t, 3, D> quench_lite_order, fullquench_order;
   TView<int64_t, 1, D> reverse_offsets;
   void* sort_data = nullptr;
@@ -60,9 +59,8 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
     low_survivors = take<int32_t, 3>({poses, l, residues});
     scratch = take<int32_t, 3>({poses, l, residues});
     sorted_hitemp_traj = take<int32_t, 2>({poses, h});
-    segment_heads_hitemp = take<int32_t, 1>({poses});
-    segment_heads_lotemp = take<int32_t, 1>({poses});
-    segment_heads_fullquench = take<int32_t, 1>({poses});
+    segment_heads = take<int32_t, 1>({poses});
+    final_scores = take<double, 2>({poses, q});
     scores_lotemp = take<float, 2>({poses, l});
     sorted_lotemp_traj = take<int32_t, 2>({poses, l});
     sorted_fullquench_traj = take<int32_t, 2>({poses, q});

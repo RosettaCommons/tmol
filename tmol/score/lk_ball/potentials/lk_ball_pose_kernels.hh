@@ -223,8 +223,41 @@ void lk_ball_pose_native(
 #endif
 }
 
-#ifndef __NVCC__
 namespace lk_ball_detail {
+
+// Polar atoms are a prefix of the occluders. Only they and bridging
+// occluders read attached waters. An absent site has a NaN x coordinate.
+template <typename Ctx>
+TMOL_DEVICE_FUNC int changed_occluder(
+    Ctx const& c, int type, int old, int now, int index) {
+  int const tile = index / lk_tile_size, occ = index % lk_tile_size;
+  if (occ >= c.block_type_tile_n_occluder_atoms[type][tile]) return -1;
+  int const j =
+      tile * lk_tile_size + c.block_type_tile_pol_occ_inds[type][tile][occ];
+  if (!common::detail::same_xyz(c.rot_coords[old + j], c.rot_coords[now + j]))
+    return j;
+  auto const& p = c.block_type_tile_lk_ball_params[type][tile][occ];
+  if (occ < c.block_type_tile_n_polar_atoms[type][tile] || p.is_donor
+      || p.is_acceptor) {
+#ifdef __NVCC__
+    for (int w = 0; w < lk_max_n_water; ++w) {
+      auto const& a = c.water_coords[old + j][w];
+      auto const& b = c.water_coords[now + j][w];
+      if (!common::detail::same_xyz(a, b) && !(isnan(a[0]) && isnan(b[0])))
+        return j;
+    }
+#else
+    if (std::memcmp(
+            &c.water_coords[old + j][0],
+            &c.water_coords[now + j][0],
+            lk_max_n_water * 3 * sizeof(typename Ctx::Scalar)))
+      return j;
+#endif
+  }
+  return -1;
+}
+
+#ifndef __NVCC__
 
 // Consecutive rotamer candidates on CPU often share the first rotamer and the
 // backbone atoms (plus their attached waters) of the second. Keep one
@@ -288,26 +321,11 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
         reinterpret_cast<Real*>(&ctx.water_coords[offset2][0]);
     data.totals = {};
 
-    // Polar atoms are the prefix of the occluder list. One set of flags
-    // therefore serves both directions of the interaction.
-    int const prev_off = cache.previous_offset2;
-    for (int occ = 0; occ < data.r2.n_occluders; ++occ) {
-      int const tile_ind = data.r2.pol_occ_tile_inds[occ];
-      auto const& a = ctx.rot_coords[prev_off + tile_ind];
-      auto const& b = ctx.rot_coords[offset2 + tile_ind];
-      bool unchanged = common::detail::same_xyz(a, b);
-      if (unchanged) {
-        auto const& p = data.r2.lk_ball_params[occ];
-        if (occ < data.r2.n_polars || p.is_donor || p.is_acceptor) {
-          unchanged = std::memcmp(
-                          &ctx.water_coords[prev_off + tile_ind][0],
-                          &ctx.water_coords[offset2 + tile_ind][0],
-                          lk_max_n_water * 3 * sizeof(Real))
-                      == 0;
-        }
-      }
-      cache.r2_occ_reuse[occ] = unchanged;
-    }
+    for (int occ = 0; occ < data.r2.n_occluders; ++occ)
+      cache.r2_occ_reuse[occ] =
+          changed_occluder(
+              ctx, pair.type2, cache.previous_offset2, offset2, occ)
+          < 0;
   }
   cache.previous = pair;
   cache.previous_offset2 = data.r2.rot_coord_offset;
@@ -360,8 +378,8 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
   }
 }
 
-}  // namespace lk_ball_detail
 #endif
+}  // namespace lk_ball_detail
 
 // Sparse dispatch consumes prepared candidate/water coordinates. Both outputs
 // start at zero; weights view is [4,n_pairs,1,1] over rank-2 upstream storage.
@@ -376,44 +394,49 @@ template <
 void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   using Real = typename Ctx::Scalar;
   LAUNCH_BOX_32;
-#ifndef __NVCC__
-  if constexpr (!Backward && D == tmol::Device::CPU) {
-    using Shared = LKBallSharedMem<Real, launch_t>;
-    using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
-    bool const reuse = ctx.output_block_pair_energies
-                       && common::detail::multi_tile_rotamers(ctx);
-    Ops<D>::foreach_independent_range(
-        ctx.dispatch_indices.size(1), [&](int begin, int end) {
-          Cache cache;
-          for (int cta = begin; cta < end; ++cta) {
-            if (reuse && cta > begin
-                && common::detail::unchanged_interactions<true>(
-                    ctx, cta, ctx.global_params[0].distance_threshold)) {
-              for (int term = 0; term < n_lk_ball_score_types; ++term)
-                ctx.output[term][cta] = ctx.output[term][cta - 1];
-              continue;
-            }
-            lk_ball_detail::lk_ball_eval_rotamer_pair_cpu_cached<
-                Potential,
-                Ops,
-                Real,
-                launch_t>(ctx, cta, cache);
-          }
-        });
-    return;
-  }
-#endif
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
     using Shared = LKBallSharedMem<Real, launch_t>;
     SHARED_MEMORY Shared shared;
     evaluate_lk_ball_block<Potential, Backward, Ops, D>(ctx, shared, cta);
   };
-  if constexpr (Backward)
-    Ops<D>::template foreach_workgroup<launch_t>(
-        mgr, ctx.dispatch_indices.size(1), evaluate);
-  else
-    Ops<D>::template foreach_independent_workgroup<launch_t>(
-        mgr, ctx.dispatch_indices.size(1), evaluate);
+  int const count = ctx.dispatch_indices.size(1);
+  if constexpr (Backward) {
+    Ops<D>::template foreach_workgroup<launch_t>(mgr, count, evaluate);
+  } else {
+    bool const wide = ctx.output_block_pair_energies
+                      && common::detail::multi_tile_rotamers(ctx);
+    auto reuse = [=] TMOL_DEVICE_FUNC(int i) {
+      auto changed = [&](int type, int old, int now, int j) {
+        return lk_ball_detail::changed_occluder(ctx, type, old, now, j);
+      };
+      if (!common::detail::unchanged_interactions(
+              ctx, i, ctx.global_params[0].distance_threshold, changed))
+        return false;
+      Ops<D>::template for_each_in_workgroup<lk_tile_size>([&](int tid) {
+        if (!tid)
+          for (int term = 0; term < n_lk_ball_score_types; ++term)
+            ctx.output[term][i] = ctx.output[term][i - 1];
+      });
+      return true;
+    };
+#ifdef __NVCC__
+    common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
+        mgr, count, wide, evaluate, reuse);
+#else
+    using Shared = LKBallSharedMem<Real, launch_t>;
+    using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
+    Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
+      Cache cache;
+      for (int i = begin; i < end; ++i)
+        if (!wide || i == begin || !reuse(i))
+          lk_ball_detail::lk_ball_eval_rotamer_pair_cpu_cached<
+              Potential,
+              Ops,
+              Real,
+              launch_t>(ctx, i, cache);
+    });
+#endif
+  }
 }
 
 }  // namespace potentials

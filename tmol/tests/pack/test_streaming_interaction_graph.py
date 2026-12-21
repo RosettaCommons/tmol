@@ -8,21 +8,18 @@ from tests.scientific.pack import (
     sparse_annealer_graph,
     staged_graph,
 )
-from tmol.pack.compiled._compiled import _build_interaction_graph, _pack_anneal
+from tmol.pack.compiled._compiled import (
+    _annealing_inputs,
+    _bridge,
+    _build_interaction_graph,
+)
 from tmol.pack._pack_rotamers import _build_streaming_interaction_graph
 from tmol.tests import requires_cuda
 
 
 def annealer_inputs(graph, chunk_size):
-    return (
-        graph[0].item(),
-        *(a.to(torch.int32) for a in graph[1:7]),
-        chunk_size,
-        *graph[11:15],
-        graph[10],
-        graph[15],
-        128,  # high-temperature trajectories; 320 low-temperature, 80 quenched
-    )
+    maximum, arrays = _annealing_inputs(graph)
+    return maximum, chunk_size, 128, arrays
 
 
 @requires_cuda
@@ -52,10 +49,14 @@ def test_streaming_graph_on_cuda_preserves_assignments_and_rng_advancement():
     )
 
     torch.manual_seed(520)
-    expected_scores, expected_assignments = _pack_anneal(*annealer_inputs(existing, 2))
+    expected_scores, expected_assignments = _bridge.pack_anneal(
+        *annealer_inputs(existing, 2)
+    )
     expected_rng_state = torch.cuda.get_rng_state()
     torch.manual_seed(520)
-    actual_scores, actual_assignments = _pack_anneal(*annealer_inputs(streamed, 2))
+    actual_scores, actual_assignments = _bridge.pack_anneal(
+        *annealer_inputs(streamed, 2)
+    )
     actual_rng_state = torch.cuda.get_rng_state()
 
     assert torch.equal(actual_scores, expected_scores)
@@ -175,11 +176,11 @@ def test_cuda_annealer_reuses_order_workspace():
     # of thousands of rotamer proposals: annealing work uses per-pose counts.
     max_rotamers = 32768
     inputs[0] = max_rotamers
-    _pack_anneal(*inputs)
+    _bridge.pack_anneal(*inputs)
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     allocated_before = torch.cuda.memory_allocated()
-    scores, assignments = _pack_anneal(*inputs)
+    scores, assignments = _bridge.pack_anneal(*inputs)
     torch.cuda.synchronize()
     peak_delta = torch.cuda.max_memory_allocated() - allocated_before
 
@@ -205,7 +206,7 @@ def test_cuda_sparse_annealing_on_side_stream(chunk_size, counts, edges):
     # Metadata and converted inputs were produced on the current stream.
     stream.wait_stream(current_stream)
     with torch.cuda.stream(stream):
-        scores, assignments = _pack_anneal(*inputs)
+        scores, assignments = _bridge.pack_anneal(*inputs)
     # Assertions consume outputs only after every annealing phase finishes.
     current_stream.wait_stream(stream)
 
