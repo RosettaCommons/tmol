@@ -601,10 +601,9 @@ new weights. Previously rendered scorers keep their original values.</p>
 <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. Append a <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.
 The Torch build, Metal shaders, JIT extensions and JAX native wheel
 derive their entry points from that same row. Rebuild the native packages
-you use after changing it. Keep the existing order and <code class="docutils literal notranslate"><span class="pre">legacy_id</span></code> values
-for serialized graphs. Omit <code class="docutils literal notranslate"><span class="pre">legacy_id</span></code> for new terms. Terms can reuse
-a kernel with different parameters. Give each term its own key, class
-name and public channels.</p>
+you use after changing it. Keep existing rows in order to preserve score
+indices in weight tensors. Terms can reuse a kernel with different parameters.
+Give each term its own key, class name and public channels.</p>
 <section id="radial-atom-pairs">
 <h4>Radial atom pairs<a class="headerlink" href="#radial-atom-pairs" title="Link to this heading">#</a></h4>
 <p>For example, implement a new solvation function beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code>
