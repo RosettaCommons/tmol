@@ -1106,7 +1106,6 @@
         <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
         <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
         <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
-        <span class="n">input_hydrogens</span><span class="o">=</span><span class="n">_with_input_hydrogens</span><span class="p">,</span>
         <span class="n">ligand_preparer</span><span class="o">=</span><span class="n">_prepare_ligands</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">use_default_context</span><span class="p">:</span>
@@ -1183,7 +1182,6 @@
         <span class="n">context</span><span class="p">,</span>
         <span class="n">build_context</span><span class="o">=</span><span class="n">build_context_from_atom_array</span><span class="p">,</span>
         <span class="n">default_database</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">,</span>
-        <span class="n">input_hydrogens</span><span class="o">=</span><span class="n">_with_input_hydrogens</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
         <span class="n">find_metal_coordination</span><span class="o">=</span><span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"find_additional_metal_coordination"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
@@ -1494,17 +1492,6 @@
     <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"torch_device"</span><span class="p">,</span> <span class="n">torch_device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">))</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_with_input_hydrogens</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">,</span> <span class="n">ph</span><span class="p">,</span> <span class="n">co</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">,</span> <span class="n">find_metal_coordination</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">_structure_context</span><span class="o">.</span><span class="n">_with_input_hydrogens</span><span class="p">(</span>
-        <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">ph</span><span class="p">,</span>
-        <span class="n">co</span><span class="p">,</span>
-        <span class="n">chemdb</span><span class="p">,</span>
-        <span class="n">find_metal_coordination</span><span class="p">,</span>
-        <span class="n">default_canonical_ordering</span><span class="o">=</span><span class="n">_canonical_ordering_for_biotite</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
 <div class="viewcode-block" id="canonical_form_from_biotite">
 <a class="viewcode-back" href="../../../api/io.html#tmol.io.canonical_form_from_biotite">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">canonical_form_from_biotite</span><span class="p">(</span>
@@ -1531,7 +1518,7 @@
 <span class="sd">    """</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">))</span>
     <span class="k">if</span> <span class="n">canonical_ordering</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">()</span>
+        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_validate_atom37_coords</span><span class="p">(</span><span class="n">atom37_coords</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
     <span class="n">plan</span> <span class="o">=</span> <span class="n">prepare_canonical_atom_array</span><span class="p">(</span>
@@ -1573,28 +1560,12 @@
     <span class="k">return</span> <span class="n">CanonicalForm</span><span class="p">(</span><span class="o">**</span><span class="n">fields</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_paramdb_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">ParameterDatabase</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_restype_set_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">ResidueTypeSet</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_canonical_ordering_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">CanonicalOrdering</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_packed_block_types_for_biotite</span><span class="p">(</span><span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">_default_packed_block_types</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="nd">@toolz</span><span class="o">.</span><span class="n">functoolz</span><span class="o">.</span><span class="n">memoize</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_packed_block_types_for_biotite_with_metals</span><span class="p">(</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
-    <span class="n">rts</span> <span class="o">=</span> <span class="n">_restype_set_for_biotite</span><span class="p">()</span>
+    <span class="n">rts</span> <span class="o">=</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
         <span class="n">rts</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">rts</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
@@ -1608,7 +1579,7 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_restype_set_sharing_default</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ResidueTypeSet</span><span class="p">:</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_restype_set_for_biotite</span><span class="p">()</span><span class="o">.</span><span class="n">extended</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span><span class="o">.</span><span class="n">extended</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
 
@@ -1621,13 +1592,13 @@
     <span class="n">packed</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">_packed_block_types_for_biotite_with_metals</span>
         <span class="k">if</span> <span class="n">with_metals</span>
-        <span class="k">else</span> <span class="n">_packed_block_types_for_biotite</span>
+        <span class="k">else</span> <span class="n">_default_packed_block_types</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">PoseBuildContext</span><span class="p">(</span>
-        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">_canonical_ordering_for_biotite</span><span class="p">(),</span>
+        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">_default_canonical_ordering</span><span class="p">(),</span>
         <span class="n">packed_block_types</span><span class="o">=</span><span class="n">packed</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
-        <span class="n">parameter_database</span><span class="o">=</span><span class="n">_paramdb_for_biotite</span><span class="p">(),</span>
-        <span class="n">restype_set</span><span class="o">=</span><span class="n">_restype_set_for_biotite</span><span class="p">(),</span>
+        <span class="n">parameter_database</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
+        <span class="n">restype_set</span><span class="o">=</span><span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="p">)</span>
 
 

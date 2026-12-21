@@ -497,6 +497,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">_find_conjugated_groups</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_runtime</span><span class="p">,</span> <span class="n">to_numpy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">AnnotationKey</span><span class="p">,</span>
     <span class="n">_get_or_store_annotation</span><span class="p">,</span>
@@ -541,7 +542,6 @@
     <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_block_group_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">,</span>
-    <span class="n">prepare_rotamer_kinematics</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_sampling_proton</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
@@ -569,30 +569,16 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_host_array</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">value</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_inverse_cpu</span><span class="p">(</span><span class="o">*</span><span class="n">arrays</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
-    <span class="k">return</span> <span class="n">_inverse_kin</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="n">sc_roots</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]):</span>
     <span class="k">return</span> <span class="n">sidechain_region</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">sc_roots</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_rotamer_kinforest_from_data</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">mainchain_atoms</span><span class="p">,</span> <span class="n">ideal</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">prepare_rotamer_kinematics</span><span class="p">(</span>
-        <span class="n">data</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">mainchain_atoms</span><span class="p">,</span> <span class="n">ideal</span><span class="p">,</span> <span class="n">_inverse_cpu</span>
-    <span class="p">)</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
-    <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">_inverse_cpu</span><span class="p">)</span>
+    <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">(</span>
+        <span class="n">restype</span><span class="p">,</span> <span class="n">get_runtime</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span><span class="o">.</span><span class="n">inverse_kinematics_cpu</span>
+    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_construct_block_group_kinforest</span><span class="p">(</span>
@@ -601,7 +587,7 @@
     <span class="k">return</span> <span class="n">prepare_block_group_rotamer_kinematics</span><span class="p">(</span>
         <span class="n">block_types</span><span class="p">,</span>
         <span class="n">links</span><span class="p">,</span>
-        <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">_inverse_cpu</span><span class="p">,</span>
+        <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">get_runtime</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span><span class="o">.</span><span class="n">inverse_kinematics_cpu</span><span class="p">,</span>
         <span class="n">anchor</span><span class="o">=</span><span class="n">anchor</span><span class="p">,</span>
         <span class="n">kinforest_data</span><span class="o">=</span><span class="n">kinforest_data</span><span class="p">,</span>
     <span class="p">)</span>
@@ -609,7 +595,7 @@
 
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_coalesce_single_residue_kinforests</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-    <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">_inverse_cpu</span><span class="p">)</span>
+    <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
 
 
 <span class="nd">@_validate_args</span>
@@ -993,8 +979,8 @@
             <span class="n">task</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_dun_sampler_host_metadata</span><span class="p">,</span>
             <span class="n">task</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="bp">self</span><span class="p">)],</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
-            <span class="n">to_numpy</span><span class="o">=</span><span class="n">_host_array</span><span class="p">,</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">,</span>
             <span class="n">real_dtype</span><span class="o">=</span><span class="p">(</span>
                 <span class="n">numpy</span><span class="o">.</span><span class="n">float64</span>
                 <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span>
@@ -1047,10 +1033,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">backbone_dihedral_indices</span><span class="p">(</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_dun_sampler_host_metadata</span><span class="p">,</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">indices</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">bb_dihedral_ind</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
@@ -1215,14 +1201,14 @@
         <span class="n">chi_for_rotamers</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">c</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">opth_sample_cache</span>
-        <span class="n">owners</span> <span class="o">=</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
+        <span class="n">owners</span> <span class="o">=</span> <span class="n">to_numpy</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
         <span class="n">atoms</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="n">opth_sampling_proton</span><span class="p">(</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
-            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">to_numpy</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
             <span class="n">SimpleNamespace</span><span class="p">(</span>
-                <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
-                <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>
-                <span class="n">n_samples_per_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">),</span>
+                <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
+                <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>
+                <span class="n">n_samples_per_chi</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">),</span>
                 <span class="n">expanded_samples</span><span class="o">=</span><span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">chi_for_rotamers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
