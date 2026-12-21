@@ -20,7 +20,6 @@ from tmol_core.ligand import load_params_file, write_params_file
 from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.ligand._parameter_replacements import _local_identity
 from tmol_core.runtime import to_numpy
-from tmol_core.scoring.atom_ids import packed_atom_ids
 from tmol_core.scoring.cartbonded import CartBondedPreparation
 from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import assert_close, harmonic
@@ -72,7 +71,6 @@ def _check_alanine(
     backend, default_database, pose, target, path, changed_first, block_pairs
 ):
     base = target == "ALA"
-    pbt = pose.packed_block_types
     types = to_numpy(pose.block_type_ind)
     original = default_database.scoring.cartbonded.residue_params["ALA"]
     replacement, old, new = _modified(original, path)
@@ -87,12 +85,6 @@ def _check_alanine(
         )()
     assert default_database.scoring.cartbonded.residue_params["ALA"] is original
     assert changed.scoring.cartbonded.hash != default_database.scoring.cartbonded.hash
-    # Torch exposes the shared IDs on the palette. Exact variants need private IDs.
-    if backend.framework == "torch":
-        shared = packed_atom_ids(pbt.active_block_types, pbt.max_n_atoms)
-        np.testing.assert_array_equal(
-            to_numpy(pbt.atom_unique_ids), shared.atom_unique_ids, strict=True
-        )
     offsets = to_numpy(pose.block_coord_offset)
     selected = [
         (i, j, pose.block_type(i, j))
@@ -319,17 +311,17 @@ def test_real_pose_bonds_and_angles_are_parameterized(api, backend, device):
     pose, database = _sweep_pose(api, device, "five_prime_phosphate_9cf0.cif.zst")
     pbt = pose.packed_block_types
     cls = backend.term_classes().CartBondedEnergyTerm
+    scoring = database.scoring
+    ann = CartBondedPreparation(
+        scoring.cartbonded, scoring.genbonded.rosetta_typed
+    ).prepare_packed(pbt.active_block_types)
+    expected = ann.native_arrays()
     if backend.framework == "torch":
-        ann = cls(database, device=device).setup_packed_block_types(pbt)
+        params = cls(database, device=device).setup_packed_block_types(pbt)
     else:
-        scoring = database.scoring
-        ann = CartBondedPreparation(
-            scoring.cartbonded, scoring.genbonded.rosetta_typed
-        ).prepare_packed(pbt.active_block_types)
-        expected = ann.native_arrays()
         params = cls(database).setup_for_pose_stack(pose).parameters
-        for array, host in zip(params[-len(expected) :], expected, strict=True):
-            np.testing.assert_array_equal(to_numpy(array), host, strict=True)
+    for array, host in zip(params[-len(expected) :], expected, strict=True):
+        np.testing.assert_array_equal(to_numpy(array), host, strict=True)
     subgraphs = to_numpy(ann.cartbonded_subgraphs)
     offsets = to_numpy(ann.cartbonded_subgraph_offsets)
     counts = to_numpy(ann.cartbonded_subgraph_type_counts)

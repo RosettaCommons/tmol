@@ -97,14 +97,15 @@ uint64_t tmol_workspace_bytes(
           if (eq("tmol_nonbonded_weighted", 2)) return nb(I1{}, false);
           if (eq("tmol_nonbonded_precise", 3)) return nb(I4{}, true);
           if (eq("tmol_nonbonded_weighted_precise", 3)) return nb(I1{}, true);
-#define TMOL_PAIR_SIZE(name, type, id, charged)                              \
-  if (eq("tmol_" #name, 2) || (!charged && eq("tmol_" #name "_precise", 3))) \
-    return nb(                                                               \
-        std::integral_constant<                                              \
-            int,                                                             \
-            AtomPairKernel<type, charged>::accum_channels>{},                \
-        ndims == 3);                                                         \
-  if (charged && eq("tmol_rotamer_" #name "_precise", 1))                    \
+#define TMOL_PAIR_SIZE(name, type, id, layout)                    \
+  if (eq("tmol_" #name, 2)                                        \
+      || (!layout::charged && eq("tmol_" #name "_precise", 3)))   \
+    return nb(                                                    \
+        std::integral_constant<                                   \
+            int,                                                  \
+            AtomPairKernel<type, layout>::accum_channels>{},      \
+        ndims == 3);                                              \
+  if (layout::charged && eq("tmol_rotamer_" #name "_precise", 1)) \
     return deriv && f32 ? rotamer_elec_gradient_bytes(a) : 0;
           TMOL_PAIR_SCORES(TMOL_PAIR_SIZE)
 #undef TMOL_PAIR_SIZE

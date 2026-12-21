@@ -81,16 +81,8 @@ def test_reused_packed_set_does_not_hide_missing_charges(
 
 
 @pytest.mark.jax_only
-def test_ljlk_normalizes_wide_atom_type_indices(backend, default_database, ala_pose):
-    pbt = ala_pose.packed_block_types
-    types = to_numpy(pbt.atom_types).astype(np.int64)
-    prepare = backend.prepare_term("ljlk", default_database)
-    pbt.atom_types = types + 2**32
-    with pytest.raises(OverflowError, match="atom type indices"):
-        prepare(ala_pose)
-
-    pbt.atom_types = types
-    state = prepare(ala_pose)
+def test_ljlk_tables_use_32_bit_indices(backend, default_database, ala_pose):
+    state = backend.prepare_term("ljlk", default_database)(ala_pose)
     assert all(p.dtype != np.int64 for p in state.parameters)
 
 
@@ -627,8 +619,7 @@ def test_used_unregistered_chemical_type_rejected(
                 else getattr(backend.term_classes(), TERM_CLASSES[term])
             )
             cls(database, device=backend.device).setup_block_type(ala)
-        elif term in ("base", "ljlk"):
-            # LJ/LK checks palette compatibility before mapping individual atoms.
+        elif term == "base":
             from tmol_core.scoring.atom_types import (
                 atom_type_parameters,
                 block_type_indices,
@@ -637,11 +628,6 @@ def test_used_unregistered_chemical_type_rejected(
             names, _ = atom_type_parameters(atoms)
             block_type_indices(names, ala)
         else:
-            backend.prepare_term(term, database)(ala_pose)
-    if backend.framework == "jax" and term == "ljlk":
-        with pytest.raises(
-            ValueError, match="scoring database atom types differ from pose chemistry"
-        ):
             backend.prepare_term(term, database)(ala_pose)
 
 

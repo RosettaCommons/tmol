@@ -29,6 +29,8 @@ struct LJLKTypeParams {
   Real lk_coeff;
   Real lk_inv_lambda2;
 };
+template <typename Real>
+Real tensor_lane(LJLKTypeParams<Real>);
 
 template <typename Real>
 struct LJGlobalParams {
@@ -38,6 +40,8 @@ struct LJGlobalParams {
   Real lj_hbond_OH_donor_dis;
   Real lj_hbond_hdis;
 };
+template <typename Real>
+Real tensor_lane(LJGlobalParams<Real>);
 
 }  // namespace potentials
 }  // namespace ljlk

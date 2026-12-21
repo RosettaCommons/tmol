@@ -54,8 +54,12 @@ class TermSpec(NamedTuple):
 
 
 # Terms with the same layout share chemistry, options and neighbor selection.
-LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
-CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+LJLK_PAIR = NativeScore(
+    "atom_pair", "ljlk.LJLKPreparation", movable=False, pair_layout="ljlk"
+)
+CHARGE_PAIR = NativeScore(
+    "atom_pair", "elec.ElecPreparation", movable=False, pair_layout="elec"
+)
 HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
 WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
 
@@ -116,7 +120,11 @@ _TERMS = {
         "BackboneTorsionEnergyTerm",
         2,
         ("rama", "omega"),
-        NativeScore("backbone_torsion", rotamer_name="backbone"),
+        NativeScore(
+            "backbone_torsion",
+            "backbone_torsion.BackboneTorsionPalette",
+            rotamer_name="backbone",
+        ),
         public_order=(1, 0),
         kernel="BackboneTorsion",
     ),
@@ -243,7 +251,7 @@ def bind_score_term(cls):
     return cls
 
 
-def bind_score_terms(namespace, palette, residue):
+def bind_score_terms(namespace, palette, residue, atom_pair):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
 
     def preparation(path):
@@ -257,6 +265,8 @@ def bind_score_terms(namespace, palette, residue):
             continue
         if term.residue_value:
             bases = (preparation(term.residue_value), residue)
+        elif spec and spec.family == "atom_pair":
+            bases = (atom_pair, preparation(spec.preparation))
         elif spec and spec.pair_layout:
             # Inherit the layout's chemistry and options, never its scoring target.
             bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
@@ -339,6 +349,22 @@ class PalettePreparation(ScoreTerm):
     def prepare_native(self, pbt):
         """Return a tuple of bonded arrays or named connection arrays in kernel order."""
         raise NotImplementedError
+
+    def parameter_settings(self) -> tuple:
+        """Options that change parameter_tables, for frontend cache keys."""
+        return ()
+
+    def parameter_sets(self) -> dict:
+        """Named field arrays, in database order, that frontends expose as attributes."""
+        return {}
+
+    def parameter_tables(self, sets, palette, xp) -> dict:
+        """Named tables derived from the (possibly edited) parameter sets.
+
+        xp is numpy or torch; implementations use only asarray, sqrt, stack
+        and indexing.
+        """
+        return {}
 
     def native_inputs(self, tables, *, connection_atoms, downstream):
         return tuple(tables.values())

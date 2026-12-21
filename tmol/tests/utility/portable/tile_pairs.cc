@@ -1,6 +1,8 @@
 #include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/common/count_pair.hh>
+#include <tmol/score/common/atom_pair.hh>
 #include <tmol/score/common/atom_pair_ctx.hh>
+#include <tmol/score/elec/potentials/atom_pair_layout.hh>
 #include <cassert>
 
 namespace common = tmol::score::common;
@@ -76,7 +78,8 @@ void check_pairs(bool intra, int n1, int n2, int lanes) {
 
 void check_paths() {
   namespace cp = common::count_pair;
-  using Tables = common::AtomPairTables<true, tmol::portable::MetalView, float>;
+  using Tables = tmol::score::elec::potentials::AtomPairLayout::
+      Tables<tmol::portable::MetalView, float>;
   constexpr auto cpu = tmol::Device::CPU;
   common::AtomPairScoringData<float, Tables, 1> data{};
   common::AtomPairTile<float> shared{};

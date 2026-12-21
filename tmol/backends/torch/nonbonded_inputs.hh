@@ -9,10 +9,8 @@
 #include <tmol/backends/torch/torch_common.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
-#include <tmol/score/elec/potentials/params.hh>
 #include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
 #include <tmol/score/hbond/potentials/params.hh>
-#include <tmol/score/ljlk/potentials/params.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
 #include <tmol/score/lk_ball/potentials/params.hh>
@@ -61,13 +59,13 @@ auto bind_fused_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
 }
 
 template <
-    bool Charged,
+    class Layout,
     Device D,
     typename Real,
     int OutRank,
     typename GradReal = Real>
 auto bind_atom_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
-  kernels::AtomPairContext<Charged, D, Real, OutRank, GradReal> c{};
+  kernels::AtomPairContext<Layout, D, Real, OutRank, GradReal> c{};
   constexpr auto o = term_offset<OutRank>;
   bind_pair_inputs(c, rot_coords, a, o);
   kernels::bind_radial_tables(c, c.params, TorchViews<D>{a, o + 3});

@@ -4,6 +4,12 @@ import attrs
 from tmol.database.scoring import CartBondedDatabase
 from tmol.score import CartBondedEnergyTerm
 from tmol import PackedBlockTypes
+from tmol_core.scoring.cartbonded import CartBondedPreparation
+
+
+def _preparation(database):
+    scoring = database.scoring
+    return CartBondedPreparation(scoring.cartbonded, scoring.genbonded.rosetta_typed)
 
 
 def test_annotate_twice(fresh_default_restype_set, default_database, torch_device):
@@ -55,24 +61,20 @@ def test_annotate_restypes(
 
     for bt in bt_list:
         cartbonded_energy.setup_block_type(bt)
-    cb_pbt_ann = cartbonded_energy.setup_packed_block_types(pbt)
+    tables = cartbonded_energy.setup_packed_block_types(pbt)
 
     assert hasattr(pbt, "_cartbonded_annotation")
+    assert all(t.device == torch_device for t in tables)
 
-    assert cb_pbt_ann.cartbonded_subgraphs.device == torch_device
-    assert cb_pbt_ann.cartbonded_subgraph_offsets.device == torch_device
-    assert cb_pbt_ann.cartbonded_params_hash_keys.device == torch_device
-    assert cb_pbt_ann.cartbonded_params_hash_values.device == torch_device
-
-    hash_keys = cb_pbt_ann.cartbonded_params_hash_keys
+    host = _preparation(default_database).prepare_packed(bt_list)
+    hash_keys = torch.from_numpy(host.cartbonded_params_hash_keys)
     parameter_keys = hash_keys[hash_keys[:, 0] != -1, :-1]
-    n_parameters = cb_pbt_ann.cartbonded_params_hash_values.shape[0]
+    n_parameters = host.cartbonded_params_hash_values.shape[0]
     assert parameter_keys.shape[0] == n_parameters
     assert torch.unique(parameter_keys, dim=0).shape[0] == parameter_keys.shape[0]
 
-    cartbonded_subgraphs = cb_pbt_ann.cartbonded_subgraphs
     repeated = cartbonded_energy.setup_packed_block_types(pbt)
-    assert cartbonded_subgraphs is repeated.cartbonded_subgraphs
+    assert all(a is b for a, b in zip(tables, repeated))
 
 
 def test_hack_cartbonded_params(
@@ -114,13 +116,13 @@ def test_hack_cartbonded_params(
     new_cartbonded_energy = CartBondedEnergyTerm(
         param_db=new_database, device=torch_device
     )
-    assert dflt_cartbonded_energy.hash != new_cartbonded_energy.hash
 
     default_block_annotations = [
-        dflt_cartbonded_energy.setup_block_type(bt) for bt in pbt.active_block_types
+        _preparation(default_database).prepare_block(bt)
+        for bt in pbt.active_block_types
     ]
     new_block_annotations = [
-        new_cartbonded_energy.setup_block_type(bt) for bt in pbt.active_block_types
+        _preparation(new_database).prepare_block(bt) for bt in pbt.active_block_types
     ]
     dflt_cartbonded_energy.setup_packed_block_types(pbt)
     new_cartbonded_energy.setup_packed_block_types(pbt)

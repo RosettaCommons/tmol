@@ -375,19 +375,17 @@ def test_invalid_reference_is_rejected(
 
     chemical = default_database.chemical
     bt = lysine(chemical, {"CE": reference})
+    types = api.chemical.ResidueTypeSet.from_restype_list(chemical, [bt])
+    pbt = api.PackedBlockTypes.from_restype_list(chemical, types, [bt], device=device)
     if backend.framework == "torch":
         from tmol.score import GenBondedEnergyTerm
 
         term = GenBondedEnergyTerm(default_database, device=device)
-        prepare = partial(term.setup_block_type, bt)
+        prepare = partial(term.setup_packed_block_types, pbt)
     else:
         from tmol_jax.score.terms import GenBondedEnergyTerm
 
         term = GenBondedEnergyTerm(default_database)
-        types = api.chemical.ResidueTypeSet.from_restype_list(chemical, [bt])
-        pbt = api.PackedBlockTypes.from_restype_list(
-            chemical, types, [bt], device=device
-        )
         pose = api.extended_pose_stack_from_sequences("K", device=device)
         prepare = partial(term.setup_for_pose_stack, pose, pbt, include_empty=True)
     for _ in range(2):

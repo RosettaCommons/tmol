@@ -7,6 +7,7 @@ import numpy
 from tmol_core.chemical.restypes import uaid_t
 from tmol_core.database.mirrored_dunbrack import _reflect
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.channels import PalettePreparation
 
 
 def _mirror_grid(table, bbstart, bbstep):
@@ -226,4 +227,36 @@ class BackboneTorsionPreparation:
             bt_upper_conn_ind=bt_upper_conn_ind,
             bt_is_pro=bt_is_pro,
             bt_backbone_torsion_atoms=bt_backbone_torsion_atoms,
+        )
+
+
+class BackboneTorsionPalette(PalettePreparation):
+    """Backbone torsion tables; frontends supply fit_spline_coefficients."""
+
+    def prepare_native(self, pbt):
+        rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
+        prep = self._prepared(
+            "resolver", lambda: BackboneTorsionPreparation.from_database(rama, omega)
+        )
+        host = self._prepared(
+            "packed",
+            lambda: prep.prepare_packed(
+                [prep.prepare_block(bt) for bt in pbt.active_block_types]
+            ),
+            *pbt.scoring_sources,
+        )
+        fit = self.fit_spline_coefficients
+        rt, ot = self._prepared(
+            "tables",
+            lambda: prepare_backbone_tables(
+                rama.rama_tables, omega.bbdep_omega_tables, fit
+            ),
+            settings=(fit,),
+        )
+        return (
+            *host,
+            rt.tables,
+            numpy.concatenate((rt.bbstarts, rt.bbsteps), axis=1),
+            ot.tables,
+            numpy.concatenate((ot.bbstarts, ot.bbsteps), axis=1),
         )

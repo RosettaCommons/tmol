@@ -166,7 +166,7 @@ auto bind_pair_score(const NonbondedPrefix<D, Real>& p, Views<D> tables) {
       c.score_weights = tables.template v<Real, 1>(11, {4});
     return c;
   } else {
-    AtomPairContext<Pair::charged, D, Real, Rank, GradReal> c{};
+    AtomPairContext<typename Pair::Layout, D, Real, Rank, GradReal> c{};
     bind_pair_inputs(c, p);
     bind_radial_tables(c, c.params, tables);
     return c;

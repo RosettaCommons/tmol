@@ -11,14 +11,15 @@
 
 namespace tmol::kernels {
 
-// A pair score uses either the block charge rows or the atom-type table.
-// Keep per-layout precision, scratch space and launch choices here so the
-// frontends only supply the views and own the buffers.
-template <class Potential, bool Charged>
+// Layout supplies a score's per-atom tables. Its charge policy selects the
+// precision, scratch space and launch shape here, so the frontends only
+// supply the views and own the buffers.
+template <class Potential, class PairLayout>
 struct AtomPairKernel {
+  using Layout = PairLayout;
   static constexpr bool fused = false;
-  static constexpr bool charged = Charged;
-  static constexpr int table_count = 7;
+  static constexpr bool charged = bool(Layout::charged);
+  static constexpr int table_count = Layout::operands;
   static constexpr int channels = Potential::channels;
   static constexpr int accum_channels = charged ? 0 : channels;
   using Mode = score::common::PairEvaluationMode;
@@ -53,11 +54,7 @@ struct AtomPairKernel {
     LAUNCH_BOX_32;
     LAUNCH_BOX_32_OCC_AS(high, 32);
     using Launch = std::conditional_t<charged, high, launch_t>;
-    int max_atoms;
-    if constexpr (charged)
-      max_atoms = c.params.charges.size(1);
-    else
-      max_atoms = c.params.atom_types.size(1);
+    int const max_atoms = c.params.max_atoms();
     auto launch = [&](auto const& evaluate) {
       score::common::sphere_overlap::launch_pose_pairs<Ops, D, Launch, high>(
           mgr, neighbors, poses, max_atoms, evaluate);

@@ -19,9 +19,6 @@
 
 namespace tmol::kernels {
 
-TMOL_KERNEL_ELEM_T(score::ljlk::potentials::LJLKTypeParams, 13);
-TMOL_KERNEL_ELEM_T(score::ljlk::potentials::LJGlobalParams, 5);
-TMOL_KERNEL_ELEM_T(score::elec::potentials::ElecGlobalParams, 11);
 TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallTypeParams, 9);
 TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallGlobalParams, 5);
 TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallWaterGenGlobalParams, 4);

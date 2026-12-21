@@ -77,6 +77,9 @@ def _impropers(neighbors):
 
 
 class GenBondedPalette(PalettePreparation):
+    # Without a gradient request, evaluate values only.
+    value_only_without_gradient = True
+
     def applies(self, types, indices):
         return has_generic_atoms(
             types, indices, self.param_db.scoring.genbonded.rosetta_typed
