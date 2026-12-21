@@ -89,6 +89,8 @@ def test_failed_backend_switch_preserves_default(monkeypatch):
             tmol.set_backend("jax")
         assert error.value.name == "jax"
         assert tmol.active_backend() == "torch"
+        assert tmol.CanonicalOrdering is tmol.get_backend("torch").CanonicalOrdering
+        assert "atomworks" not in sys.modules
     """)
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
