@@ -12,7 +12,6 @@ from tmol_core.chemical.patching import PatchedChemicalDatabase
 
 from tmol.chemical import RefinedResidueType
 from tmol_core.scoring.elec import (
-    lookup_order,
     partial_charge_table,
     count_pair_table,
     partial_charges_for_block,
@@ -43,8 +42,6 @@ class ElecParamResolver(ValidateAttrs):
     # map (AA,atom) to partial charge
     partial_charges: dict
     chem_db: PatchedChemicalDatabase | None = attr.ib(default=None, kw_only=True)
-
-    _lookup_order = staticmethod(lookup_order)
 
     def get_partial_charges_for_block(self, block_type: RefinedResidueType):
         return partial_charges_for_block(

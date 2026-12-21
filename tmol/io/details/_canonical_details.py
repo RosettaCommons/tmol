@@ -26,28 +26,18 @@ from tmol_core.io import canonical_selection as _sel
 from tmol_core.io import connections as _connections
 from tmol_core.io import metal_detection as _metal_common
 from tmol_core.io import missing_atoms as _missing
-from tmol_core.io.canonical import (  # noqa: F401
-    _assign_var_inds_for_bt,
-    _map_term_to_int,
-    _term_and_spcase_var_candidate_lists,
-)
 from tmol_core.io.canonical_ordering import histidine_atom_indices
-from tmol_core.io.disulfides import (  # noqa: F401
-    find_disulfide_pairs as _find_disulf_numba,
+from tmol_core.io.disulfides import (
     prepare_disulfide_search,
     resolve_disulfides,
 )
-from tmol_core.io.methyl_branches import (  # noqa: F401
-    _DEFINITIONS,
+from tmol_core.io.methyl_branches import (
     _ORIENTATION_ROUNDOFF_BOUND,
-    _SOURCE_EQUIVALENT,
     _normalized_methyl_volume,
-    annotate_methyl_source_equivalence as _annotate_methyl_source_equivalence,
     methyl_type_tables_np,
 )
-from tmol_core.io.missing_atoms import (  # noqa: F401
+from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE as _BONDED_H_TOLERANCE,
-    LIGAND_HYDROGEN_MODES,
     validate_ligand_hydrogens as _validate_ligand_hydrogens,
 )
 

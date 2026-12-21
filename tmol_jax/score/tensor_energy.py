@@ -102,13 +102,6 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     _to_numpy = staticmethod(_jax_to_numpy)
 
     @staticmethod
-    def _local(value):
-        if not isinstance(value, np.ndarray):
-            raise ValueError("Unsupported scoring argument")
-        # Pose indices and cached palette tables can be mutable NumPy arrays.
-        return np.array(value, order="C", copy=True)
-
-    @staticmethod
     def _resolve_device(device):
         target = resolve_device(device)
         if target.platform not in ("cpu", "gpu"):

@@ -98,7 +98,10 @@ class ScoreRecord:
         self.parameters = parameters
         self.rotamers = rotamers
         self.share_blocks = share_blocks
-        self.local = {}
+        # Different term wrappers can refer to the same arrays. Deduplicate
+        # them within this pose and keep the short local keys on disk.
+        self._local = type(parameters)(parameters.runtime_id)
+        self._local_keys = {}
         self._local_refs = {}
 
     @staticmethod
@@ -128,8 +131,8 @@ class ScoreRecord:
         # alive until export finishes so its id cannot be reused.
         if (cached := self._local_refs.get(id(value))) is not None:
             return cached[1]
-        key = str(len(self.local))
-        self.local[key] = self.parameters._local(value)
+        digest = self._local._add(value)
+        key = self._local_keys.setdefault(digest, str(len(self._local_keys)))
         ref = ("local", key)
         self._local_refs[id(value)] = (value, ref)
         return ref
@@ -162,5 +165,8 @@ class ScoreRecord:
             "coordinate_shape": tuple(shape),
             "terms": terms,
             "weights": self._encode(weights, True),
-            "tensors": self.local,
+            "tensors": {
+                key: self._local._tables[digest]
+                for digest, key in self._local_keys.items()
+            },
         }

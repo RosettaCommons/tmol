@@ -521,6 +521,10 @@ def test_shared_parameters_exclude_pose_topology_and_mobility(api, device, pose)
         pose, parameters=api.score.ScoringTensorParameters(), optimize_hydrogens=False
     )
     terms = {term["name"]: term for term in plan._state["scoring"]["terms"]}
+    # Different term wrappers around the same pose must reuse the local topology.
+    separation = terms["LJLK"]["arguments"][:2]
+    assert separation == terms["Elec"]["arguments"][:2]
+    assert all(kind == "local" for kind, _ in separation)
     for name, prefix in (("BackboneTorsion", 2), ("CartBonded", 1), ("Dunbrack", 1)):
         args = terms[name]["arguments"]
         assert all(kind == "local" for kind, _ in args[:prefix])

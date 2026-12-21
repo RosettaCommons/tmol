@@ -116,16 +116,6 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     _to_numpy = staticmethod(_torch_to_numpy)
 
     @staticmethod
-    @_reusable_setup
-    def _local(value):
-        if not isinstance(value, torch.Tensor) or value.requires_grad:
-            raise ValueError("Unsupported or trainable scoring argument")
-        # A CPU scorer can be edited after export, just like a GPU scorer.
-        return value.detach().to(
-            "cpu", copy=True, memory_format=torch.contiguous_format
-        )
-
-    @staticmethod
     def _resolve_device(device):
         target = resolve_device(device)
         if target.type not in ("cpu", "cuda"):

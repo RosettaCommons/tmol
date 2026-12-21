@@ -13,6 +13,7 @@ import weakref
 import torch
 
 from tmol.database import ParameterDatabase
+from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pose.constraints import ConstraintSet
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._mps_offload import (
@@ -45,8 +46,7 @@ from tmol_core.pack.streaming import (
 )
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS
 from tmol_core.scoring.plan import FUSED_PAIR_NAMES, ljlk_elec_payload
-from tmol_core.scoring.score_function import (  # noqa: F401
-    SFXN_FORMAT_VERSION,
+from tmol_core.scoring.score_function import (
     ScoreTermLifecycle,
     normalized_movable_blocks,
 )
@@ -766,7 +766,7 @@ class ScoreFunction(ScoreTermLifecycle):
     def render_rotamer_scoring_module(
         self,
         pose_stack: PoseStack,
-        rotamer_set: "RotamerSet",  # noqa: F821
+        rotamer_set: RotamerSet,
         *,
         _allow_mps_offload: bool = True,
     ) -> "RotamerScoringModule":

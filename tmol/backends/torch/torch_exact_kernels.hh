@@ -1479,10 +1479,6 @@ std::vector<Tensor> kin_stencil_dev(
               tv<I, 5, Device::CPU>(a[8]),
               tv<I, 2, Device::CPU>(a[9]),
               tv<I, 1, Device::CPU>(a[10])));
-    case 6:
-      return unpack_packs(
-          S::get_jump_atom_indices(
-              mgr, tv<I, 3, D>(a[0]), tv<I, 2, D>(a[1]), tv<I, 1, D>(a[2])));
     case 7:
       return {S::get_block_parent_connectivity_from_toposort(
                   mgr,

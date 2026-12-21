@@ -19,7 +19,6 @@ from tmol_core.relax import (  # noqa: F401
     KinematicRelaxMinimizer,
     RelaxMinimizer,
     RelaxScheduleEntry,
-    _resolve_graph_mode as _graph_mode,
     default_relax_task_operation,
     fast_relax as _shared_fast_relax,
 )

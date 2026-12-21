@@ -8,7 +8,7 @@
 
 #include <tmol/backends/torch/torch_exact_kernels.hh>
 #include <tmol/backends/torch/torch_nonbonded_kernels.hh>
-#include <tmol/pack/compiled/annealer_cpu.hh>
+#include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/score/common/whole_pose_scoring.hh>
 #include <tmol/utility/tensor/autograd_operator.hh>
 #include <tmol/utility/tensor/native_library.hh>
@@ -877,31 +877,6 @@ std::vector<Tensor> pack_anneal_op(
   });
 }
 
-Tensor pack_validate_energies_op(int64_t chunk_size, std::vector<Tensor> a) {
-  check_pack_inputs(a, 9, chunk_size);
-  TORCH_CHECK(
-      a.back().device().is_cpu(),
-      "pack_validate_energies requires CPU tensors");
-  pack::compiled::CpuInteractionGraph graph{};
-  graph.n_rotamers_for_res = TCAST(a[0]);
-  graph.oneb_offsets = TCAST(a[1]);
-  graph.neighbor_row_offsets = TCAST(a[2]);
-  graph.neighbor_blocks = TCAST(a[3]);
-  graph.neighbor_chunk_offset_offsets = TCAST(a[4]);
-  graph.chunk_offsets = TCAST(a[5]);
-  graph.energy1b = TCAST(a[6]);
-  graph.energy2b = TCAST(a[7]);
-  graph.chunk_size = int(chunk_size);
-  TView<int, 3, Device::CPU> assign = TCAST(a[8]);
-  int n_poses = int(assign.size(0)), n_traj = int(assign.size(1));
-  auto sc = TPack<float, 2, Device::CPU>::zeros({n_poses, n_traj});
-  for (int p = 0; p < n_poses; ++p)
-    for (int i = 0; i < n_traj; ++i)
-      sc.view[p][i] =
-          graph.total(p, graph.n_rotamers_for_res.size(1), assign[p][i]);
-  return sc.tensor;
-}
-
 std::vector<Tensor> na_torsion_native_op(
     Tensor coords,
     std::vector<Tensor> args,
@@ -1138,7 +1113,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("pack_build_ig", TMOL_FN(&pack_build_ig_op));
   m.def("pack_stream_ig", TMOL_FN(&pack_stream_ig_op));
   m.def("pack_anneal", TMOL_FN(&pack_anneal_op));
-  m.def("pack_validate_energies", TMOL_FN(&pack_validate_energies_op));
 }
 
 }  // namespace tmol::torch_bridge

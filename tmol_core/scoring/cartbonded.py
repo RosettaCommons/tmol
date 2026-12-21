@@ -249,10 +249,6 @@ class CartBondedPreparation(AtomNames):
     def _padded_param_key(key):
         return key + (-1,) * (4 - len(key))
 
-    @staticmethod
-    def _lookup_param_index(key, param_key_to_index):
-        return param_key_to_index.get(CartBondedPreparation._padded_param_key(key), -1)
-
     def _precompute_subgraph_param_indices(
         self,
         packed_block_types,

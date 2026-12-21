@@ -224,8 +224,6 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
             ctx = self._scoring_context = _ResidueContext(types)
         return (ctx,)
 
-    _scoring_sources = scoring_sources
-
     def to(self, device: Device) -> Self:
         """This PackedBlockTypes on ``device``, repacked if not there already."""
         dev = self._backend().resolve_device(device)
