@@ -95,8 +95,8 @@ def _export_term_numpy(  # noqa: C901
             _as_host_i32(hb[26]),
         )
     elif layout == "lk_ball":
-        lk_params, lk_reach, _ = term.setup_for_pose_stack(pose_stack)
-        cutoff = float(lk_reach)
+        state = term.setup_for_pose_stack(pose_stack)
+        lk_params, cutoff = state.parameters, float(state.reach)
         args = (
             conns,
             *map(_as_host_i32, lk_params[6:21]),
@@ -119,10 +119,9 @@ def _export_term_numpy(  # noqa: C901
         else:
             state = term.setup_for_pose_stack(pose_stack)
         params = state.parameters if native.lockstep else state
-        args = (
-            *native.connection_inputs(bti, conns),
-            *map(np.ascontiguousarray, params[4:]),
-        )
+        args = (conns, *map(np.ascontiguousarray, params[4:]))
+        if native.connection_index:
+            args = (bti, *args)
     elif native and native.family == "dunbrack":
         tables = prepare_dunbrack_parameters(db, include_sampling=False)
         blocks = prepare_dunbrack_blocks(pbt, tables)

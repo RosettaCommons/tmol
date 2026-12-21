@@ -56,7 +56,7 @@ def _shared_slots(key: str, count: int, share_blocks: bool) -> frozenset[int]:
     if spec.family in ("bonded", "connection", "dunbrack"):
         # All tables following the pose connections can share a palette.
         if share_blocks:
-            return frozenset(range(1 + spec.block_type_prefix, count))
+            return frozenset(range(1, count))
         return frozenset(range(2, 20)) if spec.family == "dunbrack" else frozenset()
     global_args, block_args = _SHARED_SLOTS.get(
         spec.pair_layout or spec.family, ((), ())
@@ -82,7 +82,7 @@ def score_topology(terms, decode):
             continue
         args = term["arguments"]
         if conn is None and spec.family != "atom_pair":
-            conn = args[int(spec.block_type_prefix)]
+            conn = args[spec.connection_index]
         if sep is None and spec.pair_layout:
             start = {"lk_ball": 20, "hbond": 1}.get(spec.pair_layout, 0)
             sep = args[start : start + 2]

@@ -670,7 +670,7 @@ TMOL_JAX_ENERGY(
 TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 #undef TMOL_JAX_BONDED
 
-#define TMOL_JAX_CONNECTION(name, type, id, pose, prefix)              \
+#define TMOL_JAX_CONNECTION(name, type, id, pose)                      \
   TMOL_JAX_KERNEL(tmol_##pose, ConnectionKernel<tmol::kernels::type>); \
   TMOL_JAX_SIMPLE_STAGE(                                               \
       tmol_##name##_rotamer_topology,                                  \
@@ -680,14 +680,15 @@ TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 TMOL_CONNECTION_SCORES(TMOL_JAX_CONNECTION)
 #undef TMOL_JAX_CONNECTION
 
-TMOL_JAX_KERNEL(tmol_backbone_torsion, BackboneTorsionKernel);
-TMOL_JAX_KERNEL(tmol_backbone_torsion_precise, BackboneTorsionPreciseKernel);
+#define TMOL_JAX_TORSION(name, type, id)      \
+  TMOL_JAX_KERNEL(tmol_##name, type##Kernel); \
+  TMOL_JAX_KERNEL(tmol_##name##_precise, type##PreciseKernel);
+TMOL_TORSION_SCORES(TMOL_JAX_TORSION)
+#undef TMOL_JAX_TORSION
 TMOL_JAX_ENERGY(
     tmol_na_torsion,
     (tmol::jax::run_kernel<tmol::kernels::NaTorsionKernel, double, double>),
     .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
-TMOL_JAX_KERNEL(tmol_dunbrack, DunbrackKernel);
-TMOL_JAX_KERNEL(tmol_dunbrack_precise, DunbrackPreciseKernel);
 TMOL_JAX_KERNEL(tmol_constraint_torsion, ConstraintTorsionKernel);
 TMOL_JAX_KERNEL(tmol_inverse_kinematics, InverseKinematicsKernel);
 TMOL_JAX_ENERGY(

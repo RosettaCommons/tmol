@@ -106,7 +106,7 @@ class _NativeEnergyTerm(EnergyTerm):
         from tmol_jax.score._native import PreciseTermState, precise_coordinate_energy
 
         params, precise = (
-            term_state
+            (term_state.parameters, term_state.precise_gradient)
             if isinstance(term_state, PreciseTermState)
             else (term_state, False)
         )

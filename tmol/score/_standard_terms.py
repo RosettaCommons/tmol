@@ -53,7 +53,6 @@ from tmol.score.lk_ball._params import (
 )
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
-from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring import constraints as _cphys
@@ -91,9 +90,8 @@ from tmol_core.scoring.genbonded import (
     has_generic_atoms,
 )
 from tmol_core.scoring.hbond import (
-    HBOND_TILE_FIELDS,
-    LK_BALL_TILE_FIELDS,
-    hbond_base_tiles,
+    hbond_base_inputs,
+    hbond_tables,
 )
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
@@ -103,8 +101,9 @@ from tmol_core.scoring.ljlk import (
     ljlk_type_parameters,
 )
 from tmol_core.scoring.lk_ball import (
-    LK_BALL_SCORING_FIELDS,
     WATER_TORSION_FIELDS,
+    lk_ball_tables,
+    water_tables,
     native_lk_ball_global_parameters,
     native_lk_ball_type_parameters,
     native_water_gen_global_parameters,
@@ -136,9 +135,6 @@ def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.T
     return t.to(device=device, dtype=dtype or t.dtype)
 
 
-_hbond_tiles = attrgetter(*HBOND_TILE_FIELDS)
-_lk_ball_tiles = attrgetter(*LK_BALL_TILE_FIELDS)
-_lk_ball_scoring_tiles = attrgetter(*LK_BALL_SCORING_FIELDS)
 _water_torsions = attrgetter(*WATER_TORSION_FIELDS)
 
 
@@ -311,22 +307,26 @@ class ElecEnergyTerm(_PairEnergyTerm):
             param_db.chemical,
             settings=(self.device,),
         )
-        self._scoring_global_params = None
-        self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
+        gp = self.elec_database.global_parameters
+        self._scoring_global_params = torch.from_numpy(
+            native_elec_global_parameters(gp)
+        ).to(self.device)
+        self._max_dis = float(gp.elec_max_dis)
 
     def setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters:
         super().setup_block_type(block_type)
 
         def build():
-            prev = _latest_annotation(block_type, "_elec_annotation")
-            pc = self.param_resolver.get_partial_charges_for_block(block_type)
-            rep = self.param_resolver.get_bonded_path_length_mapping_for_block(
-                block_type
-            )
+            resolver = self.param_resolver
             ann = prepare_elec_block(
-                block_type, pc, rep, self.rosetta_typed, previous=prev
+                block_type,
+                resolver.partial_charges,
+                resolver.cp_reps,
+                self.rosetta_typed,
+                chem_db=resolver.chem_db,
+                previous=_latest_annotation(block_type, "_elec_annotation"),
             )
-            block_type.elec_partial_charge = pc
+            block_type.elec_partial_charge = ann.charges
             block_type.elec_inter_repr_path_distance = ann.geometry.inter
             block_type.elec_intra_repr_path_distance = ann.geometry.intra
             return ann
@@ -366,22 +366,18 @@ class ElecEnergyTerm(_PairEnergyTerm):
                 include_geometry=not reuse_geom,
                 include_ligand_flags=prev is None,
             )
-            charges = torch.as_tensor(packed.charges, device=self.device)
-            inter = (
-                prev.inter
-                if reuse_geom
-                else torch.as_tensor(packed.inter, device=self.device)
-            )
-            intra = (
-                prev.intra
-                if reuse_geom
-                else torch.as_tensor(packed.intra, device=self.device)
-            )
-            all_lig = (
-                prev.all_ligand_typed
-                if prev is not None
-                else torch.as_tensor(packed.all_ligand_typed, device=self.device)
-            )
+
+            def device_table(name):
+                table = getattr(packed, name)
+                return (
+                    getattr(prev, name)
+                    if table is None
+                    else torch.as_tensor(table, device=self.device)
+                )
+
+            charges = device_table("charges")
+            inter, intra = device_table("inter"), device_table("intra")
+            all_lig = device_table("all_ligand_typed")
             pbt.elec_partial_charge, pbt.elec_inter_repr_path_distance = charges, inter
             pbt.elec_intra_repr_path_distance, pbt.elec_all_atoms_ligand_typed = (
                 intra,
@@ -403,11 +399,6 @@ class ElecEnergyTerm(_PairEnergyTerm):
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | float]:
-        if self._scoring_global_params is None:
-            self._scoring_global_params = torch.from_numpy(
-                native_elec_global_parameters(self.elec_database.global_parameters)
-            ).to(pose_stack.device)
-            self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
         pbt = pose_stack.packed_block_types
         key = _elec_key(self._packed_annotation_key, pbt.active_block_types)
         p = _scoring_annotation(self, pbt, "_elec_annotation", key)
@@ -427,7 +418,7 @@ def _hbond_neighbor_reach():
     return _load_bridge().hbond_neighbor_reach()
 
 
-def _hbond_bases(common, connections, bonds, tiles):
+def _hbond_bases(common, connections, tables):
     coords, offsets, _, first, first_types, blocks, poses, types = common[:8]
     args = (
         offsets,
@@ -436,8 +427,7 @@ def _hbond_bases(common, connections, bonds, tiles):
         blocks,
         poses,
         connections,
-        *bonds,
-        *hbond_base_tiles(tiles),
+        *hbond_base_inputs(tables),
         types,
     )
     return _load_bridge().hbond_base_indices(coords.numel() // 3, args)
@@ -454,8 +444,7 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
     return _hbond_bases(
         common,
         pose_stack.inter_residue_connections,
-        (*native_bond_inputs(pose_stack.packed_block_types), hb.is_hydrogen),
-        _hbond_tiles(hb),
+        hbond_tables(pose_stack.packed_block_types, hb),
     )
 
 
@@ -510,7 +499,7 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         # The native score gathers the current base coordinates by index.
         bases = params[22]
         if bases is None:
-            bases = _hbond_bases(common, params[0], params[3:10], params[11:18])
+            bases = _hbond_bases(common, params[0], params[3:18])
         return (
             *common,
             *params[1:6],
@@ -574,10 +563,7 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             pose_stack.inter_residue_connections,
             sep.near_blocks,
             sep.bondsep,
-            *native_bond_inputs(pbt),
-            hb.is_hydrogen,
-            pbt.bond_separation,
-            *_hbond_tiles(hb),
+            *hbond_tables(pbt, hb),
             *self._param_tables(torch.float32),
             getattr(pose_stack, "_hbond_allow_split_pairs", False),
             bases,
@@ -765,15 +751,16 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
     def _water_parameters(self, pose_stack, hb, global_params=None):
         return (
             pose_stack.inter_residue_connections,
-            *native_bond_inputs(pose_stack.packed_block_types),
-            hb.is_hydrogen,
-            *_lk_ball_tiles(hb),
-            (
-                self._lk_ball_water_gen_global_params
-                if global_params is None
-                else global_params
+            *water_tables(
+                pose_stack.packed_block_types,
+                hb,
+                (
+                    self._lk_ball_water_gen_global_params
+                    if global_params is None
+                    else global_params
+                ),
+                _water_torsions(self.ljlk_param_resolver.global_params),
             ),
-            *_water_torsions(self.ljlk_param_resolver.global_params),
         )
 
     def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
@@ -819,9 +806,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
             *self._water_parameters(pose_stack, hb),
             sep.near_blocks,
             sep.bondsep,
-            pbt.bond_separation,
-            *_lk_ball_scoring_tiles(lk),
-            self._lk_ball_global_params,
+            *lk_ball_tables(lk, pbt.bond_separation, self._lk_ball_global_params),
             self._max_dis,
             getattr(pose_stack, "_lk_ball_no_lockstep", False),
             getattr(pose_stack, "_lk_ball_allow_split_backward", False),
@@ -1106,9 +1091,8 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             self, pbt, "_backbone_torsion_annotation", self._packed_annotation_key
         )
         return [
-            *self._native.connection_inputs(
-                pose_stack.block_type_ind, pose_stack.inter_residue_connections
-            ),
+            pose_stack.block_type_ind,
+            pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
             *bp,
             self.rama_tables,
@@ -1286,20 +1270,14 @@ class _PaletteEnergyTerm(EnergyTerm):
             connection_atoms=pbt.conn_atom,
             downstream=lambda: pbt.atom_downstream_of_conn,
         )
-        topology = self._native.connection_inputs(
-            pose_stack.block_type_ind, pose_stack.inter_residue_connections
-        )
-        return [*topology, *inputs]
+        return [pose_stack.inter_residue_connections, *inputs]
 
 
 class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
     _block_fields = ("disulfide_connections",)
     device: torch.device
 
-    def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
-    ):
-        super().__init__(param_db, device=device)
+    def setup_native(self, param_db: ParameterDatabase) -> None:
         self.global_params = DisulfideGlobalParams.from_database(
             param_db.scoring.disulfide, self.device
         )

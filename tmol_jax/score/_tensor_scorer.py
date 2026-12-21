@@ -224,7 +224,7 @@ class _RefDecoder:
             p = p[:-1]
         # Both paths use the same int32 connections. The fused header already
         # contains them, while standalone kernels take them as their first table.
-        conn = int(spec.block_type_prefix)
+        conn = spec.connection_index
         tables = tuple(map(self.real, p[conn + 1 :]))
         return tables if fused else (self.index(p[conn]), *tables)
 
@@ -295,7 +295,6 @@ class _JaxRotamerScorer:
         self._n_atoms = None
 
         fuse_nb = all(name in by_name for name in FUSED_PAIR_NAMES)
-        precise = "_precise" if self.is_gpu else ""
         bonded_cand: tuple[jax.Array, jax.Array] | None = None
 
         for cname, (term, tw) in by_name.items():
@@ -320,10 +319,15 @@ class _JaxRotamerScorer:
                     *dec.fused_pair(lp, ep),
                     jax.device_put(np.asarray([*lw, *ew], np.float32), dev),
                 )
-                target = "tmol_rotamer_nonbonded_weighted" + precise
                 add(
                     _sparse_values,
-                    _SparseScore(target, 1, params, reach),
+                    _SparseScore(
+                        "tmol_rotamer_nonbonded_weighted",
+                        1,
+                        params,
+                        reach,
+                        precise_gradient=self.is_gpu,
+                    ),
                     (1.0,),
                 )
             elif layout:

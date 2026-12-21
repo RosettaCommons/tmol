@@ -1,10 +1,10 @@
 """Ordered LJ/LK host parameters and validation of the active chemistry."""
 
 from dataclasses import dataclass
-from collections.abc import Mapping
 
 import numpy as np
 
+from . import parameter_columns
 from .atom_types import atom_type_parameters
 
 LJLK_FIELDS = ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
@@ -129,13 +129,6 @@ def native_ljlk_type_parameters(parameters):
         return np.stack(ljlk_type_columns(p, np.sqrt), axis=1)
 
 
-def global_columns(parameters, fields):
-    """Read database records or device fields without converting their values."""
-    if isinstance(parameters, Mapping):
-        return tuple(parameters[name] for name in fields)
-    return tuple(getattr(parameters, name) for name in fields)
-
-
 def native_global_parameters(columns):
     return np.stack(
         [np.atleast_1d(np.asarray(v, dtype=np.float32)) for v in columns], axis=1
@@ -144,7 +137,7 @@ def native_global_parameters(columns):
 
 def ljlk_global_columns(parameters, soft_repulsive=False):
     sigma = "lj_dlin_sigma_factor_soft" if soft_repulsive else "lj_dlin_sigma_factor"
-    return global_columns(parameters, ("max_dis", sigma, *LJ_HBOND_FIELDS))
+    return parameter_columns(parameters, ("max_dis", sigma, *LJ_HBOND_FIELDS))
 
 
 def native_ljlk_global_parameters(parameters, soft_repulsive=False):

@@ -950,7 +950,7 @@ TMOL_LIBRARY(tmol_bridge, m) {
   TMOL_PAIR_SCORES(TMOL_REGISTER_PAIR)
   TMOL_HBOND_SCORES(TMOL_REGISTER_PAIR)
 #undef TMOL_REGISTER_PAIR
-#define TMOL_REGISTER_SCORE(name, type, id, ...)                           \
+#define TMOL_REGISTER_SCORE(name, id)                                      \
   m.def("pose_" #name, TMOL_FN(&score<ExactPoseScoreAutograd, id, bool>)); \
   m.def(                                                                   \
       "rotamer_" #name,                                                    \

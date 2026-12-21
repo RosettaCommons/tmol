@@ -1,11 +1,10 @@
 """Disulfide connection identities and chirality-specific native parameters."""
 
-from collections.abc import Mapping
-
 import attr
 import numpy
 
 from tmol_core.database.disulfide import DisulfideGlobalParameters
+from tmol_core.scoring import parameter_columns
 from tmol_core.scoring.channels import PalettePreparation
 
 # Database order matches the native struct, followed by derived chirality.
@@ -64,12 +63,7 @@ def has_disulfide(block_types, connections, disulfide_conns):
 
 
 def disulfide_parameter_columns(parameters, chirality):
-    get = (
-        parameters.__getitem__
-        if isinstance(parameters, Mapping)
-        else lambda name: getattr(parameters, name)
-    )
-    return (*map(get, DISULFIDE_FIELDS), chirality)
+    return (*parameter_columns(parameters, DISULFIDE_FIELDS), chirality)
 
 
 def _parameter_row(parameters):
@@ -90,13 +84,12 @@ def native_disulfide_parameters(parameters, is_mirrored):
 
 
 class DisulfidePreparation(PalettePreparation):
-    def setup_native(self, database):
-        self.parameters = database.scoring.disulfide.global_parameters
-
     def prepare_native(self, pbt):
         return {
             **self._connection_tables(pbt),
-            "_disulfide_parameter_row": _parameter_row(self.parameters),
+            "_disulfide_parameter_row": _parameter_row(
+                self.param_db.scoring.disulfide.global_parameters
+            ),
         }
 
     def _connection_tables(self, pbt, block_connections=None):

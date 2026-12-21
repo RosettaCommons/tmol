@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
-from tmol_core.chemical.bonds import native_bond_inputs, pack_bond_topology
+from tmol_core.chemical.bonds import pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
@@ -29,9 +29,8 @@ from tmol_core.scoring.elec import (
     prepare_electrostatic_parameters,
 )
 from tmol_core.scoring.hbond import (
-    HBOND_TILE_FIELDS,
-    LK_BALL_TILE_FIELDS,
-    hbond_base_tiles,
+    hbond_base_inputs,
+    hbond_tables,
     native_hbond_parameters,
     prepare_hbond_palette,
 )
@@ -42,8 +41,9 @@ from tmol_core.scoring.ljlk import (
     native_ljlk_global_parameters,
 )
 from tmol_core.scoring.lk_ball import (
-    LK_BALL_SCORING_FIELDS,
     WATER_TORSION_FIELDS,
+    lk_ball_tables,
+    water_tables,
     native_lk_ball_global_parameters,
     native_water_gen_global_parameters,
     prepare_lk_ball_palette,
@@ -83,25 +83,11 @@ from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_p
 
 _DUN_TABLES = WeakIdentityLRU(capacity=16)
 _DUN_DEVICE_TABLES = WeakIdentityLRU(capacity=16)
-DunbrackTermState = PreciseTermState
-
-
-class NonbondedState(NamedTuple):
-    parameters: tuple
-    reach: float
-    precise_gradient: bool
 
 
 class NaTorsionTermState(NamedTuple):
     parameters: tuple
     attributes: dict
-
-
-jax.tree_util.register_pytree_node(
-    NonbondedState,
-    lambda s: ((s.parameters,), (s.reach, s.precise_gradient)),
-    lambda m, c: NonbondedState(c[0], *m),
-)
 
 
 def _validate_native_connections(pbt):
@@ -251,7 +237,7 @@ def prepare_nonbonded(pose, database, *, soft_repulsive=False):
     elec, elec_reach = _elec_chemistry(pose, database)
     params = (*topo, *fused_radial_tables(ljlk, elec))
     precise = pose.coords.device.platform == "gpu"
-    return NonbondedState(params, max(lj_reach, elec_reach), precise)
+    return PreciseTermState(params, precise, max(lj_reach, elec_reach))
 
 
 def _pair_energy(
@@ -280,11 +266,7 @@ def _pair_energy(
         channels=channels,
         dimensions=dims if block_slot is None else with_atoms,
         precise_dimensions=with_atoms,
-        attributes=(
-            {"reach": np.float64(state.reach)}
-            if isinstance(state, NonbondedState)
-            else None
-        ),
+        attributes=None if state.reach is None else {"reach": np.float64(state.reach)},
     )
 
 
@@ -301,11 +283,11 @@ class _PairEnergyTerm(_NativeEnergyTerm):
     @classmethod
     def _bind_pair(cls, params, device, reach=None):
         """Bind live or restored tables using the registered kernel's precision."""
-        gpu = device.platform == "gpu"
-        if cls._native.family == "hbond":
-            return PreciseTermState(params, gpu)
-        precise = gpu and cls._native.pair_layout != "elec"
-        return NonbondedState(params, reach, precise)
+        # Hydrogen bonds use their native cutoff and take no reach attribute.
+        precise = device.platform == "gpu" and not cls._native.charged
+        return PreciseTermState(
+            params, precise, None if cls._native.family == "hbond" else reach
+        )
 
     @classmethod
     def evaluate(cls, term_state, coords, *, neighbors=None):
@@ -327,7 +309,7 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
     soft_repulsive = False
 
     def _radial_tables(self, pose_stack):
-        if self._native.pair_layout == "elec":
+        if self._native.charged:
             chem, reach = _elec_chemistry(pose_stack, self.param_db)
             pose_stack.packed_block_types.elec_partial_charge = chem[0]
             return chem, reach
@@ -380,10 +362,7 @@ def prepare_hbond(pose, database, *, rotamers=None):
         params = native_hbond_parameters(database.chemical, database.scoring.hbond)
         return jax.device_put(
             (
-                native_bond_inputs(pbt, bonds),
-                hb["is_hydrogen"],
-                bonds["bond_separation"],
-                tuple(hb[n] for n in HBOND_TILE_FIELDS),
+                hbond_tables(pbt, hb, bonds),
                 params["pair_param_table"],
                 np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
                 params["global_param_table"],
@@ -391,7 +370,7 @@ def prepare_hbond(pose, database, *, rotamers=None):
             device=device,
         )
 
-    bonds, hydrogen, separation, tiles, *params = prepared_palette(
+    tables, *params = prepared_palette(
         pbt, database, "hbond", build_chem, device=device
     )
     if rotamers is None:
@@ -404,12 +383,12 @@ def prepare_hbond(pose, database, *, rotamers=None):
     base = (*rotamer_indices(view), topo.connections)
     inds = dlpack_call_ffi(
         "tmol_hbond_base_indices",
-        (*base, *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
+        (*base, *hbond_base_inputs(tables), *extra),
         jax.ShapeDtypeStruct((n_coords, 3), np.int32),
         attrs={"operation": int(rotamers is not None), "extent": n_coords, "width": 0},
     )
     layout = (*base, topo.near_blocks, topo.bondsep)
-    return (*layout, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
+    return (*layout, *tables, *params, inds, *extra)
 
 
 class HBondEnergyTerm(_PairEnergyTerm):
@@ -446,20 +425,18 @@ def _lk_ball_parameters(pose, database):
 
         hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
         bonds = prepare_bond_metadata(pbt)
-        prefix = (
-            *native_bond_inputs(pbt, bonds),
-            hb["is_hydrogen"],
-            *(hb[n] for n in LK_BALL_TILE_FIELDS),
+        prefix = water_tables(
+            pbt,
+            hb,
             native_water_gen_global_parameters(gp),
-            *(
+            (
                 np.asarray(getattr(gp, name), np.float32)
                 for name in WATER_TORSION_FIELDS
             ),
+            bonds,
         )
-        suffix = (
-            bonds["bond_separation"],
-            *(lk[name] for name in LK_BALL_SCORING_FIELDS),
-            native_lk_ball_global_parameters(gp),
+        suffix = lk_ball_tables(
+            lk, bonds["bond_separation"], native_lk_ball_global_parameters(gp)
         )
         return jax.device_put((prefix, suffix), device=device)
 
@@ -588,7 +565,7 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
                 lookup_ids, pose_stack.block_type_ind, *additional_block_types
             )
             if not table_inds:
-                return DunbrackTermState(())
+                return PreciseTermState(())
             params = self._prepared(
                 "device_parameters",
                 lambda: self._packed_parameters(
@@ -604,12 +581,12 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
                 ),
             )
             return (
-                DunbrackTermState(
+                PreciseTermState(
                     pose_arguments(pose_stack) + params,
                     pose_stack.coords.device.platform == "gpu",
                 )
                 if params
-                else DunbrackTermState(())
+                else PreciseTermState(())
             )
 
         if not additional_block_types and pbt is pose_stack.packed_block_types:

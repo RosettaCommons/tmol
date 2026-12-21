@@ -197,7 +197,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     if term_mask & PLAN_LJLK_ELEC:
         payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:]
     if term_mask & PLAN_LK_BALL:
-        lk_p = by_key["lk_ball"][1][0]
+        lk_p = by_key["lk_ball"][1].parameters
         payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
     if term_mask & PLAN_HBOND:
         payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]

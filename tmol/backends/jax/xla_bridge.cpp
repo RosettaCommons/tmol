@@ -66,11 +66,11 @@ uint64_t tmol_workspace_bytes(
             return DunbrackWorkspace<Real>(a, b, deriv, nullptr, poses, gv)
                 .storage.size_bytes();
           };
-          auto nb = [&](auto ac, auto gc, bool prec) -> uint64_t {
+          auto nb = [&](auto count, bool precise) -> uint64_t {
+            constexpr int channels = decltype(count)::value;
             size_t gv = nonbonded_gradient_values(
-                prec && f32, a, prec ? c : 0, gc, prec ? deriv : 0);
-            return NonbondedWorkspace<Real, decltype(ac)::value>(
-                       a, b, nullptr, gv)
+                precise && f32, a, c, channels, deriv);
+            return NonbondedWorkspace<Real, channels>(a, b, nullptr, gv)
                 .storage.size_bytes();
           };
           using I1 = std::integral_constant<int, 1>;
@@ -93,32 +93,21 @@ uint64_t tmol_workspace_bytes(
                 .storage.size_bytes();
           if (eq("tmol_rotamer_nonbonded_weighted_precise", 1))
             return deriv && f32 ? rotamer_elec_gradient_bytes(a) : 0;
-          if (eq("tmol_nonbonded", 2)) return nb(I4{}, 4, false);
-          if (eq("tmol_nonbonded_weighted", 2)) return nb(I1{}, 1, false);
-          if (eq("tmol_nonbonded_precise", 3)) return nb(I4{}, 4, true);
-          if (eq("tmol_nonbonded_weighted_precise", 3))
-            return nb(I1{}, 1, true);
-#define TMOL_PAIR_SIZE(name, type, id, charged)               \
-  if (eq("tmol_" #name, 2))                                   \
-    return nb(                                                \
-        std::integral_constant<                               \
-            int,                                              \
-            AtomPairKernel<type, charged>::accum_channels>{}, \
-        type::channels,                                       \
-        false);
-#define TMOL_TYPED_PRECISE_SIZE(name, type, id) \
-  if (eq("tmol_" #name "_precise", 3))          \
-    return nb(                                  \
-        std::integral_constant<int, type::channels>{}, type::channels, true);
-#define TMOL_CHARGED_PRECISE_SIZE(name, type, id) \
-  if (eq("tmol_rotamer_" #name "_precise", 1))    \
+          if (eq("tmol_nonbonded", 2)) return nb(I4{}, false);
+          if (eq("tmol_nonbonded_weighted", 2)) return nb(I1{}, false);
+          if (eq("tmol_nonbonded_precise", 3)) return nb(I4{}, true);
+          if (eq("tmol_nonbonded_weighted_precise", 3)) return nb(I1{}, true);
+#define TMOL_PAIR_SIZE(name, type, id, charged)                              \
+  if (eq("tmol_" #name, 2) || (!charged && eq("tmol_" #name "_precise", 3))) \
+    return nb(                                                               \
+        std::integral_constant<                                              \
+            int,                                                             \
+            AtomPairKernel<type, charged>::accum_channels>{},                \
+        ndims == 3);                                                         \
+  if (charged && eq("tmol_rotamer_" #name "_precise", 1))                    \
     return deriv && f32 ? rotamer_elec_gradient_bytes(a) : 0;
           TMOL_PAIR_SCORES(TMOL_PAIR_SIZE)
-          TMOL_ATOM_PAIR_SCORES(TMOL_TYPED_PRECISE_SIZE)
-          TMOL_CHARGE_PAIR_SCORES(TMOL_CHARGED_PRECISE_SIZE)
 #undef TMOL_PAIR_SIZE
-#undef TMOL_TYPED_PRECISE_SIZE
-#undef TMOL_CHARGED_PRECISE_SIZE
 #define TMOL_PRECISE_SIZE(name, type, id)                       \
   if (eq("tmol_" #name "_precise", 2))                          \
     return f32 ? PreciseBondedKernel<type>::values(a, b, deriv) \

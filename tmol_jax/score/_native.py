@@ -93,12 +93,13 @@ def ffi_call(target, outputs, *, aliases=None):
 class PreciseTermState(NamedTuple):
     parameters: tuple
     precise_gradient: bool = False
+    reach: float | None = None
 
 
 jax.tree_util.register_pytree_node(
     PreciseTermState,
-    lambda state: ((state.parameters,), state.precise_gradient),
-    lambda precise, children: PreciseTermState(children[0], precise),
+    lambda state: ((state.parameters,), (state.precise_gradient, state.reach)),
+    lambda metadata, children: PreciseTermState(children[0], *metadata),
 )
 
 

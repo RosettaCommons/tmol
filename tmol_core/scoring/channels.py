@@ -21,11 +21,15 @@ class NativeScore:
     pose_name: str | None = None
     rotamer_name: str | None = None
     pair_layout: str | None = None
-    # Two pre-existing layouts include block types before the connection table.
-    block_type_prefix: bool = False
 
-    def connection_inputs(self, block_types, connections):
-        return (block_types, connections) if self.block_type_prefix else (connections,)
+    @property
+    def charged(self):
+        return self.pair_layout == "elec"
+
+    @property
+    def connection_index(self):
+        # Backbone rotamer enumeration also needs the original block types.
+        return 1 if self.family == "backbone_torsion" else 0
 
     @property
     def lockstep(self):
@@ -105,7 +109,6 @@ _TERMS = {
             identities=2,
             always_gradient=True,
             movable=False,
-            block_type_prefix=True,
         ),
         kernel="Disulfide",
     ),
@@ -113,9 +116,7 @@ _TERMS = {
         "BackboneTorsionEnergyTerm",
         2,
         ("rama", "omega"),
-        NativeScore(
-            "backbone_torsion", rotamer_name="backbone", block_type_prefix=True
-        ),
+        NativeScore("backbone_torsion", rotamer_name="backbone"),
         public_order=(1, 0),
         kernel="BackboneTorsion",
     ),
