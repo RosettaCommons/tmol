@@ -26,6 +26,16 @@ struct LJLKElecSingleResData {
   TMOL_SHARED_PTR(unsigned char) elec_path_dist;
 };
 
+template <typename Real, typename AtomType>
+struct LJLKElecScoringData {
+  LJLKElecSingleResData<Real, AtomType> r1, r2;
+  int min_separation;
+  bool crossover_3full;
+  TMOL_SHARED_PTR(unsigned char) conn_seps;
+  LJGlobalParams<Real> ljlk_global_params;
+  tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global_params;
+};
+
 template <typename Real, int TILE, int MAX_CONN, typename AtomType>
 struct LJLKElecSharedData {
   Real coords1[TILE * 3];
@@ -58,8 +68,8 @@ TMOL_DEVICE_FUNC void prepare_ljlk_elec_pair(
     common::WorkgroupLane<D> lane) {
   common::count_pair::prepare<Dispatch, D, nt>(ctx, pair, data, m, lane);
   data.crossover_3full = pair.crossover_3full(ctx);
-  data.ljlk_global_params = ctx.ljlk_global_params[0];
-  data.elec_global_params = ctx.elec_global_params[0];
+  data.ljlk_global_params = ctx.ljlk.global_params[0];
+  data.elec_global_params = ctx.elec.global_params[0];
   data.r1.coords = m.coords1;
   data.r2.coords = m.coords2;
   data.r1.atom_types = m.atom_types1;
@@ -88,80 +98,30 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
     int start,
     int count,
     common::WorkgroupLane<D> lane = {}) {
-#if !TMOL_PORTABLE_METAL
+  res.coords = common::load_tile_coords<Dispatch, D, nt>(
+      res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
   if constexpr (D == tmol::Device::CPU) {
-    // CPU has no workgroup-shared memory to stage into; coordinates, atom
-    // types and partial charges are already contiguous per residue/block type.
-    res.coords =
-        reinterpret_cast<Real*>(&ctx.rot_coords[res.rot_coord_offset + start]);
-    res.atom_types = const_cast<AtomType*>(
-        &ctx.block_type_atom_types[res.block_type][start]);
-    res.charges = const_cast<Real*>(
-        &ctx.block_type_partial_charge[res.block_type][start]);
-    if (res.n_conn > 0) {
-      for (int i = 0; i < count; ++i) {
-        int const atom = start + i;
-        for (int j = 0; j < res.n_conn; ++j) {
-          int const connection = conn_ats[j];
-          res.ljlk_path_dist[j * TILE + i] =
-              ctx.block_type_ljlk_path_distance[res.block_type][connection]
-                                               [atom];
-          res.elec_path_dist[j * TILE + i] =
-              ctx.block_type_elec_inter_repr_path_distance[res.block_type]
-                                                          [connection][atom];
-        }
-      }
-    }
-    return;
+    res.atom_types = &ctx.ljlk.atom_types[res.block_type][start];
+    res.charges = &ctx.elec.charges[res.block_type][start];
+    if (res.n_conn == 0) return;
   }
-#endif
-  Dispatch<D>::template copy_contiguous_data<nt, 3>(
-      res.coords,
-      reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
-          &ctx.rot_coords[res.rot_coord_offset + start]),
-      count * 3,
-      lane);
   auto load = [&](int tid) {
     for (int i = tid; i < count; i += nt) {
       int const atom = start + i;
-      res.atom_types[i] =
-          AtomType(ctx.block_type_atom_types[res.block_type][atom]);
-      res.charges[i] = ctx.block_type_partial_charge[res.block_type][atom];
+      if constexpr (D != tmol::Device::CPU) {
+        res.atom_types[i] = AtomType(ctx.ljlk.atom_types[res.block_type][atom]);
+        res.charges[i] = ctx.elec.charges[res.block_type][atom];
+      }
       for (int j = 0; j < res.n_conn; ++j) {
         int const connection = conn_ats[j];
         res.ljlk_path_dist[j * TILE + i] =
-            ctx.block_type_ljlk_path_distance[res.block_type][connection][atom];
+            ctx.ljlk.paths[res.block_type][connection][atom];
         res.elec_path_dist[j * TILE + i] =
-            ctx.block_type_elec_inter_repr_path_distance[res.block_type]
-                                                        [connection][atom];
+            ctx.elec.paths[res.block_type][connection][atom];
       }
     }
   };
   Dispatch<D>::template for_each_in_workgroup<nt>(load, lane);
-}
-
-template <int TILE, typename Data>
-TMOL_HOST_DEVICE_FUNC void ljlk_elec_separations(
-    TMOL_THREAD Data const& data,
-    int atom1,
-    int atom2,
-    bool crossover_3full,
-    TMOL_THREAD int& lj_sep,
-    TMOL_THREAD int& elec_sep) {
-  lj_sep = common::count_pair::interres_separation<TILE>(
-      data,
-      atom1,
-      atom2,
-      data.r1.ljlk_path_dist,
-      data.r2.ljlk_path_dist,
-      crossover_3full);
-  elec_sep = common::count_pair::interres_separation<TILE>(
-      data,
-      atom1,
-      atom2,
-      data.r1.elec_path_dist,
-      data.r2.elec_path_dist,
-      crossover_3full);
 }
 
 // Keep the cutoff in the inner loop before either bond-path lookup.
@@ -194,12 +154,23 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
   int lj_sep, elec_sep;
   if (intra) {
     int const type = data.r1.block_type;
-    lj_sep = ctx.block_type_ljlk_path_distance[type][start1 + i][start2 + j];
-    elec_sep = ctx.block_type_elec_intra_repr_path_distance[type][start1 + i]
-                                                           [start2 + j];
+    lj_sep = ctx.ljlk.paths[type][start1 + i][start2 + j];
+    elec_sep = ctx.elec.intra_paths[type][start1 + i][start2 + j];
   } else {
-    ljlk_elec_separations<Tile>(
-        data, i, j, data.crossover_3full, lj_sep, elec_sep);
+    lj_sep = common::count_pair::interres_separation<Tile>(
+        data,
+        i,
+        j,
+        data.r1.ljlk_path_dist,
+        data.r2.ljlk_path_dist,
+        data.crossover_3full);
+    elec_sep = common::count_pair::interres_separation<Tile>(
+        data,
+        i,
+        j,
+        data.r1.elec_path_dist,
+        data.r2.elec_path_dist,
+        data.crossover_3full);
   }
   if (lj_sep < 4 && elec_sep < 4) return {};
 
@@ -209,8 +180,8 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
     lj = LJLKPotential::evaluate<Derivatives, Real>(
         dist,
         lj_sep,
-        ctx.ljlk_type_params[t1],
-        ctx.ljlk_type_params[t2],
+        ctx.ljlk.type_params[t1],
+        ctx.ljlk.type_params[t2],
         data.ljlk_global_params);
   }
   auto const elec =

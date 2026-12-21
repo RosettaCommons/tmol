@@ -70,11 +70,7 @@ auto bind_atom_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
   kernels::AtomPairContext<Charged, D, Real, OutRank, GradReal> c{};
   constexpr auto o = term_offset<OutRank>;
   bind_pair_inputs(c, rot_coords, a, o);
-  if constexpr (!Charged) {
-    c.first_rot_block_type = TCAST(a[3]);
-    c.pose_ind_for_rot = TCAST(a[5]);
-  }
-  kernels::bind_radial_tables<Charged>(c, TorchViews<D>{a, o + 3});
+  kernels::bind_radial_tables(c, c.params, TorchViews<D>{a, o + 3});
   return c;
 }
 

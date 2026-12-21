@@ -556,40 +556,40 @@ ffi::Error run_sampling(
 
 #pragma GCC visibility push(default)
 #ifndef TMOL_JAX_EXCLUDE_NONBONDED
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded, NonbondedKernel<false>);
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded_weighted, NonbondedKernel<true>);
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded_precise, NonbondedKernel<false, true>);
-TMOL_JAX_REACH_KERNEL(
-    tmol_nonbonded_weighted_precise, NonbondedKernel<true, true>);
-#define TMOL_JAX_PAIR(name, type, id, charged)            \
-  TMOL_JAX_REACH_KERNEL(                                  \
-      tmol_##name,                                        \
-      IndependentNonbondedKernel<                         \
-          tmol::kernels::AtomPairKernel<type, charged>>); \
-  TMOL_JAX_REACH_STAGE(                                   \
-      tmol_rotamer_##name,                                \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, charged>>);
-#define TMOL_JAX_TYPED_PRECISE(name, type, id)        \
-  TMOL_JAX_REACH_KERNEL(                              \
-      tmol_##name##_precise,                          \
-      IndependentNonbondedKernel<                     \
-          tmol::kernels::AtomPairKernel<type, false>, \
-          true>);
-#define TMOL_JAX_CHARGED_PRECISE(name, type, id) \
-  TMOL_JAX_REACH_STAGE(                          \
-      tmol_rotamer_##name##_precise,             \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, true>, true>);
-TMOL_PAIR_SCORES(TMOL_JAX_PAIR)
-TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PRECISE)
-TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PRECISE)
-#undef TMOL_JAX_PAIR
-#undef TMOL_JAX_TYPED_PRECISE
-#undef TMOL_JAX_CHARGED_PRECISE
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_nonbonded_weighted, RotamerNonbondedWeightedStage<false>);
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_nonbonded_weighted_precise,
-    RotamerNonbondedWeightedStage<true>);
+// Typed poses and charged rotamers support wide gradient accumulation.
+// The fused traversal supports both and also has an unweighted pose entry.
+#define TMOL_JAX_PAIR_POSE(name, ...)                            \
+  TMOL_JAX_REACH_KERNEL(                                         \
+      tmol_##name, NonbondedKernel<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JAX_REACH_KERNEL(                                         \
+      tmol_##name##_precise,                                     \
+      NonbondedKernel<tmol::kernels::__VA_ARGS__, true>);
+#define TMOL_JAX_PAIR_ROTAMER(name, ...)                                       \
+  TMOL_JAX_REACH_STAGE(                                                        \
+      tmol_rotamer_##name, RotamerNonbondedStage<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JAX_REACH_STAGE(                                                        \
+      tmol_rotamer_##name##_precise,                                           \
+      RotamerNonbondedStage<tmol::kernels::__VA_ARGS__, true>);
+#define TMOL_JAX_TYPED_PAIR(name, type, id)             \
+  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, false>) \
+  TMOL_JAX_REACH_STAGE(                                 \
+      tmol_rotamer_##name,                              \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, false>>);
+#define TMOL_JAX_CHARGED_PAIR(name, type, id)                      \
+  TMOL_JAX_REACH_KERNEL(                                           \
+      tmol_##name,                                                 \
+      NonbondedKernel<tmol::kernels::AtomPairKernel<type, true>>); \
+  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, true>)
+TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PAIR)
+TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PAIR)
+TMOL_JAX_PAIR_POSE(nonbonded, FusedPairKernel<false>)
+TMOL_JAX_PAIR_POSE(nonbonded_weighted, FusedPairKernel<true>)
+TMOL_JAX_PAIR_ROTAMER(nonbonded_weighted, FusedPairKernel<true>)
+#undef TMOL_JAX_TYPED_PAIR
+#undef TMOL_JAX_CHARGED_PAIR
+#undef TMOL_JAX_PAIR_POSE
+#undef TMOL_JAX_PAIR_ROTAMER
+
 #define TMOL_JAX_WATER_PAIR(name, type)                                       \
   TMOL_JAX_REACH_KERNEL(tmol_##name, LKBallKernel<type>);                     \
   TMOL_JAX_REACH_KERNEL(                                                      \

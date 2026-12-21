@@ -8,11 +8,10 @@
 
 #include <tmol/backends/metal/pack/compiled/annealer.mps.impl.hh>
 #include <tmol/backends/metal/pack/compiled/streaming_interaction_graph_mps_kernels_source.h>
-#include <tmol/backends/metal/score/elec/potentials/elec_mps_kernels_source.h>
+#include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/gen_hbond_bases_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
 #include <tmol/backends/metal/score/ljlk/potentials/ljlk_elec_mps_kernels_source.h>
-#include <tmol/backends/metal/score/ljlk/potentials/ljlk_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels_source.h>
 
@@ -66,22 +65,14 @@ struct PairShader {
 
 PairShader pair_shader(int64_t op_id) {
   switch (op_id) {
-#define TMOL_TYPED_SHADER(name, type, id)    \
-  case id:                                   \
-    return {                                 \
-        PairLayout::AtomType,                \
-        type::channels,                      \
-        #name "_eval_energies_by_block_f32", \
-        #name "_eval_energies_f32",          \
+#define TMOL_PAIR_SHADER(name, type, id, charged)            \
+  case id:                                                   \
+    return {                                                 \
+        charged ? PairLayout::Charge : PairLayout::AtomType, \
+        type::channels,                                      \
+        #name "_eval_energies_by_block_f32",                 \
+        #name "_eval_energies_f32",                          \
         #name "_eval_rotamer_energies_by_block_f32"};
-#define TMOL_CHARGED_SHADER(name, type, id)    \
-  case id:                                     \
-    return {                                   \
-        PairLayout::Charge,                    \
-        type::channels,                        \
-        #name "_eval_energies_by_block_2_f32", \
-        #name "_eval_energies_f32",            \
-        #name "_eval_energies_by_block_f32"};
 #define TMOL_HBOND_SHADER(name, type, id)       \
   case id:                                      \
     return {                                    \
@@ -94,10 +85,8 @@ PairShader pair_shader(int64_t op_id) {
         #name "_rotamer_eval_derivs_energies_f32"};
     TMOL_HBOND_SCORES(TMOL_HBOND_SHADER)
 #undef TMOL_HBOND_SHADER
-    TMOL_ATOM_PAIR_SCORES(TMOL_TYPED_SHADER)
-    TMOL_CHARGE_PAIR_SCORES(TMOL_CHARGED_SHADER)
-#undef TMOL_TYPED_SHADER
-#undef TMOL_CHARGED_SHADER
+    TMOL_PAIR_SCORES(TMOL_PAIR_SHADER)
+#undef TMOL_PAIR_SHADER
     default:
       TORCH_CHECK(false, "unknown Metal atom-pair score op_id");
   }
@@ -133,26 +122,23 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
     auto cells = cell_red ? TPack<Real, 4, D>::zeros(
                                 {channels, n_poses, max_blocks, max_blocks})
                           : TPack<Real, 4, D>{};
-    auto launch = [&](auto& c, auto source) {
+    auto launch = [&](auto c) {
+      c.block_neighbors = nb.view;
       c.output = cell_red ? cells.view : sc.view;
       c.dV_dcoords = dV.view;
       c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
           max_blocks, true, "atom-pair dispatch");
       c.output_block_pair_energies = true;
       score::common::sphere_overlap::mps_launch_block_neighbors<D>(
-          source, accum_derivs ? shader.derivatives : shader.pose, c, nb.view);
+          TMOL_MPS_SOURCE(kAtomPairMetalShaderSource),
+          accum_derivs ? shader.derivatives : shader.pose,
+          c,
+          nb.view);
     };
-    if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_atom_pair<true, D, Real, 4>(rot_coords, a);
-      c.block_neighbors = nb.view;
-      launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
-    } else {
-      auto c = detail::bind_atom_pair<false, D, Real, 4>(rot_coords, a);
-      c.shared_compact_block_neighbors = nb.view;
-      c.require_gradient = compute_derivs;
-      c.max_dis = Real(max_dis);
-      launch(c, TMOL_MPS_SOURCE(kLJLKMetalShaderSource));
-    }
+    if (shader.layout == PairLayout::Charge)
+      launch(detail::bind_atom_pair<true, D, Real, 4>(rot_coords, a));
+    else
+      launch(detail::bind_atom_pair<false, D, Real, 4>(rot_coords, a));
     if (cell_red)
       score::common::
           pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
@@ -239,22 +225,22 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
     auto sc = output_block_pair
                   ? TPack<Real, 2, D>::zeros({channels, disp.view.size(1)})
                   : TPack<Real, 2, D>::zeros({channels, n_poses});
-    auto launch = [&](auto& c, auto source) {
+    auto launch = [&](auto c) {
       c.dispatch_indices = disp.view;
       c.output = sc.view;
       c.output_block_pair_energies = true;
       c.max_n_upper_triangle_inds = 0;
       score::common::mps_launch_if<D>(
-          source, shader.rotamers, c, disp.view.size(1), true);
+          TMOL_MPS_SOURCE(kAtomPairMetalShaderSource),
+          shader.rotamers,
+          c,
+          disp.view.size(1),
+          true);
     };
-    if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_atom_pair<true, D, Real, 2>(rot_coords, a);
-      launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
-    } else {
-      auto c = detail::bind_atom_pair<false, D, Real, 2>(rot_coords, a);
-      c.max_dis = Real(max_dis);
-      launch(c, TMOL_MPS_SOURCE(kLJLKMetalShaderSource));
-    }
+    if (shader.layout == PairLayout::Charge)
+      launch(detail::bind_atom_pair<true, D, Real, 2>(rot_coords, a));
+    else
+      launch(detail::bind_atom_pair<false, D, Real, 2>(rot_coords, a));
     return {sc.tensor, dV.tensor, disp.tensor};
   }
   auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})

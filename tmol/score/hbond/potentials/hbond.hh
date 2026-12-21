@@ -10,7 +10,7 @@
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
-#include <tmol/score/common/workgroup_lane.hh>
+#include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/hbond/potentials/potentials.hh>
 
@@ -30,15 +30,15 @@ class HBondSingleResData {
   int rot_coord_offset;
   int n_atoms;
   int n_conn;
-  // These point into the workgroup's shared tile buffers, so they carry the
-  // shared address space on backends that have one. See metal_view.hh.
+  // Coordinates and paths use shared storage. The four metadata rows
+  // already have the tile layout and can be read directly.
   TMOL_SHARED_PTR(Real) coords;
   unsigned char n_donH;
   unsigned char n_acc;
-  TMOL_SHARED_PTR(unsigned char) donH_tile_inds;
-  TMOL_SHARED_PTR(unsigned char) acc_tile_inds;
-  TMOL_SHARED_PTR(int) donH_type;
-  TMOL_SHARED_PTR(int) acc_type;
+  TMOL_DEVICE_PTR(int) donH_tile_inds;
+  TMOL_DEVICE_PTR(int) acc_tile_inds;
+  TMOL_DEVICE_PTR(int) donH_type;
+  TMOL_DEVICE_PTR(int) acc_type;
   TMOL_SHARED_PTR(unsigned char) path_dist;
 };
 
@@ -51,26 +51,6 @@ class HBondScoringData {
   TMOL_SHARED_PTR(unsigned char) conn_seps;
   HBondGlobalParams<Real> global_params;
   Real total_hbond;
-};
-
-template <typename Real, int TILE_SIZE, int MAX_N_CONN>
-struct HBondBlockPairSharedData {
-  Real coords1[TILE_SIZE * 3];  // 768 bytes for coords
-  Real coords2[TILE_SIZE * 3];
-  unsigned char don_inds1[TILE_SIZE];  // 320 bytes for indices
-  unsigned char don_inds2[TILE_SIZE];
-  unsigned char acc_inds1[TILE_SIZE];
-  unsigned char acc_inds2[TILE_SIZE];
-  int don_type1[TILE_SIZE];
-  int don_type2[TILE_SIZE];
-  int acc_type1[TILE_SIZE];
-  int acc_type2[TILE_SIZE];
-
-  int conn_ats1[MAX_N_CONN];  // Full residue atom indices
-  int conn_ats2[MAX_N_CONN];
-  unsigned char path_dist1[MAX_N_CONN * TILE_SIZE];  // 384 bytes
-  unsigned char path_dist2[MAX_N_CONN * TILE_SIZE];
-  unsigned char conn_seps[MAX_N_CONN * MAX_N_CONN];  // 144 bytes
 };
 
 namespace detail {
@@ -97,27 +77,6 @@ TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
   if (source >= 0) return rot_coords[source];
   Real fill = source == -2 ? Real(0) : tmol::portable::math::quiet_nan<Real>();
   return {fill, fill, fill};
-}
-
-// Enumerate both donor directions in the same order for screening and
-// scoring. On the diagonal the two tiles alias, so the second direction is
-// omitted.
-template <int nt, typename Func>
-TMOL_DEVICE_FUNC void for_each_hbond_pair(
-    int tid,
-    int donors1,
-    int acceptors1,
-    int donors2,
-    int acceptors2,
-    Func visit) {
-  int const forward = donors1 * acceptors2;
-  int const total = forward + donors2 * acceptors1;
-  for (int i = tid; i < total; i += nt) {
-    bool const first = i < forward;
-    int const k = first ? i : i - forward;
-    int const count = first ? acceptors2 : acceptors1;
-    visit(first, k / count, k % count);
-  }
 }
 
 // The donor heavy atom D and acceptor bases B and B0 are indexed by
@@ -180,7 +139,6 @@ TMOL_DEVICE_FUNC Real score_hbond(
 
 template <
     class Score,
-    bool Intra,
     PairEvaluationMode Mode,
     template <Device> class Dispatch,
     Device Dev,
@@ -193,12 +151,13 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
     TMOL_THREAD HBondScoringData<Real>& data,
     int start1,
     int start2,
+    bool intra,
     Real upstream,
     WorkgroupLane<Dev> lane) {
-  bool const diagonal = Intra && start1 == start2;
+  bool const diagonal = intra && start1 == start2;
   Dispatch<Dev>::template for_each_in_workgroup<nt>(
       [&](int tid) {
-        for_each_hbond_pair<nt>(
+        common::for_each_directed_pair<nt>(
             tid,
             data.r1.n_donH,
             data.r1.n_acc,
@@ -213,7 +172,7 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
               int const a = acc.acc_tile_inds[acceptor];
               int const h_atom = (first ? start1 : start2) + h;
               int const a_atom = (first ? start2 : start1) + a;
-              if constexpr (Intra) {
+              if (intra) {
                 if (ctx.block_type_path_distance[don.block_type][h_atom][a_atom]
                     < 5)
                   return;
@@ -222,7 +181,7 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
               auto const A = common::coord_from_shared(acc.coords, a);
               if (!within_hbond_cutoff(H, A, data.global_params.max_ha_dis))
                 return;
-              if constexpr (!Intra) {
+              if (!intra) {
                 // Path distances are indexed by atom position in each tile.
                 if (common::count_pair::interres_separation<Tile>(
                         data, first ? h : a, first ? a : h)

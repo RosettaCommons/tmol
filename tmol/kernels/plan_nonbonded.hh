@@ -201,32 +201,17 @@ void plan_run_ljlk_elec_impl(
   bind_fused_tables<D, Real>(c, Views<D>{a}.tail(h.layout.ljlk));
   c.score_weights =
       contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()), {4});
-  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  auto launch = [&](auto gradient) {
-    score::ljlk::potentials::ljlk_elec_native_forward<
-        decltype(gradient)::value,
-        true,
-        false,
-        Ops,
-        D,
-        Real,
-        I,
-        GradReal>(
-        ctx,
-        c,
-        neighbors,
-        {},
-        I(h.rots),
-        accum_grad,
-        accum_energy,
-        allow_split,
-        shard);
-  };
-  if (deriv)
-    launch(std::true_type{});
-  else
-    launch(std::false_type{});
+  FusedPairKernel<true>::pose<Ops, D>(
+      ctx,
+      c,
+      neighbors,
+      I(h.rots),
+      deriv,
+      accum_grad,
+      accum_energy,
+      h.movable.size(0) == 0,
+      shard);
 }
 
 template <Device D, typename Real>
@@ -402,19 +387,10 @@ void plan_run_hbond_impl(
   score.dV_dcoords = accum_grad;
   score.output_block_pair_energies = false;
   score.accumulate_derivs = deriv;
-  score.max_n_upper_triangle_inds = score::common::checked_triangular_size(
-      h.blocks, true, "HBond Plan upper triangle");
   score.score_weight = h.weights.data() + 4;
-
-  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  LAUNCH_BOX_32;
   launch_hbond_pose<hbond_score<Real, I>, Ops, D>(
-      score, I(h.poses), I(neighbors.size(0)) - 1, allow_split, [&](auto eval) {
-        score::common::sphere_overlap::
-            launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
-                ctx, neighbors, I(h.poses), I(h.blocks), eval, shard);
-      });
+      ctx, score, neighbors, h.movable.size(0) == 0, shard);
 }
 
 #ifdef __CUDACC__

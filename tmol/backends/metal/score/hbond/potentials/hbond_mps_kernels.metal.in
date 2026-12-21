@@ -36,7 +36,7 @@ typedef HBondCtxMetal<float, int32_t, 4, 1, 1> PoseDerivCtx;
 // Rotamer scoring: output is [term, rot_pair], dispatch is [3, rot_pair].
 typedef HBondCtxMetal<float, int32_t, 2, 2, 2> RotCtx;
 
-typedef HBondSharedMem<float, TILE_SIZE, MAX_N_CONN, launch_t> HBondShared;
+typedef tmol::score::common::AtomPairSharedMem<float, launch_t> HBondShared;
 
 // One float per simdgroup in the threadgroup. nt is 32 and the simdgroup
 // width on Apple silicon is also 32, so this is a single slot -- but sizing

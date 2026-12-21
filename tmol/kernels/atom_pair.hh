@@ -5,8 +5,9 @@
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
 #include <tmol/score/common/tview_binder.hh>
-#include <tmol/score/elec/potentials/elec_kernels.hh>
-#include <tmol/score/ljlk/potentials/ljlk_kernels.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
+#include <tmol/kernels/nonbonded_tables.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
 
 namespace tmol::kernels {
 
@@ -15,7 +16,9 @@ namespace tmol::kernels {
 // frontends only supply the views and own the buffers.
 template <class Potential, bool Charged>
 struct AtomPairKernel {
+  static constexpr bool fused = false;
   static constexpr bool charged = Charged;
+  static constexpr int table_count = 7;
   static constexpr int channels = Potential::channels;
   static constexpr int accum_channels = charged ? 0 : channels;
   using Mode = score::common::PairEvaluationMode;
@@ -32,20 +35,10 @@ struct AtomPairKernel {
 
     TMOL_DEVICE_FUNC void operator()(
         int cta, int shard = 0, int partitions = 1) const {
-      using Real = typename Ctx::Scalar;
-      if constexpr (charged) {
-        using namespace score::elec::potentials;
-        SHARED_MEMORY
-        ElecSharedMem<Real, elec_tile_size, elec_max_n_conn, Launch> shared;
-        elec_evaluate_pair<M, Ops, D, Potential>(
-            ctx, shared, cta, {}, shard, partitions);
-      } else {
-        using namespace score::ljlk::potentials;
-        SHARED_MEMORY
-        LJLKSharedMem<Real, ljlk_tile_size, ljlk_max_n_conn, Launch> shared;
-        ljlk_evaluate_pair<M, Ops, D, Potential>(
-            ctx, shared, cta, cpu_totals, {}, shard, partitions);
-      }
+      SHARED_MEMORY
+      score::common::AtomPairSharedMem<typename Ctx::Scalar, Launch> shared;
+      score::common::evaluate_atom_pair_block<M, Ops, D, Potential>(
+          ctx, shared, cta, cpu_totals, {}, shard, partitions);
     }
   };
 
@@ -62,9 +55,9 @@ struct AtomPairKernel {
     using Launch = std::conditional_t<charged, high, launch_t>;
     int max_atoms;
     if constexpr (charged)
-      max_atoms = c.block_type_partial_charge.size(1);
+      max_atoms = c.params.charges.size(1);
     else
-      max_atoms = c.block_type_atom_types.size(1);
+      max_atoms = c.params.atom_types.size(1);
     auto launch = [&](auto const& evaluate) {
       score::common::sphere_overlap::launch_pose_pairs<Ops, D, Launch, high>(
           mgr, neighbors, poses, max_atoms, evaluate);
@@ -110,6 +103,41 @@ struct AtomPairKernel {
     else
       Ops<D>::template foreach_pose_workgroup<launch_t>(
           mgr, poses, c.max_n_upper_triangle_inds, evaluate);
+  }
+};
+
+// The combined traversal shares the pose and sparse input layouts with
+// standalone pair scores, but always reduces pose energies in double.
+template <bool Weighted>
+struct FusedPairKernel {
+  static constexpr bool fused = true;
+  static constexpr int channels = Weighted ? 1 : 4;
+  static constexpr int accum_channels = channels;
+  static constexpr int table_count = Weighted ? 12 : 11;
+
+  template <template <Device> class Ops, Device D, class Real, class GradReal>
+  static void pose(
+      ContextManager& mgr,
+      const FusedPairContext<D, Real>& c,
+      TView<int32_t, 1, D> neighbors,
+      int rots,
+      bool gradients,
+      TView<tmol::portable::Vec<GradReal, 3>, 2, D> deriv,
+      double* totals,
+      bool allow_split = false,
+      score::common::sphere_overlap::CpuNeighborShard shard = {}) {
+    auto launch = [&](auto grad) {
+      score::ljlk::potentials::ljlk_elec_native_forward<
+          decltype(grad)::value,
+          Weighted,
+          false,
+          Ops,
+          D>(mgr, c, neighbors, {}, rots, deriv, totals, allow_split, shard);
+    };
+    if (gradients)
+      launch(std::true_type{});
+    else
+      launch(std::false_type{});
   }
 };
 

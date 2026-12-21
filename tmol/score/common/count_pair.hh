@@ -15,6 +15,28 @@
 namespace tmol {
 namespace score {
 namespace common {
+
+template <typename Real>
+struct AtomPairTile {
+  enum { size = atom_pair_tile_size, connections = atom_pair_max_connections };
+  Real coords1[size * 3], coords2[size * 3];
+  int conn_ats1[connections], conn_ats2[connections];
+  unsigned char path_dist1[connections * size], path_dist2[connections * size];
+  unsigned char conn_seps[connections * connections];
+};
+
+// A workgroup reuses the tile for the reduction after its last pair.
+// Metal entries must declare this storage at kernel scope.
+template <typename Real, class launch_t, typename Tile = AtomPairTile<Real>>
+union AtomPairSharedMem {
+  CTA_REAL_REDUCE_T_TYPEDEF;
+#if !TMOL_PORTABLE_METAL
+  AtomPairSharedMem() {}
+#endif
+  Tile m;
+  CTA_REAL_REDUCE_T_VARIABLE;
+};
+
 namespace count_pair {
 
 // Slot of block2 in a near-block row, else of an empty slot whose separations

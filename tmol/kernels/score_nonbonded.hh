@@ -155,13 +155,32 @@ NonbondedPrefix<D, Real> bind_rotamer_nonbonded(
   return p;
 }
 
-template <bool Weighted = false, bool PreciseGradient = false>
+// Pose and sparse calls differ in their leading topology operands.
+template <class Pair, int Rank, class GradReal, Device D, class Real>
+auto bind_pair_score(const NonbondedPrefix<D, Real>& p, Views<D> tables) {
+  if constexpr (Pair::fused) {
+    FusedPairContext<D, Real> c{};
+    bind_pair_inputs(c, p);
+    bind_fused_tables<D, Real>(c, tables);
+    if constexpr (Pair::channels == 1)
+      c.score_weights = tables.template v<Real, 1>(11, {4});
+    return c;
+  } else {
+    AtomPairContext<Pair::charged, D, Real, Rank, GradReal> c{};
+    bind_pair_inputs(c, p);
+    bind_radial_tables(c, c.params, tables);
+    return c;
+  }
+}
+
+template <class Pair, bool PreciseGradient = false>
 struct NonbondedKernel : KernelBase {
   static constexpr bool has_workspace = true;
-  static constexpr int channels = Weighted ? 1 : 4;
-  static constexpr size_t base_operands = Weighted ? 21 : 20;
+  static constexpr int channels = Pair::channels;
+  static constexpr size_t base_operands = 9 + Pair::table_count;
   static constexpr uint8_t zero_mask(Device, DType real) {
-    return (PreciseGradient && real == DType::F32) ? 0 : 2;
+    return (Pair::fused ? 0 : 1)
+           | (PreciseGradient && real == DType::F32 ? 0 : 2);
   }
 
   template <template <Device> class Ops, Device D, typename Real>
@@ -172,29 +191,28 @@ struct NonbondedKernel : KernelBase {
     constexpr bool precise = PreciseGradient && std::is_same_v<Real, float>;
     using GradReal = std::conditional_t<precise, double, Real>;
     auto p = bind_nonbonded_pose<D, Real>(k, base_operands, channels);
-    Views<D> in{k.a};
-    FusedPairContext<D, Real> c{};
-    bind_pair_inputs(c, p);
-    bind_fused_tables<D, Real>(c, in.tail(9));
-    if constexpr (Weighted) c.score_weights = in.template v<Real, 1>(20, {4});
-    bool has_nb = k.a.size() > base_operands;
-    bool deriv = k.gradient != nullptr;
-    size_t grad_vals =
+    auto c = bind_pair_score<Pair, 4, GradReal>(p, Views<D>{k.a}.tail(9));
+    bool const has_nb = k.a.size() > base_operands;
+    bool const deriv = k.gradient != nullptr;
+    auto grad_vals =
         nonbonded_gradient_values(precise, p.poses, p.atoms, channels, deriv);
-    NonbondedWorkspace<Real, channels> sizing(
-        p.poses, has_nb ? 0 : p.blocks, nullptr, grad_vals);
-    k.prepare(sizing.storage.size_bytes());
-
-    NonbondedWorkspace<Real, channels> work(
-        p.poses, has_nb ? 0 : p.blocks, k.workspace->data, grad_vals);
+    using Workspace = NonbondedWorkspace<Real, Pair::accum_channels>;
+    auto blocks = has_nb ? 0 : p.blocks;
+    k.prepare(
+        Workspace(p.poses, blocks, nullptr, grad_vals).storage.size_bytes());
+    Workspace work(p.poses, blocks, k.workspace->data, grad_vals);
     ContextManager ctx;
-    zero_values<Ops, D>(
-        ctx,
-        work.accumulation,
-        size_t(channels) * p.poses + (precise && deriv ? grad_vals : 0));
+    if constexpr (Pair::fused || D == Device::CPU) {
+      zero_values<Ops, D>(
+          ctx,
+          work.accumulation,
+          size_t(Pair::accum_channels) * p.poses + grad_vals);
+    } else if constexpr (precise) {
+      zero_values<Ops, D>(ctx, work.gradient_accumulation, grad_vals);
+    }
     auto neighbors = resolve_pose_neighbors<Ops, D, Real>(
         ctx,
-        has_nb ? &k.a[k.a.size() - 1] : nullptr,
+        has_nb ? &k.a[base_operands] : nullptr,
         p.xyz,
         p.coord_offset,
         p.block_ind,
@@ -209,119 +227,27 @@ struct NonbondedKernel : KernelBase {
         true);
     c.output =
         contiguous_view<Real, 4, D>(k.energy.data, {channels, p.poses, 1, 1});
-    auto* grad_ptr = precise && deriv
-                         ? static_cast<void*>(work.gradient_accumulation)
-                         : (deriv ? k.gradient->data : nullptr);
+    void* grad_ptr = precise && deriv ? work.gradient_accumulation
+                                      : (deriv ? k.gradient->data : nullptr);
     auto grad_view = contiguous_view<Vec<GradReal, 3>, 2, D>(
         grad_ptr, {channels, deriv ? p.poses * p.atoms : 0});
-    auto launch = [&](auto gradient) {
-      score::ljlk::potentials::ljlk_elec_native_forward<
-          decltype(gradient)::value,
-          Weighted,
-          false,
-          Ops,
-          D,
-          Real,
-          int32_t>(
+    if constexpr (Pair::fused) {
+      Pair::template pose<Ops, D>(
           ctx,
           c,
           neighbors,
-          {},
-          int32_t(p.rots),
+          p.rots,
+          deriv,
           grad_view,
           work.accumulation,
           !has_nb);
-    };
-    if (deriv)
-      launch(std::true_type{});
-    else
-      launch(std::false_type{});
-    if constexpr (precise)
-      if (deriv)
-        downcast_buffer<Ops, D, Real>(
-            ctx,
-            work.gradient_accumulation,
-            static_cast<Real*>(k.gradient->data),
-            grad_vals);
-  }
-};
-
-template <bool Electrostatic, typename Ctx, Device D, typename Real>
-void bind_independent_ctx(
-    Ctx& c, const NonbondedPrefix<D, Real>& p, Views<D> in, size_t t0) {
-  bind_pair_inputs(c, p);
-  if constexpr (!Electrostatic) {
-    c.pose_ind_for_rot = p.pose_ind;
-    c.first_rot_block_type = p.first_type;
-  }
-  bind_radial_tables<Electrostatic>(c, in.tail(t0));
-}
-
-template <class Pair, bool PreciseGradient = false>
-struct IndependentNonbondedKernel : KernelBase {
-  static constexpr bool Electrostatic = Pair::charged;
-  static_assert(!Electrostatic || !PreciseGradient);
-  static constexpr bool has_workspace = true;
-  static constexpr int channels = Pair::channels;
-  static constexpr int accum_channels = Pair::accum_channels;
-  static constexpr uint8_t zero_mask(Device, DType real) {
-    return (PreciseGradient && real == DType::F32) ? 1 : 3;
-  }
-
-  template <template <Device> class Ops, Device D, typename Real>
-  static void run(const KernelCtx& k, double reach) {
-    using I = int32_t;
-    check(
-        std::isfinite(reach) && reach > 0,
-        "neighbor reach must be finite and positive");
-    constexpr bool precise = PreciseGradient && std::is_same_v<Real, float>;
-    using GradReal = std::conditional_t<precise, double, Real>;
-    auto p = bind_nonbonded_pose<D, Real>(k, 16, channels);
-    using Ctx = AtomPairContext<Electrostatic, D, Real, 4, GradReal>;
-    Ctx c{};
-    bind_independent_ctx<Electrostatic>(c, p, Views<D>{k.a}, 9);
-    bool has_nb = k.a.size() > 16;
-    bool deriv = k.gradient != nullptr;
-    size_t grad_vals =
-        nonbonded_gradient_values(precise, p.poses, p.atoms, channels, deriv);
-    NonbondedWorkspace<Real, accum_channels> sizing(
-        p.poses, has_nb ? 0 : p.blocks, nullptr, grad_vals);
-    k.prepare(sizing.storage.size_bytes());
-
-    NonbondedWorkspace<Real, accum_channels> work(
-        p.poses, has_nb ? 0 : p.blocks, k.workspace->data, grad_vals);
-    ContextManager ctx;
-    if constexpr (!Electrostatic && D == Device::CPU)
-      zero_values<Ops, D>(ctx, work.accumulation, size_t(channels) * p.poses);
-    if constexpr (precise)
-      if (deriv)
-        zero_values<Ops, D>(ctx, work.gradient_accumulation, grad_vals);
-    auto neighbors = resolve_pose_neighbors<Ops, D, Real>(
-        ctx,
-        has_nb ? &k.a[16] : nullptr,
-        p.xyz,
-        p.coord_offset,
-        p.block_ind,
-        p.pose_ind,
-        p.type_ind,
-        p.type_n_atoms,
-        p.first_type,
-        work.spheres,
-        work.neighbors,
-        work.neighbor_capacity,
-        Real(reach),
-        true);
-    c.output =
-        contiguous_view<Real, 4, D>(k.energy.data, {channels, p.poses, 1, 1});
-    auto* grad_ptr = precise && deriv
-                         ? static_cast<void*>(work.gradient_accumulation)
-                         : (deriv ? k.gradient->data : nullptr);
-    c.dV_dcoords = contiguous_view<Vec<GradReal, 3>, 2, D>(
-        grad_ptr, {channels, deriv ? p.poses * p.atoms : 0});
-    c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
-        p.blocks, true, "nonbonded pairs");
-    Pair::template pose<Ops, D>(
-        ctx, c, neighbors, p.poses, deriv, work.accumulation);
+    } else {
+      c.dV_dcoords = grad_view;
+      c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
+          p.blocks, true, "nonbonded pairs");
+      Pair::template pose<Ops, D>(
+          ctx, c, neighbors, p.poses, deriv, work.accumulation);
+    }
     if constexpr (precise)
       if (deriv)
         downcast_buffer<Ops, D, Real>(
@@ -334,107 +260,63 @@ struct IndependentNonbondedKernel : KernelBase {
 
 template <class Pair, bool PreciseGradient = false>
 struct RotamerNonbondedStage : StageBase {
-  static constexpr bool Electrostatic = Pair::charged;
-  static_assert(!PreciseGradient || Electrostatic);
   static constexpr int channels = Pair::channels;
+  static constexpr size_t entries_idx = 10 + Pair::table_count;
+
   static int fill(int64_t op, size_t idx, bool cuda_f32) {
-    return (idx == 0 && !(PreciseGradient && cuda_f32 && op == 1)) ? 0 : -1;
+    // The fused forward overwrites every pair, including padded entries.
+    if (idx != 0 || (Pair::fused && op == 0)) return -1;
+    return PreciseGradient && cuda_f32 && op == 1 ? -1 : 0;
   }
 
   template <template <Device> class Ops, Device D, typename Real, bool Bwd>
   static void run_typed(const StageCtx& s, double reach) {
-    using I = int32_t;
     using OptGrad = OptionalAccumulator<PreciseGradient && Bwd, Ops, D, Real>;
     using GradReal = typename OptGrad::Value;
-    using Ctx = AtomPairContext<Electrostatic, D, Real, 2, GradReal>;
-    TView<I, 2, D> entries;
+    TView<int32_t, 2, D> entries;
     TView<Real, 2, D> dtdv;
     auto p = bind_rotamer_nonbonded<D, Real>(
-        s, 17, channels, PreciseGradient, reach, entries, dtdv);
-    Ctx c{};
-    bind_independent_ctx<Electrostatic>(c, p, Views<D>{s.a}, 10);
+        s, entries_idx, channels, PreciseGradient, reach, entries, dtdv);
+    auto c = bind_pair_score<Pair, 2, GradReal>(p, Views<D>{s.a}.tail(10));
     c.dispatch_indices = entries;
-    if constexpr (!Electrostatic) c.max_dis = Real(reach);
     s.clear();
     ContextManager ctx;
-    if constexpr (Bwd) {
+    OptGrad deriv;
+    auto* gptr = deriv.bind(
+        ctx,
+        Bwd ? &s.out[0] : nullptr,
+        PreciseGradient ? static_cast<double*>(s.out[1].data) : nullptr);
+    auto gradients =
+        contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {1, Bwd ? p.atoms : 0});
+    if constexpr (Pair::fused) {
+      static_assert(channels == 1);
+      auto n = entries.size(1);
+      if constexpr (!Bwd)
+        c.output = contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n});
+      score::ljlk::potentials::
+          ljlk_elec_native_forward<Bwd, true, true, Ops, D>(
+              ctx,
+              c,
+              {},
+              contiguous_view<Real, 1, D>(dtdv.data(), {Bwd ? n : 0}),
+              int32_t(p.rots),
+              gradients,
+              nullptr);
+    } else if constexpr (Bwd) {
       c.dTdV = dtdv;
-      OptGrad deriv;
-      auto* gptr = deriv.bind(
-          ctx,
-          &s.out[0],
-          PreciseGradient ? static_cast<double*>(s.out[1].data) : nullptr);
-      c.dV_dcoords =
-          contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {1, p.atoms});
+      c.dV_dcoords = gradients;
       Pair::template backward<Ops, D>(ctx, c, p.poses);
-      deriv.finish(ctx);
     } else {
       c.output = ref_view<Real, 2, D>(s.out[0]);
       c.output_block_pair_energies = true;
       Pair::template rotamers<Ops, D>(ctx, c);
     }
-  }
-
-  template <template <Device> class Ops, Device D>
-  static void run(const StageCtx& s, double reach) {
-    check(!s.a.empty(), "invalid sparse nonbonded operands");
-    dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(
-              s, reach);
-        });
-  }
-};
-
-template <bool PreciseGradient = false>
-struct RotamerNonbondedWeightedStage : StageBase {
-  static int fill(int64_t op, size_t idx, bool cuda_f32) {
-    return (op != 0 && idx == 0 && !(PreciseGradient && cuda_f32)) ? 0 : -1;
-  }
-
-  template <template <Device> class Ops, Device D, typename Real, bool Bwd>
-  static void run_typed(const StageCtx& s, double reach) {
-    using I = int32_t;
-    using OptGrad = OptionalAccumulator<PreciseGradient && Bwd, Ops, D, Real>;
-    using GradReal = typename OptGrad::Value;
-    TView<I, 2, D> entries;
-    TView<Real, 2, D> dtdv;
-    auto p = bind_rotamer_nonbonded<D, Real>(
-        s, 22, 1, PreciseGradient, reach, entries, dtdv);
-    Views<D> in{s.a};
-    FusedPairContext<D, Real> c{};
-    bind_pair_inputs(c, p);
-    bind_fused_tables<D, Real>(c, in.tail(10));
-    c.score_weights = in.template v<Real, 1>(21, {4});
-    c.dispatch_indices = entries;
-    s.clear();
-    ContextManager ctx;
-    OptGrad deriv;
-    void* gptr = Bwd ? deriv.bind(
-                           ctx,
-                           &s.out[0],
-                           PreciseGradient ? static_cast<double*>(s.out[1].data)
-                                           : nullptr)
-                     : nullptr;
-    auto n = entries.size(1);
-    if constexpr (!Bwd)
-      c.output = contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n});
-    score::ljlk::potentials::
-        ljlk_elec_native_forward<Bwd, true, true, Ops, D, Real, I>(
-            ctx,
-            c,
-            {},
-            contiguous_view<Real, 1, D>(dtdv.data(), {Bwd ? n : 0}),
-            I(p.rots),
-            contiguous_view<Vec<GradReal, 3>, 2, D>(
-                gptr, {1, Bwd ? p.atoms : 0}),
-            nullptr);
     if constexpr (Bwd) deriv.finish(ctx);
   }
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double reach) {
-    check(!s.a.empty(), "invalid fused sparse nonbonded operands");
+    check(!s.a.empty(), "invalid sparse nonbonded operands");
     dispatch_real_bool(
         require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
           run_typed<Ops, D, decltype(real), decltype(backward)::value>(
@@ -679,16 +561,7 @@ struct HBondKernel : KernelBase {
     if constexpr (Sparse) {
       launch_hbond_rotamer<Score<Real, I>, Weighted, Ops, D>(ctx, score);
     } else {
-      LAUNCH_BOX_32;
-      score.max_n_upper_triangle_inds =
-          score::common::checked_triangular_size(d.blocks, true, "HB pairs");
-      auto launch = [&](auto evaluate) {
-        score::common::sphere_overlap::
-            launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
-                ctx, neighbors, d.poses, d.blocks, evaluate);
-      };
-      launch_hbond_pose<Score<Real, I>, Ops, D>(
-          score, d.poses, neighbors.size(0), !has_nb, launch);
+      launch_hbond_pose<Score<Real, I>, Ops, D>(ctx, score, neighbors, !has_nb);
       accum->finish(ctx);
     }
   }
