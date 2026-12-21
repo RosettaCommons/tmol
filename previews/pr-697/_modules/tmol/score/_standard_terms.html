@@ -671,7 +671,6 @@
 <div class="viewcode-block" id="LJLKEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.LJLKEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">LJLKEnergyTerm</span><span class="p">(</span><span class="n">LJLKOptions</span><span class="p">,</span> <span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"ljlk"</span>
     <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">type_params</span><span class="p">:</span> <span class="n">LJLKTypeParams</span>
     <span class="n">global_params</span><span class="p">:</span> <span class="n">LJLKGlobalParams</span>
@@ -823,7 +822,6 @@
 <div class="viewcode-block" id="ElecEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.ElecEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">ElecEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"elec"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">param_resolver</span><span class="p">:</span> <span class="n">ElecParamResolver</span>
 
@@ -996,7 +994,6 @@
 <div class="viewcode-block" id="HBondEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.HBondEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">HBondEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"hbond"</span>
     <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">32</span>
     <span class="n">hb_param_db</span><span class="p">:</span> <span class="n">CompactedHBondDatabase</span>
 
@@ -1191,7 +1188,6 @@
 <div class="viewcode-block" id="LKBallEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.LKBallEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">LKBallEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"lk_ball"</span>
     <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">HBondDependentTerm</span><span class="o">.</span><span class="n">tile_size</span>
     <span class="n">ljlk_param_resolver</span><span class="p">:</span> <span class="n">LJLKParamResolver</span>
 
@@ -1385,7 +1381,6 @@
 <div class="viewcode-block" id="CartBondedEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.CartBondedEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">CartBondedEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">CartBondedPreparation</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"cartbonded"</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1506,7 +1501,6 @@
 <div class="viewcode-block" id="GenBondedEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.GenBondedEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">GenBondedEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">GenBondedPreparation</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"genbonded"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
@@ -1603,7 +1597,6 @@
 <div class="viewcode-block" id="BackboneTorsionEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.BackboneTorsionEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">BackboneTorsionEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"backbone_torsion"</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
     <span class="n">param_resolver</span><span class="p">:</span> <span class="n">BackboneTorsionParamResolver</span>
 
@@ -1687,7 +1680,6 @@
 <div class="viewcode-block" id="DunbrackEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.DunbrackEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">DunbrackEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"dunbrack"</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
@@ -1865,7 +1857,6 @@
 <div class="viewcode-block" id="DisulfideEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.DisulfideEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">DisulfideEnergyTerm</span><span class="p">(</span><span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">DisulfidePreparation</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"disulfide"</span>
     <span class="n">_block_fields</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"disulfide_connections"</span><span class="p">,)</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
@@ -1913,7 +1904,6 @@
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">MetalCoordinationEnergyTerm</span><span class="p">(</span><span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">MetalCoordinationPreparation</span><span class="p">):</span>
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"metal"</span>
     <span class="n">check_donors</span> <span class="o">=</span> <span class="n">_PaletteEnergyTerm</span><span class="o">.</span><span class="n">_validate_pose</span>
 
 
@@ -1974,9 +1964,6 @@
             <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">pose_values</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span>
             <span class="n">values</span><span class="p">,</span>
         <span class="p">]</span>
-
-
-<span class="n">bind_score_terms</span><span class="p">(</span><span class="nb">globals</span><span class="p">(),</span> <span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">_ResidueEnergyTerm</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_eval_residue_energy_for_pose</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
@@ -2116,7 +2103,6 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ConstraintEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">ConstraintFunctions</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Score coordinate and geometric constraints attached to a pose stack."""</span>
 
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"constraint"</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -2241,6 +2227,9 @@
                 <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
         <span class="k">return</span> <span class="n">scores</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">indices</span></div>
 
+
+
+<span class="n">bind_score_terms</span><span class="p">(</span><span class="nb">globals</span><span class="p">(),</span> <span class="n">_PaletteEnergyTerm</span><span class="p">,</span> <span class="n">_ResidueEnergyTerm</span><span class="p">)</span>
 </pre></div>
 
                 </article>

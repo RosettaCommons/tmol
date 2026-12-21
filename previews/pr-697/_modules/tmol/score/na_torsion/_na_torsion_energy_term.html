@@ -486,6 +486,7 @@
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">attrgetter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">bind_score_term</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_params</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">NA_BLOCK_FIELDS</span><span class="p">,</span>
     <span class="n">NA_NATIVE_PARAMETER_FIELDS</span><span class="p">,</span>
@@ -522,6 +523,7 @@
 
 <div class="viewcode-block" id="NaTorsionEnergyTerm">
 <a class="viewcode-back" href="../../../../api/score_terms.html#tmol.score.NaTorsionEnergyTerm">[docs]</a>
+<span class="nd">@bind_score_term</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">NaTorsionEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Score nucleic-acid backbone, sugar-pucker, and glycosidic torsions."""</span>
 
@@ -547,8 +549,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_pose_annotation_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,)</span>
         <span class="p">)</span>
-
-    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"na_torsion"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
