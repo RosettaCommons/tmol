@@ -498,6 +498,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.rotamer_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">RotamerSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.constraints</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._mps_offload</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -530,8 +531,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span> <span class="n">TERM_CHANNELS</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">FUSED_PAIR_NAMES</span><span class="p">,</span> <span class="n">ljlk_elec_payload</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_function</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">SFXN_FORMAT_VERSION</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.score_function</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ScoreTermLifecycle</span><span class="p">,</span>
     <span class="n">normalized_movable_blocks</span><span class="p">,</span>
 <span class="p">)</span>
@@ -1261,7 +1261,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">render_rotamer_scoring_module</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-        <span class="n">rotamer_set</span><span class="p">:</span> <span class="s2">"RotamerSet"</span><span class="p">,</span>  <span class="c1"># noqa: F821</span>
+        <span class="n">rotamer_set</span><span class="p">:</span> <span class="n">RotamerSet</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">_allow_mps_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"RotamerScoringModule"</span><span class="p">:</span>
