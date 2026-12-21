@@ -13,13 +13,6 @@ from tmol.utility import resolve_device
 from typing import Optional
 from tmol_core.scoring.channels import TERM_CLASSES
 
-# Import in topological order: dependencies before dependents.
-from . import _score_types  # noqa: F401
-from . import _chemical_database  # noqa: F401
-from . import _energy_term  # noqa: F401
-from . import _atom_type_dependent_term  # noqa: F401
-from . import _bond_dependent_term  # noqa: F401
-from . import _fragment_interactions  # noqa: F401
 from ._score_function import ScoreFunction  # noqa: F401
 
 

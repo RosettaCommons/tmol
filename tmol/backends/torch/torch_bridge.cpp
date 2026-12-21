@@ -767,11 +767,6 @@ std::vector<Tensor> hbond_bases_op(
       args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
 }
 
-Tensor gather_hbond_bases_op(Tensor coords, Tensor indices) {
-  return dispatch_device(
-      coords, [&](auto d) { return d.gather_hbond_bases(coords, indices); });
-}
-
 std::vector<Tensor> lk_ball_pose_score_op(
     Tensor rot_coords,
     Tensor water_coords,
@@ -1093,7 +1088,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
       "hbond_neighbor_reach",
       TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
   m.def("hbond_bases", TMOL_FN(&hbond_bases_op));
-  m.def("gather_hbond_bases", TMOL_FN(&gather_hbond_bases_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));
 #define TMOL_REGISTER_WATER_PAIR(name, type)                               \
   m.def("pose_" #name, TMOL_FN(&water_pair_pose_score<WaterScore::name>)); \

@@ -66,24 +66,28 @@ def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
 
 
 @lru_cache(maxsize=None)
-def register(target, *, platform=None):
-    loaded = libraries()
-    registered = []
-    for plat in loaded:
-        if platform is not None and platform != plat:
-            continue
+def register(target):
+    platforms = tuple(libraries())
+    if not platforms:
+        raise RuntimeError(
+            f"{target} requires tmol-jax-native; build and install the native adapter"
+        )
+    for plat in platforms:
         symbol = native_symbol(plat, target)
         jax.ffi.register_ffi_target(
             target,
             jax.ffi.pycapsule(symbol),
             platform=plat.upper() if plat == "cuda" else plat,
         )
-        registered.append(plat)
-    if not registered:
-        raise RuntimeError(
-            f"{target} requires tmol-jax-native; build and install the native adapter"
-        )
-    return tuple(registered)
+    return platforms
+
+
+def ffi_call(target, outputs, *, aliases=None):
+    """Register the final target after selecting weights and precision."""
+    register(target)
+    return jax.ffi.ffi_call(
+        target, outputs, input_output_aliases=aliases, vmap_method="sequential"
+    )
 
 
 class PreciseTermState(NamedTuple):
@@ -135,9 +139,9 @@ def coordinate_energy(
                 else workspace_bytes
             )
             results += (jax.ShapeDtypeStruct((size,), np.uint8),)
-        outputs = jax.ffi.ffi_call(
-            target, results if len(results) > 1 else shape, vmap_method="sequential"
-        )(x, *args, **(attributes or {}))
+        outputs = ffi_call(target, results if len(results) > 1 else shape)(
+            x, *args, **(attributes or {})
+        )
         if derivative:
             return outputs[0], outputs[1]
         return outputs[0] if len(results) > 1 else outputs
@@ -174,7 +178,6 @@ def precise_coordinate_energy(
         workspace_target = target
         if precise_dimensions is not None:
             dimensions = precise_dimensions
-        register(target)
     sizes = (
         workspace_sizes(
             workspace_target or target, dimensions, coords.dtype.itemsize * 8
@@ -350,7 +353,6 @@ def whole_pose_plan_energy(
     precise,
 ):
     """Evaluate all fused stock whole-pose terms in one native multi-stream call."""
-    register("tmol_whole_pose_plan")
     attributes, sizes = whole_pose_plan_options(
         coords.shape, coords.dtype, parameters, term_mask, flags, shared_reach, precise
     )

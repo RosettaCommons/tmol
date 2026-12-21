@@ -15,7 +15,7 @@ from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import encode_i64
 from tmol_jax._host import invoke
-from tmol_jax.score._native import cfunc, register
+from tmol_jax.score._native import cfunc, ffi_call
 
 
 @partial(jit_without_autotuning, static_argnames=("flip",))
@@ -48,10 +48,7 @@ def _conformer_dofs(
     inputs = (dofs, *arguments)
     if not isinstance(dofs, jax.core.Tracer):
         return dlpack_call_ffi(target, inputs, output, attrs=attrs, copy_aliases={0: 0})
-    register(target)
-    return jax.ffi.ffi_call(
-        target, output, input_output_aliases={0: 0}, vmap_method="sequential"
-    )(*inputs, **attrs)
+    return ffi_call(target, output, aliases={0: 0})(*inputs, **attrs)
 
 
 def copy_conformer_dofs(dofs, source, *metadata, sampler):
@@ -173,8 +170,6 @@ def _sampling_inputs(tables, coordinates, request):
 
 @lru_cache(maxsize=1)
 def _cuda_sampling():
-    for target in ("tmol_sampling_plan", "tmol_sampling_emit"):
-        register(target, platform="cuda")
     return cfunc(
         "cuda",
         "tmol_sampling_workspace_bytes",

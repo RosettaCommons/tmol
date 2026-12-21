@@ -184,7 +184,6 @@ class _PairEnergyTerm(AtomTypeDependentTerm):
 
 
 class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
-    _term_key = "ljlk"
     _shared_rotamer_dispatch = False
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
@@ -333,7 +332,6 @@ def _elec_key(key, block_types):
 
 
 class ElecEnergyTerm(_PairEnergyTerm, BondDependentTerm):
-    _term_key = "elec"
     score_only_in_no_grad = True
     param_resolver: ElecParamResolver
 
@@ -503,7 +501,6 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
 
 
 class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
-    _term_key = "hbond"
     tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
@@ -695,7 +692,6 @@ class _LKBallRotamers:
 
 
 class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
-    _term_key = "lk_ball"
     tile_size: int = HBondDependentTerm.tile_size
     ljlk_param_resolver: LJLKParamResolver
 
@@ -886,7 +882,6 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
 
 
 class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
-    _term_key = "cartbonded"
     device: torch.device
 
     def __init__(
@@ -1004,7 +999,6 @@ _GENBONDED_BLOCK_FIELDS = (
 
 
 class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
-    _term_key = "genbonded"
     score_only_in_no_grad = True
     device: torch.device
 
@@ -1098,7 +1092,6 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
 
 
 class BackboneTorsionEnergyTerm(EnergyTerm):
-    _term_key = "backbone_torsion"
     device: torch.device
     param_resolver: BackboneTorsionParamResolver
 
@@ -1179,7 +1172,6 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
 
 
 class DunbrackEnergyTerm(EnergyTerm):
-    _term_key = "dunbrack"
     score_only_in_no_grad = True
     device: torch.device
 
@@ -1354,7 +1346,6 @@ class _PaletteEnergyTerm(EnergyTerm):
 
 
 class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
-    _term_key = "disulfide"
     _block_fields = ("disulfide_connections",)
     device: torch.device
 
@@ -1401,7 +1392,6 @@ class DisulfideEnergyTerm(_PaletteEnergyTerm, DisulfidePreparation):
 
 
 class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparation):
-    _term_key = "metal"
     check_donors = _PaletteEnergyTerm._validate_pose
 
 
@@ -1462,9 +1452,6 @@ class _ResidueEnergyTerm(EnergyTerm):
             torch.as_tensor(pose_values, device=self.device).unsqueeze(0),
             values,
         ]
-
-
-bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)
 
 
 def _eval_residue_energy_for_pose(*args):
@@ -1602,7 +1589,6 @@ def _constraint_candidates(
 class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     """Score coordinate and geometric constraints attached to a pose stack."""
 
-    _term_key = "constraint"
     device: torch.device
 
     def __init__(
@@ -1726,3 +1712,6 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
             if not output_block_pair_energies:
                 scores = scores.sum(dim=(1, 2))
         return scores.unsqueeze(0), indices
+
+
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)

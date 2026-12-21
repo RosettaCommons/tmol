@@ -64,7 +64,6 @@ from tmol_jax.pack.scoring import (
 from tmol_jax.score._execution import zero_scores
 from tmol_jax.score._native import (
     PreciseTermState,
-    register,
     whole_pose_plan_energy,
     whole_pose_plan_options,
 )
@@ -414,12 +413,10 @@ def _bind_pose_term(term, dec):
         state = cls._bind_pair(params, dec.device, float(term["cutoff"]))
         return lambda x, nb: cls.evaluate(state, x, neighbors=nb).values()
     if cls._native is not None:
-        register(cls._target)
         state = (*dec.many(cp, (0, 2, 3), "i32"), *dec.native(cname, p))
         if family != "connection":
             state = PreciseTermState(state, dec.device.platform == "gpu")
     elif family == "na_torsion":
-        register("tmol_na_torsion")
         state = dec.na_torsion(p)
     elif family == "residue":
         state = dec.flat_float(p[1])

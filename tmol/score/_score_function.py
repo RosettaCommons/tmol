@@ -35,7 +35,6 @@ from tmol.score.common._scoring_module import (
     _reusable_setup,
 )
 from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
-from tmol.score.terms import ScoreTermFactory
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
@@ -631,6 +630,8 @@ class ScoreFunction(ScoreTermLifecycle):
 
     @_reusable_setup
     def _create_term_for_score_type(self, st):
+        from tmol.score.terms import ScoreTermFactory
+
         return ScoreTermFactory.create_term_for_score_type(
             st, self._param_db, device=self._device
         )

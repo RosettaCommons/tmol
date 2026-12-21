@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_jax.score._native import cfunc, libraries, register, workspace_sizes
+from tmol_jax.score._native import cfunc, ffi_call, libraries, workspace_sizes
 
 
 @partial(
@@ -17,10 +17,9 @@ from tmol_jax.score._native import cfunc, libraries, register, workspace_sizes
 def _execute_scan(arguments, *, target, outputs, generations, workspaces):
     branches = {
         platform: (
-            lambda *args, s=size: jax.ffi.ffi_call(
+            lambda *args, s=size: ffi_call(
                 target,
                 outputs + (jax.ShapeDtypeStruct((s,), np.uint8),),
-                vmap_method="sequential",
             )(*args, generations=np.asarray(generations, np.int32))[:-1]
         )
         for platform, size in workspaces
@@ -39,7 +38,6 @@ def inverse_coordinates(coords, forest_arrays):
     ):
         raise ValueError("kinematics requires five int32 arrays of length nodes")
     target = "tmol_inverse_kinematics"
-    register(target)
     size = workspace_sizes(target, (count,), coords.dtype.itemsize * 8)[0]
     outputs = (
         jax.ShapeDtypeStruct((count, 9), coords.dtype),
@@ -48,9 +46,7 @@ def inverse_coordinates(coords, forest_arrays):
 
     @jax.custom_jvp
     def initialize(x):
-        return jax.ffi.ffi_call(target, outputs, vmap_method="sequential")(
-            x, *forest_arrays
-        )[0]
+        return ffi_call(target, outputs)(x, *forest_arrays)[0]
 
     @initialize.defjvp
     def no_coordinate_derivative(primals, tangents):
@@ -70,8 +66,6 @@ def forward_coordinates(dofs, tree, forward, backward):
     count = dofs.shape[0]
     if tree.shape != (count, 6) or tree.dtype != jnp.int32:
         raise ValueError("kinematic tree must have shape (nodes, 6) and dtype int32")
-    register("tmol_forward_kinematics")
-    register("tmol_kinematic_vjp")
 
     def execute(x, tree, nodes, scans, generations, derivative, *residual):
         gens = np.asarray(generations)
