@@ -489,6 +489,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Iterator</span><span class="p">,</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">cache</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">attrgetter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
@@ -690,7 +691,6 @@
             <span class="n">resolver</span><span class="o">.</span><span class="n">global_params</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="o">.</span><span class="n">global_parameters</span><span class="o">.</span><span class="n">max_dis</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span> <span class="o">=</span> <span class="n">LJLKEnergyTerm</span><span class="o">.</span><span class="n">tile_size</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">rosetta_typed</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">genbonded</span><span class="o">.</span><span class="n">rosetta_typed</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ljlk_block_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span><span class="p">,)</span>
@@ -958,28 +958,34 @@
 
 
 
+<span class="nd">@cache</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_hbond_neighbor_reach</span><span class="p">():</span>
+    <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)()</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_bases</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">connections</span><span class="p">,</span> <span class="n">bonds</span><span class="p">,</span> <span class="n">tiles</span><span class="p">,</span> <span class="n">is_hydrogen</span><span class="p">):</span>
+    <span class="n">coords</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">first</span><span class="p">,</span> <span class="n">first_types</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">poses</span><span class="p">,</span> <span class="n">types</span> <span class="o">=</span> <span class="n">common</span><span class="p">[:</span><span class="mi">8</span><span class="p">]</span>
     <span class="n">args</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
-        <span class="o">*</span><span class="n">common</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">8</span><span class="p">],</span>
+        <span class="n">offsets</span><span class="p">,</span>
+        <span class="n">first</span><span class="p">,</span>
+        <span class="n">first_types</span><span class="p">,</span>
+        <span class="n">blocks</span><span class="p">,</span>
+        <span class="n">poses</span><span class="p">,</span>
         <span class="n">connections</span><span class="p">,</span>
         <span class="o">*</span><span class="n">bonds</span><span class="p">,</span>
-        <span class="o">*</span><span class="n">hbond_base_tiles</span><span class="p">(</span><span class="n">tiles</span><span class="p">),</span>
         <span class="n">is_hydrogen</span><span class="p">,</span>
+        <span class="o">*</span><span class="n">hbond_base_tiles</span><span class="p">(</span><span class="n">tiles</span><span class="p">),</span>
+        <span class="n">types</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-        <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_bases"</span><span class="p">)(</span><span class="kc">False</span><span class="p">,</span> <span class="n">args</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_base_indices"</span><span class="p">)(</span><span class="n">coords</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">args</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">rotamer_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">common</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span>
-            <span class="o">*</span><span class="n">pose_score_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="n">common</span> <span class="o">=</span> <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">pose_score_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">))</span>
     <span class="k">else</span><span class="p">:</span>
         <span class="n">common</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
+            <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
             <span class="o">*</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">rotamer_score_indices</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">)),</span>
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">_hbond_bases</span><span class="p">(</span>
@@ -994,7 +1000,6 @@
 <div class="viewcode-block" id="HBondEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.HBondEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">HBondEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
-    <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">32</span>
     <span class="n">hb_param_db</span><span class="p">:</span> <span class="n">CompactedHBondDatabase</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1002,11 +1007,10 @@
     <span class="p">):</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span> <span class="o">=</span> <span class="n">HBondEnergyTerm</span><span class="o">.</span><span class="n">tile_size</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span> <span class="o">=</span> <span class="n">CompactedHBondDatabase</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_hbond_neighbor_reach</span><span class="p">()</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
 
@@ -1051,10 +1055,11 @@
             <span class="p">)</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="o">*</span><span class="n">common</span><span class="p">,</span>
-            <span class="o">*</span><span class="n">params</span><span class="p">[:</span><span class="mi">21</span><span class="p">],</span>
-            <span class="n">common</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span>
+            <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="mi">6</span><span class="p">],</span>
+            <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">9</span><span class="p">:</span><span class="mi">17</span><span class="p">],</span>
+            <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">18</span><span class="p">:</span><span class="mi">21</span><span class="p">],</span>
             <span class="n">bases</span><span class="p">,</span>
-            <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)(),</span>
+            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
             <span class="n">block_pair</span><span class="p">,</span>
         <span class="p">)</span>
 
@@ -1094,17 +1099,14 @@
         <span class="k">for</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">_iter_rotamer_dispatches</span><span class="p">(</span>
             <span class="n">common</span><span class="p">,</span>
             <span class="n">params</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
-            <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)(),</span>
+            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
             <span class="n">_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW</span><span class="p">,</span>
         <span class="p">):</span>
             <span class="k">yield</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span><span class="o">*</span><span class="n">prep</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_attrs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="n">hb</span> <span class="o">=</span> <span class="n">_latest_annotation</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_hbond_annotation"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_packed_key</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">hb</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-            <span class="n">hb</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">hbpbt_params</span>
+        <span class="n">hb</span> <span class="o">=</span> <span class="n">_scoring_annotation</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">,</span> <span class="s2">"_hbond_annotation"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_packed_key</span><span class="p">)</span>
         <span class="n">bases</span> <span class="o">=</span> <span class="n">_hbond_base_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">bases</span><span class="p">)</span>
 
@@ -1188,7 +1190,6 @@
 <div class="viewcode-block" id="LKBallEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.LKBallEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">LKBallEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
-    <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">HBondDependentTerm</span><span class="o">.</span><span class="n">tile_size</span>
     <span class="n">ljlk_param_resolver</span><span class="p">:</span> <span class="n">LJLKParamResolver</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -1206,7 +1207,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_param_resolver</span> <span class="o">=</span> <span class="n">LJLKParamResolver</span><span class="o">.</span><span class="n">_from_host</span><span class="p">(</span>
             <span class="n">atoms</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">,</span> <span class="n">host</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span> <span class="o">=</span> <span class="n">LKBallEnergyTerm</span><span class="o">.</span><span class="n">tile_size</span>
         <span class="n">srcs</span> <span class="o">=</span> <span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">ljlk</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_block_key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span>
             <span class="o">*</span><span class="n">srcs</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">tile_size</span><span class="p">,)</span>
