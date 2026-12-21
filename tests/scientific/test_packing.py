@@ -51,6 +51,45 @@ def test_na_sampling_pucker_matches_scoring(backend):
         np.testing.assert_array_equal(actual, expected[:count])
 
 
+def test_multitile_rotamer_scores_follow_coordinate_changes(backend, api, device):
+    """Moving an atom out of range, within the far region and back must be reversible."""
+    from tmol_core.pack.rotamer_set import ConformerContext
+
+    from .molecules import HBOND_CASES
+    from .pack import graph_metadata
+
+    backend.molecule(HBOND_CASES["ligand_pair"], terms=())
+    backend.use_beta2016()
+    pose = backend.pose
+    left, right = np.split(backend.numpy(pose.coords[0]), 2)
+    assert len(left) > 32
+    nearest = np.linalg.norm(left[:, None] - right, axis=-1).min(axis=0).argmin()
+    coords = np.stack([left, right, right, right, right])
+    coords[2:4, nearest, 0] += [20, 21]
+    totals, starts, sizes, offsets, owners, blocks = graph_metadata([[1, 4]], device)
+    types = (
+        pose.block_type_ind64 if backend.framework == "torch" else pose.block_type_ind
+    )
+    rotamers = api.pack.RotamerSet(
+        n_rots_for_pose=totals,
+        rot_offset_for_pose=starts,
+        n_rots_for_block=sizes,
+        rot_offset_for_block=offsets,
+        pose_for_rot=owners,
+        block_type_ind_for_rot=types[owners, blocks],
+        block_ind_for_rot=blocks,
+        coord_offset_for_rot=backend.array(np.arange(5, dtype=np.int32) * len(left)),
+        coords=backend.array(coords.reshape(-1, 3)),
+        context=ConformerContext(pose),
+    )
+    scorer = backend.score_function.render_rotamer_scoring_module(pose, rotamers)
+    values, indices = backend.sparse_scores(scorer, rotamers.coords)
+    cross = indices[1] == 0
+    energies = np.bincount(indices[2, cross], weights=values[cross], minlength=5)
+    assert energies[1] != energies[2]
+    np.testing.assert_array_equal(energies[1:3], energies[4:2:-1])
+
+
 def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
     """Verify sparse rotamer scoring matches whole-pose beta2016 (and JAX imposition AD)."""
     from tmol_core.pack.task import SetPackerTask
