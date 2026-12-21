@@ -485,28 +485,27 @@
   <h1>Source code for tmol.score.terms</h1><div class="highlight"><pre>
 <span></span><span class="sd">"""Factories for constructing standard score terms."""</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Dict</span>
-
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CLASSES</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CHANNELS</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreType</span><span class="p">,</span> <span class="n">_score_types_for_term</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreType</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">TermCreator</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Base class for registering score terms with the ScoreTermFactory."""</span>
+<span class="w">    </span><span class="sd">"""Resolve a registered term lazily so importing the factory stays acyclic."""</span>
 
-    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">key</span> <span class="o">=</span> <span class="n">key</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">score_types</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">ScoreType</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">TERM_CHANNELS</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">]]</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">create_term</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">score_types</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EnergyTerm</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">EnergyTerm</span><span class="o">.</span><span class="n">_registered_term_class</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">)(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="ScoreTermFactory">
@@ -514,10 +513,10 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ScoreTermFactory</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Factory mapping ScoreType channels to term creators."""</span>
 
-    <span class="n">creator_map</span><span class="p">:</span> <span class="n">Dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">creator_map</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">ScoreType</span><span class="p">,</span> <span class="n">TermCreator</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">factory_register</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">creator</span><span class="p">:</span> <span class="s2">"TermCreator"</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">factory_register</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">creator</span><span class="p">:</span> <span class="n">TermCreator</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">creator</span><span class="o">.</span><span class="n">score_types</span><span class="p">():</span>
             <span class="k">assert</span> <span class="n">st</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span>
             <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span><span class="p">[</span><span class="n">st</span><span class="p">]</span> <span class="o">=</span> <span class="n">creator</span>
@@ -529,27 +528,13 @@
         <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EnergyTerm</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span><span class="p">[</span><span class="n">score_type</span><span class="p">]</span><span class="o">.</span><span class="n">create_term</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span></div>
 
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">_LazyTermCreator</span><span class="p">(</span><span class="n">TermCreator</span><span class="p">):</span>
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">key</span> <span class="o">=</span> <span class="n">key</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">score_types</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_score_types_for_term</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">create_term</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="p">):</span>
-        <span class="n">term</span> <span class="o">=</span> <span class="n">EnergyTerm</span><span class="o">.</span><span class="n">_registered_term_class</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">term</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-
-
-<span class="k">for</span> <span class="n">_key</span> <span class="ow">in</span> <span class="n">TERM_CLASSES</span><span class="p">:</span>
-    <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">factory_register</span><span class="p">(</span><span class="n">_LazyTermCreator</span><span class="p">(</span><span class="n">_key</span><span class="p">))</span>
+<span class="k">for</span> <span class="n">_key</span> <span class="ow">in</span> <span class="n">TERM_CHANNELS</span><span class="p">:</span>
+    <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">factory_register</span><span class="p">(</span><span class="n">TermCreator</span><span class="p">(</span><span class="n">_key</span><span class="p">))</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[]</span>
 </pre></div>

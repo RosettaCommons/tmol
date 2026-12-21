@@ -540,12 +540,11 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.streaming</span><span class="w"> </span><span class="kn">import</span> <span class="n">block_pair_count</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tiling</span><span class="w"> </span><span class="kn">import</span> <span class="n">tile_subset_indices</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring</span><span class="w"> </span><span class="kn">import</span> <span class="n">constraints</span> <span class="k">as</span> <span class="n">_cphys</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.backbone_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.backbone_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">BackboneTorsionBlockTypeParams</span><span class="p">,</span>
     <span class="n">BackboneTorsionPackedBlockTypesParams</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">CROSS_RES_PREFIX</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">CartBondedBlockAnnotations</span><span class="p">,</span>
     <span class="n">CartBondedPackedData</span><span class="p">,</span>
     <span class="n">CartBondedPreparation</span><span class="p">,</span>
@@ -556,27 +555,23 @@
     <span class="n">DisulfidePreparation</span><span class="p">,</span>
     <span class="n">disulfide_connections</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.dunbrack_topology</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.dunbrack_topology</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DunbrackBlockAttrs</span><span class="p">,</span>
-    <span class="n">_empty_dunbrack_attrs</span><span class="p">,</span>
     <span class="n">dunbrack_torsion</span><span class="p">,</span>
     <span class="n">pack_dunbrack_blocks</span><span class="p">,</span>
     <span class="n">pack_dunbrack_field</span><span class="p">,</span>
     <span class="n">prepare_dunbrack_block</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.elec</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">ElecBlockGeometry</span> <span class="k">as</span> <span class="n">_BlockGeometry</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.elec</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ElecBlockParameters</span> <span class="k">as</span> <span class="n">_BlockParameters</span><span class="p">,</span>
     <span class="n">charge_override_settings</span><span class="p">,</span>
     <span class="n">native_elec_global_parameters</span><span class="p">,</span>
     <span class="n">pack_elec_parameters</span><span class="p">,</span>
     <span class="n">prepare_elec_block</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.genbonded</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">MAX_HIER_DEPTH</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.genbonded</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">GenBondedPreparation</span><span class="p">,</span>
     <span class="n">has_generic_atoms</span><span class="p">,</span>
-    <span class="n">_linear_centers</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.hbond</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">HBOND_TILE_FIELDS</span><span class="p">,</span>
@@ -601,13 +596,7 @@
     <span class="n">pack_lk_ball_blocks</span><span class="p">,</span>
     <span class="n">prepare_lk_ball_block</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.metal</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">MAX_INTERNAL_METALS</span><span class="p">,</span>
-    <span class="n">NOT_A_SITE</span><span class="p">,</span>
-    <span class="n">NO_VIRTUAL</span><span class="p">,</span>
-    <span class="n">MetalCoordinationPreparation</span><span class="p">,</span>
-    <span class="n">validate_donors</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.metal</span><span class="w"> </span><span class="kn">import</span> <span class="n">MetalCoordinationPreparation</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.plan</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">RotamerScoreInputs</span><span class="p">,</span>
     <span class="n">elec_tables</span><span class="p">,</span>
@@ -671,16 +660,19 @@
     <span class="k">return</span> <span class="n">args</span>
 
 
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># LJLK</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_PairEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">):</span>
+    <span class="n">_rotamer_dispatch_key</span> <span class="o">=</span> <span class="s2">"sphere_overlap"</span>
+    <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">True</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
 
 <div class="viewcode-block" id="LJLKEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.LJLKEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">LJLKEnergyTerm</span><span class="p">(</span><span class="n">LJLKOptions</span><span class="p">,</span> <span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">LJLKEnergyTerm</span><span class="p">(</span><span class="n">LJLKOptions</span><span class="p">,</span> <span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"ljlk"</span>
-    <span class="n">_rotamer_dispatch_key</span> <span class="o">=</span> <span class="s2">"sphere_overlap"</span>
+    <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">type_params</span><span class="p">:</span> <span class="n">LJLKTypeParams</span>
     <span class="n">global_params</span><span class="p">:</span> <span class="n">LJLKGlobalParams</span>
     <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">LJLK_TILE_SIZE</span>
@@ -713,9 +705,6 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">rosetta_typed</span><span class="p">,</span>
             <span class="p">),</span>
         <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
@@ -809,11 +798,6 @@
 
 
 
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># Elec</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
-
-
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_PackedElecParameters</span><span class="p">:</span>
     <span class="n">rosetta_typed</span><span class="p">:</span> <span class="nb">frozenset</span>
@@ -838,10 +822,8 @@
 
 <div class="viewcode-block" id="ElecEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.ElecEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">ElecEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">ElecEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">BondDependentTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"elec"</span>
-    <span class="n">_rotamer_dispatch_key</span> <span class="o">=</span> <span class="s2">"sphere_overlap"</span>
-    <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">param_resolver</span><span class="p">:</span> <span class="n">ElecParamResolver</span>
 
@@ -868,9 +850,6 @@
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_scoring_global_params</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">elec_database</span><span class="o">.</span><span class="n">global_parameters</span><span class="o">.</span><span class="n">elec_max_dis</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_BlockParameters</span><span class="p">:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_block_type</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
@@ -981,11 +960,6 @@
 
 
 
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># HBond</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_bases</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">connections</span><span class="p">,</span> <span class="n">bonds</span><span class="p">,</span> <span class="n">tiles</span><span class="p">,</span> <span class="n">is_hydrogen</span><span class="p">):</span>
     <span class="n">args</span> <span class="o">=</span> <span class="p">(</span>
         <span class="o">*</span><span class="n">common</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
@@ -1021,10 +995,8 @@
 
 <div class="viewcode-block" id="HBondEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.HBondEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">HBondEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">HBondEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"hbond"</span>
-    <span class="n">_rotamer_dispatch_key</span> <span class="o">=</span> <span class="s2">"sphere_overlap"</span>
-    <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">32</span>
     <span class="n">hb_param_db</span><span class="p">:</span> <span class="n">CompactedHBondDatabase</span>
 
@@ -1040,9 +1012,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_score_bridge</span><span class="p">(</span><span class="s2">"hbond_neighbor_reach"</span><span class="p">)()</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_prepared_kernels</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
@@ -1170,11 +1139,6 @@
 
 
 
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># LKBall</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_lk_ball_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">pairs</span><span class="p">):</span>
     <span class="c1"># The first 20 parameters generate waters. Scoring reuses their connection tables.</span>
     <span class="k">return</span> <span class="p">(</span><span class="o">*</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">20</span><span class="p">:</span><span class="mi">22</span><span class="p">],</span> <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="mi">4</span><span class="p">],</span> <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">22</span><span class="p">:</span><span class="mi">29</span><span class="p">],</span> <span class="n">pairs</span><span class="p">)</span>
@@ -1226,10 +1190,8 @@
 
 <div class="viewcode-block" id="LKBallEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.LKBallEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">LKBallEnergyTerm</span><span class="p">(</span><span class="n">AtomTypeDependentTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">LKBallEnergyTerm</span><span class="p">(</span><span class="n">_PairEnergyTerm</span><span class="p">,</span> <span class="n">HBondDependentTerm</span><span class="p">):</span>
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"lk_ball"</span>
-    <span class="n">_rotamer_dispatch_key</span> <span class="o">=</span> <span class="s2">"sphere_overlap"</span>
-    <span class="n">_shared_rotamer_dispatch</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">tile_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">HBondDependentTerm</span><span class="o">.</span><span class="n">tile_size</span>
     <span class="n">ljlk_param_resolver</span><span class="p">:</span> <span class="n">LJLKParamResolver</span>
 
@@ -1268,9 +1230,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_water_gen_global_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
             <span class="n">native_water_gen_global_parameters</span><span class="p">(</span><span class="n">gp</span><span class="p">)</span>
         <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_block_neighbor_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span>
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_prepared_kernels</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
@@ -1421,11 +1380,6 @@
             <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_lk_ball_allow_split_backward"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
         <span class="p">)</span></div>
 
-
-
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># CartBonded &amp; GenBonded</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
 
 
 <div class="viewcode-block" id="CartBondedEnergyTerm">
@@ -1644,11 +1598,6 @@
             <span class="p">),</span>
         <span class="p">]</span></div>
 
-
-
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># BackboneTorsion, Disulfide, Dunbrack, MetalCoordination, Ref</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
 
 
 <div class="viewcode-block" id="BackboneTorsionEnergyTerm">
@@ -2054,11 +2003,6 @@
     <span class="k">return</span> <span class="n">_coordinate_independent_score</span><span class="p">(</span><span class="n">rot_coords</span><span class="p">,</span> <span class="n">out</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)),</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
         <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span>
     <span class="p">)</span>
-
-
-<span class="c1"># ---------------------------------------------------------------------------</span>
-<span class="c1"># Constraint</span>
-<span class="c1"># ---------------------------------------------------------------------------</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_constraint_torsion</span><span class="p">(</span><span class="n">tensor</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
