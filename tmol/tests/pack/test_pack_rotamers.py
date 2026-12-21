@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from tmol._load_ext import _load_bridge
 
 import tmol
 from tests.scientific.pack import get_packer_sfxn, setup_pose_stack_and_task
@@ -525,11 +526,10 @@ def test_packing_pages_shared_lk_ball_dispatch(
 
 def test_fused_ljlk_elec_empty_table_gradient(monkeypatch):
     from tmol.score import _score_function
-    from tmol.score.ljlk.potentials import _compiled as potentials
 
     calls = []
 
-    def empty_scores(coords, _max_dis, _weights, output_gradients, dispatch):
+    def empty_scores(coords, _tensors, _max_dis, _weights, output_gradients, dispatch):
         calls.append((output_gradients.shape, dispatch.shape))
         indices = torch.empty((3, 0), dtype=torch.int32, device=coords.device)
         coord_gradients = (
@@ -539,12 +539,14 @@ def test_fused_ljlk_elec_empty_table_gradient(monkeypatch):
         )
         return coords.new_empty((1, 0)), indices, coord_gradients
 
-    monkeypatch.setattr(potentials, "_ljlk_elec_weighted_rotamer_scores", empty_scores)
+    monkeypatch.setattr(
+        _load_bridge(), "ljlk_elec_weighted_rotamer_scores", empty_scores
+    )
     coords = torch.empty((0, 3), requires_grad=True)
     weights = torch.ones(4)
     empty_dispatch = torch.empty((0, 0), dtype=torch.int32)
     scores, _ = _score_function._FusedLJLKAndElecRotamerFunction.apply(
-        coords, 6.0, weights, empty_dispatch
+        coords, [], 6.0, weights, empty_dispatch
     )
     scores.sum().backward()
 

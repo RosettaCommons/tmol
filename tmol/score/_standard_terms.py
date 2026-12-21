@@ -29,12 +29,14 @@ from tmol.score._annotation_cache import (
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
 from tmol.score._chemical_database import AtomTypeParamResolver
-from tmol.score._energy_term import EnergyTerm, _score_bridge, _ScoreKernels
+from tmol._load_ext import _load_bridge
+from tmol.score._energy_term import EnergyTerm, _ScoreKernels
 from tmol_core.scoring.channels import bind_score_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
+    _diagonal_rotamer_scores,
     _iter_rotamer_dispatches,
     _parameter_versions,
     _parameters_changed,
@@ -422,7 +424,7 @@ class ElecEnergyTerm(_PairEnergyTerm):
 
 @cache
 def _hbond_neighbor_reach():
-    return _score_bridge("hbond_neighbor_reach")()
+    return _load_bridge().hbond_neighbor_reach()
 
 
 def _hbond_bases(common, connections, bonds, tiles):
@@ -438,7 +440,7 @@ def _hbond_bases(common, connections, bonds, tiles):
         *hbond_base_tiles(tiles),
         types,
     )
-    return _score_bridge("hbond_base_indices")(coords.numel() // 3, args)
+    return _load_bridge().hbond_base_indices(coords.numel() // 3, args)
 
 
 def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
@@ -641,7 +643,7 @@ class _LKBallRotamers:
         ):
             waters = cached[3]
         else:
-            waters = _score_bridge("water_gen")(
+            waters = _load_bridge().water_gen(
                 coords, _water_inputs(common, params, common[12])
             )
             if keep:
@@ -790,7 +792,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
         wargs = _water_inputs(common, params, params[29])
         joint = common[0].is_cuda and common[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
-            waters = _score_bridge("water_gen")(common[0], wargs)
+            waters = _load_bridge().water_gen(common[0], wargs)
         return cls._score_ops.pose(
             *_lk_ball_args(common, params, pairs),
             neighbors,
@@ -1412,23 +1414,15 @@ def _eval_residue_energy_for_rotamers(*args):
     assert rot_coords.dtype == values.dtype
     rot_ref = values[bt64.clamp_min(0)]
     rot_scores = torch.where(bt64 >= 0, rot_ref, torch.zeros_like(rot_ref))
-    dev = rot_coords.device
-    if output_bp:
-        r = torch.arange(pose_ind.shape[0], dtype=torch.int32, device=dev)
-        return _coordinate_independent_score(
-            rot_coords, rot_scores.unsqueeze(0)
-        ), torch.stack((pose_ind, r, r))
-    out = torch.zeros_like(n_rots, dtype=values.dtype)
-    out.index_add_(0, pose_ind.to(torch.int64), rot_scores)
-    return _coordinate_independent_score(rot_coords, out.unsqueeze(0)), torch.zeros(
-        (0,), dtype=torch.int32, device=dev
+    scores, indices = _diagonal_rotamer_scores(
+        rot_scores.unsqueeze(0), pose_ind, n_rots.shape[0], output_bp
     )
+    return _coordinate_independent_score(rot_coords, scores), indices
 
 
 def _constraint_torsion(tensor: torch.Tensor) -> torch.Tensor:
-    from tmol.score.constraint.potentials._compiled import _get_torsion_angle
-
-    return _get_torsion_angle(tensor)
+    _load_bridge()
+    return torch.ops.tmol_constraint.get_torsion_angle(tensor)
 
 
 _CONSTRAINT_OPS = _cphys.ConstraintOps(
@@ -1499,8 +1493,6 @@ def _constraint_candidates(
     coords, cs, offsets, counts, starts, *, expanded, groups=None
 ):
     """Expand a rotamer layout or a direct call without a prepared pose."""
-    from tmol.score.constraint.potentials._compiled import _expand_constraint_candidates
-
     if cs is None or cs.n_constraints == 0:
         return _empty_constraints(coords, (1, 0))
     dev = coords.device
@@ -1515,9 +1507,10 @@ def _constraint_candidates(
     ]
     if groups is not None:
         inputs.append(groups)
+    _load_bridge()
     atoms, sources, indices = (
         v.to(dev)
-        for v in _expand_constraint_candidates(
+        for v in torch.ops.tmol_constraint.expand_constraint_candidates(
             [v.to(exec_dev) for v in inputs], expanded
         )
     )

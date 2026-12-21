@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from tmol._load_ext import _load_bridge
 
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
@@ -62,8 +63,6 @@ class _TensorLeafPlan:
     def prepare(
         pose: PoseStack, source: torch.Tensor | None
     ) -> tuple[dict[str, Any], np.ndarray]:
-        from .compiled._compiled import _gen_pose_leaf_atoms
-
         if isinstance(source, torch.Tensor) and source.device != pose.device:
             raise ValueError("Heavy-atom mapping must be on the pose device")
 
@@ -75,15 +74,13 @@ class _TensorLeafPlan:
                 torch.from_numpy(np.ascontiguousarray(x)).to(pose.device)
                 for x in args_np
             )
-            return _gen_pose_leaf_atoms(c_t, *a_t).detach().cpu().numpy()
+            return _load_bridge().leaf_atoms(c_t, a_t).detach().cpu().numpy()
 
         return prepare_tensor_leaf_plan_numpy(pose, source, run_leaf_probe=run_probe)
 
     def __call__(
         self, heavy: torch.Tensor, *, _check_finite: bool = True
     ) -> torch.Tensor:
-        from .compiled._compiled import _gen_pose_leaf_atoms
-
         if (
             heavy.shape != (self.source.numel(), 3)
             or heavy.dtype != torch.float32
@@ -93,11 +90,11 @@ class _TensorLeafPlan:
         coords = heavy.new_full((*self.leaf_args[1].shape, 3), float("nan"))
         coords[0, self.source] = heavy
         place_context_frames(coords, self.terminal_frames, torch)
-        built = _gen_pose_leaf_atoms(coords, *self.leaf_args)
+        built = _load_bridge().leaf_atoms(coords, self.leaf_args)
         for kind, payload in self.post_leaf_steps:
             if kind == "icoor":
-                built = _gen_pose_leaf_atoms(
-                    built, payload[0], payload[1], *self.leaf_args[2:]
+                built = _load_bridge().leaf_atoms(
+                    built, [*payload, *self.leaf_args[2:]]
                 )
             else:
                 place_context_frames(built, payload, torch)

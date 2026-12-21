@@ -861,7 +861,7 @@ def _repeated_kinforest(rot_kf, count, device):
 
 
 def _fold_group_conformers(rot_kf, dofs):
-    from tmol.kinematics.compiled._compiled_ops import _forward_only_op
+    from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
     count, n_atoms = dofs.shape[0], dofs.shape[1] - 1
     if count == 0:
@@ -875,13 +875,13 @@ def _fold_group_conformers(rot_kf, dofs):
             ]
         )
     nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
-    coords = _forward_only_op(
+    coords = _forward_with_ht_op(
         torch.cat([dofs[0, :1], dofs[:, 1:].reshape(-1, 9)]),
         torch.tensor(nodes, dtype=torch.int32, device=dofs.device),
         torch.tensor(scans, dtype=torch.int32, device=dofs.device),
         torch.tensor(gens, dtype=torch.int32, device="cpu"),
         _repeated_kinforest(rot_kf, count, dofs.device),
-    )
+    )[0]
     return coords[1:].reshape(count, n_atoms, 3)[
         :, torch.tensor(numpy.argsort(rot_kf.id), device=dofs.device)
     ]

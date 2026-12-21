@@ -2,6 +2,7 @@ from functools import wraps
 from typing import NamedTuple
 
 import torch
+from tmol._load_ext import _load_bridge
 
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.pack.streaming import block_pair_count, packing_windows
@@ -73,6 +74,16 @@ def _coordinate_independent_score(
     if torch.is_grad_enabled() and coords.requires_grad:
         return _CoordinateIndependentScore.apply(coords, score, materialize)
     return score
+
+
+def _diagonal_rotamer_scores(scores, poses, n_poses, output_block_pairs):
+    """Place each rotamer on the diagonal or sum its channels into its pose."""
+    if output_block_pairs:
+        rot = torch.arange(poses.numel(), dtype=torch.int32, device=poses.device)
+        return scores, torch.stack((poses.to(torch.int32), rot, rot))
+    out = scores.new_zeros((scores.shape[0], n_poses))
+    out.index_add_(1, poses.to(torch.int64), scores)
+    return out, poses.new_empty(0, dtype=torch.int32)
 
 
 class ZeroTermPoseScoringModule(torch.nn.Module):
@@ -196,20 +207,17 @@ class TermPoseScoringModule(TermScoringModule):
         ``movable_blocks`` is an int [n_poses, max_n_blocks] mask; pairs of two
         frozen blocks are omitted. ``None`` keeps every pair.
         """
-        from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
-
         flat = coords.detach().flatten(start_dim=0, end_dim=-2)
         if movable_blocks is None:
             movable_blocks = self._empty_movable_blocks
-        return _build_compact_block_neighbors(
+        return _load_bridge().build_compact_block_neighbors(
             flat,
-            self.common_parameters[0],
-            self.common_parameters[3],
-            self.common_parameters[4],
-            self.common_parameters[5],
-            self.common_parameters[6],
-            self._neighbor_block_type_n_atoms,
-            movable_blocks,
+            [
+                self.common_parameters[0],
+                *self.common_parameters[3:7],
+                self._neighbor_block_type_n_atoms,
+                movable_blocks,
+            ],
             reach,
         )[0]
 
@@ -292,8 +300,6 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
 
 def _iter_rotamer_dispatches(common, n_atoms, reach, window):
     """Compute spheres once and stream pair indices in native candidate order."""
-    from tmol._load_ext import _load_bridge
-
     bridge = _load_bridge()
     coords, offsets = common[:2]
     first_bt, rot_bt = common[4], common[7]

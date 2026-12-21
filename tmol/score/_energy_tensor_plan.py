@@ -429,11 +429,10 @@ class _BoundCoordinates(BaseBoundCoordinates):
         return res
 
     def _rebuild_selected(self, coords, packed, pullbacks=None):
-        from tmol._construction_ops import _gen_pose_leaf_atoms
 
         args = self._leaf.leaf_args
-        return _gen_pose_leaf_atoms(
-            coords, args[0], self._hydrogen_mask, *args[2:], packed
+        return _score_bridge("leaf_atoms")(
+            coords, [args[0], self._hydrogen_mask, *args[2:], packed]
         )
 
 

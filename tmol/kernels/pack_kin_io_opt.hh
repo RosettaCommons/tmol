@@ -48,9 +48,12 @@ TView<Real, 2, D> bind_aliased_dofs(
 
 struct CopyConformerDofsKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
-  template <template <Device> class Ops, Device D, typename Real>
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename I = int32_t>
   static void run(const KernelCtx& k, int64_t sampler) {
-    using I = int32_t;
     auto out = bind_aliased_dofs<D, Real>(k, 10);
     Views<D> in{k.a};
     auto a1 = in.template v<Real, 2>(1, {-1, 9});
@@ -83,9 +86,12 @@ struct CopyConformerDofsKernel : KernelBase {
 
 struct AssignConformerChiKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
-  template <template <Device> class Ops, Device D, typename Real>
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename I = int32_t>
   static void run(const KernelCtx& k) {
-    using I = int32_t;
     auto out = bind_aliased_dofs<D, Real>(k, 8);
     Views<D> in{k.a};
     auto a1 = in.template v<Real, 2>(1, {-1, -1});
@@ -108,9 +114,12 @@ struct AssignConformerChiKernel : KernelBase {
 
 struct CopyConformerRowsKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
-  template <template <Device> class Ops, Device D, typename Real>
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename I = int32_t>
   static void run(const KernelCtx& k, int64_t n_rows, int64_t root_shift) {
-    using I = int32_t;
     auto out = bind_aliased_dofs<D, Real>(k, 5, -1);
     Views<D> in{k.a};
     auto a2 = in.template v<I, 1>(2, {-1});
@@ -129,9 +138,12 @@ struct CopyConformerRowsKernel : KernelBase {
 
 struct CorrectConformerChiKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
-  template <template <Device> class Ops, Device D, typename Real>
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename I = int32_t>
   static void run(const KernelCtx& k) {
-    using I = int32_t;
     auto out = bind_aliased_dofs<D, Real>(k, 9);
     Views<D> in{k.a};
     auto a1 = in.template v<Real, 2>(1, {-1, -1});
@@ -267,9 +279,13 @@ struct HistidineStage : StageBase {
 
 struct HydrogenStage : StageBase {
   static int fill(int64_t, size_t, bool) { return -1; }
-  template <int Mode, template <Device> class Ops, Device D, typename Real>
+  template <
+      int Mode,
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename I>
   static void launch_mode(const StageCtx& s) {
-    using I = int32_t;
     using V = Vec<Real, 3>;
     using namespace io::details::compiled;
     Views<D> in{s.a}, out{s.out};
@@ -333,7 +349,7 @@ struct HydrogenStage : StageBase {
           mgr, c, weights, dir, ddir, o0, dout, wout);
     }
   }
-  template <template <Device> class Ops, Device D>
+  template <template <Device> class Ops, Device D, typename I = int32_t>
   static void run(const StageCtx& s) {
     constexpr size_t nin[] = {13, 14, 16, 5}, nout[] = {1, 2, 3, 1};
     check(
@@ -344,16 +360,16 @@ struct HydrogenStage : StageBase {
       using Real = decltype(real);
       switch (s.op) {
         case 0:
-          launch_mode<0, Ops, D, Real>(s);
+          launch_mode<0, Ops, D, Real, I>(s);
           break;
         case 1:
-          launch_mode<1, Ops, D, Real>(s);
+          launch_mode<1, Ops, D, Real, I>(s);
           break;
         case 2:
-          launch_mode<2, Ops, D, Real>(s);
+          launch_mode<2, Ops, D, Real, I>(s);
           break;
         case 3:
-          launch_mode<3, Ops, D, Real>(s);
+          launch_mode<3, Ops, D, Real, I>(s);
           break;
       }
     });

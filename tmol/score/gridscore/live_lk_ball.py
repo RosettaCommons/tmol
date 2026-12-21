@@ -12,7 +12,7 @@ from tmol_core.scoring.lk_ball import LK_BALL_TYPE_FIELDS, lk_ball_type_columns
 from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.plan import pose_score_inputs
-from tmol.score._energy_term import _score_bridge
+from tmol._load_ext import _load_bridge
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score._standard_terms import (
     _water_inputs,
@@ -115,7 +115,7 @@ def _generate_reference_waters(
     _convert_float64(params)
     inputs = _water_inputs((coords, *pose_score_inputs(pose_stack)), params, False)
     with torch.no_grad():
-        return _score_bridge("water_gen")(coords, inputs)
+        return _load_bridge().water_gen(coords, inputs)
 
 
 def _ligand_water_topology(

@@ -670,7 +670,10 @@ def _calculate_rotamer_coords(
     gens: NDArray[numpy.int32][:],
     rot_dofs_kto: Tensor[torch.float32][:, 9],
 ) -> Tensor[torch.float32][:, 3]:
-    from tmol.kinematics.compiled._compiled_ops import _forward_kin_op, _forward_only_op
+    from tmol.kinematics.compiled._compiled_ops import (
+        _forward_kin_op,
+        _forward_with_ht_op,
+    )
 
     def _t(x):
         return torch.tensor(x, dtype=torch.int32, device=pbt.device)
@@ -709,9 +712,9 @@ def _calculate_rotamer_coords(
             kf_stack,
         )
     else:
-        new_coords_kto = _forward_only_op(
+        new_coords_kto = _forward_with_ht_op(
             rot_dofs_kto, _t(nodes), _t(scans), _tcpu(gens), kf_stack
-        )
+        )[0]
     new_coords_rto = torch.zeros(
         (n_atoms_total, 3), dtype=torch.float32, device=pbt.device
     )

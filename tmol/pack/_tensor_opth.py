@@ -90,7 +90,7 @@ class _OptHConformerPlan:
             self._correction = (st["chi_intended"][sel].float()[None], layout)
 
     def build(self, coords: torch.Tensor) -> torch.Tensor:
-        from tmol.kinematics.compiled._compiled_ops import _forward_only_op
+        from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
         validate_pose_coords(
             coords, self.coordinate_shape, self.dof_source.device, torch.float32
@@ -111,12 +111,12 @@ class _OptHConformerPlan:
             from tmol.pack.rotamer._conformer_compiled import correct_chi_dofs
 
             chi, layout = self._correction
-            trial = _forward_only_op(dofs, *self._forward)
+            trial = _forward_with_ht_op(dofs, *self._forward)[0]
             correct_chi_dofs(*layout[:4], chi, trial, *layout[4:], dofs)
         res = torch.zeros(
             (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
         )
-        res[self._conformer_ids] = _forward_only_op(dofs, *self._forward)[1:]
+        res[self._conformer_ids] = _forward_with_ht_op(dofs, *self._forward)[0][1:]
         if self.copy_target.numel() > 0:
             res[self.copy_target] = flat[self.copy_source]
         return res
