@@ -497,6 +497,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol._load_ext</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_bridge</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.rotamer_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">RotamerSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.constraints</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
@@ -901,15 +902,9 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_reduce_weighted_fused</span><span class="p">(</span>
     <span class="n">score_lanes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">weights</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">weight_range</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_weighted_fused_score_sum</span>
-
     <span class="n">wb</span><span class="p">,</span> <span class="n">we</span> <span class="o">=</span> <span class="n">weight_range</span>
-    <span class="n">sw</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">score_lanes</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">weights</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">score_lanes</span><span class="o">.</span><span class="n">dtype</span>
-        <span class="k">else</span> <span class="n">weights</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">_weighted_fused_score_sum</span><span class="p">(</span><span class="n">score_lanes</span><span class="p">,</span> <span class="n">sw</span><span class="p">,</span> <span class="n">wb</span><span class="p">,</span> <span class="n">we</span> <span class="o">-</span> <span class="n">wb</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">sw</span> <span class="o">=</span> <span class="n">weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">score_lanes</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">weighted_fused_score_sum</span><span class="p">(</span><span class="n">score_lanes</span><span class="p">,</span> <span class="n">sw</span><span class="p">,</span> <span class="n">wb</span><span class="p">,</span> <span class="n">we</span> <span class="o">-</span> <span class="n">wb</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_RenderedTerms</span><span class="p">:</span>
@@ -1402,14 +1397,12 @@
     <span class="n">ljlk_tail</span> <span class="o">=</span> <span class="n">ljlk</span><span class="o">.</span><span class="n">_static_tail_for_coords</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
     <span class="n">elec_tail</span> <span class="o">=</span> <span class="n">elec</span><span class="o">.</span><span class="n">_static_tail_for_coords</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
     <span class="n">n_common</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">ljlk</span><span class="o">.</span><span class="n">common_parameters</span><span class="p">)</span>
-    <span class="n">common</span> <span class="o">=</span> <span class="n">ljlk_tail</span><span class="p">[:</span><span class="n">n_common</span><span class="p">]</span>
     <span class="n">lp</span> <span class="o">=</span> <span class="n">ljlk_tail</span><span class="p">[</span><span class="n">n_common</span><span class="p">:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
     <span class="n">ep</span> <span class="o">=</span> <span class="n">elec_tail</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">elec</span><span class="o">.</span><span class="n">common_parameters</span><span class="p">)</span> <span class="p">:</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span>
     <span class="k">return</span> <span class="p">(</span>
         <span class="n">coords</span><span class="o">.</span><span class="n">flatten</span><span class="p">(</span><span class="n">start_dim</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">end_dim</span><span class="o">=-</span><span class="mi">2</span><span class="p">)</span> <span class="k">if</span> <span class="n">flat_coords</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">flat_coords</span><span class="p">,</span>
-        <span class="o">*</span><span class="n">common</span><span class="p">,</span>
-        <span class="o">*</span><span class="n">lp</span><span class="p">[:</span><span class="mi">3</span><span class="p">],</span>
-        <span class="o">*</span><span class="n">ljlk_elec_payload</span><span class="p">(</span><span class="n">lp</span><span class="p">,</span> <span class="n">ep</span><span class="p">),</span>
+        <span class="c1"># The final common parameter is max_n_rots_per_pose, not a tensor.</span>
+        <span class="p">[</span><span class="o">*</span><span class="n">ljlk_tail</span><span class="p">[:</span> <span class="n">n_common</span> <span class="o">-</span> <span class="mi">1</span><span class="p">],</span> <span class="o">*</span><span class="n">lp</span><span class="p">[:</span><span class="mi">3</span><span class="p">],</span> <span class="o">*</span><span class="n">ljlk_elec_payload</span><span class="p">(</span><span class="n">lp</span><span class="p">,</span> <span class="n">ep</span><span class="p">)],</span>
     <span class="p">)</span>
 
 
@@ -1436,15 +1429,14 @@
             <span class="n">coords</span><span class="p">,</span> <span class="n">reach</span><span class="p">,</span> <span class="n">movable_blocks</span>
         <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_native_arguments</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">flat_coords</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="o">*</span><span class="n">_ljlk_elec_native_arguments</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">flat_coords</span>
-            <span class="p">),</span>
-            <span class="n">shared_block_neighbors</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">flat_coords</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">coords</span><span class="p">,</span>
+        <span class="n">shared_block_neighbors</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">score_weights</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">flat_coords</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="p">):</span>
         <span class="k">if</span> <span class="n">shared_block_neighbors</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
                 <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">(</span><span class="n">coords</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="p">(</span><span class="n">coords</span><span class="p">)),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
@@ -1457,24 +1449,16 @@
                 <span class="p">),</span>
                 <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ljlk_elec_pose_scores</span>
-
-        <span class="k">return</span> <span class="n">_ljlk_elec_pose_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_native_arguments</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">flat_coords</span><span class="p">),</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">n_valid_rots</span><span class="p">,</span>
-        <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward_weighted</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">flat_coords</span><span class="o">=</span><span class="kc">None</span>
-    <span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ljlk_elec_weighted_pose_scores</span>
-
-        <span class="k">if</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-            <span class="n">score_weights</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_ljlk_elec_weighted_pose_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_native_arguments</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">flat_coords</span><span class="p">),</span>
-            <span class="n">score_weights</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">n_valid_rots</span><span class="p">,</span>
+        <span class="n">flat</span><span class="p">,</span> <span class="n">tensors</span> <span class="o">=</span> <span class="n">_ljlk_elec_native_arguments</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">flat_coords</span>
+        <span class="p">)</span>
+        <span class="n">tensors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">shared_block_neighbors</span><span class="p">)</span>
+        <span class="n">weighted</span> <span class="o">=</span> <span class="n">score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="k">if</span> <span class="n">weighted</span> <span class="k">else</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">ljlk_elec_pose_score</span><span class="p">(</span>
+            <span class="n">flat</span><span class="p">,</span> <span class="n">tensors</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">weighted</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_valid_rots</span>
         <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
 
@@ -1810,24 +1794,20 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">flat_coords</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
+        <span class="k">if</span> <span class="n">fused_score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span>
+                <span class="n">coords</span><span class="p">,</span>
+                <span class="n">shared_block_neighbors</span><span class="p">,</span>
+                <span class="n">fused_score_weights</span><span class="p">,</span>
+                <span class="n">flat_coords</span><span class="o">=</span><span class="n">flat_coords</span><span class="p">,</span>
+            <span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">flat_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="nb">type</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
             <span class="ow">in</span> <span class="p">(</span><span class="n">TermWholePoseScoringModule</span><span class="p">,</span> <span class="n">_FusedLJLKAndElecWholePoseModule</span><span class="p">)</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="n">_score_module_has_custom_call</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
         <span class="p">):</span>
-            <span class="k">if</span> <span class="n">fused_score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">forward_weighted</span><span class="p">(</span>
-                    <span class="n">coords</span><span class="p">,</span>
-                    <span class="n">shared_block_neighbors</span><span class="p">,</span>
-                    <span class="n">fused_score_weights</span><span class="p">,</span>
-                    <span class="n">flat_coords</span><span class="o">=</span><span class="n">flat_coords</span><span class="p">,</span>
-                <span class="p">)</span>
             <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">flat_coords</span><span class="o">=</span><span class="n">flat_coords</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">fused_score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">forward_weighted</span><span class="p">(</span>
-                <span class="n">coords</span><span class="p">,</span> <span class="n">shared_block_neighbors</span><span class="p">,</span> <span class="n">fused_score_weights</span>
-            <span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">shared_block_neighbors</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
@@ -1854,11 +1834,6 @@
             <span class="k">return</span> <span class="kc">True</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_pair_shards</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="ow">and</span> <span class="p">(</span>
             <span class="n">needs_gradient</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cpu_pair_shards</span> <span class="o">&lt;=</span> <span class="mi">2</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_reduce_weighted_fused_lanes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_lanes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_reduce_weighted_fused</span><span class="p">(</span>
-            <span class="n">score_lanes</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_weight_range</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_whole_pose_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
@@ -1947,7 +1922,9 @@
             <span class="n">fused_w</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span><span class="n">wb</span><span class="p">:</span><span class="n">we</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span>
         <span class="n">unweighted</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">unweighted_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">fused_score_weights</span><span class="o">=</span><span class="n">fused_w</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">fused_w</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reduce_weighted_fused_lanes</span><span class="p">(</span><span class="n">unweighted</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">_reduce_weighted_fused</span><span class="p">(</span>
+                <span class="n">unweighted</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec_weight_range</span>
+            <span class="p">)</span>
         <span class="n">weighted</span> <span class="o">=</span> <span class="n">unweighted</span><span class="o">.</span><span class="n">mul_</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">)</span> <span class="k">if</span> <span class="n">apply_weights</span> <span class="k">else</span> <span class="n">unweighted</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">weighted</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="k">if</span> <span class="n">sum_terms</span> <span class="k">else</span> <span class="n">weighted</span>
 
@@ -2476,45 +2453,27 @@
 <span class="w">    </span><span class="sd">"""Differentiate the compact fused table by one fused recomputation."""</span>
 
     <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="n">max_dis</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">empty_dispatch</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">3</span><span class="p">:]</span>
-        <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">3</span><span class="p">],</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">tensors</span><span class="p">,</span> <span class="n">max_dis</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">dispatch</span><span class="p">):</span>
+        <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span>
+            <span class="n">tensors</span><span class="p">,</span>
             <span class="n">max_dis</span><span class="p">,</span>
             <span class="n">score_weights</span><span class="p">,</span>
             <span class="n">score_weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span>
-            <span class="n">empty_dispatch</span><span class="p">,</span>
+            <span class="n">dispatch</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">saved</span><span class="p">,</span> <span class="n">ctx</span><span class="o">.</span><span class="n">scalar_args</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">{}</span>
-        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">arg</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">args</span><span class="p">):</span>
-            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">arg</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
-                <span class="n">saved</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">arg</span><span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">ctx</span><span class="o">.</span><span class="n">scalar_args</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">arg</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="o">*</span><span class="n">saved</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">n_inputs</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+        <span class="n">ctx</span><span class="o">.</span><span class="n">max_dis</span> <span class="o">=</span> <span class="n">max_dis</span>
+        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">tensors</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span>
         <span class="n">ctx</span><span class="o">.</span><span class="n">mark_non_differentiable</span><span class="p">(</span><span class="n">indices</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">score_gradients</span><span class="p">,</span> <span class="n">_</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">,</span>
+        <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">tensors</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
+        <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="n">tensors</span><span class="p">,</span> <span class="n">ctx</span><span class="o">.</span><span class="n">max_dis</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">score_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">indices</span>
         <span class="p">)</span>
-
-        <span class="n">saved</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
-        <span class="n">args</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">ctx</span><span class="o">.</span><span class="n">scalar_args</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">if</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">ctx</span><span class="o">.</span><span class="n">scalar_args</span> <span class="k">else</span> <span class="nb">next</span><span class="p">(</span><span class="n">saved</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">n_inputs</span><span class="p">)</span>
-        <span class="p">]</span>
-        <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">score_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">grad</span><span class="p">,)</span> <span class="o">+</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span> <span class="o">*</span> <span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">n_inputs</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">grad</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_FusedLJLKAndElecRotamerModule</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
@@ -2538,28 +2497,19 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_native_arguments</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
-        <span class="n">ljlk</span><span class="p">,</span> <span class="n">elec</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span>
         <span class="k">return</span> <span class="p">(</span>
-            <span class="o">*</span><span class="n">_ljlk_elec_native_arguments</span><span class="p">(</span><span class="n">ljlk</span><span class="p">,</span> <span class="n">elec</span><span class="p">,</span> <span class="n">coords</span><span class="p">),</span>
-            <span class="nb">max</span><span class="p">(</span><span class="n">ljlk</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span> <span class="n">elec</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">),</span>
+            <span class="o">*</span><span class="n">_ljlk_elec_native_arguments</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">elec_module</span><span class="p">,</span> <span class="n">coords</span><span class="p">),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="k">if</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-            <span class="n">score_weights</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="n">args</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_native_arguments</span><span class="p">(</span><span class="n">coords</span><span class="p">),</span>
-            <span class="n">score_weights</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="o">.</span><span class="n">_empty_dispatch_indices</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="n">dispatch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ljlk_module</span><span class="o">.</span><span class="n">_empty_dispatch_indices</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_arguments</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">_FusedLJLKAndElecRotamerFunction</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span>
-        <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+            <span class="k">return</span> <span class="n">_FusedLJLKAndElecRotamerFunction</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">dispatch</span><span class="p">)</span>
+        <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
+            <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">dispatch</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span>
 
@@ -2574,12 +2524,7 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">iter_packing_entries</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">topology_only</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-            <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="k">if</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-            <span class="n">score_weights</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="n">score_weights</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="n">na</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_arguments</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="n">empty</span> <span class="o">=</span> <span class="n">score_weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">dispatch</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">):</span>
@@ -2590,7 +2535,7 @@
                 <span class="k">if</span> <span class="n">topology_only</span><span class="p">:</span>
                     <span class="k">yield</span> <span class="n">idx</span><span class="p">,</span> <span class="n">empty</span>
                 <span class="k">else</span><span class="p">:</span>
-                    <span class="n">scores</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
+                    <span class="n">scores</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">ljlk_elec_weighted_rotamer_scores</span><span class="p">(</span>
                         <span class="o">*</span><span class="n">na</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">empty</span><span class="p">,</span> <span class="n">idx</span>
                     <span class="p">)</span>
                     <span class="k">yield</span> <span class="n">idx</span><span class="p">,</span> <span class="n">scores</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>

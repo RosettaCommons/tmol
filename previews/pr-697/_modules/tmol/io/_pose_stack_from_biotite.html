@@ -494,6 +494,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">toolz</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol._load_ext</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_bridge</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResidueTypeSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
@@ -706,7 +707,6 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_from_canonical</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">canonical_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_pose_leaf_atoms</span>
 
         <span class="n">mapping</span><span class="p">,</span> <span class="n">pose_mapping</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canonical_atom_mapping</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_atom_mapping</span>
         <span class="n">source_coords</span> <span class="o">=</span> <span class="n">canonical_coords</span><span class="p">[</span><span class="n">mapping</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">mapping</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]]</span>
@@ -762,20 +762,22 @@
 
         <span class="n">pbt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">ann</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">build_missing_leaf_atom_icoor_ann</span>
-        <span class="n">coords</span> <span class="o">=</span> <span class="n">_gen_pose_leaf_atoms</span><span class="p">(</span>
+        <span class="n">coords</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">leaf_atoms</span><span class="p">(</span>
             <span class="n">coords</span><span class="p">,</span>
-            <span class="n">block_leaf_missing</span><span class="p">,</span>
-            <span class="n">pose_missing</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">geom</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids_backup</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">geom_backup</span><span class="p">,</span>
-            <span class="n">coords</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">)),</span>
+            <span class="p">[</span>
+                <span class="n">block_leaf_missing</span><span class="p">,</span>
+                <span class="n">pose_missing</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+                <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
+                <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">geom</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids_backup</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">geom_backup</span><span class="p">,</span>
+                <span class="n">coords</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">)),</span>
+            <span class="p">],</span>
         <span class="p">)</span>
         <span class="n">coords</span> <span class="o">=</span> <span class="n">_apply_h_geometric_completion</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
