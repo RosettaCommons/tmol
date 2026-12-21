@@ -476,9 +476,8 @@ def test_hbond_in_sfxn(default_database, api, device, backend):
 
 def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
     """1MBO: the dioxygen on the haem iron (OXY) is an acceptor whose base is
-    undefined, so gen_hbond_bases leaves its base coordinates NaN. Its pairs
-    scored 0 with a NaN gradient (NaN * 0), which minimization spread into NaN
-    coordinates."""
+    undefined. Its pairs must contribute zero energy and zero gradient so
+    minimization keeps the coordinates finite."""
     structure = api.atom_array_from_file(
         data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
     )

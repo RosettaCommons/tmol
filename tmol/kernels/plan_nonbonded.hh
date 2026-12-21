@@ -499,7 +499,6 @@ void plan_run_hbond_impl(
       t0 + 15, {score.pair_params.size(0), score.pair_params.size(1)});
   score.global_params = in.template v<HBondGlobalParams<Real>, 1>(t0 + 16, {1});
   score.derived_atom_inds = in.template v<I, 2>(t0 + 17, {h.natoms, 3});
-  score.derived_coords = TView<Vec<Real, 3>, 2, D>{};
   score.output =
       contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   score.dV_dcoords = accum_grad;

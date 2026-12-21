@@ -120,15 +120,10 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
   bool accum_derivs = compute_derivs && !output_block_pair;
   bool cell_red = !output_block_pair;
   auto const shader = pair_shader(op_id);
+  auto nb = detail::resolve_pose_nb<D, Real>(
+      mgr, rot_coords, a, a[13], Real(max_dis));
   if (shader.layout != PairLayout::HBond) {
     auto const channels = shader.channels;
-    auto nb = detail::resolve_pose_nb<D, Real>(
-        mgr,
-        rot_coords,
-        a,
-        a[13],
-        a[shader.layout == PairLayout::Charge ? 21 : 23],
-        Real(max_dis));
     auto dV = accum_derivs
                   ? TPack<Vec<Real, 3>, 2, D>::zeros({channels, n_atoms})
                   : TPack<Vec<Real, 3>, 2, D>::empty({channels, 0});
@@ -165,13 +160,6 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
               mgr, cells.view, sc.view);
     return {sc.tensor, dV.tensor, nb.tensor};
   }
-  auto nb = detail::resolve_pose_nb<D, Real>(
-      mgr,
-      rot_coords,
-      a,
-      a[14],
-      a[34],
-      Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                          : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
   auto sc = output_block_pair
@@ -239,15 +227,15 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
   auto& mgr = shared_ctx_mgr();
   int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
   auto const shader = pair_shader(op_id);
+  auto disp = detail::resolve_rot_dispatch<D, Real>(
+      mgr,
+      rot_coords,
+      a,
+      a[14],
+      shader.layout == PairLayout::AtomType ? Tensor() : a.back(),
+      Real(max_dis));
   if (shader.layout != PairLayout::HBond) {
     auto const channels = shader.channels;
-    auto disp = detail::resolve_rot_dispatch<D, Real>(
-        mgr,
-        rot_coords,
-        a,
-        a[14],
-        shader.layout == PairLayout::Charge ? a[22] : Tensor(),
-        Real(max_dis));
     auto dV = TPack<Vec<Real, 3>, 2, D>::empty({channels, 0});
     auto sc = output_block_pair
                   ? TPack<Real, 2, D>::zeros({channels, disp.view.size(1)})
@@ -270,13 +258,6 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
     }
     return {sc.tensor, dV.tensor, disp.tensor};
   }
-  auto disp = detail::resolve_rot_dispatch<D, Real>(
-      mgr,
-      rot_coords,
-      a,
-      a[15],
-      a[35],
-      Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                            : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
   auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
@@ -357,13 +338,12 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
       empty_g.tensor.squeeze(0)};
 }
 
-std::vector<Tensor> MpsDispatch::hbond_bases(
-    bool compute_coords, const std::vector<Tensor>& a) {
-  detail::check_mps_f32(a[0], "hbond_bases");
-  return detail::hbond_bases<D, Real>(compute_coords, a, [&](auto& c) {
+Tensor MpsDispatch::hbond_base_indices(
+    int64_t n_atoms, const std::vector<Tensor>& a) {
+  return detail::hbond_base_indices<D>(n_atoms, a, [](auto& c) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kHBondBasesMetalShaderSource),
-        compute_coords ? "hbond_bases_gen_f32" : "hbond_bases_indices_f32",
+        "hbond_base_indices",
         c,
         c.rot_coord_offset.size(0),
         true);
@@ -418,7 +398,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
   detail::check_mps_f32(rot_coords, "lk_ball_pose_fwd");
   int64_t n_poses = a[7].size(0), max_blocks = a[2].size(1);
   auto nb = detail::resolve_pose_nb<D, Real>(
-      shared_ctx_mgr(), rot_coords, a, a[14], a[23], Real(max_dis));
+      shared_ctx_mgr(), rot_coords, a, a[14], Real(max_dis));
   auto sc = output_block_pair
                 ? TPack<Real, 4, D>::zeros({4, n_poses, max_blocks, max_blocks})
                 : TPack<Real, 4, D>::zeros({4, n_poses, 1, 1});
@@ -480,7 +460,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
   detail::check_mps_f32(rot_coords, "lk_ball_rot_fwd");
   int64_t n_poses = a[7].size(0);
   auto disp = detail::resolve_rot_dispatch<D, Real>(
-      shared_ctx_mgr(), rot_coords, a, a[15], a[24], Real(max_dis));
+      shared_ctx_mgr(), rot_coords, a, a[15], a.back(), Real(max_dis));
   auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({4, disp.view.size(1)})
                               : TPack<Real, 2, D>::zeros({4, n_poses});
   auto c = detail::bind_lk_ball_ctx<D, Real, 2>(rot_coords, water_coords, a);

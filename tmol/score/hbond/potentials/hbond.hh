@@ -91,21 +91,12 @@ TMOL_HOST_DEVICE_FUNC bool within_hbond_cutoff(
   return (hydrogen - acceptor).squaredNorm() < cutoff * cutoff;
 }
 
-template <typename Real, typename CoordsView, typename DerivedCoordsView>
+template <typename Real, typename CoordsView>
 TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
-    CoordsView rot_coords,
-    DerivedCoordsView derived_coords,
-    int atom_ind,
-    int slot,
-    int source_ind) {
-  using Real3 = tmol::portable::Vec<Real, 3>;
-  if (derived_coords.size(0) == 0) {
-    if (source_ind >= 0) return rot_coords[source_ind];
-    if (source_ind == -2) return Real3{Real(0), Real(0), Real(0)};
-    Real qnan = tmol::portable::math::quiet_nan<Real>();
-    return Real3{qnan, qnan, qnan};
-  }
-  return derived_coords[atom_ind][slot];
+    CoordsView rot_coords, int source) {
+  if (source >= 0) return rot_coords[source];
+  Real fill = source == -2 ? Real(0) : tmol::portable::math::quiet_nan<Real>();
+  return {fill, fill, fill};
 }
 
 // Enumerate both donor directions in the same order for screening and
@@ -151,12 +142,9 @@ TMOL_DEVICE_FUNC Real score_hbond(
   int const base = ctx.derived_atom_inds[acceptor][1];
   if (donor < 0 || base < 0) return Real(0);
   int const base0 = ctx.derived_atom_inds[acceptor][2];
-  auto const D = hbond_load_base_coord<Real>(
-      ctx.rot_coords, ctx.derived_coords, hydrogen, 0, donor);
-  auto const B = hbond_load_base_coord<Real>(
-      ctx.rot_coords, ctx.derived_coords, acceptor, 1, base);
-  auto const B0 = hbond_load_base_coord<Real>(
-      ctx.rot_coords, ctx.derived_coords, acceptor, 2, base0);
+  auto const D = ctx.rot_coords[donor];
+  auto const B = ctx.rot_coords[base];
+  auto const B0 = hbond_load_base_coord<Real>(ctx.rot_coords, base0);
   TMOL_DEVICE_REF(auto const) pair = ctx.pair_params[donor_type][acceptor_type];
   TMOL_DEVICE_REF(auto const)
   poly = ctx.pair_polynomials[donor_type][acceptor_type];

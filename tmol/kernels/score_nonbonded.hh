@@ -613,11 +613,10 @@ struct HBondDims {
   int64_t poses, blocks, rots, ports, types, type_atoms, tiles;
 };
 
-template <Device D, typename Real>
+template <Device D>
 HBondDims bind_hbond_bases(
     Views<D> in,
-    score::hbond::potentials::
-        HBondBasesCtxT<TViewBinder<D>::template View, Real, int32_t>& b,
+    score::hbond::potentials::HBondBasesCtxT<TViewBinder<D>::template View>& b,
     int i0,
     int i1,
     int i2,
@@ -692,8 +691,8 @@ struct HBondKernel : KernelBase {
       expected_poses = c.size(0);
       atoms = c.size(1);
     }
-    HBondBasesCtxT<TViewBinder<D>::template View, Real, I> bases{};
-    auto d = bind_hbond_bases<D, Real>(
+    HBondBasesCtxT<TViewBinder<D>::template View> bases{};
+    auto d = bind_hbond_bases<D>(
         in, bases, 1, 9, 17, 23, Sparse, 28, expected_poses);
     auto count = Sparse ? atoms
                         : score::common::checked_dispatch_product(
@@ -702,8 +701,6 @@ struct HBondKernel : KernelBase {
         count <= INT32_MAX / 9 && d.rots <= INT32_MAX,
         "HBond flattened layout exceeds int32");
     auto xyz = contiguous_view<Vec<Real, 3>, 1, D>(a[0].data, {count});
-    bases.rot_coords = xyz;
-    bases.derived_atom_inds = in(27, {count, 3});
 
     using PairAccum = PrecisePairAccumulator<Precise, Ops, D, Real>;
     using EnergyReal =
@@ -747,7 +744,7 @@ struct HBondKernel : KernelBase {
     score.pair_polynomials =
         in(25, {score.pair_params.size(0), score.pair_params.size(1)});
     score.global_params = in(26, {1});
-    score.derived_atom_inds = bases.derived_atom_inds;
+    score.derived_atom_inds = in(27, {count, 3});
 
     auto dtype = ElemSpec<Real>::dtype;
     if constexpr (Sparse) {
@@ -775,7 +772,6 @@ struct HBondKernel : KernelBase {
         atoms,
         workspace.data,
         gradient != nullptr);
-    score.derived_coords = TView<Vec<Real, 3>, 2, D>{};
     ContextManager ctx;
     TView<I, 1, D> neighbors{};
     if constexpr (!Sparse) {
@@ -854,12 +850,12 @@ struct HBondBaseIndicesStage : StageBase {
         (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 19 : 18)
             && s.out.size() == 1 && s.extent >= 0 && s.extent <= INT32_MAX / 3,
         "invalid HBond base-indices operands");
-    HBondBasesCtxT<TViewBinder<D>::template View, float, int32_t> b{};
-    bind_hbond_bases<D, float>(Views<D>{s.a}, b, 0, 6, 13, 17, s.op == 1, 18);
+    HBondBasesCtxT<TViewBinder<D>::template View> b{};
+    bind_hbond_bases<D>(Views<D>{s.a}, b, 0, 6, 13, 17, s.op == 1, 18);
     b.derived_atom_inds = Views<D>{s.out}(0, {s.extent, 3});
     s.clear();
     ContextManager ctx;
-    launch_hbond_bases<Ops, D, float, int32_t, false>(ctx, b);
+    launch_hbond_bases<Ops, D>(ctx, b);
   }
 };
 

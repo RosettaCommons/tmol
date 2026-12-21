@@ -43,8 +43,8 @@ struct MpsDispatch : NeighborDispatch<Device::MPS> {
       const Tensor& score_weights,
       const Tensor& output_gradients,
       const Tensor& shared_dispatch_indices);
-  static std::vector<Tensor> hbond_bases(
-      bool compute_coords, const std::vector<Tensor>& a);
+  static Tensor hbond_base_indices(
+      int64_t n_atoms, const std::vector<Tensor>& a);
   static Tensor water_gen_fwd(
       const Tensor& rot_coords, const std::vector<Tensor>& a);
   static Tensor water_gen_bwd(

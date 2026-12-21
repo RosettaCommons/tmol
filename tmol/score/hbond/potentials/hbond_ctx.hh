@@ -91,8 +91,7 @@ struct HBondCtxT {
   View<HBondPolynomials<PolyReal>, 2> pair_polynomials;
   View<HBondGlobalParams<Real>, 1> global_params;
 
-  // Derived-atom coordinates and source-atom indices, from the pre-pass
-  View<Vec<Real, 3>, 2> derived_coords;
+  // Source atoms for the donor and acceptor bases
   View<Int, 2> derived_atom_inds;
 
   // Work-item mapping
@@ -139,7 +138,6 @@ struct HBondCtxT {
     f(pair_params);
     f(pair_polynomials);
     f(global_params);
-    f(derived_coords);
     f(derived_atom_inds);
     f(dispatch_indices);
     f(output);
@@ -151,7 +149,7 @@ struct HBondCtxT {
   // bindings in the Metal entry points so that adding a field without adding
   // it to visit_views is caught at build time rather than silently left
   // unbound.
-  enum { n_views = 27 };
+  enum { n_views = 26 };
 
   // Launch scalars in the order the host writes and the shader reads.
   template <typename F>

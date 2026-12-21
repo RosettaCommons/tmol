@@ -83,4 +83,4 @@ def test_neighbor_ops_reject_missing_inputs():
     with pytest.raises(RuntimeError, match="ljlk_elec_rotamer_dispatch expects"):
         bridge.ljlk_elec_rotamer_dispatch(coords, [], 6.0, 0, 0)
     with pytest.raises(RuntimeError, match="hydrogen-bond base inputs"):
-        bridge.hbond_bases(False, [])
+        bridge.hbond_base_indices(0, [])
