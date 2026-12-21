@@ -23,7 +23,6 @@
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
 #include <tmol/score/elec/potentials/elec.hh>
 #include <tmol/score/ljlk/potentials/ljlk.hh>
-#include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 
 namespace tmol::torch_bridge {
@@ -299,28 +298,8 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
       Real(max_dis));
   int64_t n_pairs = disp.view.size(1);
   auto out_t = TPack<Real, 4, D>::empty({1, 1, 1, n_pairs});
-  score::ljlk::potentials::
-      LJLKElecRotCtxT<score::common::TViewBinder<D>::template View, Real, Int>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.pose_stack_near_blocks = TCAST(a[12]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[13]);
+  auto c = detail::bind_fused_pair<D, Real, 2>(rot_coords, a);
   c.dispatch_indices = disp.view;
-  c.block_type_n_atoms = TCAST(a[14]);
-  c.block_type_atom_types = TCAST(a[15]);
-  c.block_type_n_interblock_bonds = TCAST(a[16]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[17]);
-  c.block_type_ljlk_path_distance = TCAST(a[18]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[19]);
-  c.ljlk_type_params = TCAST(a[20]);
-  c.ljlk_global_params = TCAST(a[21]);
-  c.block_type_partial_charge = TCAST(a[22]);
-  c.block_type_elec_inter_repr_path_distance = TCAST(a[23]);
-  c.block_type_elec_intra_repr_path_distance = TCAST(a[24]);
-  c.elec_global_params = TCAST(a[25]);
   c.score_weights = TCAST(score_weights);
   c.output = out_t.view;
   if (n_pairs > 0) {

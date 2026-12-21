@@ -17,7 +17,6 @@
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/kernels/atom_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
-#include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_pose_kernels.hh>
@@ -55,7 +54,6 @@ std::tuple<Tensor, Tensor> run_ljlk_elec_typed(
     ContextManager& mgr,
     const Tensor& rot_coords,
     const std::vector<Tensor>& a,
-    size_t o,
     TView<int32_t, 1, D> compact_nb,
     TView<int32_t, 2, D> rot_disp,
     TView<Real, 1, D> weights,
@@ -85,11 +83,10 @@ std::tuple<Tensor, Tensor> run_ljlk_elec_typed(
   constexpr bool wide_grad =
       RequireGrad && D == Device::CUDA && std::is_same_v<Real, float>;
   using GradReal = std::conditional_t<wide_grad, double, Real>;
-  auto dV_t =
-      RequireGrad
-          ? (wide_grad ? TPack<Vec<Real, 3>, 2, D>::empty({n_scores, n_atoms})
-                       : TPack<Vec<Real, 3>, 2, D>::zeros({n_scores, n_atoms}))
-          : TPack<Vec<Real, 3>, 2, D>::empty({n_scores, 0});
+  auto dV_t = RequireGrad && !wide_grad
+                  ? TPack<Vec<Real, 3>, 2, D>::zeros({n_scores, n_atoms})
+                  : TPack<Vec<Real, 3>, 2, D>::empty(
+                        {n_scores, RequireGrad ? n_atoms : 0});
   TPack<Vec<GradReal, 3>, 2, D> wide_t;
   auto grad_v = [&]() {
     if constexpr (wide_grad) {
@@ -100,6 +97,10 @@ std::tuple<Tensor, Tensor> run_ljlk_elec_typed(
     }
   }();
 
+  auto c = detail::bind_fused_pair<D, Real, RotPairs ? 2 : 4>(rot_coords, a);
+  c.dispatch_indices = rot_disp;
+  c.score_weights = weights;
+  c.output = output_t.view;
   score::ljlk::potentials::ljlk_elec_native_forward<
       RequireGrad,
       Weighted,
@@ -107,36 +108,7 @@ std::tuple<Tensor, Tensor> run_ljlk_elec_typed(
       KernelOps,
       D,
       Real,
-      int32_t>(
-      mgr,
-      TCAST(rot_coords),
-      TCAST(a[0]),
-      TCAST(a[2]),
-      TCAST(a[4]),
-      TCAST(a[6]),
-      TCAST(a[10]),
-      TCAST(a[o]),
-      TCAST(a[o + 1]),
-      TCAST(a[o + 2]),
-      TCAST(a[o + 3]),
-      TCAST(a[o + 4]),
-      TCAST(a[o + 5]),
-      TCAST(a[o + 6]),
-      TCAST(a[o + 7]),
-      TCAST(a[o + 8]),
-      TCAST(a[o + 9]),
-      TCAST(a[o + 10]),
-      TCAST(a[o + 11]),
-      TCAST(a[o + 12]),
-      TCAST(a[o + 13]),
-      compact_nb,
-      rot_disp,
-      weights,
-      out_grads,
-      n_valid_rots,
-      output_t.view,
-      grad_v,
-      pose_accum);
+      int32_t>(mgr, c, compact_nb, out_grads, n_valid_rots, grad_v, pose_accum);
   if constexpr (wide_grad) {
     auto dst = dV_t.view;
     int na = int(n_atoms);
@@ -157,24 +129,24 @@ inline Tensor nb_pose_bwd_typed(
     const std::vector<Tensor>& a,
     const Tensor& block_neighbors,
     const Tensor& dTdV) {
-  Tensor out;
   auto& mgr = shared_ctx_mgr();
   using Int = int32_t;
   int64_t n_atoms = rot_coords.size(0);
   int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
   TView<Int, 1, D> nb = TCAST(block_neighbors);
+  auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
+  auto const triangle = score::common::checked_triangular_size(
+      max_blocks, true, "nonbonded derivative dispatch");
   detail::dispatch_nonbonded<Real>(
       op_id,
       [&](auto potential) {
         using namespace score::hbond::potentials;
-        auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
         auto c = detail::bind_hbond_ctx<D, Real, 4, 1, 1>(rot_coords, a);
         c.dispatch_indices = nb;
         c.output = TCAST(dTdV);
         c.dTdV = c.output;
         c.dV_dcoords = dV.view;
-        c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
-            max_blocks, true, "hydrogen-bond derivative block-pair dispatch");
+        c.max_n_upper_triangle_inds = triangle;
         c.output_block_pair_energies = true;
         c.accumulate_derivs = true;
         LAUNCH_BOX_32;
@@ -188,22 +160,18 @@ inline Tensor nb_pose_bwd_typed(
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<KernelOps, D, launch_t, Int>(
                 mgr, nb, int(n_poses), int(max_blocks), eval);
-        out = dV.tensor;
       },
       [&](auto pair) {
         using Pair = decltype(pair);
-        auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
         auto c =
             detail::bind_atom_pair<Pair::charged, D, Real, 4>(rot_coords, a);
         c.dTdV = TCAST(dTdV);
         int64_t gs[] = {1, n_atoms}, st[] = {n_atoms, 1};
         c.dV_dcoords = TView<Vec<Real, 3>, 2, D>(dV.view.data(), gs, st);
-        c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
-            max_blocks, true, "atom-pair derivative dispatch");
+        c.max_n_upper_triangle_inds = triangle;
         Pair::template backward<KernelOps, D>(mgr, c, int(n_poses), nb);
-        out = dV.tensor;
       });
-  return out;
+  return dV.tensor;
 }
 
 template <Device D, typename Real>
@@ -577,27 +545,16 @@ std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_pose_fwd(
   auto& mgr = shared_ctx_mgr();
   dispatch_float_dev<D>(rot_coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    auto empty_d = TPack<int32_t, 2, D>::empty({0, 0});
-    auto empty_w = TPack<Real, 1, D>::empty({0});
     TView<int32_t, 1, D> nb = TCAST(a[25]);
-    TView<Real, 1, D> wv =
-        weighted ? TView<Real, 1, D>(TCAST(score_weights)) : empty_w.view;
+    TView<Real, 1, D> wv;
+    if (weighted) wv = TCAST(score_weights);
     auto run = [&](auto rg_tag, auto w_tag) {
       return run_ljlk_elec_typed<
           decltype(rg_tag)::value,
           decltype(w_tag)::value,
           false,
           D,
-          Real>(
-          mgr,
-          rot_coords,
-          a,
-          11,
-          nb,
-          empty_d.view,
-          wv,
-          empty_w.view,
-          int32_t(n_valid_rots));
+          Real>(mgr, rot_coords, a, nb, {}, wv, {}, int32_t(n_valid_rots));
     };
     std::tuple<Tensor, Tensor> res;
     if (weighted) {
@@ -628,15 +585,13 @@ std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_weighted_rot(
     using Real = decltype(real_tag);
     auto disp = detail::resolve_rot_dispatch<D, Real>(
         mgr, rot_coords, a, a[14], shared_dispatch_indices, Real(max_dis));
-    auto empty_nb = TPack<int32_t, 1, D>::empty({0});
     TView<Real, 1, D> wv = TCAST(score_weights);
     TView<Real, 1, D> og = TCAST(output_gradients);
     bool bwd = shared_dispatch_indices.size(0) == 3 && og.size(0) != 0;
-    auto res =
-        bwd ? run_ljlk_elec_typed<true, true, true, D, Real>(
-                  mgr, rot_coords, a, 12, empty_nb.view, disp.view, wv, og, -1)
-            : run_ljlk_elec_typed<false, true, true, D, Real>(
-                  mgr, rot_coords, a, 12, empty_nb.view, disp.view, wv, og, -1);
+    auto res = bwd ? run_ljlk_elec_typed<true, true, true, D, Real>(
+                         mgr, rot_coords, a, {}, disp.view, wv, og, -1)
+                   : run_ljlk_elec_typed<false, true, true, D, Real>(
+                         mgr, rot_coords, a, {}, disp.view, wv, og, -1);
     Tensor sc = std::get<0>(res).squeeze(1).squeeze(1);
     Tensor dV = std::get<1>(res).squeeze(0);
     out = {sc, disp.tensor, dV};

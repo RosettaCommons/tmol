@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
-from functools import cache, partial
+from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
 import torch
@@ -37,53 +36,6 @@ def _score_bridge(name):
     return getattr(_load_bridge(), name)
 
 
-@dataclass(frozen=True)
-class _ExactScoreOps:
-    """Adapt the public tensor layout to a registered native score."""
-
-    key: str
-    lockstep: bool = False
-
-    def pose(self, rot_coords, *rest):
-        # The native interface takes tensors only. Drop max_n_rots_per_pose.
-        args = [*rest[:11], *rest[12:-1]]
-        return _score_bridge("pose_" + self.key)(rot_coords, args, bool(rest[-1]))
-
-    def rotamer(self, rot_coords, *rest, topology_only=False):
-        # Rotamer tails insert lockstep_group_for_block before max_n_rots_per_pose.
-        common = 12 if self.lockstep else 11
-        args = [*rest[:common], *rest[13:-1]]
-        return _score_bridge("rotamer_" + self.key)(
-            rot_coords, args, bool(rest[-1]), bool(topology_only)
-        )
-
-    def packing(self, rot_coords, *rest):
-        yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
-
-
-def _pair_pose(key, coords, *args, split_pairs=False, waters=None, water_meta=()):
-    # The last three arguments are the reach, block-pair flag and neighbors.
-    tensors = [*args[:11], *args[12:-3], args[-1]]
-    op = _score_bridge("pose_" + key)
-    reach, pairs = float(args[-3]), bool(args[-2])
-    if waters is not None:
-        return op(coords, waters, tensors, water_meta, reach, pairs, split_pairs)
-    return op(coords, tensors, reach, pairs, split_pairs)
-
-
-def _pair_rotamer(key, shared, coords, *args, waters=None):
-    if shared:
-        reach, pairs, indices = args[-3:]
-        tensors = [*args[:12], *args[13:-3], indices]
-    else:
-        reach, pairs = args[-2:]
-        tensors = [*args[:12], *args[13:-2]]
-    op = _score_bridge("rotamer_" + key)
-    if waters is not None:
-        return op(coords, waters, tensors, float(reach), bool(pairs))
-    return op(coords, tensors, float(reach), bool(pairs))
-
-
 class _ScoreKernels(NamedTuple):
     """Calls that need only prepared tensors, with no live term or database."""
 
@@ -110,17 +62,45 @@ class EnergyTerm(ScoreTerm):
 
     @classmethod
     def _bind_native(cls):
-        # Bind once per registration so fusion can recognize the original calls.
-        if cls._native.pair_layout:
-            cls._score_ops = _ScoreKernels(
-                partial(_pair_pose, cls._term_key),
-                partial(_pair_rotamer, cls._term_key, cls._shared_rotamer_dispatch),
-            )
+        cls._score_ops = _ScoreKernels(
+            cls._native_pose,
+            cls._native_rotamer,
+            cls._native_packing if cls._native.lockstep else None,
+        )
+
+    @classmethod
+    def _native_pose(cls, coords, *args, split_pairs=False, waters=None, water_meta=()):
+        op = _score_bridge("pose_" + cls._term_key)
+        # The native tensor list omits the scalar max_n_rots_per_pose.
+        if not cls._native.pair_layout:
+            return op(coords, [*args[:11], *args[12:-1]], bool(args[-1]))
+        reach, pairs = float(args[-3]), bool(args[-2])
+        tensors = [*args[:11], *args[12:-3], args[-1]]
+        if waters is not None:
+            return op(coords, waters, tensors, water_meta, reach, pairs, split_pairs)
+        return op(coords, tensors, reach, pairs, split_pairs)
+
+    @classmethod
+    def _native_rotamer(cls, coords, *args, waters=None, topology_only=False):
+        op = _score_bridge("rotamer_" + cls._term_key)
+        if not cls._native.pair_layout:
+            # Only lockstep kernels take group_for_block before max_n_rots_per_pose.
+            common = 12 if cls._native.lockstep else 11
+            tensors = [*args[:common], *args[13:-1]]
+            return op(coords, tensors, bool(args[-1]), bool(topology_only))
+        if cls._shared_rotamer_dispatch:
+            reach, pairs, indices = args[-3:]
+            tensors = [*args[:12], *args[13:-3], indices]
         else:
-            ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
-            cls._score_ops = _ScoreKernels(
-                ops.pose, ops.rotamer, ops.packing if ops.lockstep else None
-            )
+            reach, pairs = args[-2:]
+            tensors = [*args[:12], *args[13:-2]]
+        if waters is not None:
+            return op(coords, waters, tensors, float(reach), bool(pairs))
+        return op(coords, tensors, float(reach), bool(pairs))
+
+    @classmethod
+    def _native_packing(cls, coords, *args):
+        yield cls._native_rotamer(coords, *args[:-1], topology_only=args[-1])
 
     def __init__(self, **kwargs):
         pass

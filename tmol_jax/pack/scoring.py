@@ -35,13 +35,11 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
+from tmol_jax.score._native import cast_float_params, fixed_params, workspace_sizes
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
     na_packed_state,
-    prepare_hbond,
     prepare_nonbonded,
-    water_inputs,
 )
 
 _S = jax.ShapeDtypeStruct
@@ -195,6 +193,16 @@ class _SparseScore(NamedTuple):
     always_gradient: bool = False
 
     @classmethod
+    def fused(cls, params, weights, reach, gpu):
+        return cls(
+            "tmol_rotamer_nonbonded_weighted",
+            1,
+            (*params, weights),
+            reach,
+            precise_gradient=gpu,
+        )
+
+    @classmethod
     def pair(cls, term, params, reach, block_shape, gpu):
         spec = term._native
         return cls(
@@ -222,7 +230,7 @@ class _SparseScore(NamedTuple):
         return self.target, None
 
     def eager(self, coords, indices, waters):
-        operands = (coords, *_cast_float_params(self.parameters, coords.dtype), indices)
+        operands = (coords, *cast_float_params(self.parameters, coords.dtype), indices)
         if self.uses_waters and waters is not None:
             # Streaming pages can share the waters generated for all conformers.
             operands += (waters,)
@@ -259,48 +267,16 @@ def _sparse_values(coords, state, indices):
     )
 
 
-def _rot_common(rot):
-    return (
-        rot.coord_offset_for_rot,
-        rot.block_ind_for_rot,
-        rot.pose_for_rot,
-        rot.block_type_ind_for_rot,
-        rot.first_rot_block_type,
-        rot.rot_offset_for_block,
-    )
-
-
 def _prepare_pair(pose, rotamers, term, *, weights=None):
     gpu = pose.device.platform == "gpu"
     if weights is not None:
-        st = prepare_nonbonded(pose, term.param_db, soft_repulsive=term.soft_repulsive)
-        return _SparseScore(
-            "tmol_rotamer_nonbonded_weighted",
-            1,
-            (
-                *_rot_common(rotamers),
-                *st.parameters[5:],
-                jnp.asarray(weights, pose.coords.dtype),
-            ),
-            st.reach,
-            precise_gradient=gpu,
+        state = prepare_nonbonded(
+            pose, term.param_db, soft_repulsive=term.soft_repulsive, rotamers=rotamers
         )
-    family = term._native.family
-    if family == "hbond":
-        params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
-        reach = hbond_neighbor_reach()
-    else:
-        state = term.setup_for_pose_stack(pose)
-        reach = state.reach
-        if family == "lk_ball":
-            params = (
-                *water_inputs(rotamers),
-                *state.parameters[5:],
-                rotamers.block_type_ind_for_rot,
-                rotamers.group_for_block,
-            )
-        else:
-            params = (*_rot_common(rotamers), *state.parameters[5:])
+        return _SparseScore.fused(
+            state.parameters, jnp.asarray(weights, pose.coords.dtype), state.reach, gpu
+        )
+    params, reach = term._pair_parameters(pose, rotamers)
     return _SparseScore.pair(
         term, params, reach, rotamers.first_rot_block_type.shape, gpu
     )
@@ -389,7 +365,7 @@ def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
         rotamers.block_type_ind_for_rot,
         rotamers.n_rots_for_block,
     )
-    count_params = _cast_float_params(params, rotamers.coords.dtype)
+    count_params = cast_float_params(params, rotamers.coords.dtype)
     target = f"tmol_{term._term_key}_rotamer_topology"
     # Rotamer counts vary with the coordinates at each packing step.
     # Run the existing handlers eagerly without compiling each new shape.
@@ -636,17 +612,6 @@ _EXECUTION = {
 }
 
 
-def _cast_float_params(params, dtype):
-    return tuple(
-        (
-            p.astype(dtype)
-            if (jnp.issubdtype(p.dtype, jnp.floating) and p.dtype != dtype)
-            else p
-        )
-        for p in params
-    )
-
-
 def _cached_diag(poses, diag_cache):
     if diag_cache is not None and "idx" in diag_cache:
         return diag_cache["idx"]
@@ -684,7 +649,7 @@ def _eval_entry_raw_eager(
         rots = params[0].shape[0]
         vals = dlpack_call_ffi(
             target,
-            (coords, *_cast_float_params(params, coords.dtype)),
+            (coords, *cast_float_params(params, coords.dtype)),
             _S((3, rots), coords.dtype),
             scratch=(_S((int(ws[0]),), np.uint8), _S((3, rots), np.int32)),
             attrs=_ffi_attrs(0),
@@ -694,7 +659,7 @@ def _eval_entry_raw_eager(
         params, attrs_items, poses = state
         vals = dlpack_call_ffi(
             "tmol_rotamer_na_torsion",
-            (coords, *_cast_float_params(params, coords.dtype)),
+            (coords, *cast_float_params(params, coords.dtype)),
             _S((2, params[0].shape[0]), coords.dtype),
             attrs=_ffi_attrs(0, extra=dict(attrs_items)),
         )
@@ -952,7 +917,7 @@ class RotamerScorer:
                         state.target,
                         (
                             coords,
-                            *_cast_float_params(state.parameters, coords.dtype),
+                            *cast_float_params(state.parameters, coords.dtype),
                             empty_cand,
                         ),
                         _S((coords.shape[0], 4, 3), coords.dtype),

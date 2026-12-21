@@ -169,6 +169,19 @@ PlanHeader<D, Real> bind_plan_header(
   return h;
 }
 
+template <class Score, class Header>
+void bind_pair_inputs(Score& c, const Header& h) {
+  c.rot_coords = h.xyz;
+  c.rot_coord_offset = h.coord_offset;
+  c.rot_offset_for_block = h.block_offset;
+  c.max_n_blocks = h.blocks;
+  c.block_ind_for_rot = h.block_ind;
+  c.block_type_ind_for_rot = h.type_ind;
+  c.pose_stack_near_blocks = h.near_blocks;
+  c.pose_stack_inter_block_bondsep = h.bondsep;
+  c.block_type_n_atoms = h.type_n_atoms;
+}
+
 template <
     template <Device> class Ops,
     Device D,
@@ -183,28 +196,11 @@ void plan_run_ljlk_elec_impl(
     bool deriv,
     score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
-  using LJType = score::ljlk::potentials::LJLKTypeParams<Real>;
-  using LJGlobal = score::ljlk::potentials::LJGlobalParams<Real>;
-  using ElecGlobal = score::elec::potentials::ElecGlobalParams<Real>;
-  Views<D> in{a};
-  size_t t0 = h.layout.ljlk;
-  auto atom_types = in.template v<I, 2>(t0, {h.types, -1});
-  auto w = atom_types.size(1);
-  auto n_ib = in.template v<I, 1>(t0 + 1, {h.types});
-  auto conn_at = in.template v<I, 2>(t0 + 2, {h.types, h.ports});
-  auto path_d = in.template v<I, 3>(t0 + 3, {h.types, w, w});
-  auto is_rep = in.template v<I, 1>(t0 + 4, {h.types});
-  auto lj_tp = in.template v<LJType, 1>(t0 + 5, {-1});
-  auto lj_gp = in.template v<LJGlobal, 1>(t0 + 6, {1});
-  auto q = in.template v<Real, 2>(t0 + 7, {h.types, w});
-  auto sep_a = in.template v<I, 3>(t0 + 8, {h.types, w, w});
-  auto sep_b = in.template v<I, 3>(t0 + 9, {h.types, w, w});
-  auto el_gp = in.template v<ElecGlobal, 1>(t0 + 10, {1});
-  auto w4 =
+  FusedPairContext<D, Real> c{};
+  bind_pair_inputs(c, h);
+  bind_fused_tables<D, Real>(c, Views<D>{a}.tail(h.layout.ljlk));
+  c.score_weights =
       contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()), {4});
-  auto empty_e = contiguous_view<Real, 4, D>(nullptr, {0, 0, 0, 0});
-  auto empty_idx = contiguous_view<I, 2, D>(nullptr, {0, 0});
-  auto empty_ew = contiguous_view<Real, 1, D>(nullptr, {0});
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   auto launch = [&](auto gradient) {
@@ -218,32 +214,10 @@ void plan_run_ljlk_elec_impl(
         I,
         GradReal>(
         ctx,
-        h.xyz,
-        h.coord_offset,
-        h.block_offset,
-        h.block_ind,
-        h.type_ind,
-        h.block_offset,
-        h.near_blocks,
-        h.bondsep,
-        h.type_n_atoms,
-        atom_types,
-        n_ib,
-        conn_at,
-        path_d,
-        is_rep,
-        lj_tp,
-        lj_gp,
-        q,
-        sep_a,
-        sep_b,
-        el_gp,
+        c,
         neighbors,
-        empty_idx,
-        w4,
-        empty_ew,
+        {},
         I(h.rots),
-        empty_e,
         accum_grad,
         accum_energy,
         allow_split,
@@ -344,20 +318,12 @@ void plan_run_lk_ball_score_impl(
   auto const ta = water.block_type_atom_all_bond_ranges.size(1);
   auto const tiles = water.block_type_tile_n_donH.size(1);
   LKBallCtx<Real, I, D, 4, AccumReal, double> score{};
-  score.rot_coords = h.xyz;
-  score.rot_coord_offset = h.coord_offset;
-  score.rot_offset_for_block = h.block_offset;
-  score.block_type_ind_for_rot = h.type_ind;
-  score.block_ind_for_rot = h.block_ind;
+  bind_pair_inputs(score, h);
   score.pose_stack_inter_residue_connections = h.conns;
-  score.pose_stack_near_blocks = h.near_blocks;
-  score.pose_stack_inter_block_bondsep = h.bondsep;
-  score.block_type_n_atoms = h.type_n_atoms;
   score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
       water.block_type_atoms_forming_chemical_bonds;
   bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
-  score.max_n_blocks = I(h.blocks);
   score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
       lk_waters, {h.natoms, lk_max_n_water});
   score.n_block_pairs = score::common::checked_triangular_size(
@@ -426,14 +392,7 @@ void plan_run_hbond_impl(
   auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
   auto ta = bond_ranges.size(1);
   HBondCtx<Real, I, D, 4, 3, 2, double, AccumReal> score{};
-  score.rot_coords = h.xyz;
-  score.rot_coord_offset = h.coord_offset;
-  score.block_ind_for_rot = h.block_ind;
-  score.block_type_ind_for_rot = h.type_ind;
-  score.rot_offset_for_block = h.block_offset;
-  score.pose_stack_near_blocks = h.near_blocks;
-  score.pose_stack_inter_block_bondsep = h.bondsep;
-  score.block_type_n_atoms = h.type_n_atoms;
+  bind_pair_inputs(score, h);
   score.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
       in.template v<I, 2>(t0 + 1, {h.types, h.ports});
@@ -441,7 +400,6 @@ void plan_run_hbond_impl(
   score.output =
       contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   score.dV_dcoords = accum_grad;
-  score.max_n_blocks = I(h.blocks);
   score.output_block_pair_energies = false;
   score.accumulate_derivs = deriv;
   score.max_n_upper_triangle_inds = score::common::checked_triangular_size(
