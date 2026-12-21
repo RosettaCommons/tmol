@@ -617,7 +617,13 @@
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Change one block's residue identity via the packer."""</span>
+<span class="w">    </span><span class="sd">"""Return a pose stack with one residue changed by the packer.</span>
+
+<span class="sd">    Pass a three-letter code such as ``"LEU"`` for ``new_identity``. Only</span>
+<span class="sd">    ``block`` in ``pose_index`` is repacked. The default score is beta2016</span>
+<span class="sd">    on the pose device. The sampler uses the score function's database</span>
+<span class="sd">    unless you supply ``param_db``.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">_mutate_blocks</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">,</span> <span class="p">{</span><span class="n">block</span><span class="p">:</span> <span class="n">new_identity</span><span class="p">},</span> <span class="n">score_function</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">seed</span>
     <span class="p">)</span></div>
@@ -635,7 +641,12 @@
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Mutate every real block of one pose whose identity doesn't match ``sequence``."""</span>
+<span class="w">    </span><span class="sd">"""Repack the positions in one pose that differ from ``sequence``.</span>
+
+<span class="sd">    Supply one amino acid letter per non-padding block in ``pose_index``,</span>
+<span class="sd">    in block order. The packer changes all differing positions together.</span>
+<span class="sd">    If the sequence already matches, this returns the input pose stack.</span>
+<span class="sd">    """</span>
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">be</span><span class="o">.</span><span class="n">same_device</span><span class="p">((</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"score_function"</span><span class="p">,</span> <span class="n">score_function</span><span class="p">))</span>
     <span class="n">name3_by_block</span> <span class="o">=</span> <span class="n">sequence_mutations</span><span class="p">(</span>

@@ -927,9 +927,12 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"DunbrackChiSampler"</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">dun_param_resolver</span><span class="o">=</span><span class="n">param_resolver</span><span class="p">)</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.sampler_name">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span>
+        <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span></div>
+
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">:</span>
@@ -937,6 +940,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.annotate_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.annotate_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerRTCache</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
             <span class="n">restype</span><span class="p">,</span>
@@ -950,8 +955,11 @@
                 <span class="n">prepare_kinematics</span><span class="o">=</span><span class="n">_construct_single_residue_kinforest</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">attr</span><span class="o">=</span><span class="s2">"dun_sampler_cache"</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="DunbrackChiSampler.annotate_packed_block_types">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.annotate_packed_block_types">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerPBTCache</span><span class="p">:</span>
@@ -989,12 +997,16 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">(),</span>
             <span class="n">build</span><span class="p">,</span>
             <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="s2">"dun_sampler_cache"</span><span class="p">,</span> <span class="s2">"_dun_sampler_host_metadata"</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="DunbrackChiSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
@@ -1002,10 +1014,13 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">dun_sampler_cache</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
@@ -1166,14 +1181,18 @@
 
 
 
+<div class="viewcode-block" id="create_dunbrack_sampler_from_database">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.create_dunbrack_sampler_from_database">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">create_dunbrack_sampler_from_database</span><span class="p">(</span>
     <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackChiSampler</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Build a Dunbrack side-chain sampler using the pose's database and device."""</span>
     <span class="k">return</span> <span class="n">DunbrackChiSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
         <span class="n">DunbrackParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">dun</span><span class="p">,</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="p">)</span>
-    <span class="p">)</span>
+    <span class="p">)</span></div>
+
 
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
@@ -1263,6 +1282,8 @@
         <span class="n">chi_defining_atom_for_rotamer</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">atoms</span><span class="p">[</span><span class="n">active</span><span class="p">]</span>
         <span class="n">chi_for_rotamers</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">sources</span><span class="p">[</span><span class="n">active</span><span class="p">]]</span>
 
+<div class="viewcode-block" id="OptHSampler.fill_dofs_for_samples">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1293,6 +1314,7 @@
                 <span class="n">conf_dofs_kto</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">,</span>
             <span class="p">)</span></div>
+</div>
 
 
 
@@ -1316,6 +1338,8 @@
             <span class="p">),</span>
         <span class="p">)</span>
 
+<div class="viewcode-block" id="NaChiRotamerSampler.from_database">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.NaChiRotamerSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span>
@@ -1325,6 +1349,11 @@
         <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"NaChiRotamerSampler"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Build a nucleic-acid chi sampler from the chemical and scoring tables.</span>
+
+<span class="sd">        ``chi_sample_level=0`` samples the well centers. Levels 1–4 add</span>
+<span class="sd">        offsets from the centers. Set ``sample_syn=False`` to skip syn states.</span>
+<span class="sd">        """</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="n">params</span><span class="o">=</span><span class="n">NaTorsionParams</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">na_torsion</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
@@ -1335,6 +1364,7 @@
             <span class="n">sample_syn</span><span class="o">=</span><span class="n">sample_syn</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span></div>
+</div>
 
 
 

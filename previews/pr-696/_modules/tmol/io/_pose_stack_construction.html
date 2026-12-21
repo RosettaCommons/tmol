@@ -940,7 +940,14 @@
     <span class="n">drop_existing</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">CanonicalOrdering</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Redeclare metal coordination sites on ``pose_stack`` from its coordinates."""</span>
+<span class="w">    </span><span class="sd">"""Update metal coordination from the current coordinates.</span>
+
+<span class="sd">    By default, fill open sites and keep existing bonds. Set ``drop_existing``</span>
+<span class="sd">    to ``True`` to reconsider all donors, or pass the block indices of just</span>
+<span class="sd">    the donors to reconsider. ``only_donor_blocks`` limits which blocks can</span>
+<span class="sd">    fill open sites. Use a boolean ``[pose, block]`` mask in</span>
+<span class="sd">    ``protonated_donors`` to allow donors that still carry a hydrogen.</span>
+<span class="sd">    """</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">_holds_a_metal</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">pose_stack</span>
     <span class="n">co</span> <span class="o">=</span> <span class="n">canonical_ordering</span> <span class="ow">or</span> <span class="n">CanonicalOrdering</span><span class="o">.</span><span class="n">from_chemdb</span><span class="p">(</span>
