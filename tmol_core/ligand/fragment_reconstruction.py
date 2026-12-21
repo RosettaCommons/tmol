@@ -3,17 +3,13 @@
 from dataclasses import dataclass
 import numpy as np
 
-
-def _to_numpy(value):
-    return (
-        value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
-    )
+from tmol_core.runtime import to_numpy
 
 
 def _host_attr(obj, *names):
     for name in names:
         if hasattr(obj, name):
-            return _to_numpy(getattr(obj, name))
+            return to_numpy(getattr(obj, name))
     raise AttributeError(names[0])
 
 
@@ -61,11 +57,11 @@ def _unsplit_build_coords(
     per_pose_blocks, pbt, groups, pose_stack, new_bco, new_max_n_atoms, n_poses
 ):
     """Compatibility host gather preserving coordinate precision."""
-    new_bco_np = _to_numpy(new_bco)
+    new_bco_np = to_numpy(new_bco)
     indices = coordinate_sources(
         per_pose_blocks, pbt, groups, pose_stack, new_bco_np, new_max_n_atoms
     )
-    coords = _to_numpy(pose_stack.coords)
+    coords = to_numpy(pose_stack.coords)
     out = coords[np.arange(n_poses)[:, None], np.maximum(indices, 0)]
     return np.where((indices >= 0)[..., None], out, 0), new_bco_np
 
@@ -158,9 +154,9 @@ def _unsplit_chain_and_pdb(
     )
 
     old_pdb = _common_pdb(pose_stack.pdb_info)
-    old_bco = _to_numpy(pose_stack.block_coord_offset)
-    n_atoms_arr = _to_numpy(pbt.n_atoms)
-    new_bco_np = _to_numpy(new_bco_np)
+    old_bco = to_numpy(pose_stack.block_coord_offset)
+    n_atoms_arr = to_numpy(pbt.n_atoms)
+    new_bco_np = to_numpy(new_bco_np)
     chain_np = np.full((n_poses, new_max_n_blocks), -1, dtype=np.int32)
     res_labels = np.zeros((n_poses, new_max_n_blocks), dtype=int)
     ins_codes = np.full((n_poses, new_max_n_blocks), "", dtype=object)
@@ -177,7 +173,7 @@ def _unsplit_chain_and_pdb(
         if old_pdb.residue_annotations is None
         else np.zeros((n_poses, new_max_n_blocks), old_pdb.residue_annotations.dtype)
     )
-    old_chain = _to_numpy(pose_stack.chain_id)
+    old_chain = to_numpy(pose_stack.chain_id)
     for p, (blocks, m) in enumerate(zip(per_pose_blocks, old_to_new)):
         for old_b, new_b in m.items():
             if new_b < 0:
@@ -217,9 +213,9 @@ def _unsplit_chain_and_pdb(
 
 def coordinate_sources(blocks_by_pose, pbt, groups, pose, offsets, capacity):
     """Plan a gather; the last fragment owns duplicate atoms as in mature TMol."""
-    n_atoms_arr = _to_numpy(pbt.n_atoms)
-    bco = _to_numpy(pose.block_coord_offset)
-    offsets = _to_numpy(offsets)
+    n_atoms_arr = to_numpy(pbt.n_atoms)
+    bco = to_numpy(pose.block_coord_offset)
+    offsets = to_numpy(offsets)
     source = np.full((len(blocks_by_pose), capacity), -1, np.int64)
     for p, blocks in enumerate(blocks_by_pose):
         for b, (bt, kind, src) in enumerate(blocks):
@@ -253,7 +249,7 @@ def reconstruction_plan(pose, pbt, mapping):
     blocks = _unsplit_per_pose_blocks(pose, split_blocks, lookup)
     poses = len(blocks)
     width = max(map(len, blocks), default=0)
-    n_atoms_arr = _to_numpy(pbt.n_atoms)
+    n_atoms_arr = to_numpy(pbt.n_atoms)
     types = np.full((poses, width), -1, np.int32)
     counts = np.zeros_like(types)
     for p, row in enumerate(blocks):

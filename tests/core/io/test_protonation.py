@@ -7,7 +7,6 @@ from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
 from tmol_core.chemical.default import (
     default_patched_chemical_database,
-    default_canonical_ordering,
 )
 from tmol_core.io import atom_array_from_file
 from tmol_core.chemical import DEPROTONATED_VAR_IND
@@ -130,7 +129,6 @@ def test_a_heme_split_from_its_iron_keeps_the_porphyrin_dianion():
         None,
         chemdb,
         True,
-        default_canonical_ordering=default_canonical_ordering,
     )
     heme = protonated[protonated.res_name == "HEM"]
     nitrogens = numpy.isin(heme.atom_name, ("NA", "NB", "NC", "ND"))

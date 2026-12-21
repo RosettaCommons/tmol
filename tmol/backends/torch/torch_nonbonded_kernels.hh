@@ -43,18 +43,6 @@ void dispatch_nonbonded(int64_t id, HBond hbond, Pair pair) {
       TORCH_CHECK(false, "unknown nonbonded score op_id");
   }
 }
-template <
-    class Pair,
-    Device D,
-    typename Real,
-    int Rank,
-    typename GradReal = Real>
-auto bind_atom_pair(const Tensor& xyz, const std::vector<Tensor>& args) {
-  if constexpr (Pair::charged)
-    return bind_elec_ctx<D, Real, Rank, GradReal>(xyz, args);
-  else
-    return bind_ljlk_ctx<D, Real, Rank>(xyz, args);
-}
 }  // namespace detail
 
 template <
@@ -205,7 +193,8 @@ inline Tensor nb_pose_bwd_typed(
       [&](auto pair) {
         using Pair = decltype(pair);
         auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-        auto c = detail::bind_atom_pair<Pair, D, Real, 4>(rot_coords, a);
+        auto c =
+            detail::bind_atom_pair<Pair::charged, D, Real, 4>(rot_coords, a);
         c.dTdV = TCAST(dTdV);
         int64_t gs[] = {1, n_atoms}, st[] = {n_atoms, 1};
         c.dV_dcoords = TView<Vec<Real, 3>, 2, D>(dV.view.data(), gs, st);
@@ -438,7 +427,8 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
           if constexpr (D == Device::CPU && !Pair::charged)
             if (!output_block_pair)
               cpu_tot.resize(size_t(Pair::channels) * n_poses, 0.0);
-          auto c = detail::bind_atom_pair<Pair, D, Real, 4>(rot_coords, a);
+          auto c =
+              detail::bind_atom_pair<Pair::charged, D, Real, 4>(rot_coords, a);
           c.output = sc.view;
           c.dV_dcoords = dV.view;
           c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
@@ -516,7 +506,8 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
                         ? TPack<Real, 2, D>::zeros(
                               {Pair::channels, disp.view.size(1)})
                         : TPack<Real, 2, D>::zeros({Pair::channels, n_poses});
-          auto c = detail::bind_atom_pair<Pair, D, Real, 2>(rot_coords, a);
+          auto c =
+              detail::bind_atom_pair<Pair::charged, D, Real, 2>(rot_coords, a);
           c.dispatch_indices = disp.view;
           c.output = sc.view;
           c.output_block_pair_energies = true;
@@ -562,8 +553,8 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
               double,
               Real>;
           auto dV = TPack<Vec<Grad, 3>, 2, D>::zeros({1, n_atoms});
-          auto c =
-              detail::bind_atom_pair<Pair, D, Real, 2, Grad>(rot_coords, a);
+          auto c = detail::bind_atom_pair<Pair::charged, D, Real, 2, Grad>(
+              rot_coords, a);
           c.dispatch_indices = TCAST(dispatch_indices);
           c.dTdV = TCAST(dTdV);
           c.dV_dcoords = dV.view;
@@ -781,7 +772,7 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_bwd(
         if constexpr (D == Device::CUDA && std::is_same_v<Real, float>) {
           if (!water_meta.empty()) {
             auto wctx = torch_bridge::detail::bind_water_inputs<D, Real>(
-                water_meta[0], water_meta, 1);
+                rot_coords, water_meta);
             lk_ball_score_water_backward<
                 decltype(potential),
                 false,

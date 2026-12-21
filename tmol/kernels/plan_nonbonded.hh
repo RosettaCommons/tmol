@@ -6,6 +6,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/tensor_ref.hh>
@@ -273,36 +274,7 @@ plan_bind_lk_ball_water_inputs(
   water.first_rot_block_type = h.block_type;
   water.pose_stack_inter_residue_connections = h.conns;
   water.block_type_n_atoms = h.type_n_atoms;
-  water.block_type_atoms_forming_chemical_bonds =
-      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
-  water.block_type_n_all_bonds = in.template v<I, 1>(t0 + 2, {h.types});
-  water.block_type_all_bonds =
-      in.template v<Vec<I, 3>, 2>(t0 + 3, {h.types, -1});
-  water.block_type_atom_all_bond_ranges =
-      in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
-  auto const ta = water.block_type_atom_all_bond_ranges.size(1);
-  water.block_type_atom_is_hydrogen =
-      in.template v<I, 2>(t0 + 5, {h.types, ta});
-  water.block_type_tile_n_donH = in.template v<I, 2>(t0 + 6, {h.types, -1});
-  auto const tiles = water.block_type_tile_n_donH.size(1);
-  water.block_type_tile_n_acc = in.template v<I, 2>(t0 + 7, {h.types, tiles});
-  water.block_type_tile_donH_inds =
-      in.template v<I, 3>(t0 + 8, {h.types, tiles, 32});
-  water.block_type_tile_don_hvy_inds =
-      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
-  water.block_type_tile_which_donH_for_hvy =
-      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
-  water.block_type_tile_acc_inds =
-      in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
-  water.block_type_tile_hybridization =
-      in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
-  water.block_type_tile_acc_n_attached_H =
-      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
-  water.global_params =
-      in.template v<LKBallWaterGenGlobalParams<Real>, 1>(t0 + 14, {1});
-  water.sp2_water_tors = in.template v<Real, 1>(t0 + 15, {-1});
-  water.sp3_water_tors = in.template v<Real, 1>(t0 + 16, {-1});
-  water.ring_water_tors = in.template v<Real, 1>(t0 + 17, {-1});
+  bind_water_tables<Real>(water, in.tail(t0 + 1));
   int64_t ls_shape[2] = {h.poses, h.blocks}, ls_strides[2] = {0, 0};
   water.lockstep_group_for_block =
       TView<I, 2, D>(lk_lockstep, ls_shape, ls_strides);
@@ -384,18 +356,7 @@ void plan_run_lk_ball_score_impl(
   score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
       water.block_type_atoms_forming_chemical_bonds;
-  score.block_type_path_distance =
-      in.template v<I, 3>(t0 + 18, {h.types, ta, ta});
-  score.block_type_tile_n_polar_atoms =
-      in.template v<I, 2>(t0 + 19, {h.types, tiles});
-  score.block_type_tile_n_occluder_atoms =
-      in.template v<I, 2>(t0 + 20, {h.types, tiles});
-  score.block_type_tile_pol_occ_inds =
-      in.template v<I, 3>(t0 + 21, {h.types, tiles, 32});
-  score.block_type_tile_lk_ball_params =
-      in.template v<LKBallTypeParams<Real>, 3>(t0 + 22, {h.types, tiles, 32});
-  score.global_params =
-      in.template v<LKBallGlobalParams<Real>, 1>(t0 + 23, {1});
+  bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
   score.max_n_blocks = I(h.blocks);
   score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
       lk_waters, {h.natoms, lk_max_n_water});
@@ -464,9 +425,6 @@ void plan_run_hbond_impl(
   size_t t0 = h.layout.hb;
   auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
   auto ta = bond_ranges.size(1);
-  auto tile_n_donH = in.template v<I, 2>(t0 + 7, {h.types, -1});
-  auto tiles = tile_n_donH.size(1);
-
   HBondCtx<Real, I, D, 4, 3, 2, double, AccumReal> score{};
   score.rot_coords = h.xyz;
   score.rot_coord_offset = h.coord_offset;
@@ -479,26 +437,7 @@ void plan_run_hbond_impl(
   score.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
       in.template v<I, 2>(t0 + 1, {h.types, h.ports});
-  score.block_type_path_distance =
-      in.template v<I, 3>(t0 + 6, {h.types, ta, ta});
-  score.block_type_tile_n_donH = tile_n_donH;
-  score.block_type_tile_n_acc = in.template v<I, 2>(t0 + 8, {h.types, tiles});
-  score.block_type_tile_donH_inds =
-      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
-  score.block_type_tile_acc_inds =
-      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
-  score.block_type_tile_donor_type =
-      in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
-  score.block_type_tile_acceptor_type =
-      in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
-  score.block_type_tile_hybridization =
-      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
-  score.pair_params =
-      in.template v<HBondPairParams<Real>, 2>(t0 + 14, {-1, -1});
-  score.pair_polynomials = in.template v<HBondPolynomials<double>, 2>(
-      t0 + 15, {score.pair_params.size(0), score.pair_params.size(1)});
-  score.global_params = in.template v<HBondGlobalParams<Real>, 1>(t0 + 16, {1});
-  score.derived_atom_inds = in.template v<I, 2>(t0 + 17, {h.natoms, 3});
+  bind_hbond_tables<D, Real>(score, in.tail(t0 + 6), ta);
   score.output =
       contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   score.dV_dcoords = accum_grad;

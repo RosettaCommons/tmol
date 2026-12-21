@@ -15,6 +15,7 @@ from tmol.kinematics._kinematics import KinForest
 from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.runtime import get_runtime, to_numpy
 from tmol.score._annotation_cache import (
     AnnotationKey,
     _get_or_store_annotation,
@@ -59,7 +60,6 @@ from tmol_core.pack.kinematics import (
     annotate_residue_rotamer_kinematics,
     prepare_block_group_rotamer_kinematics,
     prepare_pbt_rotamer_kinematics,
-    prepare_rotamer_kinematics,
 )
 from tmol_core.pack.opth import opth_sampling_proton
 from tmol_core.pack.samplers import (  # noqa: F401
@@ -87,30 +87,16 @@ from tmol_core.pack.task import PackerTask, SetPackerTask
 # ---------------------------------------------------------------------------
 
 
-def _host_array(value: torch.Tensor) -> numpy.ndarray:
-    return value.detach().cpu().numpy()
-
-
-def _inverse_cpu(*arrays):
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
-    return _inverse_kin(*(torch.from_numpy(a) for a in arrays)).numpy()
-
-
 @_validate_args
 def _bfs_sidechain_atoms(restype: RefinedResidueType, sc_roots: list[int]):
     return sidechain_region(restype, sc_roots)[1]
 
 
-def _rotamer_kinforest_from_data(data, n_atoms, atom_names, mainchain_atoms, ideal):
-    return prepare_rotamer_kinematics(
-        data, n_atoms, atom_names, mainchain_atoms, ideal, _inverse_cpu
-    )
-
-
 @_validate_args
 def _construct_single_residue_kinforest(restype: RefinedResidueType):
-    annotate_residue_rotamer_kinematics(restype, _inverse_cpu)
+    annotate_residue_rotamer_kinematics(
+        restype, get_runtime("torch").inverse_kinematics_cpu
+    )
 
 
 def _construct_block_group_kinforest(
@@ -119,7 +105,7 @@ def _construct_block_group_kinforest(
     return prepare_block_group_rotamer_kinematics(
         block_types,
         links,
-        inverse_kinematics=_inverse_cpu,
+        inverse_kinematics=get_runtime("torch").inverse_kinematics_cpu,
         anchor=anchor,
         kinforest_data=kinforest_data,
     )
@@ -127,7 +113,7 @@ def _construct_block_group_kinforest(
 
 @_validate_args
 def _coalesce_single_residue_kinforests(pbt: PackedBlockTypes):
-    prepare_pbt_rotamer_kinematics(pbt, inverse_kinematics=_inverse_cpu)
+    prepare_pbt_rotamer_kinematics(pbt)
 
 
 @_validate_args
@@ -494,8 +480,8 @@ class DunbrackChiSampler(ChiSampler):
             task,
             pbt._dun_sampler_host_metadata,
             task.conformer_sampler_index[id(self)],
-            _host_array(pbt.atom_downstream_of_conn),
-            to_numpy=_host_array,
+            to_numpy(pbt.atom_downstream_of_conn),
+            to_numpy=to_numpy,
             real_dtype=(
                 numpy.float64
                 if pose_stack.coords.dtype == torch.float64
@@ -548,10 +534,10 @@ class DunbrackChiSampler(ChiSampler):
         self.annotate_packed_block_types(pbt)
         indices = backbone_dihedral_indices(
             pbt._dun_sampler_host_metadata,
-            _host_array(pose_stack.block_type_ind),
-            _host_array(pose_stack.block_coord_offset),
-            _host_array(pose_stack.inter_residue_connections),
-            _host_array(pbt.atom_downstream_of_conn),
+            to_numpy(pose_stack.block_type_ind),
+            to_numpy(pose_stack.block_coord_offset),
+            to_numpy(pose_stack.inter_residue_connections),
+            to_numpy(pbt.atom_downstream_of_conn),
             pose_stack.max_n_pose_atoms,
         )
         return torch.tensor(indices[:, :, bb_dihedral_ind], device=self.device)
@@ -710,14 +696,14 @@ class OptHSampler(OptHSamplerBase):
         chi_for_rotamers,
     ):
         c = pose_stack.packed_block_types.opth_sample_cache
-        owners = _host_array(gbt_for_rotamer)
+        owners = to_numpy(gbt_for_rotamer)
         atoms, sources = opth_sampling_proton(
-            _host_array(task.cons_bt_block_type)[owners],
-            numpy.arange(len(owners)) - _host_array(rot_offset_for_gbt)[owners],
+            to_numpy(task.cons_bt_block_type)[owners],
+            numpy.arange(len(owners)) - to_numpy(rot_offset_for_gbt)[owners],
             SimpleNamespace(
-                has_proton_chi=_host_array(c.has_proton_chi),
-                chi_defining_atom=_host_array(c.chi_defining_atom),
-                n_samples_per_chi=_host_array(c.n_samples_per_chi),
+                has_proton_chi=to_numpy(c.has_proton_chi),
+                chi_defining_atom=to_numpy(c.chi_defining_atom),
+                n_samples_per_chi=to_numpy(c.n_samples_per_chi),
                 expanded_samples=c.expanded_samples,
             ),
             chi_for_rotamers.shape[1],

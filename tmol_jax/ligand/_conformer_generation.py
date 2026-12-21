@@ -44,19 +44,6 @@ _OPTIMIZER = JaxStrongWolfeExecution()
 flush_denormals = nullcontext
 
 
-def _parameters(L0, U0, L, U, components, chirals):
-    return refinement.prepare_refinement(
-        L0,
-        U0,
-        L,
-        U,
-        components,
-        chirals,
-        index_array=lambda value: jnp.asarray(value, dtype=jnp.int32),
-        float_array=lambda value: jnp.asarray(value, dtype=jnp.float32),
-    )
-
-
 @partial(jax.jit, static_argnames=("shape", "fourth_dimension"))
 def _refinement_value_and_grad(flat, parameters, *, shape, fourth_dimension):
     return jax.value_and_grad(
@@ -110,17 +97,11 @@ def _host_refinement(function):
 
 
 class _ConformerExecution:
-    prepare = staticmethod(_parameters)
+    index_array = staticmethod(partial(jnp.asarray, dtype=jnp.int32))
+    float_array = staticmethod(partial(jnp.asarray, dtype=jnp.float32))
+    double_array = staticmethod(partial(jnp.asarray, dtype=jnp.float64))
     coordinates = staticmethod(lambda values, dtype: jnp.asarray(values, dtype=dtype))
     to_numpy = staticmethod(lambda values: np.array(values, copy=True))
-
-    @staticmethod
-    def prepare_planar(pair_targets):
-        return (
-            jnp.asarray([p[0] for p in pair_targets], dtype=jnp.int32),
-            jnp.asarray([p[1] for p in pair_targets], dtype=jnp.int32),
-            jnp.asarray([p[2] for p in pair_targets], dtype=jnp.float64),
-        )
 
     @staticmethod
     def minimize(

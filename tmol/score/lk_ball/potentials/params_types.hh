@@ -37,14 +37,6 @@ struct LKBallGlobalParams {
                             // non-zero interaction energy
 };
 
-template <typename Int>
-struct LKBallWaterGenTypeParams {
-  Int is_acceptor;
-  Int acceptor_hybridization;
-  Int is_donor;
-  Int is_hydrogen;
-};
-
 template <typename Real>
 struct LKBallWaterGenGlobalParams {
   Real lkb_water_dist;

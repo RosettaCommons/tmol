@@ -24,7 +24,7 @@ from tmol.tests._torch import requires_cuda
 @pytest.mark.parametrize(
     "term_type, fields",
     [
-        (LJLKEnergyTerm, ("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile")),
+        (LJLKEnergyTerm, ("atom_types",)),
         (
             ElecEnergyTerm,
             (
@@ -44,7 +44,12 @@ def test_pair_annotations(
         term.setup_block_type(block)
         for field in fields:
             assert hasattr(block, field), field
-    term.setup_packed_block_types(pbt)
+    packed = term.setup_packed_block_types(pbt)
+    if term_type is LJLKEnergyTerm:
+        atom_types, paths, ligand_typed = packed
+        assert atom_types is pbt.atom_types
+        assert paths.shape == (pbt.n_types, pbt.max_n_atoms, pbt.max_n_atoms)
+        assert ligand_typed.shape == (pbt.n_types,)
     for field in fields:
         assert hasattr(pbt, field), field
         assert getattr(pbt, field).device == torch_device

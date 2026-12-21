@@ -60,7 +60,8 @@ the in-memory coordinates before PDB rounding.
 ## JAX packing adapter builds
 
 Record the native adapter's source revision alongside the JAX frontend version.
-Rebuild `tmol-jax-native` with the frontend. ABI 9 adds a mobility mask to
+Rebuild `tmol-jax-native` with the frontend. ABI 11 uses the same table order
+for LJ/LK and electrostatics as Torch. It keeps the mobility mask for
 sparse block-pair scoring and retains eager packing, paging and support for
 double-precision accumulation buffers larger than 2 GiB in FastRelax.
 

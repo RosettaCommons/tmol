@@ -63,26 +63,6 @@ struct type_caster<tmol::score::lk_ball::potentials::LKBallGlobalParams<Real>> {
   }
 };
 
-template <typename Int>
-struct type_caster<
-    tmol::score::lk_ball::potentials::LKBallWaterGenTypeParams<Int>> {
- public:
-  typedef tmol::score::lk_ball::potentials::LKBallWaterGenTypeParams<Int> T;
-
-  PYBIND11_TYPE_CASTER(T, _<T>());
-
-  bool load(handle src, bool convert) {
-    nvtx_range_function();
-
-    CAST_ATTR(src, value, is_acceptor);
-    CAST_ATTR(src, value, acceptor_hybridization);
-    CAST_ATTR(src, value, is_donor);
-    CAST_ATTR(src, value, is_hydrogen);
-
-    return true;
-  }
-};
-
 template <typename Real>
 struct type_caster<
     tmol::score::lk_ball::potentials::LKBallWaterGenGlobalParams<Real>> {

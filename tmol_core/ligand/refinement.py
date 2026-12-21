@@ -6,7 +6,7 @@ particular, gathering must accumulate gradients for repeated atom indices.
 """
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Callable, Protocol
 
 import numpy as np
 
@@ -59,10 +59,11 @@ def prepare_refinement(
     components,
     chirals,
     *,
-    index_array,
-    float_array,
+    execution,
 ):
     """Prepare common pair/chirality metadata in the executor's array storage."""
+    index_array = execution.index_array
+    float_array = execution.float_array
     ei, ej, ni, nj, fi, fj, target, low, high = pair_masks(
         initial_lower, initial_upper, lower, upper
     )
@@ -155,13 +156,9 @@ class ConformerExecution(Protocol):
     Only the final result returns to NumPy, preserving native stage execution.
     """
 
-    def prepare(self, L0, U0, L, U, components, chirals):
-        """Prepare exact, bound, plane and chiral parameters."""
-        ...
-
-    def prepare_planar(self, target_pairs):
-        """Prepare double-precision planar pair targets."""
-        ...
+    index_array: Callable
+    float_array: Callable
+    double_array: Callable
 
     def coordinates(self, values, dtype):
         """Create optimizer coordinates without mutating the caller's input."""
@@ -180,7 +177,9 @@ class ConformerExecution(Protocol):
 
 def chiral_anneal(X0, L0, U0, L, U, components, chirals, rng_seed, *, execution):
     """Anneal in four dimensions with the shared seeded tether schedule."""
-    parameters = execution.prepare(L0, U0, L, U, components, chirals)
+    parameters = prepare_refinement(
+        L0, U0, L, U, components, chirals, execution=execution
+    )
     fourth = np.random.default_rng(rng_seed).normal(0, 0.5, (X0.shape[0], 1))
     coordinates = execution.coordinates(np.hstack((X0, fourth)), np.float32)
     for weight in STAGE_A_ANNEAL:
@@ -192,14 +191,20 @@ def chiral_anneal(X0, L0, U0, L, U, components, chirals, rng_seed, *, execution)
 
 def stress_refine(X0, L0, U0, L, U, components, chirals, *, execution):
     """Run the full-weight three-dimensional final refinement."""
-    parameters = execution.prepare(L0, U0, L, U, components, chirals)
+    parameters = prepare_refinement(
+        L0, U0, L, U, components, chirals, execution=execution
+    )
     coordinates = execution.coordinates(X0, np.float32)
     return execution.to_numpy(execution.minimize(coordinates, parameters, REFINE_ITERS))
 
 
 def planar_refine(Y0, target_pairs, max_iters, *, execution):
     """Refine planar target distances in double precision before embedding."""
-    parameters = execution.prepare_planar(target_pairs)
+    parameters = (
+        execution.index_array([p[0] for p in target_pairs]),
+        execution.index_array([p[1] for p in target_pairs]),
+        execution.double_array([p[2] for p in target_pairs]),
+    )
     coordinates = execution.coordinates(Y0, np.float64)
     return execution.to_numpy(
         execution.minimize(coordinates, parameters, max_iters, planar=True)

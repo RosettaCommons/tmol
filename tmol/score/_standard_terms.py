@@ -54,7 +54,6 @@ from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import block_pair_count
-from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring import constraints as _cphys
 from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionBlockTypeParams,
@@ -174,7 +173,7 @@ def _direct_pair_args(args, prepare):
     return args
 
 
-class _PairEnergyTerm(AtomTypeDependentTerm):
+class _PairEnergyTerm(BondDependentTerm):
     _rotamer_dispatch_key = "sphere_overlap"
     _shared_rotamer_dispatch = True
 
@@ -182,11 +181,10 @@ class _PairEnergyTerm(AtomTypeDependentTerm):
         return self._max_dis
 
 
-class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
+class LJLKEnergyTerm(LJLKOptions, AtomTypeDependentTerm, _PairEnergyTerm):
     _shared_rotamer_dispatch = False
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
-    tile_size: int = 32
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
@@ -203,15 +201,11 @@ class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
         )
         self._max_dis = float(param_db.scoring.ljlk.global_parameters.max_dis)
         self.rosetta_typed = frozenset(param_db.scoring.genbonded.rosetta_typed)
-        self._ljlk_block_key = AnnotationKey.from_sources(
-            param_db.chemical, settings=(self.tile_size,)
-        )
         self._ljlk_packed_key = AnnotationKey.from_sources(
             param_db.chemical,
             param_db.scoring.ljlk,
             settings=(
                 self.type_params.lj_radius.device,
-                self.tile_size,
                 self.rosetta_typed,
             ),
         )
@@ -220,73 +214,28 @@ class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
         self, block_type: RefinedResidueType
     ) -> tuple[numpy.ndarray, numpy.ndarray]:
         self._ljlk_param_resolver.validate_block_type(block_type)
-        atom_params = super().setup_block_type(block_type)
-
-        def build():
-            heavy, counts = tile_subset_indices(atom_params[1], self.tile_size)
-            block_type.ljlk_heavy_atoms_in_tile = heavy
-            block_type.ljlk_n_heavy_atoms_in_tile = counts
-            return (heavy, counts)
-
-        return _get_or_store_annotation(
-            block_type,
-            "_ljlk_annotation",
-            self._ljlk_block_key,
-            build,
-            fields=("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile"),
-        )
+        return super().setup_block_type(block_type)
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
     ) -> tuple[torch.Tensor, ...]:
-        atom_params = super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        fields = (
-            "ljlk_heavy_atoms_in_tile",
-            "ljlk_n_heavy_atoms_in_tile",
-            "ljlk_bond_separation",
-            "ljlk_all_atoms_ligand_typed",
-        )
+        atom_types = super().setup_packed_block_types(pbt)[0]
 
         def build():
-            blocks = [self.setup_block_type(bt) for bt in pbt.active_block_types]
-            max_tiles = (pbt.max_n_atoms - 1) // self.tile_size + 1
-            heavy = numpy.full(
-                (pbt.n_types, max_tiles * self.tile_size), -1, dtype=numpy.int32
-            )
-            n_heavy = numpy.zeros((pbt.n_types, max_tiles), dtype=numpy.int32)
-            for i, (h, c) in enumerate(blocks):
-                heavy[i, : c.shape[0] * self.tile_size] = h
-                n_heavy[i, : c.shape[0]] = c
+            for block in pbt.active_block_types:
+                self._ljlk_param_resolver.validate_block_type(block)
             distances, all_lig = packed_ljlk_distances(
                 pbt.active_block_types, pbt.max_n_atoms, self.rosetta_typed
             )
-            vals = {
-                "ljlk_heavy_atoms_in_tile": torch.as_tensor(heavy, device=self.device),
-                "ljlk_n_heavy_atoms_in_tile": torch.as_tensor(
-                    n_heavy, device=self.device
-                ),
-                "ljlk_bond_separation": torch.from_numpy(distances).to(self.device),
-                "ljlk_all_atoms_ligand_typed": torch.from_numpy(all_lig).to(
-                    self.device
-                ),
-            }
-            _set_attrs(pbt, vals)
             return (
-                vals["ljlk_n_heavy_atoms_in_tile"],
-                vals["ljlk_heavy_atoms_in_tile"],
-                atom_params[0],
-                vals["ljlk_bond_separation"],
-                vals["ljlk_all_atoms_ligand_typed"],
+                atom_types,
+                torch.as_tensor(distances, device=self.device),
+                torch.as_tensor(all_lig, device=self.device),
             )
 
         return _get_or_store_annotation(
-            pbt,
-            "_ljlk_annotation",
-            self._ljlk_packed_key,
-            build,
-            fields=fields,
-            block_fields=("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile"),
+            pbt, "_ljlk_annotation", self._ljlk_packed_key, build
         )
 
     def get_score_term_attributes(
@@ -307,8 +256,7 @@ class LJLKEnergyTerm(LJLKOptions, _PairEnergyTerm, BondDependentTerm):
             sep.near_blocks,
             sep.bondsep,
             pbt.n_atoms,
-            *ann[:2],
-            *ljlk_tables(pbt, *ann[2:], type_params),
+            *ljlk_tables(pbt, *ann, type_params),
             global_params,
             self._max_dis,
         ]
@@ -336,7 +284,7 @@ def _elec_key(key, block_types):
     return AnnotationKey(key.sources, key.settings + settings) if settings else key
 
 
-class ElecEnergyTerm(_PairEnergyTerm, BondDependentTerm):
+class ElecEnergyTerm(_PairEnergyTerm):
     score_only_in_no_grad = True
     param_resolver: ElecParamResolver
 
@@ -477,7 +425,7 @@ def _hbond_neighbor_reach():
     return _score_bridge("hbond_neighbor_reach")()
 
 
-def _hbond_bases(common, connections, bonds, tiles, is_hydrogen):
+def _hbond_bases(common, connections, bonds, tiles):
     coords, offsets, _, first, first_types, blocks, poses, types = common[:8]
     args = (
         offsets,
@@ -487,7 +435,6 @@ def _hbond_bases(common, connections, bonds, tiles, is_hydrogen):
         poses,
         connections,
         *bonds,
-        is_hydrogen,
         *hbond_base_tiles(tiles),
         types,
     )
@@ -505,9 +452,8 @@ def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
     return _hbond_bases(
         common,
         pose_stack.inter_residue_connections,
-        native_bond_inputs(pose_stack.packed_block_types),
+        (*native_bond_inputs(pose_stack.packed_block_types), hb.is_hydrogen),
         _hbond_tiles(hb),
-        hb.is_hydrogen,
     )
 
 
@@ -562,14 +508,11 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         # The native score gathers the current base coordinates by index.
         bases = params[22]
         if bases is None:
-            bases = _hbond_bases(
-                common, params[0], params[3:9], params[10:17], params[17]
-            )
+            bases = _hbond_bases(common, params[0], params[3:10], params[11:18])
         return (
             *common,
             *params[1:6],
-            *params[9:17],
-            *params[18:21],
+            *params[10:21],
             bases,
             _hbond_neighbor_reach(),
             block_pair,
@@ -630,9 +573,9 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             sep.near_blocks,
             sep.bondsep,
             *native_bond_inputs(pbt),
+            hb.is_hydrogen,
             pbt.bond_separation,
             *_hbond_tiles(hb),
-            hb.is_hydrogen,
             *self._param_tables(torch.float32),
             getattr(pose_stack, "_hbond_allow_split_pairs", False),
             bases,
@@ -649,8 +592,21 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         return self._hbond_attrs(pose_stack, rotamer_set)
 
 
+def _water_inputs(common, params, groups):
+    # Only the rotamer topology and the water tables enter generation.
+    if groups is False:
+        groups = torch.full_like(common[4], -1)
+    return (
+        common[1],
+        *common[3:8],
+        common[11],
+        groups,
+        *params[:2],
+        *params[3:20],
+    )
+
+
 def _lk_ball_args(common, params, pairs):
-    # The first 20 parameters generate waters. Scoring reuses their connection tables.
     return (*common, params[0], *params[20:22], *params[1:4], *params[22:29], pairs)
 
 
@@ -685,7 +641,9 @@ class _LKBallRotamers:
         ):
             waters = cached[3]
         else:
-            waters = LKBallEnergyTerm._generate_waters((*common[:-1], *params[:20]))
+            waters = _score_bridge("water_gen")(
+                coords, _water_inputs(common, params, common[12])
+            )
             if keep:
                 self._cache = (
                     weakref.ref(coords, self._discard),
@@ -698,7 +656,7 @@ class _LKBallRotamers:
         )
 
 
-class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
+class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTerm):
     ljlk_param_resolver: LJLKParamResolver
 
     def __init__(
@@ -806,8 +764,8 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         return (
             pose_stack.inter_residue_connections,
             *native_bond_inputs(pose_stack.packed_block_types),
-            *_lk_ball_tiles(hb),
             hb.is_hydrogen,
+            *_lk_ball_tiles(hb),
             (
                 self._lk_ball_water_gen_global_params
                 if global_params is None
@@ -815,21 +773,6 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             ),
             *_water_torsions(self.ljlk_param_resolver.global_params),
         )
-
-    def _water_generation_args(
-        self, common_args, pose_stack, hb, *, global_params=None
-    ):
-        args = [
-            *common_args[:-1],
-            *self._water_parameters(pose_stack, hb, global_params),
-        ]
-        if common_args[0].dtype == torch.float64:
-            _convert_float64(args)
-        return args
-
-    @staticmethod
-    def _generate_waters(args):
-        return _score_bridge("water_gen")(args[0], args[1:])
 
     def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
         return self._score_lk_ball_pose(
@@ -844,13 +787,10 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     @classmethod
     def _score_lk_ball_pose(cls, *args):
         common, params, (pairs, neighbors) = args[:13], args[13:-2], args[-2:]
-        groups = params[29]
-        if groups is False:
-            groups = torch.full_like(common[4], -1)
-        wargs = (*common[:-1], groups, *params[:20])
+        wargs = _water_inputs(common, params, params[29])
         joint = common[0].is_cuda and common[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
-            waters = cls._generate_waters(wargs)
+            waters = _score_bridge("water_gen")(common[0], wargs)
         return cls._score_ops.pose(
             *_lk_ball_args(common, params, pairs),
             neighbors,
@@ -877,8 +817,8 @@ class LKBallEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             *self._water_parameters(pose_stack, hb),
             sep.near_blocks,
             sep.bondsep,
-            *_lk_ball_scoring_tiles(lk),
             pbt.bond_separation,
+            *_lk_ball_scoring_tiles(lk),
             self._lk_ball_global_params,
             self._max_dis,
             getattr(pose_stack, "_lk_ball_no_lockstep", False),

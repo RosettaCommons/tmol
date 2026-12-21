@@ -121,9 +121,8 @@ def rotamer_score_inputs(rot, groups):
     )
 
 
-# Each radial term ends with seven palette tables and a scalar cutoff. The
-# topology prefix includes heavy-atom tiles only for LJ/LK.
-RADIAL_TABLES = slice(-8, -1)
+# Both radial terms start with three topology tables and end with a cutoff.
+RADIAL_TABLES = slice(3, -1)
 
 
 def ljlk_tables(pbt, atom_types, paths, ligand_typed, params):
@@ -149,14 +148,8 @@ def fused_radial_tables(lj, elec):
 
 
 def ljlk_elec_payload(lj, elec):
-    """Drop the common topology, LJ/LK tiles and trailing neighbor cutoff."""
+    """Drop the common topology and trailing neighbor cutoff."""
     return fused_radial_tables(lj[RADIAL_TABLES], elec[RADIAL_TABLES])
-
-
-def _native_hbond_blocks(tables):
-    # The common header already carries the first bond table, n_atoms.
-    bonds, tiles, is_hydrogen = tables[1:6], tables[6:-1], tables[-1]
-    return (*bonds, is_hydrogen, *tiles)
 
 
 HBOND_POLY_TABLE = 19
@@ -165,7 +158,7 @@ HBOND_POLY_TABLE = 19
 def hbond_payload(p, *, index, real, polynomial):
     """HBond tables in native order. Polynomial coefficients retain float64."""
     return (
-        *map(index, _native_hbond_blocks(p[3:18])),
+        *map(index, p[4:18]),
         real(p[18]),
         polynomial(p[HBOND_POLY_TABLE]),
         real(p[20]),
@@ -176,14 +169,12 @@ def hbond_payload(p, *, index, real, polynomial):
 def lk_ball_payload(p, *, index, real, torsion, separation=()):
     """Water generation followed by pair scoring; fused plans share bond separation."""
     return (
-        *map(index, _native_hbond_blocks(p[1:16])),
+        *map(index, p[2:16]),
         real(p[16]),
         *map(torsion, p[17:20]),
         *separation,
-        index(p[26]),
-        *map(index, p[22:25]),
-        real(p[25]),
-        real(p[27]),
+        *map(index, p[22:26]),
+        *map(real, p[26:28]),
     )
 
 
