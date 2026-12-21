@@ -8,21 +8,17 @@ from .channels import _TERMS
 
 def _header(terms):
     groups = {}
-    seen = set()
 
     def add(group, *fields):
         row = ", ".join(map(str, fields))
         groups.setdefault(group, []).append(f"V({row})")
 
-    for index, (key, term) in enumerate(terms.items()):
+    for op, (key, term) in enumerate(terms.items()):
         spec = term.native
         if spec is None:
             continue
         if not term.kernel:
             raise ValueError(f"{key} needs a native kernel")
-        # Existing Torch graphs use separate numeric spaces for pairs and
-        # exact scores. New terms inherit their permanent registry position.
-        op = index if term.legacy_id is None else term.legacy_id
         layout = spec.pair_layout
         kernel = term.kernel
         if layout:
@@ -30,11 +26,6 @@ def _header(terms):
         if spec.family == "lk_ball":
             add("WATER_PAIR", key, kernel)
             continue
-        slot = (bool(layout), op)
-        if slot in seen:
-            raise ValueError(f"{key} reuses native operation ID {op}")
-        seen.add(slot)
-
         if spec.family == "atom_pair":
             charged = layout == "elec"
             add("CHARGE_PAIR" if charged else "ATOM_PAIR", key, kernel, op)
