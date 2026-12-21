@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="./" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Shared chemistry and execution boundaries &#8212; TMol</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="_static/togglebutton.css?v=9c3e77be" />
+    <link rel="stylesheet" type="text/css" href="_static/custom.css?v=adb9cd23" />
+    <link rel="stylesheet" type="text/css" href="_static/page_feedback.css?v=d37b03bb" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
+
+    <script src="_static/documentation_options.js?v=fc837d61"></script>
+    <script src="_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script>let toggleHintShow = 'show code';</script>
+    <script>let toggleHintHide = 'hide code';</script>
+    <script>let toggleOpenOnPrint = 'true';</script>
+    <script src="_static/togglebutton.js?v=b8b12719"></script>
+    <script>var togglebuttonSelector = '#Setup .nbinput, .nbinput.collapse-code';</script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'shared_core';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="_static/tmol-explorers.js?v=089c5f52"></script>
+    <script async="async" defer="defer" src="https://scripts.simpleanalyticscdn.com/latest.js"></script>
+    <script src="_static/page_feedback.js?v=8b09ebf1"></script>
+    <link rel="canonical" href="https://rosettacommons.github.io/tmol/latest/shared_core.html" />
+    <link rel="icon" href="_static/favicon.ico"/>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Tutorials" href="examples_index.html" />
+    <link rel="prev" title="JAX frontend" href="jax.html" />
+  
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="1.1.0" />
+  
+    
+    <script src="_static/searchtools.js"></script>
+    <script src="_static/language_data.js"></script>
+    <script src="searchindex.js"></script>
+  
+  
+  <link rel="icon" type="image/svg+xml" sizes="any" href="_static/brand/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="_static/brand/apple-touch-icon.png">
+
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="_static/tmol-logo-light.svg" class="logo__image only-light" alt="TMol documentation — Home"/>
+    <img src="_static/tmol-logo-dark.svg" class="logo__image only-dark pst-js-only" alt="TMol documentation — Home"/>
+  
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item current active">
+  <a class="nav-link nav-internal" href="#" aria-current="page">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="terminology.html">
+    Glossary
+  </a>
+</li>
+
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item current active">
+  <a class="nav-link nav-internal" href="#" aria-current="page">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="terminology.html">
+    Glossary
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item pst-sidebar-collapse"><button type="button" id="pst-collapse-sidebar-button" aria-expanded="true" aria-controls="pst-primary-sidebar">
+  <svg class="pst-icon" role="img" aria-hidden="true" focusable="false" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+    <path fill="currentColor" d="M3 15.5C2.36232 15.5 1.74874 15.2564 1.28478 14.8189C0.820828 14.3815 0.541576 13.7832 0.504167 13.1467L0.5 13L0.5 3C0.499965 2.36232 0.743605 1.74874 1.18107 1.28478C1.61854 0.820828 2.21676 0.541576 2.85333 0.504167L3 0.5L13 0.5C13.6377 0.499965 14.2513 0.743605 14.7152 1.18107C15.1792 1.61854 15.4584 2.21676 15.4958 2.85333L15.5 3L15.5 13C15.5 13.6377 15.2564 14.2513 14.8189 14.7152C14.3815 15.1792 13.7832 15.4584 13.1467 15.4958L13 15.5L3 15.5ZM3 13.8333L10.5 13.8333L10.5 2.16667L3 2.16667C2.79589 2.16669 2.59889 2.24163 2.44636 2.37726C2.29383 2.5129 2.19638 2.69979 2.1725 2.9025L2.16667 3L2.16667 13C2.16669 13.2041 2.24163 13.4011 2.37726 13.5536C2.5129 13.7062 2.69979 13.8036 2.9025 13.8275L3 13.8333ZM6.65583 10.325L6.5775 10.2558L4.91083 8.58917C4.76735 8.44567 4.68116 8.25476 4.66843 8.05223C4.65569 7.84971 4.71729 7.6495 4.84167 7.48917L4.91083 7.41083L6.5775 5.74417C6.72747 5.59471 6.9287 5.50794 7.14032 5.50148C7.35194 5.49502 7.55809 5.56935 7.7169 5.70937C7.8757 5.8494 7.97525 6.04463 7.99533 6.25539C8.01541 6.46616 7.95451 6.67667 7.825 6.84417L7.75583 6.9225L6.67917 8L7.75583 9.0775C7.89931 9.22099 7.98551 9.41191 7.99824 9.61443C8.01097 9.81695 7.94938 10.0172 7.825 10.1775L7.75583 10.2558C7.61234 10.3993 7.42142 10.4855 7.2189 10.4982C7.01638 10.511 6.81617 10.4494 6.65583 10.325Z"/>
+  </svg>
+  <span class="pst-collapse-sidebar-label">Collapse Sidebar</span>
+  <span class="pst-expand-sidebar-label">Expand Sidebar</span>
+</button></div>
+        <div class="sidebar-primary-item">
+
+<nav class="bd-docs-nav bd-links"
+     aria-label="Section Navigation">
+  <p class="bd-links__title" role="heading" aria-level="1">Section Navigation</p>
+  <div class="bd-toc-item navbar-nav"></div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Shared chemistry and execution boundaries</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+</div>
+</div>
+              
+              
+  
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="shared-chemistry-and-execution-boundaries">
+<h1>Shared chemistry and execution boundaries<a class="headerlink" href="#shared-chemistry-and-execution-boundaries" title="Link to this heading">#</a></h1>
+<p>TMol shares framework-independent chemistry, parameter preparation, topology,
+structure I/O, and native C++/CUDA kernels across the PyTorch (<code class="docutils literal notranslate"><span class="pre">tmol</span></code>) and JAX
+(<code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code>) frontends via <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code> and shared headers under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. Neither
+<code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> nor <code class="docutils literal notranslate"><span class="pre">tmol-jax</span></code> requires PyTorch at runtime.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Layer</p></th>
+<th class="head"><p>Shared (<code class="docutils literal notranslate"><span class="pre">tmol_core</span></code> + native C++/CUDA headers)</p></th>
+<th class="head"><p>Frontend (<code class="docutils literal notranslate"><span class="pre">tmol</span></code> / <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code>)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Backend</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol_core.backend</span></code> registry (<code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND</span></code>, <code class="docutils literal notranslate"><span class="pre">set_backend</span></code>, <code class="docutils literal notranslate"><span class="pre">use_backend</span></code>)</p></td>
+<td><p>Lazy namespace dispatch</p></td>
+</tr>
+<tr class="row-odd"><td><p>Chemistry</p></td>
+<td><p>Records, YAML/units, patching, <code class="docutils literal notranslate"><span class="pre">RefinedResidueType</span></code>, <code class="docutils literal notranslate"><span class="pre">PackedBlockTypesData</span></code>, aliases, ideal coordinates</p></td>
+<td><p>Database defaults and device transfer</p></td>
+</tr>
+<tr class="row-even"><td><p>Parameters</p></td>
+<td><p>Scoring records, generated overlays, lookup/validation, <code class="docutils literal notranslate"><span class="pre">channels.ScoreType</span></code> coercion, table preparation</p></td>
+<td><p>Archive readers, device caches</p></td>
+</tr>
+<tr class="row-odd"><td><p>Topology</p></td>
+<td><p>Packed metadata, connections, graph distances, canonical construction, pose concatenation</p></td>
+<td><p>Coordinate storage and device execution</p></td>
+</tr>
+<tr class="row-even"><td><p>Scoring</p></td>
+<td><p>Whole-pose and sparse native kernels, scalar physics, coordinate derivatives, <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code></p></td>
+<td><p>Allocations, registration, AD rules</p></td>
+</tr>
+<tr class="row-odd"><td><p>Packing</p></td>
+<td><p>Sampler plans, native interaction graphs, bump bounds, annealing, coordinate imposition</p></td>
+<td><p>Task APIs and execution scheduling</p></td>
+</tr>
+<tr class="row-even"><td><p>Optimization</p></td>
+<td><p>Native segmented Armijo transitions, L-BFGS / strong-Wolfe policies, <code class="docutils literal notranslate"><span class="pre">tmol_core.relax</span></code> FastRelax protocol</p></td>
+<td><p>Array storage and framework objectives</p></td>
+</tr>
+<tr class="row-odd"><td><p>Structure I/O</p></td>
+<td><p>Biotite/AtomWorks readers &amp; writers, protonation, ligand prep/fragmentation, Atom37 routing, optH planning, <code class="docutils literal notranslate"><span class="pre">py3Dmol</span></code> view</p></td>
+<td><p>Tensor assembly and differentiable replay</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="changing-a-score-term">
+<h2>Changing a score term<a class="headerlink" href="#changing-a-score-term" title="Link to this heading">#</a></h2>
+<p>Start in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/&lt;term&gt;.py</span></code> for parameter lookup, validation,
+topology and native argument order. For example, change the LJ/LK coefficient
+calculation in <code class="docutils literal notranslate"><span class="pre">ljlk.py</span></code> once. PyTorch, JAX and grid scoring use the same
+formula and keep the precision of their input arrays.</p>
+<ul class="simple">
+<li><p>For an energy or derivative, edit the shared kernel in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/&lt;term&gt;/potentials/</span></code>. Check both whole-pose and rotamer scoring
+when the term supports both. See the <a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel guide</span></a>.</p></li>
+<li><p>Append new terms to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. List
+outputs in kernel order. Both frontends derive public score indices from
+this registry, so keep existing terms and channels in place. The backbone
+term uses <code class="docutils literal notranslate"><span class="pre">public_order=(1,</span> <span class="pre">0)</span></code> to preserve the original index of <code class="docutils literal notranslate"><span class="pre">omega</span></code>
+before <code class="docutils literal notranslate"><span class="pre">rama</span></code>.</p></li>
+<li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
+<code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
+to load weights, apply options and manage active terms. A single channel
+index determines term order and body-count groups. Both frontends check
+weights at storage precision before changing the active terms. Nonfinite
+weights raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>. Setting the last nonzero weight of a term to
+zero removes it from the scorer.</p></li>
+<li><p>For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
+</ul>
+<section id="registering-a-constant-per-residue-type">
+<h3>Registering a constant per residue type<a class="headerlink" href="#registering-a-constant-per-residue-type" title="Link to this heading">#</a></h3>
+<p>For a coordinate-independent one-body term, implement
+<code class="docutils literal notranslate"><span class="pre">block_type_value(self,</span> <span class="pre">block)</span></code> on a <code class="docutils literal notranslate"><span class="pre">ResidueValue</span></code> subclass in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/</span></code>. The method returns a scalar for a residue type.
+By default, <code class="docutils literal notranslate"><span class="pre">self.param_db</span></code> holds the parameter database.
+Append a single entry to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Reference scoring uses this pattern.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"ref"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span>
+    <span class="s2">"RefEnergyTerm"</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span><span class="s2">"ref"</span><span class="p">,),</span>
+    <span class="n">residue_value</span><span class="o">=</span><span class="s2">"ref.ReferenceEnergy"</span><span class="p">,</span> <span class="n">options</span><span class="o">=</span><span class="p">(</span><span class="s2">"ref_weights"</span><span class="p">,),</span>
+<span class="p">),</span>
+</pre></div>
+</div>
+<p>Both frontends use the values for whole poses, block diagonals and
+rotamers. Coordinate derivatives are zero. This pattern needs no native
+code. For configurable values, declare the option names, implement
+<code class="docutils literal notranslate"><span class="pre">set_options</span></code> and include the settings in <code class="docutils literal notranslate"><span class="pre">value_source</span></code>. Both frontends check
+these settings when rendering. For mutable weights, return an immutable
+tuple of entries as in <code class="docutils literal notranslate"><span class="pre">ReferenceEnergy</span></code> in <code class="docutils literal notranslate"><span class="pre">ref.py</span></code>. After editing the
+<code class="docutils literal notranslate"><span class="pre">ref_weights</span></code> mapping passed to <code class="docutils literal notranslate"><span class="pre">set_options</span></code>, render again to pick up the
+new weights. Previously rendered scorers keep their original values.</p>
+</section>
+<section id="registering-a-native-score">
+<h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
+<p>For an existing execution pattern, register the potential once in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. Append a <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.
+The Torch build, Metal shaders, JIT extensions and JAX native wheel
+derive their entry points from that same row. Rebuild the native packages
+you use after changing it. Keep existing rows in order to preserve score
+indices in weight tensors. Terms can reuse a kernel with different parameters.
+Give each term its own key, class name and public channels.</p>
+<section id="radial-atom-pairs">
+<h4>Radial atom pairs<a class="headerlink" href="#radial-atom-pairs" title="Link to this heading">#</a></h4>
+<p>For example, implement a new solvation function beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/potentials/ljlk.hh</span></code> and add this row to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"sol"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span><span class="s2">"SolEnergyTerm"</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">,),</span> <span class="n">LJLK_PAIR</span><span class="p">,</span> <span class="n">kernel</span><span class="o">=</span><span class="s2">"SolPotential"</span><span class="p">),</span>
+</pre></div>
+</div>
+<p>The layout selects the existing chemistry, parameter tables, neighbor search
+and C++ namespace. Use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> for partial charges and electrostatic
+bond paths, with the potential in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.</p>
+<p>List one name in <code class="docutils literal notranslate"><span class="pre">channels</span></code> for each output, in kernel order. Implement
+<code class="docutils literal notranslate"><span class="pre">evaluate&lt;Derivatives,</span> <span class="pre">Real&gt;(distance,</span> <span class="pre">separation,</span> <span class="pre">first,</span> <span class="pre">second,</span> <span class="pre">globals)</span></code>
+with the layout’s atom parameters. Return an <code class="docutils literal notranslate"><span class="pre">AtomPairResult</span></code> with
+energies and, when requested, derivatives with respect to distance in
+the declared channel order. The shared traversal handles the cutoff,
+excludes paths shorter than four bonds, applies backward weights and
+converts radial derivatives to Cartesian gradients. The potential owns
+any further separation weighting and atom eligibility rules.</p>
+<p>Only the original LJ/LK and electrostatic terms use their fused shortcut.</p>
+</section>
+<section id="hydrogen-bonds">
+<h4>Hydrogen bonds<a class="headerlink" href="#hydrogen-bonds" title="Link to this heading">#</a></h4>
+<p>Use <code class="docutils literal notranslate"><span class="pre">HBOND_PAIR</span></code> for one channel over the existing donor and acceptor
+types. Set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the name of the potential template in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/hbond/potentials/hbond.hh</span></code>. Follow <code class="docutils literal notranslate"><span class="pre">hbond_score&lt;Real,</span> <span class="pre">Int&gt;</span></code>
+for the energy (<code class="docutils literal notranslate"><span class="pre">V</span></code>) and energy with derivatives (<code class="docutils literal notranslate"><span class="pre">V_dV</span></code>). The traversal
+finds the donor, hydrogen, acceptor and two base atoms and distributes
+the five Cartesian derivatives. Both frontends reuse the hydrogen-bond
+tables, base indices, neighbor cutoff and sparse rotamer search.</p>
+</section>
+<section id="water-mediated-pairs">
+<h4>Water-mediated pairs<a class="headerlink" href="#water-mediated-pairs" title="Link to this heading">#</a></h4>
+<p>Use <code class="docutils literal notranslate"><span class="pre">WATER_PAIR</span></code> for four channels over LK-Ball’s polar atoms and
+generated waters. Set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the template name in <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/lk_ball.hh</span></code>.
+Follow <code class="docutils literal notranslate"><span class="pre">lk_ball_score&lt;Real,</span> <span class="pre">MAX_WATER&gt;</span></code> for the four energies (<code class="docutils literal notranslate"><span class="pre">V</span></code>)
+and weighted energy and gradients (<code class="docutils literal notranslate"><span class="pre">weighted_dV</span></code>). Return derivatives
+for both atoms and both sets of water positions. The shared traversal
+generates the waters and propagates those derivatives to the atoms
+that define each water. The same potential handles block pairs and
+sparse rotamers.</p>
+</section>
+<section id="bonded-and-single-channel-connection-scores">
+<h4>Bonded and single-channel connection scores<a class="headerlink" href="#bonded-and-single-channel-connection-scores" title="Link to this heading">#</a></h4>
+<p>In the same <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> row, set <code class="docutils literal notranslate"><span class="pre">kernel</span></code> to the C++ type in
+<code class="docutils literal notranslate"><span class="pre">tmol::kernels</span></code> and <code class="docutils literal notranslate"><span class="pre">native</span></code> to a <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> with the family and
+preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example, generic
+bonded scoring pairs <code class="docutils literal notranslate"><span class="pre">kernel=&quot;GenBonded&quot;</span></code> with
+<code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>. Connection terms
+use their term key for the pose symbol unless <code class="docutils literal notranslate"><span class="pre">pose_name</span></code> overrides it.</p>
+<p>For bonded terms, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns a tuple of host arrays.
+The adapters supply the connection paths. The native type declares the
+table and channel counts, accumulation policy and table binder. See
+<code class="docutils literal notranslate"><span class="pre">GenBonded</span></code> for the native side.</p>
+<p>For connections, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns named arrays. Use
+<code class="docutils literal notranslate"><span class="pre">native_inputs</span></code> to place shared topology arrays in kernel order and
+<code class="docutils literal notranslate"><span class="pre">validate</span></code> for chemistry checks. Match the identity row count, mobility
+mask and gradient requirements to the native type. For example, disulfide
+uses two identity rows and a forward gradient buffer. Metal coordination
+uses three rows and accepts a mobility mask.</p>
+<p>All connection scores start with the connection table. Block types come
+from the common pose or rotamer inputs.</p>
+<p>For terms that support <code class="docutils literal notranslate"><span class="pre">movable_blocks</span></code>, share the native dependency check
+between whole-pose and block-pair scoring. A torsion can depend on a movable
+neighbor even if both blocks in its output pair are frozen. Compare the sum
+of the block pairs with <code class="docutils literal notranslate"><span class="pre">include_frozen_energy=False</span></code> on the whole-pose scorer.</p>
+<p>For a bonded or connection term, an optional <code class="docutils literal notranslate"><span class="pre">applies(types,</span> <span class="pre">indices)</span></code>
+method receives the palette and the current block type indices as a NumPy
+array. Return false when the term is zero for this pose. Whole-pose and
+block-pair scoring preserve its output channels and return zero coordinate
+gradients, even if it is the only term. Packing considers the full rotamer
+set because a substitution can activate the term.</p>
+<p>For configurable bonded or connection tables, declare the option names
+in <code class="docutils literal notranslate"><span class="pre">TermSpec.options</span></code>. Implement <code class="docutils literal notranslate"><span class="pre">set_options</span></code> on your <code class="docutils literal notranslate"><span class="pre">PalettePreparation</span></code>
+subclass and store the resolved values in <code class="docutils literal notranslate"><span class="pre">self.preparation_settings</span></code> as
+a tuple of immutable scalars. Both frontends include this tuple in their
+table and pose cache keys. For example, a term with an optional energy
+shift can use the following method.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">set_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">options</span><span class="p">):</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">shift</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shift"</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">preparation_settings</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">shift</span><span class="p">,)</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">bind_score_terms</span></code> supplies the public classes. Existing Torch overrides
+preserve annotation identity and mutable parameters. A new execution
+family needs an adapter for its calling convention. Fused whole-pose plans have
+a separate, fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>.</p>
+<p>Rebuild both native extensions and run the stock term contract in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
+new term against independent energies and gradients, including empty
+inputs and asymmetric block-pair weights.</p>
+</section>
+</section>
+<section id="which-scoring-paths-share-the-math">
+<h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
+<p>The two frontends use the same CPU/CUDA energies and first coordinate
+derivatives for the 25 channels in <code class="docutils literal notranslate"><span class="pre">beta2016.sfxn</span></code>. Reference energies come
+from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>.</p>
+<p>For nucleic-acid torsions, both frontends use the native kernel for
+whole-pose energies and first coordinate derivatives. Torch also uses it
+with one row per block or rotamer. Scoring, packing, minimization and
+FastRelax need at most first derivatives.</p>
+<p>Keep the array reference in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/na_torsion_reference.py</span></code>
+and the native potential in sync. The reference takes the same topology
+and tables. Both samplers use its sugar-pucker weights. Torch uses it for
+trainable tables, devices without a native kernel, and higher derivatives
+when differentiating block-pair or rotamer scores with <code class="docutils literal notranslate"><span class="pre">create_graph=True</span></code>.
+The native whole-pose path is first-order on both frontends. JAX treats the
+tables as constants there. Tests compare the reference with native energies
+and gradients, and check a Torch Hessian-vector product against finite
+differences of native gradients.</p>
+<p>For a built-in constraint, define the formula and declare its atom and
+parameter counts in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/constraints.py</span></code>. Both frontends inherit
+<code class="docutils literal notranslate"><span class="pre">ConstraintFunctions</span></code>. For example, <code class="docutils literal notranslate"><span class="pre">harmonic_angle</span></code> takes three atoms, with
+the second at the vertex, and a target and standard deviation in radians.
+A collapsed arm gives zero angle and zero coordinate derivative.</p>
+<p>Add a <a class="reference internal" href="#writing-a-shared-test"><span class="std std-ref">shared scientific test</span></a> for a new term. Run
+<code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> to check the stock terms,
+energies and gradients on the available backends.</p>
+</section>
+</section>
+<section id="changing-fastrelax">
+<h2>Changing FastRelax<a class="headerlink" href="#changing-fastrelax" title="Link to this heading">#</a></h2>
+<p>Edit the default samplers, weight schedule, minimizer settings and per-pose
+acceptance in <code class="docutils literal notranslate"><span class="pre">tmol_core/relax.py</span></code>. The pose selects the backend even inside
+a different <code class="docutils literal notranslate"><span class="pre">tmol.use_backend(...)</span></code> scope. The frontend adapters supply
+packing random streams, synchronization and optimizer execution. Test
+changes with <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_kinematics_and_optimization.py</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_runtime_and_switching.py</span></code>.</p>
+</section>
+<section id="core-invariants">
+<h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>Shared C++/CUDA kernels accept typed views (<code class="docutils literal notranslate"><span class="pre">TView</span></code>) and caller-owned
+workspaces. The Torch and JAX adapters live in <code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code>. See the <a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel guide</span></a>
+for the directory layout and review checks.</p></li>
+<li><p><strong>Chemistry &amp; parameter identity</strong>: Parameter lookup, missing-parameter
+validation, reference-energy float64 accumulation, Dunbrack log-probability
+prefiltering, and <code class="docutils literal notranslate"><span class="pre">atan2</span></code> torsions are shared so both frontends see the same
+chemical semantics.</p></li>
+<li><p><strong>Differentiable optH &amp; Atom37</strong>: <code class="docutils literal notranslate"><span class="pre">tmol_core.io.optimize_hydrogens</span></code> shares
+proton-chi masks, UAD resolution, missing-heavy-atom diagnostics, and dihedral
+planning; both frontends rebuild moved hydrogens through the same native
+<code class="docutils literal notranslate"><span class="pre">gen_pose_leaf_atoms</span></code> + hydrogen-completion kernels.</p></li>
+<li><p><strong>Torch-free JAX execution</strong>: Plain PDB loading (<code class="docutils literal notranslate"><span class="pre">pose_stack_from_pdb</span></code>),
+polymer sequence construction (<code class="docutils literal notranslate"><span class="pre">extended_pose_stack_from_sequences</span></code>) and
+<code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> import neither <code class="docutils literal notranslate"><span class="pre">torch</span></code> nor <code class="docutils literal notranslate"><span class="pre">atomworks</span></code>.
+Full mmCIF/AtomWorks preparation uses <code class="docutils literal notranslate"><span class="pre">biotite==2.0.0</span></code> and
+<code class="docutils literal notranslate"><span class="pre">atomworks&gt;=3.1.2</span></code>. AtomWorks can import PyTorch if it is installed.</p></li>
+<li><p><strong>Bounded host caches</strong>: <code class="docutils literal notranslate"><span class="pre">PreparationCache(max_entries=8)</span></code> retains prepared
+host metadata under weak source identity without owning device synchronization.</p></li>
+</ul>
+</section>
+<section id="building-and-testing">
+<h2>Building and testing<a class="headerlink" href="#building-and-testing" title="Link to this heading">#</a></h2>
+<p>The <a class="reference internal" href="installation.html#build-from-source"><span class="std std-ref">PyTorch installation guide</span></a> covers the core
+and root package. The <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX guide</span></a> covers both JAX-only and
+combined environments. Both builds use <code class="docutils literal notranslate"><span class="pre">scripts/build_packages.py</span></code> to stage
+the same core package.</p>
+</section>
+<section id="writing-a-shared-test">
+<h2>Writing a shared test<a class="headerlink" href="#writing-a-shared-test" title="Link to this heading">#</a></h2>
+<p>Put scientific checks under <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>. Each pytest case runs on
+every selected frontend and device. Request <code class="docutils literal notranslate"><span class="pre">api</span></code> for the active frontend and
+<code class="docutils literal notranslate"><span class="pre">default_database</span></code> for its parameter database. For example, this check runs
+unchanged on PyTorch and JAX.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">test_rama_weight</span><span class="p">(</span><span class="n">api</span><span class="p">,</span> <span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="n">api</span><span class="o">.</span><span class="n">ScoreFunction</span><span class="p">(</span><span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">score</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">float</span><span class="p">(</span><span class="n">score</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">))</span> <span class="o">==</span> <span class="mf">0.5</span>
+</pre></div>
+</div>
+<p>Tests without fixture arguments also run on each backend. Resolve
+<code class="docutils literal notranslate"><span class="pre">tmol_core.backend.get_backend()</span></code> inside helpers so they follow the active
+frontend. Put shared setup in fixtures or helper modules instead of importing
+one test file from another. For direct calls into core conformer generation,
+request the <code class="docutils literal notranslate"><span class="pre">conformer_execution</span></code> fixture. Under <code class="docutils literal notranslate"><span class="pre">tests/scientific/io/</span></code>,
+<code class="docutils literal notranslate"><span class="pre">build_context(atoms,</span> <span class="pre">**options)</span></code> prepares a reusable context on the selected
+device. Use <code class="docutils literal notranslate"><span class="pre">build_pose(atoms,</span> <span class="pre">context=context)</span></code> to build a pose on that
+device with hydrogen optimization off by default.</p>
+<p>For array or gradient checks, request <code class="docutils literal notranslate"><span class="pre">backend</span></code>. Use <code class="docutils literal notranslate"><span class="pre">backend.array(values)</span></code>
+to place inputs on the selected device, <code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare
+results and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code> to get NumPy energies and
+coordinate gradients. Pass renderer options such as <code class="docutils literal notranslate"><span class="pre">movable_blocks=mask</span></code>
+to the same helper. The term regression tests in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_term_baselines.py</span></code> use the same reference files for
+both frontends. Keep framework imports and autodiff details in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/execution.py</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu<span class="w"> </span>-v
+</pre></div>
+</div>
+<p>The default matrix includes <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code>, <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code>
+and <code class="docutils literal notranslate"><span class="pre">jax-cuda</span></code>. Unavailable runtimes and devices skip. Metal uses CPU tensors
+with offload enabled. The command-line option overrides <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS</span></code>.
+Use <code class="docutils literal notranslate"><span class="pre">--collect-only</span> <span class="pre">-q</span></code> to inspect case IDs and <code class="docutils literal notranslate"><span class="pre">-rs</span></code> to see skipped cases.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.jax_only</span></code> for JAX internals such as JIT tracing and
+<code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.cross_backend</span></code> for comparisons that load both frameworks in
+one test. Comparisons run once when both frameworks are selected. Keep
+PyTorch internals in <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code>, host-only tests in <code class="docutils literal notranslate"><span class="pre">tests/core/</span></code> and
+packaging checks in <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>. A JAX-only selection excludes the
+Torch suite from repository-wide discovery.</p>
+<p>In a source checkout, <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/native</span></code> checks shared kernel headers,
+dispatch limits and scalar interpolation without either frontend. Building
+the native probes uses a C++17 compiler and the <code class="docutils literal notranslate"><span class="pre">pybind11</span></code> headers from the
+development dependencies.
+Keep probes that need Torch headers in
+<code class="docutils literal notranslate"><span class="pre">tmol/tests/utility/test_cpp_extension.py</span></code>. Installed wheels omit the
+source-tree probes.</p>
+<p>Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.</p>
+</section>
+</section>
+
+
+                </article>
+              
+  <div class="page-feedback d-print-none" data-source="inline">
+    
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-inline">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-inline" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+  </div>
+  <dialog class="page-feedback-popup" data-source="popup" aria-label="Page feedback">
+    <div class="page-feedback-popup-body">
+      <button type="button" class="page-feedback-popup-close" aria-label="Close" title="Close">&times;</button>
+      
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-popup">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-popup" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+    </div>
+  </dialog>
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="jax.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">JAX frontend</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="examples_index.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Tutorials</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-constant-per-residue-type">Registering a constant per residue type</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#radial-atom-pairs">Radial atom pairs</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#hydrogen-bonds">Hydrogen bonds</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#water-mediated-pairs">Water-mediated pairs</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#bonded-and-single-channel-connection-scores">Bonded and single-channel connection scores</a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-fastrelax">Changing FastRelax</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#writing-a-shared-test">Writing a shared test</a></li>
+</ul>
+  </nav></div>
+
+  <div class="sidebar-secondary-item">
+
+  <div class="tocsection sourcelink">
+    <a href="_sources/shared_core.md.txt">
+      <i class="fa-solid fa-file-lines"></i> Show Source
+    </a>
+  </div>
+</div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="copyright">
+    
+      © Copyright 2018-2026, Institute for Protein Design.
+      <br/>
+    
+  </p>
+</div>
+      
+        <div class="footer-item">
+
+  <p class="sphinx-version">
+    Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 9.1.1.
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>
