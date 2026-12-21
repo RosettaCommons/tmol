@@ -93,14 +93,12 @@ def test_stock_term_contract(backend):
             from tmol_jax.score._native import register
 
             assert register(term._target)
-            if spec.family == "bonded" or (
-                spec.pair_layout and spec.pair_layout != "elec"
-            ):
+            if spec.family != "connection" and not spec.charged:
                 assert register(term._target + "_precise")
             if spec.family == "lk_ball":
                 assert register(term._target + "_weighted")
                 assert register(term._target + "_weighted_precise")
-            if spec.pair_layout == "elec":
+            if spec.charged or spec.family in ("backbone_torsion", "dunbrack"):
                 assert register(term._rotamer_target + "_precise")
             if spec.family == "connection":
                 assert register(f"tmol_{key}_rotamer_topology")

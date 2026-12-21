@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass, fields
 import numpy
+from tmol_core.chemical.bonds import native_bond_inputs
+from . import parameter_columns
+from .hbond import LK_BALL_TILE_FIELDS
 from .ljlk import (
     LJ_HBOND_FIELDS,
     LJLK_TYPE_FLAGS,
-    global_columns,
     lk_isotropic_coefficients,
     native_global_parameters,
 )
@@ -50,12 +52,16 @@ def native_lk_ball_type_parameters(parameters):
 
 
 def native_lk_ball_global_parameters(parameters):
-    return native_global_parameters(global_columns(parameters, LK_BALL_GLOBAL_FIELDS))
+    return native_global_parameters(
+        parameter_columns(parameters, LK_BALL_GLOBAL_FIELDS)
+    )
 
 
 def native_water_gen_global_parameters(parameters):
     """Water geometry fields; raw shared database angles are already radians."""
-    return native_global_parameters(global_columns(parameters, WATER_GEN_GLOBAL_FIELDS))
+    return native_global_parameters(
+        parameter_columns(parameters, WATER_GEN_GLOBAL_FIELDS)
+    )
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,19 @@ class LKBallBlockData:
 
 
 LK_BALL_SCORING_FIELDS = tuple(f.name for f in fields(LKBallBlockData))
+
+
+def water_tables(pbt, hb, global_params, torsions, bonds=None):
+    return (
+        *native_bond_inputs(pbt, bonds),
+        *parameter_columns(hb, ("is_hydrogen", *LK_BALL_TILE_FIELDS)),
+        global_params,
+        *torsions,
+    )
+
+
+def lk_ball_tables(lk, separation, global_params):
+    return separation, *parameter_columns(lk, LK_BALL_SCORING_FIELDS), global_params
 
 
 def prepare_lk_ball_block(

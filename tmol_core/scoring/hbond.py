@@ -10,6 +10,8 @@ from functools import cached_property
 import attr
 import numpy
 
+from tmol_core.chemical.bonds import native_bond_inputs
+from . import parameter_columns
 from .atom_types import (
     HYBRIDIZATION_NAMES,
     atom_type_lookup,
@@ -39,10 +41,17 @@ LK_BALL_TILE_FIELDS = (
 )
 
 
-def hbond_base_tiles(tiles):
-    """Select the geometric fields in native base-generation order."""
-    n_don, n_acc, donors, acceptors, _, _, hybridization = tiles
-    return n_don, n_acc, donors, acceptors, hybridization
+def hbond_tables(pbt, hb, bonds=None):
+    """Bond topology and tile metadata shared by scoring and base generation."""
+    hydrogen, *tiles = parameter_columns(hb, ("is_hydrogen", *HBOND_TILE_FIELDS))
+    separation = pbt.bond_separation if bonds is None else bonds["bond_separation"]
+    return (*native_bond_inputs(pbt, bonds), hydrogen, separation, *tiles)
+
+
+def hbond_base_inputs(tables):
+    """Base generation skips bond separation and the two parameter type indices."""
+    n_don, n_acc, donors, acceptors, _, _, hybridization = tables[8:]
+    return *tables[:7], n_don, n_acc, donors, acceptors, hybridization
 
 
 @dataclass

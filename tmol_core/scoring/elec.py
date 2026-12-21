@@ -279,13 +279,24 @@ class PackedElecParameters:
 
 
 def prepare_elec_block(
-    block_type, charges, representatives, rosetta_typed, previous=None
+    block_type,
+    charges,
+    representatives,
+    rosetta_typed,
+    *,
+    overrides=None,
+    chem_db=None,
+    previous=None,
 ):
     """Combine validated charge rows with chemistry and parameter-owned geometry.
 
     A previous geometry may be reused only when both representative indices and
     the generic/canonical atom-type convention match. Charges are always fresh.
     """
+    charges = partial_charges_for_block(
+        block_type, charges, overrides=overrides, chem_db=chem_db
+    )
+    representatives = representative_mapping_for_block(block_type, representatives)
     rosetta_typed = frozenset(rosetta_typed)
     if (
         previous is not None
@@ -365,11 +376,11 @@ def prepare_electrostatic_parameters(
     blocks = [
         prepare_elec_block(
             block,
-            partial_charges_for_block(
-                block, charges, overrides=override, chem_db=chem_db
-            ),
-            representative_mapping_for_block(block, representatives),
+            charges,
+            representatives,
             rosetta_typed,
+            overrides=override,
+            chem_db=chem_db,
         )
         for block, override in zip(block_types, charge_overrides)
     ]

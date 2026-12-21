@@ -27,18 +27,19 @@ def _header(terms):
             add("WATER_PAIR", key, kernel)
             continue
         if spec.family == "atom_pair":
-            charged = layout == "elec"
+            charged = spec.charged
             add("CHARGE_PAIR" if charged else "ATOM_PAIR", key, kernel, op)
             add("PAIR", key, kernel, op, "true" if charged else "false")
         elif spec.family == "hbond":
             add("HBOND", key, kernel, op)
         else:
-            extra = ()
+            add("EXACT", key, op)
             if spec.family == "connection":
-                extra = (spec.pose_name or key, int(spec.block_type_prefix))
-            add("EXACT", key, kernel, op, *extra)
-            if spec.family in ("bonded", "connection"):
-                add(spec.family.upper(), key, kernel, op, *extra)
+                add("CONNECTION", key, kernel, op, spec.pose_name or key)
+            elif spec.family == "bonded":
+                add("BONDED", key, kernel, op)
+            else:
+                add("TORSION", key, kernel, op)
 
     lines = ["#pragma once", "// Generated from tmol_core/scoring/channels.py"]
     for group, rows in groups.items():

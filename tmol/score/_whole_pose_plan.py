@@ -59,7 +59,7 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
 
 
 def _bonded_payload(module, key, ports):
-    start = 1 + NATIVE_SCORES[key].block_type_prefix
+    start = 1 + NATIVE_SCORES[key].connection_index
     params = module.term_parameters[start : module._movable_blocks_slot]
     table = _pad_dim1(_i32(params[0]), ports, -1)
     arrays = [_f_or_i32(t) for t in params[1:]]
