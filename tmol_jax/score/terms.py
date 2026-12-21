@@ -105,11 +105,6 @@ jax.tree_util.register_pytree_node(
 )
 
 
-# ---------------------------------------------------------------------------
-# Nonbonded (LJLK + Elec) & shared block neighbors
-# ---------------------------------------------------------------------------
-
-
 def _validate_native_connections(pbt):
     if pbt.max_n_conn > 12:
         raise NotImplementedError(
@@ -310,6 +305,18 @@ class _PairEnergyTerm(_NativeEnergyTerm):
     _block_slot = None
 
     @classmethod
+    def _bind_pair(cls, params, device, reach=None):
+        """Bind live or restored tables using the registered kernel's precision."""
+        register(cls._target)
+        gpu = device.platform == "gpu"
+        if cls._native.family == "hbond":
+            return PreciseTermState(params, gpu)
+        precise = gpu and cls._native.pair_layout != "elec"
+        if precise:
+            register(cls._target + "_precise")
+        return NonbondedState(params, reach, precise)
+
+    @classmethod
     def evaluate(cls, term_state, coords, *, neighbors=None):
         provided = cls.score_types_provided()
         values = _pair_energy(
@@ -348,11 +355,8 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
         layout = self._native.pair_layout
         topo = _radial_inputs(pose_stack)
         chem, reach = self._radial_tables(pose_stack)
-        register(self._target)
-        precise = layout != "elec" and pose_stack.coords.device.platform == "gpu"
-        if precise:
-            register(self._target + "_precise")
-        return NonbondedState((*topo, *radial_payload(layout, chem)), reach, precise)
+        params = (*topo, *radial_payload(layout, chem))
+        return self._bind_pair(params, pose_stack.coords.device, reach)
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
@@ -361,11 +365,6 @@ class ElecEnergyTerm(_IndependentNonbondedTerm):
 
 class LJLKEnergyTerm(LJLKOptions, _IndependentNonbondedTerm):
     _term_key = "ljlk"
-
-
-# ---------------------------------------------------------------------------
-# HBond & LKBall
-# ---------------------------------------------------------------------------
 
 
 def prepare_hbond_metadata(pbt, database):
@@ -447,11 +446,10 @@ class HBondEnergyTerm(_PairEnergyTerm):
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
-        register(self._target)
         params = self._prepared_pose(
             pose_stack, lambda: prepare_hbond(pose_stack, self.param_db)
         )
-        return PreciseTermState(params, pose_stack.coords.device.platform == "gpu")
+        return self._bind_pair(params, pose_stack.coords.device)
 
 
 def water_inputs(view):
@@ -464,7 +462,7 @@ def water_inputs(view):
     )
 
 
-def prepare_lk_ball(pose, database):
+def _lk_ball_parameters(pose, database):
     pbt, device = pose.packed_block_types, pose.coords.device
     topo = _pose_topology(pose)
     gp = database.scoring.ljlk.global_parameters
@@ -495,19 +493,18 @@ def prepare_lk_ball(pose, database):
         )
         return jax.device_put((prefix, suffix), device=device)
 
-    chem = prepared_palette(pbt, database, "lk_ball", build_chem, device=device)
-    return NonbondedState(
-        (
-            *water_inputs(topo),
-            topo.connections,
-            *chem[0],
-            topo.near_blocks,
-            topo.bondsep,
-            *chem[1],
-        ),
-        float(gp.max_dis),
-        device.platform == "gpu",
+    prefix, suffix = prepared_palette(
+        pbt, database, "lk_ball", build_chem, device=device
     )
+    params = (
+        *water_inputs(topo),
+        topo.connections,
+        *prefix,
+        topo.near_blocks,
+        topo.bondsep,
+        *suffix,
+    )
+    return params, float(gp.max_dis)
 
 
 class LKBallEnergyTerm(_PairEnergyTerm):
@@ -515,10 +512,10 @@ class LKBallEnergyTerm(_PairEnergyTerm):
     _block_slot = 3
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
-        register(self._target)
-        return self._prepared_pose(
-            pose_stack, lambda: prepare_lk_ball(pose_stack, self.param_db)
+        params, reach = self._prepared_pose(
+            pose_stack, lambda: _lk_ball_parameters(pose_stack, self.param_db)
         )
+        return self._bind_pair(params, pose_stack.coords.device, reach)
 
     @classmethod
     def weighted_energy(cls, term_state, coords, weights, *, neighbors=None):
@@ -531,11 +528,6 @@ class LKBallEnergyTerm(_PairEnergyTerm):
             weights=weights,
             block_slot=cls._block_slot,
         )
-
-
-# ---------------------------------------------------------------------------
-# Dunbrack
-# ---------------------------------------------------------------------------
 
 
 def prepare_dunbrack_parameters(database, *, table_indices=None, include_sampling=True):
@@ -663,11 +655,6 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
             + device_dunbrack_tables(tables, coord_dtype, dev)
             + native_parameters(blocks.values(), coord_dtype, dev)
         )
-
-
-# ---------------------------------------------------------------------------
-# Bonded, Backbone, Disulfide, Metal, NaTorsion, Ref
-# ---------------------------------------------------------------------------
 
 
 class _PaletteEnergyTerm(_NativeEnergyTerm):

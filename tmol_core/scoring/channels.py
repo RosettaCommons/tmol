@@ -208,6 +208,11 @@ def term_name(key):
     return TERM_CLASSES[key].removesuffix("EnergyTerm")
 
 
+TERM_KEY_BY_NAME = MappingProxyType({term_name(key): key for key in _TERMS})
+if len(TERM_KEY_BY_NAME) != len(_TERMS):
+    raise ValueError("Score terms must have distinct rendered names")
+
+
 class ResidueValue:
     """One coordinate-independent scalar per block type, shared by scoring and packing."""
 
@@ -264,9 +269,6 @@ class ScoreTerm:
 
     _score_type: type[Enum]
     _term_key: str | None = None
-    _class_name: str | None = None
-    _n_bodies: int | None = None
-    _takes_movable_blocks: bool | None = None
     preparation_settings: tuple = ()
 
     def __init_subclass__(cls, **kwargs):
@@ -297,8 +299,6 @@ class ScoreTerm:
 
     @classmethod
     def class_name(cls) -> str:
-        if cls._class_name is not None:
-            return cls._class_name
         if cls._term_key is None:
             raise NotImplementedError
         return term_name(cls._term_key)
@@ -310,15 +310,11 @@ class ScoreTerm:
         return [cls._score_type[name] for name in TERM_CHANNELS[cls._term_key]]
 
     def n_bodies(self) -> int:
-        if self._n_bodies is not None:
-            return self._n_bodies
         if self._term_key is None:
             raise NotImplementedError
         return TERM_N_BODIES[self._term_key]
 
     def takes_movable_blocks(self) -> bool:
-        if self._takes_movable_blocks is not None:
-            return self._takes_movable_blocks
         return self._term_key in MOVABLE_BLOCK_TERMS
 
     def set_options(self, options: dict) -> None:

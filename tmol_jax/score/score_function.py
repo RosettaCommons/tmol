@@ -18,13 +18,13 @@ from tmol_core.scoring.channels import (
     TERM_FOR_CHANNEL,
 )
 from tmol_core.scoring.plan import (
-    PLAN_BONDED_SPECS,
+    PLAN_BITS,
+    PLAN_BONDED_BITS,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
     PLAN_SPATIAL,
-    PLAN_SPEC_BY_KEY,
     PLAN_WEIGHT_NAMES,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
@@ -157,9 +157,6 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     return float(max(reaches)), topology, pose_block_neighbors
 
 
-_PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in FUSED_PAIR_TERMS)
-
-
 def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
     from tmol_jax.score.terms import _pose_topology
@@ -171,7 +168,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     by_key, extra = {}, []
     for term, state in entries:
         key = getattr(term, "_term_key", None)
-        if key in _PLAN_KEYS:
+        if key in PLAN_BITS and key not in FUSED_PAIR_TERMS:
             if key in ("lk_ball", "hbond", "ref") or has_params(state):
                 by_key[key] = (term, state)
         elif has_params(state):
@@ -206,9 +203,9 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
         payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
     if term_mask & PLAN_HBOND:
         payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]
-    for spec in PLAN_BONDED_SPECS:
-        if term_mask & spec.bit:
-            payloads[spec.bit] = by_key[spec.key][1].parameters[4:]
+    for key, bit in PLAN_BONDED_BITS.items():
+        if term_mask & bit:
+            payloads[bit] = by_key[key][1].parameters[4:]
 
     head, tail, flags = assemble_plan_operands(
         header=topo,

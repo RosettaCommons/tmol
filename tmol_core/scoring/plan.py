@@ -1,6 +1,5 @@
 """Common scoring arguments, native plan layout and weight order."""
 
-from dataclasses import dataclass
 from operator import attrgetter
 from typing import Any, NamedTuple
 
@@ -8,6 +7,7 @@ from tmol_core.scoring.channels import (
     FUSED_PAIR_TERMS,
     PAIR_LAYOUTS,
     TERM_CHANNELS,
+    TERM_KEY_BY_NAME,
     term_name,
 )
 
@@ -200,37 +200,23 @@ PLAN_TERM_PAYLOAD_LEN = (
 PLAN_DUNBRACK_DIH_OFFSET = 19
 
 
-@dataclass(frozen=True, slots=True)
-class PlanTermSpec:
-    """Declarative metadata for one stock term eligible for WholePosePlan."""
-
-    key: str
-    bit: int
-
-    @property
-    def channels(self) -> tuple[str, ...]:
-        return TERM_CHANNELS[self.key]
-
-
 # Native weight order. HBond precedes LK-ball here and follows it in the payload.
-PLAN_TERM_SPECS = (
-    *(PlanTermSpec(key, PLAN_LJLK_ELEC) for key in FUSED_PAIR_TERMS),
-    PlanTermSpec("hbond", PLAN_HBOND),
-    PlanTermSpec("lk_ball", PLAN_LK_BALL),
-    PlanTermSpec("cartbonded", PLAN_CARTBONDED),
-    PlanTermSpec("dunbrack", PLAN_DUNBRACK),
-    PlanTermSpec("backbone_torsion", PLAN_BACKBONE),
-    PlanTermSpec("genbonded", PLAN_GENBONDED),
-    PlanTermSpec("ref", 0),
-)
+PLAN_BITS = {
+    **dict.fromkeys(FUSED_PAIR_TERMS, PLAN_LJLK_ELEC),
+    "hbond": PLAN_HBOND,
+    "lk_ball": PLAN_LK_BALL,
+    "cartbonded": PLAN_CARTBONDED,
+    "dunbrack": PLAN_DUNBRACK,
+    "backbone_torsion": PLAN_BACKBONE,
+    "genbonded": PLAN_GENBONDED,
+    "ref": 0,
+}
 SPATIAL_TERMS = frozenset(PAIR_LAYOUTS)
-PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
-PLAN_SPEC_BY_CLASSNAME = {term_name(spec.key): spec for spec in PLAN_TERM_SPECS}
 FUSED_PAIR_NAMES = tuple(map(term_name, FUSED_PAIR_TERMS))
-PLAN_BONDED_SPECS = tuple(
-    spec for spec in PLAN_TERM_SPECS if spec.bit and not spec.bit & PLAN_SPATIAL
-)
-PLAN_WEIGHT_NAMES = tuple(name for spec in PLAN_TERM_SPECS for name in spec.channels)
+PLAN_BONDED_BITS = {
+    key: bit for key, bit in PLAN_BITS.items() if bit and not bit & PLAN_SPATIAL
+}
+PLAN_WEIGHT_NAMES = tuple(name for key in PLAN_BITS for name in TERM_CHANNELS[key])
 PLAN_WEIGHT_COUNT = len(PLAN_WEIGHT_NAMES)
 PLAN_WEIGHT_SLOT = {name: i for i, name in enumerate(PLAN_WEIGHT_NAMES)}
 
@@ -247,11 +233,11 @@ def split_plan_terms(entries):
         start, row = row, row + width
         if term is None:
             continue
-        spec = PLAN_SPEC_BY_CLASSNAME.get(name)
-        if spec is None or spec.key in by_key or width != len(spec.channels):
+        key = TERM_KEY_BY_NAME.get(name)
+        if key not in PLAN_BITS or key in by_key or width != len(TERM_CHANNELS[key]):
             extra.append((term, start, row))
         else:
-            by_key[spec.key] = (term, start)
+            by_key[key] = (term, start)
 
     # The fused kernel needs both partners even when one has zero weight.
     if not all(key in by_key for key in FUSED_PAIR_TERMS):
@@ -266,12 +252,12 @@ def compute_plan_mask_and_reach(present_keys, get_reach) -> tuple[int, float, in
     """Compute canonical WholePosePlan bitmask, max neighbor reach, and active count."""
     term_mask, reaches = 0, []
     fused = all(key in present_keys for key in FUSED_PAIR_TERMS)
-    for spec in PLAN_TERM_SPECS:
-        if spec.key not in present_keys or (spec.bit == PLAN_LJLK_ELEC and not fused):
+    for key, bit in PLAN_BITS.items():
+        if key not in present_keys or (bit == PLAN_LJLK_ELEC and not fused):
             continue
-        term_mask |= spec.bit
-        if spec.bit & PLAN_SPATIAL:
-            reach = get_reach(spec.key)
+        term_mask |= bit
+        if bit & PLAN_SPATIAL:
+            reach = get_reach(key)
             if reach is not None:
                 reaches.append(float(reach))
     return term_mask, max(reaches, default=0.0), term_mask.bit_count()
@@ -321,7 +307,7 @@ def plan_weight_slots(key_to_row: dict[str, int]) -> tuple[list[int], list[float
     """Map active term starting rows into the 21 canonical WholePosePlan weight slots."""
     src, msk = [0] * PLAN_WEIGHT_COUNT, [0.0] * PLAN_WEIGHT_COUNT
     for key, r0 in key_to_row.items():
-        for off, st_name in enumerate(PLAN_SPEC_BY_KEY[key].channels):
+        for off, st_name in enumerate(TERM_CHANNELS[key]):
             slot = PLAN_WEIGHT_SLOT[st_name]
             src[slot], msk[slot] = r0 + off, 1.0
     return src, msk
