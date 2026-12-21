@@ -78,7 +78,6 @@ from tmol_jax.score._native import (
     hbond_neighbor_reach,
     pose_arguments,
     precise_coordinate_energy,
-    register,
 )
 from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_palette
 
@@ -252,10 +251,6 @@ def prepare_nonbonded(pose, database, *, soft_repulsive=False):
     elec, elec_reach = _elec_chemistry(pose, database)
     params = (*topo, *fused_radial_tables(ljlk, elec))
     precise = pose.coords.device.platform == "gpu"
-    for target in ("tmol_nonbonded", "tmol_nonbonded_weighted"):
-        register(target)
-        if precise:
-            register(target + "_precise")
     return NonbondedState(params, max(lj_reach, elec_reach), precise)
 
 
@@ -266,7 +261,6 @@ def _pair_energy(
     params = state.parameters
     if weights is not None:
         target += "_weighted"
-        register(target)
         params += (jnp.asarray(weights, dtype=coords.dtype),)
         channels = 1
 
@@ -307,13 +301,10 @@ class _PairEnergyTerm(_NativeEnergyTerm):
     @classmethod
     def _bind_pair(cls, params, device, reach=None):
         """Bind live or restored tables using the registered kernel's precision."""
-        register(cls._target)
         gpu = device.platform == "gpu"
         if cls._native.family == "hbond":
             return PreciseTermState(params, gpu)
         precise = gpu and cls._native.pair_layout != "elec"
-        if precise:
-            register(cls._target + "_precise")
         return NonbondedState(params, reach, precise)
 
     @classmethod
@@ -360,11 +351,11 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
-    _term_key = "elec"
+    """Electrostatics with the charge-pair layout."""
 
 
 class LJLKEnergyTerm(LJLKOptions, _IndependentNonbondedTerm):
-    _term_key = "ljlk"
+    """Lennard-Jones and solvation with optional soft repulsion."""
 
 
 def prepare_hbond_metadata(pbt, database):
@@ -442,7 +433,6 @@ def prepare_hbond(pose, database, *, rotamers=None):
 
 class HBondEnergyTerm(_PairEnergyTerm):
     _block_slot = 2
-    _term_key = "hbond"
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
@@ -508,7 +498,6 @@ def _lk_ball_parameters(pose, database):
 
 
 class LKBallEnergyTerm(_PairEnergyTerm):
-    _term_key = "lk_ball"
     _block_slot = 3
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
@@ -581,7 +570,6 @@ def device_dunbrack_tables(tables, dtype, device):
 
 
 class DunbrackEnergyTerm(_NativeEnergyTerm):
-    _term_key = "dunbrack"
     _workspace_target = "tmol_dunbrack_energy"
     _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
     _precise_dimensions = classmethod(
@@ -648,7 +636,6 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
         )
         if not np.any(blocks["rotamer_table_set"] >= 0):
             return ()
-        register(self._target)
         dev = pbt.n_atoms.device
         return (
             native_parameters((atom_downstream_of_conn(pbt),), coord_dtype, dev)
@@ -704,7 +691,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
                     return ()
                 if self.validate is not None:
                     self.validate(indices, connections, host)
-            register(self._target)
             if bonded:
                 return PreciseTermState(
                     bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
@@ -717,7 +703,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
 
 
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
-    _term_key = "backbone_torsion"
     _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
     _precise_dimensions = classmethod(
         lambda cls, p, c: (c.shape[0], c.shape[0] * c.shape[1])
@@ -725,7 +710,6 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
-        register(self._target)
         dev = pose_stack.coords.device
 
         def prepare():
@@ -802,8 +786,6 @@ def na_packed_state(pbt, database, device):
 
 
 class NaTorsionEnergyTerm(EnergyTerm):
-    _term_key = "na_torsion"
-
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
 
@@ -826,7 +808,6 @@ class NaTorsionEnergyTerm(EnergyTerm):
                 pose_stack.coords.shape[1],
             )
             _, state = na_packed_state(pbt, self.param_db, pose_stack.coords.device)
-            register("tmol_na_torsion")
             return NaTorsionTermState(
                 jax.device_put(
                     tuple(

@@ -138,7 +138,6 @@ def _evaluate_whole_pose(coords, prepared, sum_terms, apply_weights, plan):
 
 
 def _prepare_shared_neighbors(pose_stack, entries, fused_state):
-    from tmol_jax.score._native import register
     from tmol_jax.score.terms import _pose_topology, pose_block_neighbors
 
     reaches = ([fused_state.reach] if fused_state is not None else []) + [
@@ -153,7 +152,6 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
             topo.first_rot_block_type,
             topo.n_atoms,
         )
-    register("tmol_pose_block_neighbors")
     return float(max(reaches)), topology, pose_block_neighbors
 
 

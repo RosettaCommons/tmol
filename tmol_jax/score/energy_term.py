@@ -86,13 +86,12 @@ class _NativeEnergyTerm(EnergyTerm):
 
     _workspace_target = None
 
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        if cls._native is not None:
-            cls._target = "tmol_" + (cls._native.pose_name or cls._term_key)
-            cls._rotamer_target = "tmol_rotamer_" + (
-                cls._native.rotamer_name or cls._term_key
-            )
+    @classmethod
+    def _bind_native(cls):
+        cls._target = "tmol_" + (cls._native.pose_name or cls._term_key)
+        cls._rotamer_target = "tmol_rotamer_" + (
+            cls._native.rotamer_name or cls._term_key
+        )
 
     @classmethod
     def _dimensions(cls, parameters, coords):

@@ -1,6 +1,7 @@
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
+from tmol_core.scoring.channels import bind_score_term
 from tmol_core.scoring.na_torsion_params import (
     NA_BLOCK_FIELDS,
     NA_NATIVE_PARAMETER_FIELDS,
@@ -35,6 +36,7 @@ _native_parameters = attrgetter(
 )
 
 
+@bind_score_term
 class NaTorsionEnergyTerm(EnergyTerm):
     """Score nucleic-acid backbone, sugar-pucker, and glycosidic torsions."""
 
@@ -60,8 +62,6 @@ class NaTorsionEnergyTerm(EnergyTerm):
         self._pose_annotation_key = AnnotationKey.from_sources(
             param_db.chemical, settings=(self.device,)
         )
-
-    _term_key = "na_torsion"
 
     def setup_block_type(
         self, block_type: RefinedResidueType

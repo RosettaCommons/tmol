@@ -109,10 +109,8 @@ class EnergyTerm(ScoreTerm):
 
         return getattr(tmol.score, TERM_CLASSES[key])
 
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        if cls._native is None:
-            return
+    @classmethod
+    def _bind_native(cls):
         # Bind once per registration so fusion can recognize the original calls.
         if cls._native.pair_layout:
             cls._score_ops = _ScoreKernels(

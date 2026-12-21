@@ -3,7 +3,7 @@
 import jax
 import numpy as np
 
-from tmol_jax.score._native import register
+from tmol_jax.score._native import ffi_call
 
 
 def resolve_device(device=None):
@@ -58,13 +58,7 @@ def validate_positive_int32(value, message: str) -> int:
 
 
 def stage(arguments, target, outputs, operation, extent=0, width=0, **attributes):
-    register(target)
-    return jax.ffi.ffi_call(
-        target,
-        outputs,
-        input_output_aliases=attributes.pop("aliases", None),
-        vmap_method="sequential",
-    )(
+    return ffi_call(target, outputs, aliases=attributes.pop("aliases", None))(
         *arguments,
         operation=np.int64(operation),
         extent=np.int64(extent),

@@ -689,7 +689,6 @@ TMOL_JAX_ENERGY(
 TMOL_JAX_KERNEL(tmol_dunbrack, DunbrackKernel);
 TMOL_JAX_KERNEL(tmol_dunbrack_precise, DunbrackPreciseKernel);
 TMOL_JAX_KERNEL(tmol_constraint_torsion, ConstraintTorsionKernel);
-TMOL_JAX_KERNEL(tmol_precise_torsion, PreciseTorsionKernel);
 TMOL_JAX_KERNEL(tmol_inverse_kinematics, InverseKinematicsKernel);
 TMOL_JAX_ENERGY(
     tmol_whole_pose_plan,

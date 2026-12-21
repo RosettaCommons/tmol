@@ -239,6 +239,19 @@ class ResidueValue:
         raise NotImplementedError
 
 
+def bind_score_term(cls):
+    """Bind a stock class by its registered name. Custom subclasses inherit it."""
+    key = TERM_KEY_BY_NAME[cls.__name__.removesuffix("EnergyTerm")]
+    cls._term_key = key
+    cls._native = NATIVE_SCORES.get(key)
+    if cls._native:
+        cls._execution_family = cls._native.family
+        cls._bind_native()
+    else:
+        cls._execution_family = "residue" if key in RESIDUE_SCORES else key
+    return cls
+
+
 def bind_score_terms(namespace, palette, residue):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
 
@@ -246,9 +259,10 @@ def bind_score_terms(namespace, palette, residue):
         module, cls = path.split(".")
         return getattr(import_module(f".{module}", __package__), cls)
 
-    for key, term in _TERMS.items():
+    for term in _TERMS.values():
         name, spec = term.name, term.native
         if name in namespace:
+            bind_score_term(namespace[name])
             continue
         if term.residue_value:
             bases = (preparation(term.residue_value), residue)
@@ -259,8 +273,8 @@ def bind_score_terms(namespace, palette, residue):
             bases = (palette, preparation(spec.preparation))
         else:
             continue
-        namespace[name] = type(
-            name, bases, {"__module__": namespace["__name__"], "_term_key": key}
+        namespace[name] = bind_score_term(
+            type(name, bases, {"__module__": namespace["__name__"]})
         )
 
 
@@ -270,16 +284,8 @@ class ScoreTerm:
     _score_type: type[Enum]
     _term_key: str | None = None
     preparation_settings: tuple = ()
-
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        cls._native = NATIVE_SCORES.get(cls._term_key)
-        if cls._native:
-            cls._execution_family = cls._native.family
-        elif cls._term_key in RESIDUE_SCORES:
-            cls._execution_family = "residue"
-        else:
-            cls._execution_family = cls._term_key
+    _native: NativeScore | None = None
+    _execution_family: str | None = None
 
     def _init_preparations(self, param_db):
         self.param_db = param_db

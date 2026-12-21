@@ -116,11 +116,7 @@ void constraint_candidate_fill_native(
   Ops<D>::template forall<launch_t>(mgr, source_rows.size(0), fill);
 }
 
-template <
-    bool DoublePrecision,
-    template <tmol::Device> class Ops,
-    tmol::Device D,
-    typename Real>
+template <template <tmol::Device> class Ops, tmol::Device D, typename Real>
 void launch_torsion_angle_native(
     ContextManager& mgr,
     TView<portable::Vec<Real, 3>, 2, D> coords,
@@ -131,21 +127,14 @@ void launch_torsion_angle_native(
   LAUNCH_BOX_128;
   Ops<D>::template forall_independent<launch_t>(
       mgr, count, [=] TMOL_DEVICE_FUNC(int i) {
-        using Compute = std::conditional_t<DoublePrecision, double, Real>;
-        portable::Vec<Compute, 3> local[4];
-        for (int atom = 0; atom < 4; ++atom)
-          for (int axis = 0; axis < 3; ++axis)
-            local[atom][axis] = coords[i][atom][axis];
-        auto res = score::common::dihedral_angle<Compute>::V_dV(
-            local[0], local[1], local[2], local[3]);
-        value[i] = Real(res.V);
+        auto res = score::common::dihedral_angle<Real>::V_dV(
+            coords[i][0], coords[i][1], coords[i][2], coords[i][3]);
+        value[i] = res.V;
         if (compute_derivs) {
-          for (int axis = 0; axis < 3; ++axis) {
-            deriv[i][0][axis] = Real(res.dV_dI[axis]);
-            deriv[i][1][axis] = Real(res.dV_dJ[axis]);
-            deriv[i][2][axis] = Real(res.dV_dK[axis]);
-            deriv[i][3][axis] = Real(res.dV_dL[axis]);
-          }
+          deriv[i][0] = res.dV_dI;
+          deriv[i][1] = res.dV_dJ;
+          deriv[i][2] = res.dV_dK;
+          deriv[i][3] = res.dV_dL;
         }
       });
 }

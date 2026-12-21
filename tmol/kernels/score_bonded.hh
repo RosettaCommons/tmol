@@ -1379,11 +1379,7 @@ struct RotamerNaTorsionStage : StageBase {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Constraint Torsion
-// ---------------------------------------------------------------------------
-template <bool DoublePrecision = false>
-struct TorsionKernel : KernelBase {
+struct ConstraintTorsionKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
 
   template <template <Device> class Ops, Device D, typename Real>
@@ -1400,12 +1396,9 @@ struct TorsionKernel : KernelBase {
     TView<Vec<Real, 3>, 2, D> deriv{};
     if (k.gradient) deriv = ref_view<Vec<Real, 3>, 2, D>(*k.gradient);
     ContextManager ctx;
-    score::constraint::potentials::
-        launch_torsion_angle_native<DoublePrecision, Ops, D, Real>(
-            ctx, xyz, value, deriv, k.gradient != nullptr);
+    score::constraint::potentials::launch_torsion_angle_native<Ops, D, Real>(
+        ctx, xyz, value, deriv, k.gradient != nullptr);
   }
 };
-using ConstraintTorsionKernel = TorsionKernel<false>;
-using PreciseTorsionKernel = TorsionKernel<true>;
 
 }  // namespace tmol::kernels

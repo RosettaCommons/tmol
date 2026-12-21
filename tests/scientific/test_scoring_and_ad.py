@@ -62,6 +62,8 @@ def test_stock_term_contract(backend):
         assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
+        assert term._is_stock
+        assert term._native is channels.NATIVE_SCORES.get(key)
         assert term.class_name() == channels.term_name(key)
         assert channels.TERM_KEY_BY_NAME[term.class_name()] == key
         assert (
@@ -74,6 +76,11 @@ def test_stock_term_contract(backend):
             else score.two_body_terms()
         )
         assert term in group
+        if backend.framework == "torch":
+            creators = api.score.ScoreTermFactory.creator_map
+            creator = creators[term.score_types()[0]]
+            assert creator.score_types() == term.score_types()
+            assert all(creators[st] is creator for st in term.score_types())
         spec = channels.NATIVE_SCORES.get(key)
         if spec is None:
             continue

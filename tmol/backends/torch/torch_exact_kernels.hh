@@ -828,7 +828,7 @@ std::vector<Tensor> torsion_angle_typed(const Tensor& coords_in) {
   auto dang = TPack<Vec<Real, 3>, 2, D>::empty({n, 4});
   ContextManager mgr;
   score::constraint::potentials::
-      launch_torsion_angle_native<false, KernelOps, D, Real>(
+      launch_torsion_angle_native<KernelOps, D, Real>(
           mgr, tv<Vec<Real, 3>, 2, D>(coords), ang.view, dang.view, true);
   return {ang.tensor, dang.tensor};
 }
@@ -1749,7 +1749,6 @@ struct ExactDispatch {
       int64_t op, const std::vector<Tensor>& args, int64_t i0, int64_t i1);
   static std::vector<Tensor> hbond_bases(
       bool compute_coords, const std::vector<Tensor>& a);
-  static Tensor gather_hbond_bases(const Tensor& coords, const Tensor& indices);
   static Tensor water_gen_fwd(
       const Tensor& rot_coords, const std::vector<Tensor>& a);
   static Tensor water_gen_bwd(
@@ -2127,27 +2126,6 @@ std::vector<Tensor> ExactDispatch<D>::hbond_bases(
             Int,
             false>(mgr, c);
     });
-  });
-}
-
-template <Device D>
-Tensor ExactDispatch<D>::gather_hbond_bases(
-    const Tensor& coords, const Tensor& indices) {
-  auto& mgr = shared_ctx_mgr();
-  return dispatch_float_ret<D>(coords, [&](auto real_tag) {
-    using Real = decltype(real_tag);
-    auto res = TPack<Vec<Real, 3>, 2, D>::empty({indices.size(0), 3});
-    score::hbond::potentials::HBondBasesCtxT<
-        score::common::TViewBinder<D>::template View,
-        Real,
-        int32_t>
-        c{};
-    c.rot_coords = TCAST(coords);
-    c.derived_atom_inds = TCAST(indices);
-    c.derived_coords = res.view;
-    score::hbond::potentials::
-        gather_hbond_bases<score::common::DeviceOperations, D, Real>(mgr, c);
-    return res.tensor;
   });
 }
 
