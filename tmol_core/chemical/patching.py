@@ -781,17 +781,13 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         # 2. add atoms
         newres.atoms = (*newres.atoms, *variant.add_atoms)
 
-        # 2b. add atom alias; a source name the base residue already aliases keeps
-        #     that meaning, since input names are read per name3 (1MWI D:7 AAB O3P)
-        claimed = {a.alt_name: a.name for a in res.atom_aliases}
-        newres.atom_aliases = (
-            *newres.atom_aliases,
-            *(
-                a
-                for a in variant.add_atom_aliases
-                if claimed.get(a.alt_name, a.name) == a.name
-            ),
-        )
+        # A patch cannot repurpose a real atom name or an existing alias.
+        if variant.add_atom_aliases:
+            claimed = {a.name for a in newres.atoms}
+            claimed.update(a.alt_name for a in res.atom_aliases)
+            newres.atom_aliases += tuple(
+                a for a in variant.add_atom_aliases if a.alt_name not in claimed
+            )
 
         # 3. add connections
         newconnections = []
