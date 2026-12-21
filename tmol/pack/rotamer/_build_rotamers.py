@@ -27,14 +27,12 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device
-from tmol_core.pack.chi import (  # noqa: F401
+from tmol_core.pack.chi import (
     chi4_by_defining_atom,
-    chi_moves_fourth_atom as _turns_its_fourth_atom,
     ring_chi_phi_c_corrections,
 )
-from tmol_core.pack.conformer_layout import (  # noqa: F401
+from tmol_core.pack.conformer_layout import (
     KINFOREST_FIELDS,
-    _load_rotamer_parents,
     compact_conformer_forest,
     construct_conformer_scans,
     prepare_conformer_layout,

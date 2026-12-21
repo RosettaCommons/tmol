@@ -8,17 +8,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import attr
 import numpy as np
 
-from tmol_core.pack.chi import (  # noqa: F401
+from tmol_core.pack.chi import (
     DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
     DEFAULT_CHI_SAMPLE_LIMIT,
-    apply_chi_sample_budget as _apply_chi_sample_budget,
-    budgeted_chi_samples as _budgeted_chi_samples,
     checked_sample_count,
-    chi_depths as _chi_depths,
-    chi_moving_roots as _chi_moving_roots,
     fixed_amino_acid_roots,
     is_fixed_amino_acid,
-    n_conformers as _n_conformers,
     sidechain_roots_for_chis as _sc_roots_for_chis,
 )
 from tmol_core.pack.conformer_merge import (

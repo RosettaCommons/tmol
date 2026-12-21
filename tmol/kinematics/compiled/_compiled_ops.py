@@ -33,10 +33,6 @@ def _calculate_ff_edge_delays(*tensors):
     return _bridge.kin_stencil(5, list(tensors), 0, 0)
 
 
-def _get_jump_atom_indices(*tensors):
-    return _bridge.kin_stencil(6, list(tensors), 0, 0)
-
-
 def _get_block_parent_connectivity_from_toposort(*tensors):
     return _bridge.kin_stencil(7, list(tensors), 0, 0)[0]
 
@@ -45,9 +41,6 @@ def _get_kinforest_scans_from_stencils(max_n_atoms, t0, t1, t2, t3, max_delay, *
     return _bridge.kin_stencil(
         8, [t0, t1, t2, t3, *rest], int(max_n_atoms), int(max_delay)
     )
-
-
-_get_kinforest_scans_from_stencils2 = _get_kinforest_scans_from_stencils
 
 
 def _minimizer_map_from_movemap(kinforest_id, max_n_atoms, *rest):

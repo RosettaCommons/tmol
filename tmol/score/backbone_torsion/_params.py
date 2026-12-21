@@ -1,4 +1,3 @@
-from tmol_core.scoring.torsion_ownership import _omega_connection  # noqa: F401
 import attr
 
 import numpy

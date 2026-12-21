@@ -2,6 +2,7 @@
 
 from importlib import import_module
 from inspect import Parameter, signature
+from typing import get_type_hints
 import subprocess
 import sys
 import textwrap
@@ -29,7 +30,11 @@ def test_score_helpers_accept_an_explicit_instance(
 def test_score_helpers_keep_their_public_annotations():
     """Include the methods inherited by dynamically registered terms."""
     from tmol import score
+    from tmol.pack import RotamerSet
     from tmol_core.scoring.channels import TERM_CLASSES
+
+    hints = get_type_hints(score.ScoreFunction.render_rotamer_scoring_module)
+    assert hints["rotamer_set"] is RotamerSet
 
     def check(helper):
         sig = signature(helper)

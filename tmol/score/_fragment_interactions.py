@@ -7,12 +7,10 @@ import torch
 
 from tmol_core.io.split_block_mapping import SplitBlockMapping
 from tmol.types._torch import Tensor
-from tmol_core.scoring.fragment_interactions import (  # noqa: F401
+from tmol_core.scoring.fragment_interactions import (
     FragmentInteractionScores,
     FragmentRecord,
     _LegacyFragmentMapping,
-    _LegacyFragmentRecord,
-    _NormalizedFragmentRecord,
     fragment_mapping_plan,
     fragments_per_chunk,
     validate_fragment_interaction_request,

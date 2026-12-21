@@ -23,11 +23,8 @@ from tmol.utility import resolve_device
 from tmol_core.io.canonical import declared_metal_connections
 from tmol_core.io.canonical_ordering import (  # noqa: F401
     CanonicalOrdering as CoreCanonicalOrdering,
-    CysSpecialCaseIndices,
     HisSpecialCaseIndices,
-    PolymerConnectionIndices,
     only_coordinates_a_metal as _only_coordinates_a_metal,
-    ordered_set,
 )
 from tmol_core.io.chain_deduction import (
     chain_indices_for_pose as _chain_inds_for_pose_stack,

@@ -51,10 +51,7 @@ from tmol_core.io.atom37 import (
     raise_missing_mainchain_coords,
     validate_atom37_shape,
 )
-from tmol_core.io.atom_array import (  # noqa: F401
-    covalent_bonds_from_biotite as _covalent_bonds_from_biotite,
-    is_metal as _is_metal,
-)
+from tmol_core.io.atom_array import is_metal as _is_metal
 from tmol_core.io.atomworks_encoding import (  # noqa: F401
     ATOMWORKS_ATOM37_NAMES,
     ATOMWORKS_NAME3S,
@@ -66,10 +63,6 @@ from tmol_core.io.atomworks_encoding import (  # noqa: F401
 )
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
-from tmol_core.io.canonical_atom_mapping import (  # noqa: F401
-    map_atoms_to_canonical as _map_atoms_to_canonical,
-)
-from tmol_core.io.extended import EXTENDED_BACKBONE_TORSIONS  # noqa: F401
 from tmol_core.io.optimize_hydrogens import (
     format_missing_heavy_atoms_for_pose,
     format_missing_ligand_atoms_error,
@@ -78,7 +71,6 @@ from tmol_core.io.optimize_hydrogens import (
 )
 from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 from tmol_core.io.structure_export import (
-    atom_array_from_canonical_fields,
     atom_array_from_pose_stack as _core_atom_array_from_pose_stack,
 )
 from tmol_core.io.structure_io import (  # noqa: F401
@@ -1157,19 +1149,6 @@ def _derived_types_for_param_db(
 
 
 @_validate_args
-def _biotite_from_canonical_form(
-    cf: CanonicalForm,
-    co: CanonicalOrdering | None = None,
-    include_virtual_atoms: bool = False,
-) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    return atom_array_from_canonical_fields(
-        cf.as_dict(),
-        co if co is not None else _canonical_ordering_for_biotite(),
-        include_virtual_atoms=include_virtual_atoms,
-    )
-
-
-@_validate_args
 def atom_array_from_pose_stack(
     pose_stack: PoseStack,
     canonical_ordering: CanonicalOrdering | None = None,
@@ -1506,27 +1485,6 @@ def atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple:
 
 
 # ---- Sequence construction ----
-
-
-def _create_pose_stack_from_sequences(
-    seqs,
-    packed_block_types: Optional[PackedBlockTypes] = None,
-    device: Optional[torch.device] = None,
-    param_db=None,
-    termini: bool = True,
-    context: Optional[PoseBuildContext] = None,
-    return_context: bool = False,
-):
-    return _extended.create_pose_stack_from_sequences(
-        seqs,
-        packed_block_types=packed_block_types,
-        device=device,
-        param_db=param_db,
-        termini=termini,
-        context=context,
-        return_context=return_context,
-        backend="torch",
-    )
 
 
 def extended_pose_stack_from_sequences(
