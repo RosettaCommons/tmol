@@ -9,7 +9,6 @@ from tmol_core.chemical.restypes import BondType as ChemBondType
 from tmol_core.chemical.bond_orders import _chemical_bond_orders
 from tmol_core.chemical import _site_connections
 from tmol_core.io.atom_array import template_array as _template_array
-from tmol_core.io.atomworks_reader import _renumbered_decreasing_chains
 
 
 def _with_metals_rejoined(structure, block_for_atom, origins):
@@ -131,6 +130,8 @@ def _renumbered_for_cif(structure):
     biotite reads a label_seq_id of -1 as missing, and atomworks rejects numbering
     that decreases within a chain: the first is shifted to start at 1, the second 1..N.
     """
+    from tmol_core.io.atomworks_reader import _renumbered_decreasing_chains
+
     template = _template_array(structure)
     res_id, ins_code, decreasing = _renumbered_decreasing_chains(template)
     reasons = dict.fromkeys(decreasing, "numbering that decreases within a chain")

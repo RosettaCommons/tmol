@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 import hashlib
+from importlib.metadata import version
 import json
 from pathlib import Path
 import shlex
@@ -12,6 +13,10 @@ import subprocess
 import jax
 from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
+
+# Older XLA runtimes can reject handlers built with newer jaxlib FFI headers.
+# A minimum version specifier cannot include a local build suffix.
+JAXLIB_VERSION = version("jaxlib").partition("+")[0]
 
 
 class NativeBuildExt(build_ext):
@@ -103,6 +108,7 @@ class NativeBuildExt(build_ext):
             "command": command,
             "commands": commands,
             "jax_version": jax.__version__,
+            "jaxlib_version": JAXLIB_VERSION,
             "library_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
         }
         (output.parent / ("build-cuda.json" if cuda else "build-cpu.json")).write_text(
@@ -124,6 +130,7 @@ setup(
     cmdclass={"build_ext": NativeBuildExt},
     install_requires=[
         "jax>=0.11.2",
+        f"jaxlib>={JAXLIB_VERSION}",
         f"tmol-jax=={Path('VERSION').read_text().strip()}",
     ],
 )

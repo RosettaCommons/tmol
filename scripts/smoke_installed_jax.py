@@ -24,8 +24,12 @@ def main():
     if args.manifest:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from jax_release_manifest import verify_installed
+        import tmol_jax_native
 
         verify_installed(json.loads(args.manifest.read_text()))
+        requirements = metadata.requires("tmol-jax-native")
+        for build in tmol_jax_native.build_info()["builds"].values():
+            assert f"jaxlib>={build['jaxlib_version']}" in requirements
 
     if args.expect_no_torch:
         assert util.find_spec("torch") is None, "Torch leaked into JAX-only install"

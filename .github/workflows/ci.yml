@@ -149,6 +149,21 @@ jobs:
           CPU_PYTEST_WORKERS: ${{ matrix.test_workers }}
         run: .github/ci/run_cpu_tests.sh
 
+      - name: Compare PyTorch and JAX on CPU
+        if: matrix.platform == 'linux-x86_64'
+        env:
+          JAX_ENABLE_X64: "true"
+          OMP_NUM_THREADS: "1"
+        run: |
+          source .venv/bin/activate
+          uv pip install 'jax>=0.11.2'
+          python scripts/build_packages.py jax --no-isolation --outdir .venv/jax-dist
+          uv pip install .venv/jax-dist/*.whl
+          # Source imports need the tables from the installed wheel.
+          TMOL_JAX_DATABASE=$(python -I -c 'from tmol_jax.database import default_directory; print(default_directory())')
+          export TMOL_JAX_DATABASE
+          python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -13,7 +13,6 @@ import torch
 from tmol.chemical import ResidueTypeSet
 from tmol.database import ParameterDatabase
 from tmol_core.chemical import GEOMETRY_NAMES
-from tmol_core.io.alternates import _records_with_one_alternate
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from tmol_core.pose.pose_stack import PoseStack
@@ -234,6 +233,8 @@ def _canonical_form_from_pdb(
     residue_end: Optional[int] = None,
     res_not_connected: Optional[Tensor[torch.bool][:, :, 2]] = None,
 ) -> CanonicalForm:
+    from tmol_core.io.alternates import _records_with_one_alternate
+
     atom_records = _records_with_one_alternate(_parse_pdb(pdb_lines_or_fname))
     if residue_start is not None or residue_end is not None:
         atom_records = _select_atom_records_res_subset(
