@@ -1,5 +1,6 @@
 """Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
+from operator import attrgetter
 from typing import NamedTuple
 
 import jax
@@ -166,18 +167,30 @@ def pose_block_neighbors(coords, topology, reach, movable_blocks=None):
     return compute(coords)
 
 
-def _radial_inputs(pose):
+radial_rotamer_inputs = attrgetter(
+    "coord_offset_for_rot",
+    "block_ind_for_rot",
+    "pose_for_rot",
+    "block_type_ind_for_rot",
+    "first_rot_block_type",
+    "rot_offset_for_block",
+)
+
+
+def _radial_inputs(pose, rotamers):
     t = _pose_topology(pose)
-    return (
-        t.coord_offset_for_rot,
-        t.rot_offset_for_block,
-        t.block_ind_for_rot,
-        t.pose_for_rot,
-        t.first_rot_block_type,
-        t.near_blocks,
-        t.bondsep,
-        t.n_atoms,
+    indices = (
+        (
+            t.coord_offset_for_rot,
+            t.rot_offset_for_block,
+            t.block_ind_for_rot,
+            t.pose_for_rot,
+            t.first_rot_block_type,
+        )
+        if rotamers is None
+        else radial_rotamer_inputs(rotamers)
     )
+    return (*indices, t.near_blocks, t.bondsep, t.n_atoms)
 
 
 def _elec_chemistry(pose, database):
@@ -231,8 +244,8 @@ def _ljlk_chemistry(pose, database, soft_repulsive):
     return (*arrays, soft if soft_repulsive else standard), reach
 
 
-def prepare_nonbonded(pose, database, *, soft_repulsive=False):
-    topo = _radial_inputs(pose)
+def prepare_nonbonded(pose, database, *, soft_repulsive=False, rotamers=None):
+    topo = _radial_inputs(pose, rotamers)
     ljlk, lj_reach = _ljlk_chemistry(pose, database, soft_repulsive)
     elec, elec_reach = _elec_chemistry(pose, database)
     params = (*topo, *fused_radial_tables(ljlk, elec))
@@ -241,7 +254,15 @@ def prepare_nonbonded(pose, database, *, soft_repulsive=False):
 
 
 def _pair_energy(
-    target, coords, state, channels, *, neighbors, weights=None, block_slot=None
+    target,
+    coords,
+    state,
+    channels,
+    *,
+    neighbors,
+    weights=None,
+    block_slot=None,
+    fixed_reach=False,
 ):
     """Call a pair kernel with optional channel weights and shared neighbors."""
     params = state.parameters
@@ -266,7 +287,7 @@ def _pair_energy(
         channels=channels,
         dimensions=dims if block_slot is None else with_atoms,
         precise_dimensions=with_atoms,
-        attributes=None if state.reach is None else {"reach": np.float64(state.reach)},
+        attributes=None if fixed_reach else {"reach": np.float64(state.reach)},
     )
 
 
@@ -277,17 +298,25 @@ def nonbonded_energy(coords, state, weights=None, *, neighbors=None):
 
 
 class _PairEnergyTerm(_NativeEnergyTerm):
-    _reach = staticmethod(lambda state: state.reach)
     _block_slot = None
 
-    @classmethod
-    def _bind_pair(cls, params, device, reach=None):
-        """Bind live or restored tables using the registered kernel's precision."""
-        # Hydrogen bonds use their native cutoff and take no reach attribute.
-        precise = device.platform == "gpu" and not cls._native.charged
-        return PreciseTermState(
-            params, precise, None if cls._native.family == "hbond" else reach
+    def setup_for_pose_stack(self, pose_stack, pbt=None):
+        def prepare():
+            return self._pair_parameters(pose_stack, None)
+
+        # Radial tables carry their own cache key, including charge overrides.
+        params, reach = (
+            prepare()
+            if self._native.family == "atom_pair"
+            else self._prepared_pose(pose_stack, prepare)
         )
+        return self._bind_pair(params, pose_stack.coords.device, reach)
+
+    @classmethod
+    def _bind_pair(cls, params, device, reach):
+        """Bind live or restored tables using the registered kernel's precision."""
+        precise = device.platform == "gpu" and not cls._native.charged
+        return PreciseTermState(params, precise, reach)
 
     @classmethod
     def evaluate(cls, term_state, coords, *, neighbors=None):
@@ -299,6 +328,8 @@ class _PairEnergyTerm(_NativeEnergyTerm):
             len(provided),
             neighbors=neighbors,
             block_slot=cls._block_slot,
+            # HBond uses the native cutoff and takes no reach attribute.
+            fixed_reach=cls._native.family == "hbond",
         )
         return (
             {provided[0]: values} if len(provided) == 1 else dict(zip(provided, values))
@@ -315,10 +346,10 @@ class _IndependentNonbondedTerm(_PairEnergyTerm):
             return chem, reach
         return _ljlk_chemistry(pose_stack, self.param_db, self.soft_repulsive)
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        topo = _radial_inputs(pose_stack)
-        chem, reach = self._radial_tables(pose_stack)
-        return self._bind_pair((*topo, *chem), pose_stack.coords.device, reach)
+    def _pair_parameters(self, pose, rotamers):
+        topo = _radial_inputs(pose, rotamers)
+        chem, reach = self._radial_tables(pose)
+        return (*topo, *chem), reach
 
 
 class ElecEnergyTerm(_IndependentNonbondedTerm):
@@ -352,116 +383,109 @@ def prepare_bond_metadata(pbt):
     )
 
 
-def prepare_hbond(pose, database, *, rotamers=None):
-    pbt, device = pose.packed_block_types, pose.coords.device
-    topo = _pose_topology(pose)
-
-    def build_chem():
-        _, hb = prepare_hbond_metadata(pbt, database)
-        bonds = prepare_bond_metadata(pbt)
-        params = native_hbond_parameters(database.chemical, database.scoring.hbond)
-        return jax.device_put(
-            (
-                hbond_tables(pbt, hb, bonds),
-                params["pair_param_table"],
-                np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
-                params["global_param_table"],
-            ),
-            device=device,
-        )
-
-    tables, *params = prepared_palette(
-        pbt, database, "hbond", build_chem, device=device
-    )
-    if rotamers is None:
-        view, extra = topo, ()
-        n_coords = pose.coords.shape[0] * pose.coords.shape[1]
-    else:
-        view = rotamers
-        extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
-        n_coords = rotamers.coords.shape[0]
-    base = (*rotamer_indices(view), topo.connections)
-    inds = dlpack_call_ffi(
-        "tmol_hbond_base_indices",
-        (*base, *hbond_base_inputs(tables), *extra),
-        jax.ShapeDtypeStruct((n_coords, 3), np.int32),
-        attrs={"operation": int(rotamers is not None), "extent": n_coords, "width": 0},
-    )
-    layout = (*base, topo.near_blocks, topo.bondsep)
-    return (*layout, *tables, *params, inds, *extra)
-
-
 class HBondEnergyTerm(_PairEnergyTerm):
     _block_slot = 2
-    _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        params = self._prepared_pose(
-            pose_stack, lambda: prepare_hbond(pose_stack, self.param_db)
+    def _pair_parameters(self, pose, rotamers):
+        database = self.param_db
+        pbt, device = pose.packed_block_types, pose.coords.device
+        topo = _pose_topology(pose)
+
+        def build_chem():
+            _, hb = prepare_hbond_metadata(pbt, database)
+            bonds = prepare_bond_metadata(pbt)
+            params = native_hbond_parameters(database.chemical, database.scoring.hbond)
+            return jax.device_put(
+                (
+                    hbond_tables(pbt, hb, bonds),
+                    params["pair_param_table"],
+                    np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
+                    params["global_param_table"],
+                ),
+                device=device,
+            )
+
+        tables, *params = prepared_palette(
+            pbt, database, "hbond", build_chem, device=device
         )
-        return self._bind_pair(params, pose_stack.coords.device)
-
-
-def water_inputs(view):
-    return (
-        view.coord_offset_for_rot,
-        view.pose_for_rot,
-        view.block_ind_for_rot,
-        view.first_rot_block_type,
-        view.rot_offset_for_block,
-    )
-
-
-def _lk_ball_parameters(pose, database):
-    pbt, device = pose.packed_block_types, pose.coords.device
-    topo = _pose_topology(pose)
-    gp = database.scoring.ljlk.global_parameters
-
-    def build_chem():
-        def meta():
-            hb_b, hb_p = prepare_hbond_metadata(pbt, database)
-            lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
-            return hb_p, lk
-
-        hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
-        bonds = prepare_bond_metadata(pbt)
-        prefix = water_tables(
-            pbt,
-            hb,
-            native_water_gen_global_parameters(gp),
-            (
-                np.asarray(getattr(gp, name), np.float32)
-                for name in WATER_TORSION_FIELDS
-            ),
-            bonds,
+        if rotamers is None:
+            view, extra = topo, ()
+            n_coords = pose.coords.shape[0] * pose.coords.shape[1]
+        else:
+            view = rotamers
+            extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
+            n_coords = rotamers.coords.shape[0]
+        base = (*rotamer_indices(view), topo.connections)
+        inds = dlpack_call_ffi(
+            "tmol_hbond_base_indices",
+            (*base, *hbond_base_inputs(tables), *extra),
+            jax.ShapeDtypeStruct((n_coords, 3), np.int32),
+            attrs={
+                "operation": int(rotamers is not None),
+                "extent": n_coords,
+                "width": 0,
+            },
         )
-        suffix = lk_ball_tables(
-            lk, bonds["bond_separation"], native_lk_ball_global_parameters(gp)
-        )
-        return jax.device_put((prefix, suffix), device=device)
+        layout = (*base, topo.near_blocks, topo.bondsep)
+        return (*layout, *tables, *params, inds, *extra), hbond_neighbor_reach()
 
-    prefix, suffix = prepared_palette(
-        pbt, database, "lk_ball", build_chem, device=device
-    )
-    params = (
-        *water_inputs(topo),
-        topo.connections,
-        *prefix,
-        topo.near_blocks,
-        topo.bondsep,
-        *suffix,
-    )
-    return params, float(gp.max_dis)
+
+water_inputs = attrgetter(
+    "coord_offset_for_rot",
+    "pose_for_rot",
+    "block_ind_for_rot",
+    "first_rot_block_type",
+    "rot_offset_for_block",
+)
 
 
 class LKBallEnergyTerm(_PairEnergyTerm):
     _block_slot = 3
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        params, reach = self._prepared_pose(
-            pose_stack, lambda: _lk_ball_parameters(pose_stack, self.param_db)
+    def _pair_parameters(self, pose, rotamers):
+        database = self.param_db
+        pbt, device = pose.packed_block_types, pose.coords.device
+        topo = _pose_topology(pose)
+        gp = database.scoring.ljlk.global_parameters
+
+        def build_chem():
+            def meta():
+                hb_b, hb_p = prepare_hbond_metadata(pbt, database)
+                lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
+                return hb_p, lk
+
+            hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
+            bonds = prepare_bond_metadata(pbt)
+            prefix = water_tables(
+                pbt,
+                hb,
+                native_water_gen_global_parameters(gp),
+                (
+                    np.asarray(getattr(gp, name), np.float32)
+                    for name in WATER_TORSION_FIELDS
+                ),
+                bonds,
+            )
+            suffix = lk_ball_tables(
+                lk, bonds["bond_separation"], native_lk_ball_global_parameters(gp)
+            )
+            return jax.device_put((prefix, suffix), device=device)
+
+        prefix, suffix = prepared_palette(
+            pbt, database, "lk_ball", build_chem, device=device
         )
-        return self._bind_pair(params, pose_stack.coords.device, reach)
+        view = topo if rotamers is None else rotamers
+        params = (
+            *water_inputs(view),
+            topo.connections,
+            *prefix,
+            topo.near_blocks,
+            topo.bondsep,
+            *suffix,
+        )
+        if rotamers is not None:
+            params += (rotamers.block_type_ind_for_rot, rotamers.group_for_block)
+        return params, float(gp.max_dis)
 
     @classmethod
     def weighted_energy(cls, term_state, coords, weights, *, neighbors=None):

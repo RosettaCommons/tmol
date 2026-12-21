@@ -50,12 +50,23 @@ inline size_t rotamer_elec_gradient_bytes(size_t atoms) {
 template <Device D, typename Real>
 struct NonbondedPrefix {
   using I = int32_t;
-  int64_t poses, atoms, blocks, rots, ports, types;
+  int64_t poses, atoms, blocks, rots;
   TView<Vec<Real, 3>, 1, D> xyz;
   TView<I, 1, D> coord_offset, block_ind, pose_ind, type_ind, type_n_atoms;
-  TView<I, 2, D> rot_offset, first_type;
+  TView<I, 2, D> block_offset, first_type;
   TView<I, 4, D> near_blocks;
   TView<int8_t, 5, D> bondsep;
+
+  void bind_topology(Views<D> in) {
+    near_blocks = in.template v<I, 4>(0, {poses, blocks, -1, 2});
+    auto slots = near_blocks.size(2);
+    bondsep = in.template v<int8_t, 5>(1, {poses, blocks, slots, -1, -1});
+    auto ports = bondsep.size(3);
+    check(
+        slots > 0 && ports <= 12 && bondsep.size(4) == ports,
+        "invalid native nonbonded connection layout");
+    type_n_atoms = in.template v<I, 1>(2, {-1});
+  }
 };
 
 template <Device D, typename Real>
@@ -67,53 +78,34 @@ NonbondedPrefix<D, Real> bind_nonbonded_pose(
       has_nb || k.a.size() == base_operands,
       "invalid native nonbonded operand count");
   Views<D> in{k.a};
+  NonbondedPrefix<D, Real> p{};
   auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
-  auto poses = coords.size(0), atoms = coords.size(1);
-  auto first_type = in.template v<I, 2>(5, {poses, -1});
-  auto blocks = first_type.size(1);
-  auto rots = score::common::checked_dispatch_product(
-      poses, blocks, "nonbonded blocks");
-  auto natoms =
-      score::common::checked_dispatch_product(poses, atoms, "nonbonded atoms");
-  auto coord_off = in.template v<I, 1>(1, {rots});
-  auto rot_off = in.template v<I, 2>(2, {poses, blocks});
-  auto block_ind = in.template v<I, 1>(3, {rots});
-  auto pose_ind = in.template v<I, 1>(4, {rots});
-  auto near = in.template v<I, 4>(6, {poses, blocks, -1, 2});
-  auto slots = near.size(2);
-  auto bondsep = in.template v<int8_t, 5>(7, {poses, blocks, slots, -1, -1});
-  auto ports = bondsep.size(3);
-  check(
-      slots > 0 && ports <= 12 && bondsep.size(4) == ports,
-      "invalid native nonbonded connection layout");
-  auto type_n = in.template v<I, 1>(8, {-1});
+  p.poses = coords.size(0);
+  p.atoms = coords.size(1);
+  p.first_type = in.template v<I, 2>(5, {p.poses, -1});
+  p.blocks = p.first_type.size(1);
+  p.rots = score::common::checked_dispatch_product(
+      p.poses, p.blocks, "nonbonded blocks");
+  auto natoms = score::common::checked_dispatch_product(
+      p.poses, p.atoms, "nonbonded atoms");
+  p.xyz = contiguous_view<Vec<Real, 3>, 1, D>(k.a[0].data, {natoms});
+  p.coord_offset = in.template v<I, 1>(1, {p.rots});
+  p.block_offset = in.template v<I, 2>(2, {p.poses, p.blocks});
+  p.block_ind = in.template v<I, 1>(3, {p.rots});
+  p.pose_ind = in.template v<I, 1>(4, {p.rots});
+  p.type_ind = contiguous_view<I, 1, D>(k.a[5].data, {p.rots});
+  p.bind_topology(in.tail(6));
   auto dtype = ElemSpec<Real>::dtype;
   if (channels == 1) {
-    require_shape(k.energy, dtype, {poses});
-    if (k.gradient) require_shape(*k.gradient, dtype, {poses, atoms, 3});
+    require_shape(k.energy, dtype, {p.poses});
+    if (k.gradient) require_shape(*k.gradient, dtype, {p.poses, p.atoms, 3});
   } else {
-    require_shape(k.energy, dtype, {channels, poses});
+    require_shape(k.energy, dtype, {channels, p.poses});
     if (k.gradient)
-      require_shape(*k.gradient, dtype, {channels, poses, atoms, 3});
+      require_shape(*k.gradient, dtype, {channels, p.poses, p.atoms, 3});
   }
-  if (has_nb) validate_pose_neighbors(k.a[k.a.size() - 1], poses, blocks);
-  return {
-      poses,
-      atoms,
-      blocks,
-      rots,
-      ports,
-      type_n.size(0),
-      contiguous_view<Vec<Real, 3>, 1, D>(k.a[0].data, {natoms}),
-      coord_off,
-      block_ind,
-      pose_ind,
-      contiguous_view<I, 1, D>(k.a[5].data, {rots}),
-      type_n,
-      rot_off,
-      first_type,
-      near,
-      bondsep};
+  if (has_nb) validate_pose_neighbors(k.a[base_operands], p.poses, p.blocks);
+  return p;
 }
 
 template <Device D, typename Real>
@@ -132,134 +124,35 @@ NonbondedPrefix<D, Real> bind_rotamer_nonbonded(
           && reach > 0,
       "invalid sparse nonbonded operands");
   Views<D> in{s.a};
-  auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
-  auto coord_off = in.template v<I, 1>(1, {-1});
-  auto atoms = xyz.size(0), rots = coord_off.size(0);
-  auto block_ind = in.template v<I, 1>(2, {rots});
-  auto pose_ind = in.template v<I, 1>(3, {rots});
-  auto type_ind = in.template v<I, 1>(4, {rots});
-  auto first_type = in.template v<I, 2>(5, {-1, -1});
-  auto poses = first_type.size(0), blocks = first_type.size(1);
-  auto rot_off = in.template v<I, 2>(6, {poses, blocks});
-  auto near = in.template v<I, 4>(7, {poses, blocks, -1, 2});
-  auto slots = near.size(2);
-  auto bondsep = in.template v<int8_t, 5>(8, {poses, blocks, slots, -1, -1});
-  auto ports = bondsep.size(3);
-  check(
-      slots > 0 && ports <= 12 && bondsep.size(4) == ports,
-      "invalid sparse connection layout");
-  auto type_n = in.template v<I, 1>(9, {-1});
+  NonbondedPrefix<D, Real> p{};
+  p.xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
+  p.coord_offset = in.template v<I, 1>(1, {-1});
+  p.atoms = p.xyz.size(0);
+  p.rots = p.coord_offset.size(0);
+  p.block_ind = in.template v<I, 1>(2, {p.rots});
+  p.pose_ind = in.template v<I, 1>(3, {p.rots});
+  p.type_ind = in.template v<I, 1>(4, {p.rots});
+  p.first_type = in.template v<I, 2>(5, {-1, -1});
+  p.poses = p.first_type.size(0);
+  p.blocks = p.first_type.size(1);
+  p.block_offset = in.template v<I, 2>(6, {p.poses, p.blocks});
+  p.bind_topology(in.tail(7));
   entries_out = in.template v<I, 2>(entries_idx, {3, -1});
   auto n = entries_out.size(1);
   auto dtype = ElemSpec<Real>::dtype;
   if (s.op) {
     dtdv_out = in.template v<Real, 2>(entries_idx + 1, {channels, n});
-    require_shape(s.out[0], dtype, {atoms, 3});
+    require_shape(s.out[0], dtype, {p.atoms, 3});
   } else {
     require_shape(s.out[0], dtype, {channels, n});
   }
   if (precise)
     require_workspace(
         s.out[1],
-        s.op && std::is_same_v<Real, float> ? rotamer_elec_gradient_bytes(atoms)
-                                            : 0);
-  return {
-      poses,
-      atoms,
-      blocks,
-      rots,
-      ports,
-      type_n.size(0),
-      xyz,
-      coord_off,
-      block_ind,
-      pose_ind,
-      type_ind,
-      type_n,
-      rot_off,
-      first_type,
-      near,
-      bondsep};
-}
-
-template <Device D, typename Real>
-auto bind_fused_tables(
-    Views<D> in, const NonbondedPrefix<D, Real>& p, size_t t0) {
-  using I = int32_t;
-  using LJType = score::ljlk::potentials::LJLKTypeParams<Real>;
-  using LJGlobal = score::ljlk::potentials::LJGlobalParams<Real>;
-  using ElecGlobal = score::elec::potentials::ElecGlobalParams<Real>;
-  auto atom_types = in.template v<I, 2>(t0, {p.types, -1});
-  auto w = atom_types.size(1);
-  return std::make_tuple(
-      atom_types,
-      in.template v<I, 1>(t0 + 1, {p.types}),
-      in.template v<I, 2>(t0 + 2, {p.types, p.ports}),
-      in.template v<I, 3>(t0 + 3, {p.types, w, w}),
-      in.template v<I, 1>(t0 + 4, {p.types}),
-      in.template v<LJType, 1>(t0 + 5, {-1}),
-      in.template v<LJGlobal, 1>(t0 + 6, {1}),
-      in.template v<Real, 2>(t0 + 7, {p.types, w}),
-      in.template v<I, 3>(t0 + 8, {p.types, w, w}),
-      in.template v<I, 3>(t0 + 9, {p.types, w, w}),
-      in.template v<ElecGlobal, 1>(t0 + 10, {1}));
-}
-
-template <
-    bool Sparse,
-    bool Weighted,
-    bool Derivative,
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename GradReal,
-    typename Tables>
-void launch_fused_nonbonded(
-    ContextManager& ctx,
-    const NonbondedPrefix<D, Real>& p,
-    const Tables& tables,
-    TView<int32_t, 1, D> neighbors,
-    TView<int32_t, 2, D> dispatch_indices,
-    TView<Real, 1, D> weights,
-    TView<Real, 1, D> entry_weights,
-    TView<Real, 4, D> energy,
-    TView<Vec<GradReal, 3>, 2, D> grad,
-    double* accum,
-    bool allow_split_pairs = false) {
-  using I = int32_t;
-  std::apply(
-      [&](auto... t) {
-        score::ljlk::potentials::ljlk_elec_native_forward<
-            Derivative,
-            Weighted,
-            Sparse,
-            Ops,
-            D,
-            Real,
-            I,
-            GradReal>(
-            ctx,
-            p.xyz,
-            p.coord_offset,
-            p.rot_offset,
-            p.block_ind,
-            p.type_ind,
-            p.rot_offset,
-            p.near_blocks,
-            p.bondsep,
-            p.type_n_atoms,
-            t...,
-            neighbors,
-            dispatch_indices,
-            weights,
-            entry_weights,
-            I(p.rots),
-            energy,
-            grad,
-            accum,
-            allow_split_pairs);
-      },
-      tables);
+        s.op && std::is_same_v<Real, float>
+            ? rotamer_elec_gradient_bytes(p.atoms)
+            : 0);
+  return p;
 }
 
 template <bool Weighted = false, bool PreciseGradient = false>
@@ -280,9 +173,10 @@ struct NonbondedKernel : KernelBase {
     using GradReal = std::conditional_t<precise, double, Real>;
     auto p = bind_nonbonded_pose<D, Real>(k, base_operands, channels);
     Views<D> in{k.a};
-    auto tables = bind_fused_tables<D, Real>(in, p, 9);
-    auto weights = Weighted ? in.template v<Real, 1>(20, {4})
-                            : contiguous_view<Real, 1, D>(nullptr, {0});
+    FusedPairContext<D, Real> c{};
+    bind_pair_inputs(c, p);
+    bind_fused_tables<D, Real>(c, in.tail(9));
+    if constexpr (Weighted) c.score_weights = in.template v<Real, 1>(20, {4});
     bool has_nb = k.a.size() > base_operands;
     bool deriv = k.gradient != nullptr;
     size_t grad_vals =
@@ -313,41 +207,35 @@ struct NonbondedKernel : KernelBase {
         work.neighbor_capacity,
         Real(reach),
         true);
-    auto energy_view =
+    c.output =
         contiguous_view<Real, 4, D>(k.energy.data, {channels, p.poses, 1, 1});
     auto* grad_ptr = precise && deriv
                          ? static_cast<void*>(work.gradient_accumulation)
                          : (deriv ? k.gradient->data : nullptr);
     auto grad_view = contiguous_view<Vec<GradReal, 3>, 2, D>(
         grad_ptr, {channels, deriv ? p.poses * p.atoms : 0});
-    auto empty_idx = contiguous_view<int32_t, 2, D>(nullptr, {0, 0});
-    auto empty_ew = contiguous_view<Real, 1, D>(nullptr, {0});
+    auto launch = [&](auto gradient) {
+      score::ljlk::potentials::ljlk_elec_native_forward<
+          decltype(gradient)::value,
+          Weighted,
+          false,
+          Ops,
+          D,
+          Real,
+          int32_t>(
+          ctx,
+          c,
+          neighbors,
+          {},
+          int32_t(p.rots),
+          grad_view,
+          work.accumulation,
+          !has_nb);
+    };
     if (deriv)
-      launch_fused_nonbonded<false, Weighted, true, Ops, D, Real, GradReal>(
-          ctx,
-          p,
-          tables,
-          neighbors,
-          empty_idx,
-          weights,
-          empty_ew,
-          energy_view,
-          grad_view,
-          work.accumulation,
-          !has_nb);
+      launch(std::true_type{});
     else
-      launch_fused_nonbonded<false, Weighted, false, Ops, D, Real, GradReal>(
-          ctx,
-          p,
-          tables,
-          neighbors,
-          empty_idx,
-          weights,
-          empty_ew,
-          energy_view,
-          grad_view,
-          work.accumulation,
-          !has_nb);
+      launch(std::false_type{});
     if constexpr (precise)
       if (deriv)
         downcast_buffer<Ops, D, Real>(
@@ -361,15 +249,7 @@ struct NonbondedKernel : KernelBase {
 template <bool Electrostatic, typename Ctx, Device D, typename Real>
 void bind_independent_ctx(
     Ctx& c, const NonbondedPrefix<D, Real>& p, Views<D> in, size_t t0) {
-  c.rot_coords = p.xyz;
-  c.rot_coord_offset = p.coord_offset;
-  c.rot_offset_for_block = p.rot_offset;
-  c.block_ind_for_rot = p.block_ind;
-  c.block_type_ind_for_rot = p.type_ind;
-  c.pose_stack_near_blocks = p.near_blocks;
-  c.pose_stack_inter_block_bondsep = p.bondsep;
-  c.block_type_n_atoms = p.type_n_atoms;
-  c.max_n_blocks = p.blocks;
+  bind_pair_inputs(c, p);
   if constexpr (!Electrostatic) {
     c.pose_ind_for_rot = p.pose_ind;
     c.first_rot_block_type = p.first_type;
@@ -522,8 +402,11 @@ struct RotamerNonbondedWeightedStage : StageBase {
     auto p = bind_rotamer_nonbonded<D, Real>(
         s, 22, 1, PreciseGradient, reach, entries, dtdv);
     Views<D> in{s.a};
-    auto weights = in.template v<Real, 1>(21, {4});
-    auto tables = bind_fused_tables<D, Real>(in, p, 10);
+    FusedPairContext<D, Real> c{};
+    bind_pair_inputs(c, p);
+    bind_fused_tables<D, Real>(c, in.tail(10));
+    c.score_weights = in.template v<Real, 1>(21, {4});
+    c.dispatch_indices = entries;
     s.clear();
     ContextManager ctx;
     OptGrad deriv;
@@ -534,19 +417,18 @@ struct RotamerNonbondedWeightedStage : StageBase {
                                            : nullptr)
                      : nullptr;
     auto n = entries.size(1);
-    launch_fused_nonbonded<true, true, Bwd, Ops, D, Real, GradReal>(
-        ctx,
-        p,
-        tables,
-        contiguous_view<I, 1, D>(nullptr, {0}),
-        entries,
-        weights,
-        Bwd ? contiguous_view<Real, 1, D>(s.a[23].data, {n})
-            : contiguous_view<Real, 1, D>(nullptr, {0}),
-        Bwd ? contiguous_view<Real, 4, D>(nullptr, {1, 1, 1, 0})
-            : contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n}),
-        contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {1, Bwd ? p.atoms : 0}),
-        nullptr);
+    if constexpr (!Bwd)
+      c.output = contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n});
+    score::ljlk::potentials::
+        ljlk_elec_native_forward<Bwd, true, true, Ops, D, Real, I>(
+            ctx,
+            c,
+            {},
+            contiguous_view<Real, 1, D>(dtdv.data(), {Bwd ? n : 0}),
+            I(p.rots),
+            contiguous_view<Vec<GradReal, 3>, 2, D>(
+                gptr, {1, Bwd ? p.atoms : 0}),
+            nullptr);
     if constexpr (Bwd) deriv.finish(ctx);
   }
 

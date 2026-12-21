@@ -44,11 +44,20 @@ void bind_pair_inputs(
   c.rot_coord_offset = TCAST(a[0]);
   c.block_ind_for_rot = TCAST(a[4]);
   c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.max_n_blocks = int32_t(a[2].size(1));
   c.pose_stack_near_blocks = TCAST(a[near_blocks]);
   c.pose_stack_inter_block_bondsep = TCAST(a[near_blocks + 1]);
   c.block_type_n_atoms = TCAST(a[near_blocks + 2]);
+  c.rot_offset_for_block = TCAST(a[10]);
+  c.max_n_blocks = int32_t(a[2].size(1));
+}
+
+template <Device D, typename Real, int OutRank>
+auto bind_fused_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
+  kernels::FusedPairContext<D, Real> c{};
+  constexpr auto o = term_offset<OutRank>;
+  bind_pair_inputs(c, rot_coords, a, o);
+  kernels::bind_fused_tables<D, Real>(c, TorchViews<D>{a, o + 3});
+  return c;
 }
 
 template <

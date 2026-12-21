@@ -19,13 +19,12 @@ from tmol_core.scoring.plan import (
 )
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.score_record import ScoreRecord
-from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
+from tmol_jax.score._native import atom_downstream_of_conn
 from tmol_jax.score.terms import (
     _validate_native_connections,
     na_block_parameters,
     prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
-    prepare_hbond,
 )
 
 
@@ -80,9 +79,8 @@ def _export_term_numpy(  # noqa: C901
     elif layout == "hbond":
         # The native layout packs the float64 polynomial as bytes even when
         # JAX x64 is disabled. Restore its original shape for the shared record.
-        hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
+        hb, cutoff = term._pair_parameters(pose_stack, rotamers)
         poly = np.ascontiguousarray(hb[24]).view(np.float64)
-        cutoff = float(hbond_neighbor_reach())
         args = (
             conns,
             near_blocks,

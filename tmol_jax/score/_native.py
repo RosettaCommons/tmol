@@ -103,12 +103,21 @@ jax.tree_util.register_pytree_node(
 )
 
 
-def fixed_params(params, dtype):
-    """Only coordinates carry derivatives. Cast floating tables to their precision."""
-    tables = tuple(
-        p.astype(dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p for p in params
+def cast_float_params(params, dtype):
+    """Match floating tables to coordinate precision in eager and traced calls."""
+    return tuple(
+        (
+            p.astype(dtype)
+            if p.dtype != dtype and jnp.issubdtype(p.dtype, jnp.floating)
+            else p
+        )
+        for p in params
     )
-    return jax.lax.stop_gradient(tables)
+
+
+def fixed_params(params, dtype):
+    """Only coordinates carry derivatives."""
+    return jax.lax.stop_gradient(cast_float_params(params, dtype))
 
 
 def coordinate_energy(

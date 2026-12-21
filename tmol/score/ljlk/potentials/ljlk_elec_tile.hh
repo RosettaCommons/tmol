@@ -43,9 +43,23 @@ struct LJLKElecSharedData {
   unsigned char conn_seps[MAX_CONN * MAX_CONN];
 };
 
-template <typename Data, typename Shared>
-TMOL_DEVICE_FUNC void bind_ljlk_elec_tiles(
-    TMOL_THREAD Data& data, TMOL_SHARED_REF(Shared) m) {
+template <
+    template <tmol::Device> class Dispatch,
+    tmol::Device D,
+    int nt,
+    typename Ctx,
+    typename Data,
+    typename Shared>
+TMOL_DEVICE_FUNC void prepare_ljlk_elec_pair(
+    TMOL_THREAD Ctx const& ctx,
+    TMOL_THREAD common::BlockPair const& pair,
+    TMOL_THREAD Data& data,
+    TMOL_SHARED_REF(Shared) m,
+    common::WorkgroupLane<D> lane) {
+  common::count_pair::prepare<Dispatch, D, nt>(ctx, pair, data, m, lane);
+  data.crossover_3full = pair.crossover_3full(ctx);
+  data.ljlk_global_params = ctx.ljlk_global_params[0];
+  data.elec_global_params = ctx.elec_global_params[0];
   data.r1.coords = m.coords1;
   data.r2.coords = m.coords2;
   data.r1.atom_types = m.atom_types1;
@@ -66,38 +80,35 @@ template <
     int TILE,
     typename Real,
     typename AtomType,
-    typename Coords,
-    typename Types,
-    typename Charges,
-    typename LJPaths,
-    typename ElecPaths>
+    typename Ctx>
 TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
+    TMOL_THREAD Ctx const& ctx,
     TMOL_THREAD LJLKElecSingleResData<Real, AtomType>& res,
     TMOL_SHARED_PTR(int const) conn_ats,
     int start,
     int count,
-    Coords coords,
-    Types types,
-    Charges charges,
-    LJPaths lj_paths,
-    ElecPaths elec_paths,
     common::WorkgroupLane<D> lane = {}) {
 #if !TMOL_PORTABLE_METAL
   if constexpr (D == tmol::Device::CPU) {
     // CPU has no workgroup-shared memory to stage into; coordinates, atom
     // types and partial charges are already contiguous per residue/block type.
-    res.coords = reinterpret_cast<Real*>(&coords[res.rot_coord_offset + start]);
-    res.atom_types = const_cast<AtomType*>(&types[res.block_type][start]);
-    res.charges = const_cast<Real*>(&charges[res.block_type][start]);
+    res.coords =
+        reinterpret_cast<Real*>(&ctx.rot_coords[res.rot_coord_offset + start]);
+    res.atom_types = const_cast<AtomType*>(
+        &ctx.block_type_atom_types[res.block_type][start]);
+    res.charges = const_cast<Real*>(
+        &ctx.block_type_partial_charge[res.block_type][start]);
     if (res.n_conn > 0) {
       for (int i = 0; i < count; ++i) {
         int const atom = start + i;
         for (int j = 0; j < res.n_conn; ++j) {
           int const connection = conn_ats[j];
           res.ljlk_path_dist[j * TILE + i] =
-              lj_paths[res.block_type][connection][atom];
+              ctx.block_type_ljlk_path_distance[res.block_type][connection]
+                                               [atom];
           res.elec_path_dist[j * TILE + i] =
-              elec_paths[res.block_type][connection][atom];
+              ctx.block_type_elec_inter_repr_path_distance[res.block_type]
+                                                          [connection][atom];
         }
       }
     }
@@ -107,20 +118,22 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
   Dispatch<D>::template copy_contiguous_data<nt, 3>(
       res.coords,
       reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
-          &coords[res.rot_coord_offset + start]),
+          &ctx.rot_coords[res.rot_coord_offset + start]),
       count * 3,
       lane);
   auto load = [&](int tid) {
     for (int i = tid; i < count; i += nt) {
       int const atom = start + i;
-      res.atom_types[i] = AtomType(types[res.block_type][atom]);
-      res.charges[i] = charges[res.block_type][atom];
+      res.atom_types[i] =
+          AtomType(ctx.block_type_atom_types[res.block_type][atom]);
+      res.charges[i] = ctx.block_type_partial_charge[res.block_type][atom];
       for (int j = 0; j < res.n_conn; ++j) {
         int const connection = conn_ats[j];
         res.ljlk_path_dist[j * TILE + i] =
-            lj_paths[res.block_type][connection][atom];
+            ctx.block_type_ljlk_path_distance[res.block_type][connection][atom];
         res.elec_path_dist[j * TILE + i] =
-            elec_paths[res.block_type][connection][atom];
+            ctx.block_type_elec_inter_repr_path_distance[res.block_type]
+                                                        [connection][atom];
       }
     }
   };
@@ -166,30 +179,27 @@ template <
     int Tile,
     typename Real,
     typename Data,
-    typename Types,
-    typename LJPaths,
-    typename ElecPaths>
+    typename Ctx>
 TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
     int start1,
     int start2,
     int i,
     int j,
     bool intra,
-    bool crossover_3full,
     TMOL_THREAD Data const& data,
     Real dist2,
     Real dist,
-    TMOL_THREAD Types const& types,
-    TMOL_THREAD LJPaths const& lj_paths,
-    TMOL_THREAD ElecPaths const& elec_paths) {
+    TMOL_THREAD Ctx const& ctx) {
   Real const lj_cutoff = data.ljlk_global_params.max_dis;
   int lj_sep, elec_sep;
   if (intra) {
     int const type = data.r1.block_type;
-    lj_sep = lj_paths[type][start1 + i][start2 + j];
-    elec_sep = elec_paths[type][start1 + i][start2 + j];
+    lj_sep = ctx.block_type_ljlk_path_distance[type][start1 + i][start2 + j];
+    elec_sep = ctx.block_type_elec_intra_repr_path_distance[type][start1 + i]
+                                                           [start2 + j];
   } else {
-    ljlk_elec_separations<Tile>(data, i, j, crossover_3full, lj_sep, elec_sep);
+    ljlk_elec_separations<Tile>(
+        data, i, j, data.crossover_3full, lj_sep, elec_sep);
   }
   if (lj_sep < 4 && elec_sep < 4) return {};
 
@@ -197,7 +207,11 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
   common::AtomPairResult<Real, 3> lj{};
   if (t1 >= 0 && t2 >= 0 && dist2 < lj_cutoff * lj_cutoff) {
     lj = LJLKPotential::evaluate<Derivatives, Real>(
-        dist, lj_sep, types[t1], types[t2], data.ljlk_global_params);
+        dist,
+        lj_sep,
+        ctx.ljlk_type_params[t1],
+        ctx.ljlk_type_params[t2],
+        data.ljlk_global_params);
   }
   auto const elec =
       score::elec::potentials::ElecPotential::evaluate<Derivatives, Real>(

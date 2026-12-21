@@ -5,6 +5,7 @@
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/elec/potentials/elec_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_ctx.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/lk_ball/potentials/params_types.hh>
 #include <tmol/utility/portable/device.hh>
@@ -34,6 +35,34 @@ using AtomPairContext = std::conditional_t<
         int32_t,
         Rank,
         GradReal>>;
+
+template <Device D, typename Real>
+using FusedPairContext = score::ljlk::potentials::
+    LJLKElecCtxT<score::common::TViewBinder<D>::template View, Real, int32_t>;
+
+template <Device D, typename Real, typename Inputs>
+void bind_fused_tables(FusedPairContext<D, Real>& c, Inputs in) {
+  using I = int32_t;
+  using namespace score::ljlk::potentials;
+  using score::elec::potentials::ElecGlobalParams;
+  auto const types = c.block_type_n_atoms.size(0);
+  auto const ports = c.pose_stack_inter_block_bondsep.size(3);
+  c.block_type_atom_types = in.template v<I, 2>(0, {types, -1});
+  auto const w = c.block_type_atom_types.size(1);
+  c.block_type_n_interblock_bonds = in.template v<I, 1>(1, {types});
+  c.block_type_atoms_forming_chemical_bonds =
+      in.template v<I, 2>(2, {types, ports});
+  c.block_type_ljlk_path_distance = in.template v<I, 3>(3, {types, w, w});
+  c.block_type_all_atoms_ligand_typed = in.template v<I, 1>(4, {types});
+  c.ljlk_type_params = in.template v<LJLKTypeParams<Real>, 1>(5, {-1});
+  c.ljlk_global_params = in.template v<LJGlobalParams<Real>, 1>(6, {1});
+  c.block_type_partial_charge = in.template v<Real, 2>(7, {types, w});
+  c.block_type_elec_inter_repr_path_distance =
+      in.template v<I, 3>(8, {types, w, w});
+  c.block_type_elec_intra_repr_path_distance =
+      in.template v<I, 3>(9, {types, w, w});
+  c.elec_global_params = in.template v<ElecGlobalParams<Real>, 1>(10, {1});
+}
 
 template <bool Charged, typename Score, typename Inputs>
 void bind_radial_tables(Score& c, Inputs in) {

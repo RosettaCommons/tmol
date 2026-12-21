@@ -50,7 +50,6 @@ from tmol_jax.pack.scoring import (
     _bonded_candidates,
     _candidate_groups,
     _diagonal_indices,
-    _rot_common,
     _rotamer_spheres,
     _weighted_entries,
     _SparseScore,
@@ -71,6 +70,7 @@ from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.terms import (
     NaTorsionTermState,
     pose_block_neighbors,
+    radial_rotamer_inputs,
 )
 
 if TYPE_CHECKING:
@@ -312,22 +312,16 @@ class _JaxRotamerScorer:
                 lp, ep = lj["arguments"], el["arguments"]
                 reach = max(float(lj["cutoff"]), float(el["cutoff"]))
                 params = (
-                    *_rot_common(rot),
+                    *radial_rotamer_inputs(rot),
                     dec(lp[0], "i32"),
                     dec(lp[1]),
                     dec(lp[2], "i32"),
                     *dec.fused_pair(lp, ep),
-                    jax.device_put(np.asarray([*lw, *ew], np.float32), dev),
                 )
+                weights = jax.device_put(np.asarray([*lw, *ew], np.float32), dev)
                 add(
                     _sparse_values,
-                    _SparseScore(
-                        "tmol_rotamer_nonbonded_weighted",
-                        1,
-                        params,
-                        reach,
-                        precise_gradient=self.is_gpu,
-                    ),
+                    _SparseScore.fused(params, weights, reach, self.is_gpu),
                     (1.0,),
                 )
             elif layout:

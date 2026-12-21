@@ -1887,6 +1887,8 @@ def test_whole_pose_accumulation_preserves_term_hooks(
     if scorer._native_score_capture is None:
         pytest.skip("Requires stable native operators")
     term = next(t for t in scorer._execution_modules if t.classname == term_name)
+    if term_name != "Disulfide":  # This pose has no disulfide bonds.
+        assert score_function_module._can_capture_score_term(term)
     coords = pose.coords.detach().clone().requires_grad_()
     nested = beta2016_score_function(
         device=torch_device
@@ -1897,6 +1899,7 @@ def test_whole_pose_accumulation_preserves_term_hooks(
             lambda module, args, output: output.square()
             + nested._score_with_gradients(args[0])
         ):
+            assert not score_function_module._can_capture_score_term(term)
             actual = scorer._score_with_gradients(coords)
             expected = (scorer.unweighted_scores(coords) * scorer.weights).sum(0)
             torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-5)

@@ -80,27 +80,19 @@ void check_paths() {
   elec::ElecScoringData<float> data{};
   elec::ElecBlockPairSharedData<float, 2, 2> shared{};
   common::BlockPair pair{0, 0, 1, 0, 1, 0, 1};
-  int offsets[] = {0, 257}, atoms[] = {257, 2}, counts[] = {1, 2};
-  int connections[][2] = {{256}, {0, 1}};
   int neighbors[] = {1, 1, -1, 5};
   int64_t sizes[] = {1, 1, 2, 2}, strides[] = {4, 4, 2, 1};
-  tmol::portable::MetalView<int, 4> near_blocks{neighbors, sizes, strides};
-  int bondsep[1][1][2][2][2]{};
-  bondsep[0][0][0][0][0] = 4;
-  bondsep[0][0][0][0][1] = 1;
-  auto prepare = [&] {
-    cp::prepare<Dispatch, cpu, 3>(
-        pair,
-        data,
-        shared,
-        offsets,
-        atoms,
-        counts,
-        connections,
-        near_blocks,
-        bondsep);
-  };
-  prepare();
+  struct Inputs {
+    tmol::portable::MetalView<int, 4> pose_stack_near_blocks;
+    int rot_coord_offset[2] = {0, 257};
+    int block_type_n_atoms[2] = {257, 2};
+    int block_type_n_interblock_bonds[2] = {1, 2};
+    int block_type_atoms_forming_chemical_bonds[2][2] = {{256}, {0, 1}};
+    int pose_stack_inter_block_bondsep[1][1][2][2][2] = {};
+  } ctx{{neighbors, sizes, strides}};
+  ctx.pose_stack_inter_block_bondsep[0][0][0][0][0] = 4;
+  ctx.pose_stack_inter_block_bondsep[0][0][0][0][1] = 1;
+  cp::prepare<Dispatch, cpu, 3>(ctx, pair, data, shared, {});
   assert(shared.conn_ats1[0] == 256);
   unsigned char paths[2][257][2]{};
   paths[0][256][1] = 2;
@@ -116,7 +108,7 @@ void check_paths() {
   assert(cp::interres_separation<2>(data, 1, 0, true) == 5);
 
   pair.block2 = 2;
-  prepare();
+  cp::prepare<Dispatch, cpu, 3>(ctx, pair, data, shared, {});
   assert(data.r1.n_conn == 0 && data.r2.n_conn == 0);
   assert(cp::interres_separation<2>(data, 1, 0) == 5);
 }

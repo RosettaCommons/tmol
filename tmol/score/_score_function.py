@@ -35,7 +35,7 @@ from tmol.score.common._scoring_module import (
     _parameters_changed,
     _reusable_setup,
 )
-from tmol.score._standard_terms import ElecEnergyTerm, HBondEnergyTerm, LJLKEnergyTerm
+from tmol.score._energy_term import EnergyTerm
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
@@ -44,7 +44,12 @@ from tmol_core.pack.streaming import (
     PACK_ROTAMER_BLOCK_PAIR_WINDOW as _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
     packing_windows,
 )
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CHANNELS
+from tmol_core.scoring.channels import (
+    FUSED_PAIR_TERMS,
+    NATIVE_SCORES,
+    TERM_CHANNELS,
+    TERM_KEY_BY_NAME,
+)
 from tmol_core.scoring.plan import FUSED_PAIR_NAMES, ljlk_elec_payload
 from tmol_core.scoring.score_function import (
     ScoreTermLifecycle,
@@ -518,18 +523,19 @@ def _fused_ljlk_elec_range(modules):
     return idx, (wb, wb + modules[idx].n_score_types)
 
 
-def _is_ljlk_elec_pair(first, second):
-    return (
-        getattr(first, "classname", None),
-        getattr(second, "classname", None),
-    ) == FUSED_PAIR_NAMES
+def _uses_registered_op(module, key, *, rotamers=False):
+    ops = EnergyTerm._registered_term_class(key)._prepared_kernels()
+    expected = ops.rotamer if rotamers else ops.pose
+    return getattr(module, "term_score_poses", None) == expected
 
 
-def _uses_builtin_ops(first, second, *, rotamers=False) -> bool:
-    for module, term in ((first, LJLKEnergyTerm), (second, ElecEnergyTerm)):
-        ops = term._score_ops
-        expected = ops.rotamer if rotamers else ops.pose
-        if getattr(module, "term_score_poses", None) is not expected:
+def _is_ljlk_elec_pair(first, second, *, rotamers=False):
+    for module, key, name in zip((first, second), FUSED_PAIR_TERMS, FUSED_PAIR_NAMES):
+        if (
+            getattr(module, "classname", None) != name
+            or getattr(module, "block_neighbor_cutoff", None) is None
+            or not _uses_registered_op(module, key, rotamers=rotamers)
+        ):
             return False
     return not any(p.requires_grad for t in (first, second) for p in t.parameters())
 
@@ -931,11 +937,7 @@ class _FusedLJLKAndElecWholePoseModule(torch.nn.Module):
         *,
         flat_coords=None,
     ):
-        if shared_block_neighbors is None:
-            return torch.cat(
-                (self.ljlk_module(coords), self.elec_module(coords)), dim=0
-            )
-        if coords.device.type == "mps":
+        if shared_block_neighbors is None or coords.device.type == "mps":
             return torch.cat(
                 (
                     self.ljlk_module(coords, shared_block_neighbors),
@@ -961,12 +963,7 @@ def _whole_pose_execution_modules(term_modules):
     while index < len(term_modules):
         if index + 1 < len(term_modules):
             first, second = term_modules[index], term_modules[index + 1]
-            if (
-                _is_ljlk_elec_pair(first, second)
-                and getattr(first, "block_neighbor_cutoff", None) is not None
-                and getattr(second, "block_neighbor_cutoff", None) is not None
-                and _uses_builtin_ops(first, second)
-            ):
+            if _is_ljlk_elec_pair(first, second):
                 grouped.append(_FusedLJLKAndElecWholePoseModule(first, second))
                 index += 2
                 continue
@@ -999,17 +996,18 @@ def _global_score_hooks():
 
 
 def _can_capture_score_term(term):
-    # Custom wrappers and hooks may transform native energies. Preserve their
-    # complete autograd graph instead of assuming its derivative is unchanged.
-    return not _score_module_has_custom_call(term) and (
-        type(term) is _FusedLJLKAndElecWholePoseModule
-        or (
-            type(term) is TermWholePoseScoringModule
-            and (
-                isinstance(term.term_score_poses, torch._ops.OpOverloadPacket)
-                or term.term_score_poses == HBondEnergyTerm._score_hbond_pose
-            )
-        )
+    # Hooks can change the derivative of a native score.
+    if _score_module_has_custom_call(term):
+        return False
+    if type(term) is _FusedLJLKAndElecWholePoseModule:
+        return True
+    if type(term) is not TermWholePoseScoringModule:
+        return False
+    key = TERM_KEY_BY_NAME.get(term.classname)
+    spec = NATIVE_SCORES.get(key)
+    # The water stage retains its own backward pass.
+    return (
+        spec is not None and spec.family != "lk_ball" and _uses_registered_op(term, key)
     )
 
 
@@ -2047,14 +2045,12 @@ def _fused_ljlk_elec_rotamer_module(term_modules):
         )
         if w1 is None or w2 is None:
             return None
-        if (
-            _is_ljlk_elec_pair(first, second)
-            and (w1, w2) == _PAIR_WIDTHS
-            and first.block_neighbor_cutoff == 6.0
-            and second.block_neighbor_cutoff == 5.5
-            and _uses_builtin_ops(first, second, rotamers=True)
+        if (w1, w2) == _PAIR_WIDTHS and _is_ljlk_elec_pair(
+            first, second, rotamers=True
         ):
-            return _FusedLJLKAndElecRotamerModule(first, second), i, weight_offset
+            fused = _FusedLJLKAndElecRotamerModule(first, second)
+            if fused.is_compatible():
+                return fused, i, weight_offset
         weight_offset += w1
     return None
 

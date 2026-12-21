@@ -41,66 +41,6 @@ template <
     template <tmol::Device> class Dispatch,
     tmol::Device D,
     int nt,
-    typename Data,
-    typename Shared,
-    typename Offsets,
-    typename AtomCounts,
-    typename BondCounts,
-    typename BondAtoms,
-    typename NearBlocks,
-    typename BondSep>
-TMOL_DEVICE_FUNC void prepare(
-    TMOL_THREAD BlockPair const& pair,
-    TMOL_THREAD Data& data,
-    TMOL_SHARED_REF(Shared) m,
-    Offsets offsets,
-    AtomCounts atom_counts,
-    BondCounts bond_counts,
-    BondAtoms bond_atoms,
-    NearBlocks near_blocks,
-    BondSep bondsep,
-    WorkgroupLane<D> lane = {}) {
-  data.r1.block_type = pair.type1;
-  data.r2.block_type = pair.type2;
-  data.r1.rot_coord_offset = offsets[pair.rot1];
-  data.r2.rot_coord_offset = offsets[pair.rot2];
-  data.r1.n_atoms = atom_counts[pair.type1];
-  data.r2.n_atoms = atom_counts[pair.type2];
-  data.r1.n_conn = data.r2.n_conn = 0;
-  data.conn_seps = m.conn_seps;
-  data.min_separation = 0;
-  if (pair.block1 == pair.block2) return;
-
-  auto const row = near_blocks[pair.pose][pair.block1];
-  int const slot = near_block_slot(row, pair.block2);
-  data.min_separation = row[slot][1];
-  if (data.min_separation > max_important_bond_separation) return;
-
-  int const n1 = bond_counts[pair.type1];
-  int const n2 = bond_counts[pair.type2];
-  assert(n1 <= int(sizeof(m.conn_ats1) / sizeof(int)));
-  assert(n2 <= int(sizeof(m.conn_ats2) / sizeof(int)));
-  data.r1.n_conn = n1;
-  data.r2.n_conn = n2;
-  auto load = [&](int tid) {
-    for (int i = tid; i < n1 + n2 + n1 * n2; i += nt) {
-      if (i < n1) {
-        m.conn_ats1[i] = bond_atoms[pair.type1][i];
-      } else if (i < n1 + n2) {
-        m.conn_ats2[i - n1] = bond_atoms[pair.type2][i - n1];
-      } else {
-        int const k = i - n1 - n2;
-        m.conn_seps[k] = bondsep[pair.pose][pair.block1][slot][k / n2][k % n2];
-      }
-    }
-  };
-  Dispatch<D>::template for_each_in_workgroup<nt>(load, lane);
-}
-
-template <
-    template <tmol::Device> class Dispatch,
-    tmol::Device D,
-    int nt,
     typename Ctx,
     typename Data,
     typename Shared>
@@ -110,17 +50,45 @@ TMOL_DEVICE_FUNC void prepare(
     TMOL_THREAD Data& data,
     TMOL_SHARED_REF(Shared) m,
     WorkgroupLane<D> lane) {
-  prepare<Dispatch, D, nt>(
-      pair,
-      data,
-      m,
-      ctx.rot_coord_offset,
-      ctx.block_type_n_atoms,
-      ctx.block_type_n_interblock_bonds,
-      ctx.block_type_atoms_forming_chemical_bonds,
-      ctx.pose_stack_near_blocks,
-      ctx.pose_stack_inter_block_bondsep,
-      lane);
+  data.r1.block_type = pair.type1;
+  data.r2.block_type = pair.type2;
+  data.r1.rot_coord_offset = ctx.rot_coord_offset[pair.rot1];
+  data.r2.rot_coord_offset = ctx.rot_coord_offset[pair.rot2];
+  data.r1.n_atoms = ctx.block_type_n_atoms[pair.type1];
+  data.r2.n_atoms = ctx.block_type_n_atoms[pair.type2];
+  data.r1.n_conn = data.r2.n_conn = 0;
+  data.conn_seps = m.conn_seps;
+  data.min_separation = 0;
+  if (pair.block1 == pair.block2) return;
+
+  auto const row = ctx.pose_stack_near_blocks[pair.pose][pair.block1];
+  int const slot = near_block_slot(row, pair.block2);
+  data.min_separation = row[slot][1];
+  if (data.min_separation > max_important_bond_separation) return;
+
+  int const n1 = ctx.block_type_n_interblock_bonds[pair.type1];
+  int const n2 = ctx.block_type_n_interblock_bonds[pair.type2];
+  assert(n1 <= int(sizeof(m.conn_ats1) / sizeof(int)));
+  assert(n2 <= int(sizeof(m.conn_ats2) / sizeof(int)));
+  data.r1.n_conn = n1;
+  data.r2.n_conn = n2;
+  auto load = [&](int tid) {
+    for (int i = tid; i < n1 + n2 + n1 * n2; i += nt) {
+      if (i < n1) {
+        m.conn_ats1[i] =
+            ctx.block_type_atoms_forming_chemical_bonds[pair.type1][i];
+      } else if (i < n1 + n2) {
+        m.conn_ats2[i - n1] =
+            ctx.block_type_atoms_forming_chemical_bonds[pair.type2][i - n1];
+      } else {
+        int const k = i - n1 - n2;
+        m.conn_seps[k] =
+            ctx.pose_stack_inter_block_bondsep[pair.pose][pair.block1][slot]
+                                              [k / n2][k % n2];
+      }
+    }
+  };
+  Dispatch<D>::template for_each_in_workgroup<nt>(load, lane);
 }
 
 template <

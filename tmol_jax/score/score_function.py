@@ -141,7 +141,7 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     from tmol_jax.score.terms import _pose_topology, pose_block_neighbors
 
     reaches = ([fused_state.reach] if fused_state is not None else []) + [
-        t._reach(s) for t, s in entries if t._is_spatial
+        s.reach for t, s in entries if t._is_spatial
     ]
     with jax.default_device(pose_stack.coords.device):
         topo = _pose_topology(pose_stack)
@@ -174,13 +174,9 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     if fused_state is not None:
         by_key.update(dict.fromkeys(FUSED_PAIR_TERMS, (None, fused_state)))
 
-    def _reach(k):
-        if k in FUSED_PAIR_TERMS:
-            return fused_state.reach
-        term, state = by_key[k]
-        return term._reach(state)
-
-    term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(by_key, _reach)
+    term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
+        by_key, lambda key: by_key[key][1].reach
+    )
     ref_state = by_key["ref"][1] if "ref" in by_key else None
     ports = int(pose_stack.inter_residue_connections.shape[2])
     if (
