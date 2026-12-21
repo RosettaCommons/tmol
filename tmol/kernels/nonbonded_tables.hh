@@ -3,8 +3,7 @@
 #include <cstdint>
 #include <type_traits>
 #include <tmol/score/common/tview_binder.hh>
-#include <tmol/score/elec/potentials/elec_ctx.hh>
-#include <tmol/score/ljlk/potentials/ljlk_ctx.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/lk_ball/potentials/params_types.hh>
@@ -21,53 +20,28 @@ template <
     typename Real,
     int Rank,
     typename GradReal = Real>
-using AtomPairContext = std::conditional_t<
+using AtomPairContext = score::common::AtomPairCtx<
     charged,
-    score::elec::potentials::ElecCtxT<
-        score::common::TViewBinder<D>::template View,
-        Real,
-        int32_t,
-        Rank,
-        GradReal>,
-    score::ljlk::potentials::LJLKCtxT<
-        score::common::TViewBinder<D>::template View,
-        Real,
-        int32_t,
-        Rank,
-        GradReal>>;
+    score::common::TViewBinder<D>::template View,
+    Real,
+    Rank,
+    GradReal>;
 
 template <Device D, typename Real>
 using FusedPairContext = score::ljlk::potentials::
     LJLKElecCtxT<score::common::TViewBinder<D>::template View, Real, int32_t>;
 
-template <Device D, typename Real, typename Inputs>
-void bind_fused_tables(FusedPairContext<D, Real>& c, Inputs in) {
+template <
+    bool Charged,
+    template <typename, int> class View,
+    typename Real,
+    typename Score,
+    typename Inputs>
+void bind_radial_tables(
+    Score& c,
+    score::common::AtomPairTables<Charged, View, Real>& params,
+    Inputs in) {
   using I = int32_t;
-  using namespace score::ljlk::potentials;
-  using score::elec::potentials::ElecGlobalParams;
-  auto const types = c.block_type_n_atoms.size(0);
-  auto const ports = c.pose_stack_inter_block_bondsep.size(3);
-  c.block_type_atom_types = in.template v<I, 2>(0, {types, -1});
-  auto const w = c.block_type_atom_types.size(1);
-  c.block_type_n_interblock_bonds = in.template v<I, 1>(1, {types});
-  c.block_type_atoms_forming_chemical_bonds =
-      in.template v<I, 2>(2, {types, ports});
-  c.block_type_ljlk_path_distance = in.template v<I, 3>(3, {types, w, w});
-  c.block_type_all_atoms_ligand_typed = in.template v<I, 1>(4, {types});
-  c.ljlk_type_params = in.template v<LJLKTypeParams<Real>, 1>(5, {-1});
-  c.ljlk_global_params = in.template v<LJGlobalParams<Real>, 1>(6, {1});
-  c.block_type_partial_charge = in.template v<Real, 2>(7, {types, w});
-  c.block_type_elec_inter_repr_path_distance =
-      in.template v<I, 3>(8, {types, w, w});
-  c.block_type_elec_intra_repr_path_distance =
-      in.template v<I, 3>(9, {types, w, w});
-  c.elec_global_params = in.template v<ElecGlobalParams<Real>, 1>(10, {1});
-}
-
-template <bool Charged, typename Score, typename Inputs>
-void bind_radial_tables(Score& c, Inputs in) {
-  using I = int32_t;
-  using Real = typename Score::Scalar;
   auto const types = c.block_type_n_atoms.size(0);
   auto const ports = c.pose_stack_inter_block_bondsep.size(3);
   c.block_type_n_interblock_bonds = in.template v<I, 1>(1, {types});
@@ -77,21 +51,33 @@ void bind_radial_tables(Score& c, Inputs in) {
       in.template v<I, 1>(Charged ? 5 : 4, {types});
   if constexpr (Charged) {
     using namespace score::elec::potentials;
-    c.block_type_partial_charge = in.template v<Real, 2>(0, {types, -1});
-    auto const w = c.block_type_partial_charge.size(1);
-    c.block_type_inter_repr_path_distance =
-        in.template v<I, 3>(3, {types, w, w});
-    c.block_type_intra_repr_path_distance =
-        in.template v<I, 3>(4, {types, w, w});
-    c.global_params = in.template v<ElecGlobalParams<Real>, 1>(6, {1});
+    params.charges = in.template v<Real, 2>(0, {types, -1});
+    auto const w = params.charges.size(1);
+    params.paths = in.template v<I, 3>(3, {types, w, w});
+    params.intra_paths = in.template v<I, 3>(4, {types, w, w});
+    params.global_params = in.template v<ElecGlobalParams<Real>, 1>(6, {1});
   } else {
     using namespace score::ljlk::potentials;
-    c.block_type_atom_types = in.template v<I, 2>(0, {types, -1});
-    auto const w = c.block_type_atom_types.size(1);
-    c.block_type_path_distance = in.template v<I, 3>(3, {types, w, w});
-    c.type_params = in.template v<LJLKTypeParams<Real>, 1>(5, {-1});
-    c.global_params = in.template v<LJGlobalParams<Real>, 1>(6, {1});
+    params.atom_types = in.template v<I, 2>(0, {types, -1});
+    auto const w = params.atom_types.size(1);
+    params.paths = in.template v<I, 3>(3, {types, w, w});
+    params.type_params = in.template v<LJLKTypeParams<Real>, 1>(5, {-1});
+    params.global_params = in.template v<LJGlobalParams<Real>, 1>(6, {1});
   }
+}
+
+// Fused inputs begin with the same seven LJ/LK tensors. The charge
+// tables reuse the bond metadata and must have the same atom width.
+template <Device D, typename Real, typename Inputs>
+void bind_fused_tables(FusedPairContext<D, Real>& c, Inputs in) {
+  using score::elec::potentials::ElecGlobalParams;
+  bind_radial_tables(c, c.ljlk, in);
+  auto const types = c.block_type_n_atoms.size(0);
+  auto const w = c.ljlk.atom_types.size(1);
+  c.elec.charges = in.template v<Real, 2>(7, {types, w});
+  c.elec.paths = in.template v<int32_t, 3>(8, {types, w, w});
+  c.elec.intra_paths = in.template v<int32_t, 3>(9, {types, w, w});
+  c.elec.global_params = in.template v<ElecGlobalParams<Real>, 1>(10, {1});
 }
 
 template <typename Real, typename Water, typename Inputs>

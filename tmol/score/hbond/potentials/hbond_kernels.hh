@@ -23,36 +23,16 @@ namespace score {
 namespace hbond {
 namespace potentials {
 
-enum : int { MAX_N_CONN = 12, TILE_SIZE = 32 };
+enum : int {
+  MAX_N_CONN = common::atom_pair_max_connections,
+  TILE_SIZE = common::atom_pair_tile_size
+};
 
 using tmol::portable::Vec;
 using tmol::score::common::accumulate;
 
 using common::PairEvaluationMode;
 using common::TilePairMode;
-
-// Shared-memory block for one hbond workgroup.
-//
-// Hoisted to namespace scope so a kernel body can take it by reference rather
-// than declare it inline. Metal permits `threadgroup` declarations only at
-// kernel-entry scope, so the entry declares the storage and passes it down;
-// CUDA and CPU are unaffected, since the caller declares it either way (via
-// SHARED_MEMORY, which is __shared__ under nvcc and empty on the host).
-template <typename Real, int TILE, int MAX_CONN, typename launch_t>
-union HBondSharedMem {
-  CTA_REAL_REDUCE_T_TYPEDEF;
-
-#if !TMOL_PORTABLE_METAL
-  // A union whose members have non-trivial default constructors needs one of
-  // its own. Metal has no such member here -- the reduction storage is empty
-  // on that backend -- and a `threadgroup` variable may not be constructed at
-  // all: any initializer turns into a guarded dynamic initialization, which
-  // the Metal linker has no runtime for.
-  HBondSharedMem() {}
-#endif
-  HBondBlockPairSharedData<Real, TILE, MAX_CONN> m;
-  CTA_REAL_REDUCE_T_VARIABLE;
-};
 
 namespace detail {
 #ifdef __CUDACC__
@@ -65,7 +45,7 @@ TMOL_DEVICE_FUNC bool has_hbond_contact(
       || ctx.block_type_n_atoms[p.type2] > TILE_SIZE)
     return true;
   bool contact = false;
-  for_each_hbond_pair<32>(
+  common::for_each_directed_pair<32>(
       threadIdx.x,
       ctx.block_type_tile_n_donH[p.type1][0],
       ctx.block_type_tile_n_acc[p.type1][0],
@@ -138,14 +118,6 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
   data.global_params = ctx.global_params[0];
   data.r1.coords = shared.m.coords1;
   data.r2.coords = shared.m.coords2;
-  data.r1.donH_tile_inds = shared.m.don_inds1;
-  data.r2.donH_tile_inds = shared.m.don_inds2;
-  data.r1.acc_tile_inds = shared.m.acc_inds1;
-  data.r2.acc_tile_inds = shared.m.acc_inds2;
-  data.r1.donH_type = shared.m.don_type1;
-  data.r2.donH_type = shared.m.don_type2;
-  data.r1.acc_type = shared.m.acc_type1;
-  data.r2.acc_type = shared.m.acc_type2;
   data.r1.path_dist = shared.m.path_dist1;
   data.r2.path_dist = shared.m.path_dist2;
 
@@ -157,65 +129,27 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
     res.n_donH = ctx.block_type_tile_n_donH[res.block_type][tile];
     res.n_acc = ctx.block_type_tile_n_acc[res.block_type][tile];
 
-    DeviceDispatch<Dev>::template copy_contiguous_data<nt, 3>(
-        res.coords,
-        reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
-            &ctx.rot_coords[res.rot_coord_offset + start]),
-        count * 3,
-        lane);
-    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
-        res.donH_tile_inds,
-        &ctx.block_type_tile_donH_inds[res.block_type][tile][0],
-        res.n_donH,
-        lane);
-    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
-        res.acc_tile_inds,
-        &ctx.block_type_tile_acc_inds[res.block_type][tile][0],
-        res.n_acc,
-        lane);
-    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
-        res.donH_type,
-        &ctx.block_type_tile_donor_type[res.block_type][tile][0],
-        res.n_donH,
-        lane);
-    DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
-        res.acc_type,
-        &ctx.block_type_tile_acceptor_type[res.block_type][tile][0],
-        res.n_acc,
-        lane);
-
+    res.coords = common::load_tile_coords<DeviceDispatch, Dev, nt>(
+        res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
+    // The indices and types are contiguous, immutable block-type rows.
+    res.donH_tile_inds =
+        &ctx.block_type_tile_donH_inds[res.block_type][tile][0];
+    res.acc_tile_inds = &ctx.block_type_tile_acc_inds[res.block_type][tile][0];
+    res.donH_type = &ctx.block_type_tile_donor_type[res.block_type][tile][0];
+    res.acc_type = &ctx.block_type_tile_acceptor_type[res.block_type][tile][0];
     common::count_pair::load_paths<DeviceDispatch, Dev, nt, TILE_SIZE>(
         ctx.block_type_path_distance, res, conn_ats, start, count, lane);
   };
 
-  auto eval_interres_atom_pair_scores = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                            TMOL_THREAD HBondScoringData<Real>&
-                                                inter_dat,
-                                            int start_atom1,
-                                            int start_atom2) {
-    detail::
-        eval_hbond_tile<Score, false, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
-            ctx, inter_dat, start_atom1, start_atom2, weights[0], lane);
+  auto evaluate = [&](TMOL_THREAD HBondScoringData<Real>& tile,
+                      int start1,
+                      int start2,
+                      bool intra) {
+    detail::eval_hbond_tile<Score, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
+        ctx, tile, start1, start2, intra, weights[0], lane);
   };
-
-  auto eval_intrares_atom_pair_scores = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                            TMOL_THREAD HBondScoringData<Real>&
-                                                intra_dat,
-                                            int start_atom1,
-                                            int start_atom2) {
-    detail::
-        eval_hbond_tile<Score, true, Mode, DeviceDispatch, Dev, nt, TILE_SIZE>(
-            ctx, intra_dat, start_atom1, start_atom2, weights[0], lane);
-  };
-
   common::tile_evaluate_rot_pair<DeviceDispatch, Dev, TILE_SIZE, PairMode>(
-      pair,
-      data,
-      shared.m,
-      load_tile,
-      eval_interres_atom_pair_scores,
-      eval_intrares_atom_pair_scores,
-      lane);
+      pair, data, shared.m, load_tile, evaluate, lane);
 
   if constexpr (Mode != PairEvaluationMode::Backward) {
     auto reduce = [&](int tid) {

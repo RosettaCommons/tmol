@@ -31,8 +31,7 @@ typedef WorkgroupLane<tmol::Device::MPS> Lane;
 typedef LKBallCtxT<tmol::portable::MetalView, float, int32_t, 4> PoseCtx;
 // Rotamer scoring: output is [term, rot_pair].
 typedef LKBallCtxT<tmol::portable::MetalView, float, int32_t, 2> RotCtx;
-typedef LKBallSharedMem<float, lk_tile_size, lk_max_n_water, lk_max_n_conn, launch_t>
-    LKBallShared;
+typedef LKBallSharedMem<float, launch_t> LKBallShared;
 
 #define TMOL_N_SIMDS ((launch_t::sm_ptx::nt + 31) / 32)
 

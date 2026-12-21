@@ -393,8 +393,8 @@ struct lk_ball_score {
   static def V(
       Real3 I,
       Real3 J,
-      WatersMat WI,
-      WatersMat WJ,
+      TMOL_THREAD WatersMat const& WI,
+      TMOL_THREAD WatersMat const& WJ,
       Real bonded_path_length,
       LKBallTypeParams<Real> i,
       LKBallTypeParams<Real> j,
@@ -443,8 +443,8 @@ struct lk_ball_score {
   static def dV(
       Real3 I,
       Real3 J,
-      WatersMat WI,
-      WatersMat WJ,
+      TMOL_THREAD WatersMat const& WI,
+      TMOL_THREAD WatersMat const& WJ,
       Real bonded_path_length,
       LKBallTypeParams<Real> i,
       LKBallTypeParams<Real> j,
@@ -552,8 +552,8 @@ struct lk_ball_score {
   static def weighted_dV(
       Real3 I,
       Real3 J,
-      WatersMat WI,
-      WatersMat WJ,
+      TMOL_THREAD WatersMat const& WI,
+      TMOL_THREAD WatersMat const& WJ,
       Real bonded_path_length,
       LKBallTypeParams<Real> i,
       LKBallTypeParams<Real> j,
@@ -666,85 +666,75 @@ class LKBallSingleResData {
 };
 
 template <typename Real>
-class LKBallResPairData {
- public:
-  // load global params once; store totalE's
-  LKBallGlobalParams<Real> global_params;
-  Real total_lk_ball_iso;
-  Real total_lk_ball;
-  Real total_lk_bridge;
-  Real total_lk_bridge_uncpl;
-};
-
-template <typename Real>
-class LKBallScoringData {
- public:
-  LKBallSingleResData<Real> r1;
-  LKBallSingleResData<Real> r2;
+struct LKBallScoringData {
+  LKBallSingleResData<Real> r1, r2;
   int min_separation;
   TMOL_SHARED_PTR(unsigned char) conn_seps;
-  LKBallResPairData<Real> pair_data;
-};
+  LKBallGlobalParams<Real> global_params;
+  tmol::portable::array<Real, n_lk_ball_score_types> totals;
 
-template <typename Real, int TileSize, int MaxNWater, int MaxNConn>
-struct LKBallBlockPairSharedData {
-  Real pose_coords1[TileSize * 3];  // 768 bytes for coords
-  Real pose_coords2[TileSize * 3];
-
-  unsigned char pol_occ_tile_inds1[TileSize];  // 64 bytes for indices
-  unsigned char pol_occ_tile_inds2[TileSize];
-
-  int conn_ats1[MaxNConn];  // Full residue atom indices, including atoms above
-                            // 255.
-  int conn_ats2[MaxNConn];
-  unsigned char path_dist1[MaxNConn * TileSize];  // 384 bytes
-  unsigned char path_dist2[MaxNConn * TileSize];
-  unsigned char conn_seps[MaxNConn * MaxNConn];  // 144 bytes
+  TMOL_DEVICE_FUNC void add(lk_ball_Vt<Real> score) {
+    totals[w_lk_ball_iso] += score.lkball_iso;
+    totals[w_lk_ball] += score.lkball;
+    totals[w_lk_bridge] += score.lkbridge;
+    totals[w_lk_bridge_uncpl] += score.lkbridge_uncpl;
+  }
 };
 
 #undef def
 
-template <class Potential, int MaxNWater, typename Real>
-TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
-    int polar_ind,               // in [0:n_polar)
-    int occluder_ind,            // in [0:n_occluders)
-    int polar_atom_tile_ind,     // in [0:TileSize)
-    int occluder_atom_tile_ind,  // in [0:TileSize)
-    int polar_start,
-    int occluder_start,
+// Both passes screen the same geometry and load waters for the same atoms.
+// Only the derivative pass contracts the four channels and scatters forces.
+template <
+    class Potential,
+    int MaxNWater,
+    tmol::Device Dev,
+    bool Derivatives,
+    typename Real,
+    typename Ctx>
+TMOL_DEVICE_FUNC auto lk_ball_atom_pair(
+    TMOL_THREAD Ctx const& ctx,
+    int polar_ind,
+    int occluder_ind,
+    int polar_atom_tile_ind,
+    int occluder_atom_tile_ind,
     TMOL_THREAD LKBallSingleResData<Real> const& polar_block_dat,
     TMOL_THREAD LKBallSingleResData<Real> const& occluder_block_dat,
-    TMOL_THREAD LKBallResPairData<Real> const& block_pair_dat,
-    int cp_separation) {
+    TMOL_THREAD LKBallGlobalParams<Real> const& global,
+    int cp_separation,
+    int polar_start,
+    int occluder_start,
+    Vec<Real, 4> weights) {
   using tmol::score::common::coord_from_shared;
   using Real3 = tmol::portable::Vec<Real, 3>;
-
-  if (cp_separation <= 3) {
-    return {0, 0, 0, 0};
-  }
-
-  Real3 polar_xyz =
+  auto zero = []() {
+    if constexpr (Derivatives)
+      return Real(0);
+    else
+      return lk_ball_Vt<Real>{};
+  };
+  if (cp_separation <= 3) return zero();
+  Real3 const polar_xyz =
       coord_from_shared(polar_block_dat.pose_coords, polar_atom_tile_ind);
-  Real3 occluder_xyz =
+  Real3 const occluder_xyz =
       coord_from_shared(occluder_block_dat.pose_coords, occluder_atom_tile_ind);
-
-  Real const distance_threshold =
-      block_pair_dat.global_params.distance_threshold;
-  if ((polar_xyz - occluder_xyz).squaredNorm()
-      >= distance_threshold * distance_threshold) {
-    return {0, 0, 0, 0};
-  }
+  Real const reach = global.distance_threshold;
+  if ((polar_xyz - occluder_xyz).squaredNorm() >= reach * reach) return zero();
 
   auto const occluder_params = occluder_block_dat.lk_ball_params[occluder_ind];
 
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_polar;
+  // A nonpolar occluder has no water sites. Pass this matrix by reference
+  // and only read it for donor or acceptor atoms.
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_occluder;
 
   for (int wi = 0; wi < MaxNWater; wi++) {
     tmol::portable::row_ref(wmat_polar, wi) = coord_from_shared(
         polar_block_dat.water_coords, MaxNWater * polar_atom_tile_ind + wi);
   }
-  if (occluder_params.is_donor || occluder_params.is_acceptor) {
+  bool const can_bridge =
+      occluder_params.is_donor || occluder_params.is_acceptor;
+  if (can_bridge) {
     for (int wi = 0; wi < MaxNWater; wi++) {
       tmol::portable::row_ref(wmat_occluder, wi) = coord_from_shared(
           occluder_block_dat.water_coords,
@@ -752,280 +742,68 @@ TMOL_DEVICE_FUNC lk_ball_Vt<Real> lk_ball_atom_energy_full(
     }
   }
 
-  return Potential::V(
-      polar_xyz,
-      occluder_xyz,
-      wmat_polar,
-      wmat_occluder,
-      cp_separation,
-      polar_block_dat.lk_ball_params[polar_ind],
-      occluder_params,
-      block_pair_dat.global_params);
-}
+  if constexpr (!Derivatives) {
+    return Potential::V(
+        polar_xyz,
+        occluder_xyz,
+        wmat_polar,
+        wmat_occluder,
+        cp_separation,
+        polar_block_dat.lk_ball_params[polar_ind],
+        occluder_params,
+        global);
+  } else {
+    using tmol::score::common::accumulate_grad;
+    using GradReal = typename Ctx::Gradient;
+    constexpr bool UseSharedScratch =
+        !Ctx::is_rotamer && Dev == tmol::Device::CUDA;
+    auto dV = Potential::template weighted_dV<UseSharedScratch>(
+        polar_xyz,
+        occluder_xyz,
+        wmat_polar,
+        wmat_occluder,
+        cp_separation,
+        polar_block_dat.lk_ball_params[polar_ind],
+        occluder_params,
+        global,
+        weights);
 
-// Derivative evaluation, backward pass only.
-//
-// Templated on the two output views rather than naming TView, so a Metal
-// translation unit -- which cannot include the torch tensor layer -- compiles
-// the same source.
-// Calculate and write to global memory only the derivatives for the two
-// indicated atoms. Does not return the score
-template <
-    class Potential,
-    int TileSize,
-    int MaxNWater,
-    typename Real,
-    tmol::Device Dev,
-    bool UseSharedScratch = false,
-    typename GradReal = Real,
-    typename PoseDerivView = void,
-    typename WaterDerivView = void>
-TMOL_DEVICE_FUNC Real lk_ball_atom_derivs_full(
-    int polar_ind,               // in [0:n_polar)
-    int occluder_ind,            // in [0:n_occluders)
-    int polar_atom_tile_ind,     // in [0:TileSize)
-    int occluder_atom_tile_ind,  // in [0:TileSize)
-    int polar_start,
-    int occluder_start,
-    TMOL_THREAD LKBallSingleResData<Real> const& polar_block_dat,
-    TMOL_THREAD LKBallSingleResData<Real> const& occluder_block_dat,
-    TMOL_THREAD LKBallResPairData<Real> const& block_pair_dat,
-    int cp_separation,
-    Vec<Real, 4> dTdV,
-    PoseDerivView dV_d_pose_coords,
-    WaterDerivView dV_d_water_coords) {
-  using Real3 = tmol::portable::Vec<Real, 3>;
-  // accumulate_grad, not accumulate: these adds land in a shared cell through
-  // whatever order the hardware schedules, and float addition does not
-  // commute. On Metal the gradient is snapped to an exactly representable
-  // grid so the sum is reproducible; the line search thrashes otherwise.
-  // See accumulate.hh.
-  using tmol::score::common::accumulate_grad;
-  using tmol::score::common::coord_from_shared;
-
-  if (cp_separation <= 3) {
-    return Real(0);
-  }
-
-  Real3 polar_xyz =
-      coord_from_shared(polar_block_dat.pose_coords, polar_atom_tile_ind);
-  Real3 occluder_xyz =
-      coord_from_shared(occluder_block_dat.pose_coords, occluder_atom_tile_ind);
-
-  Real const distance_threshold =
-      block_pair_dat.global_params.distance_threshold;
-  if ((polar_xyz - occluder_xyz).squaredNorm()
-      >= distance_threshold * distance_threshold)
-    return Real(0);
-
-  tmol::portable::Mat<Real, MaxNWater, 3> wmat_polar;
-  tmol::portable::Mat<Real, MaxNWater, 3> wmat_occluder;
-
-  for (int wi = 0; wi < MaxNWater; wi++) {
-    tmol::portable::row_ref(wmat_polar, wi) = coord_from_shared(
-        polar_block_dat.water_coords, MaxNWater * polar_atom_tile_ind + wi);
-    tmol::portable::row_ref(wmat_occluder, wi) = coord_from_shared(
-        occluder_block_dat.water_coords,
-        MaxNWater * occluder_atom_tile_ind + wi);
-  }
-
-  auto dV = Potential::template weighted_dV<UseSharedScratch>(
-      polar_xyz,
-      occluder_xyz,
-      wmat_polar,
-      wmat_occluder,
-      cp_separation,
-      polar_block_dat.lk_ball_params[polar_ind],
-      occluder_block_dat.lk_ball_params[occluder_ind],
-      block_pair_dat.global_params,
-      dTdV);
-
-  auto accum_derivs =
-      ([&] TMOL_DEVICE_FUNC(
-           TMOL_THREAD LKBallSingleResData<Real> const& block_dat,
-           int atom_ind,
-           TMOL_THREAD Real3 const& derivs) {
-        for (int j = 0; j < 3; ++j) {
-          if (derivs[j] != 0) {
-            accumulate_grad<Dev, GradReal>::add(
-                dV_d_pose_coords[block_dat.rot_coord_offset + atom_ind][j],
-                derivs[j]);
+    // Metal snaps the gradients to a reproducible grid in accumulate_grad.
+    auto accumulate_atom =
+        [&](int atom,
+            TMOL_THREAD Real3 const& xyz_grad,
+            TMOL_THREAD tmol::portable::Mat<Real, MaxNWater, 3> const& waters,
+            TMOL_THREAD tmol::portable::Mat<Real, MaxNWater, 3> const&
+                water_grad,
+            bool has_waters) {
+          for (int axis = 0; axis < 3; ++axis)
+            if (xyz_grad[axis] != 0)
+              accumulate_grad<Dev, GradReal>::add(
+                  ctx.dV_d_pose_coords[atom][axis], xyz_grad[axis]);
+          if (!has_waters) return;
+          for (int i = 0; i < MaxNWater; ++i) {
+            if (tmol::portable::math::isnan(waters(i, 0))) continue;
+            for (int axis = 0; axis < 3; ++axis)
+              if (water_grad(i, axis) != 0)
+                accumulate_grad<Dev, GradReal>::add(
+                    ctx.dV_d_water_coords[atom][i][axis], water_grad(i, axis));
           }
-        }
-      });
-
-  auto water_accum_derivs =
-      ([&] TMOL_DEVICE_FUNC(
-           TMOL_THREAD LKBallSingleResData<Real> const& block_dat,
-           int atom_ind,
-           int water_ind,
-           TMOL_THREAD tmol::portable::Mat<Real, MaxNWater, 3> const& derivs) {
-        for (int j = 0; j < 3; ++j) {
-          if (derivs(water_ind, j) != 0) {
-            accumulate_grad<Dev, GradReal>::add(
-                dV_d_water_coords[block_dat.rot_coord_offset + atom_ind]
-                                 [water_ind][j],
-                derivs(water_ind, j));
-          }
-        }
-      });
-
-  accum_derivs(polar_block_dat, polar_start + polar_atom_tile_ind, dV.dI);
-  accum_derivs(
-      occluder_block_dat, occluder_start + occluder_atom_tile_ind, dV.dJ);
-  for (int i = 0; i < MaxNWater; ++i) {
-    if (tmol::portable::math::isnan(
-            polar_block_dat
-                .water_coords[3 * (MaxNWater * polar_atom_tile_ind + i)]))
-      continue;
-    water_accum_derivs(
-        polar_block_dat, polar_start + polar_atom_tile_ind, i, dV.dWI);
+        };
+    accumulate_atom(
+        polar_block_dat.rot_coord_offset + polar_start + polar_atom_tile_ind,
+        dV.dI,
+        wmat_polar,
+        dV.dWI,
+        true);
+    accumulate_atom(
+        occluder_block_dat.rot_coord_offset + occluder_start
+            + occluder_atom_tile_ind,
+        dV.dJ,
+        wmat_occluder,
+        dV.dWJ,
+        can_bridge);
+    return dV.weighted_V;
   }
-  for (int i = 0; i < MaxNWater; ++i) {
-    if (tmol::portable::math::isnan(
-            occluder_block_dat
-                .water_coords[3 * (MaxNWater * occluder_atom_tile_ind + i)]))
-      continue;
-    water_accum_derivs(
-        occluder_block_dat, occluder_start + occluder_atom_tile_ind, i, dV.dWJ);
-  }
-  return dV.weighted_V;
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    int nt,
-    typename Func,
-    typename Real>
-void TMOL_DEVICE_FUNC eval_interres_pol_occ_pair_energies(
-    TMOL_THREAD LKBallScoringData<Real>& inter_dat,
-    int start_atom1,
-    int start_atom2,
-    Func f,
-    // Trailing lane handle: empty and omissible on CPU and CUDA, required
-    // by the Metal backend. See workgroup_lane.hh.
-    WorkgroupLane<Dev> lane = {}) {
-  if constexpr (Dev == tmol::Device::CPU) {
-    // CPU workgroup lanes run serially; direct loops avoid flattened-index
-    // division and modulo for every polar/occluder pair.
-    for (int pol_ind = 0; pol_ind < inter_dat.r1.n_polars; ++pol_ind) {
-      for (int occ_ind = 0; occ_ind < inter_dat.r2.n_occluders; ++occ_ind) {
-        f(start_atom1, start_atom2, pol_ind, occ_ind, inter_dat, true);
-      }
-    }
-    for (int pol_ind = 0; pol_ind < inter_dat.r2.n_polars; ++pol_ind) {
-      for (int occ_ind = 0; occ_ind < inter_dat.r1.n_occluders; ++occ_ind) {
-        f(start_atom2, start_atom1, pol_ind, occ_ind, inter_dat, false);
-      }
-    }
-    return;
-  }
-
-  auto eval_scores_for_pol_occ_pairs = ([&](int tid) {
-    int const n_pol_occ_pairs =
-        inter_dat.r1.n_polars * inter_dat.r2.n_occluders
-        + inter_dat.r1.n_occluders * inter_dat.r2.n_polars;
-    for (int i = tid; i < n_pol_occ_pairs; i += nt) {
-      bool r1_polar = i < inter_dat.r1.n_polars * inter_dat.r2.n_occluders;
-      int pair_ind =
-          r1_polar ? i : i - inter_dat.r1.n_polars * inter_dat.r2.n_occluders;
-      TMOL_THREAD LKBallSingleResData<Real> const& pol_dat =
-          r1_polar ? inter_dat.r1 : inter_dat.r2;
-      TMOL_THREAD LKBallSingleResData<Real> const& occ_dat =
-          r1_polar ? inter_dat.r2 : inter_dat.r1;
-      int pol_ind = pair_ind / occ_dat.n_occluders;
-      int occ_ind = pair_ind % occ_dat.n_occluders;
-      int pol_start = r1_polar ? start_atom1 : start_atom2;
-      int occ_start = r1_polar ? start_atom2 : start_atom1;
-
-      // Now that we have the pair of polar/occluder atoms to focus on,
-      // invoke the lambda function that will operate on them
-      f(pol_start, occ_start, pol_ind, occ_ind, inter_dat, r1_polar);
-    }
-  });
-  DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
-      eval_scores_for_pol_occ_pairs, lane);
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    int nt,
-    typename Func,
-    typename Real>
-void TMOL_DEVICE_FUNC eval_intrares_pol_occ_pair_energies(
-    TMOL_THREAD LKBallScoringData<Real>& intra_dat,
-    int start_atom1,
-    int start_atom2,
-    Func f,
-    // Trailing lane handle: empty and omissible on CPU and CUDA, required
-    // by the Metal backend. See workgroup_lane.hh.
-    WorkgroupLane<Dev> lane = {}) {
-  if constexpr (Dev == tmol::Device::CPU) {
-    if (start_atom1 == start_atom2) {
-      for (int pol_ind = 0; pol_ind < intra_dat.r1.n_polars; ++pol_ind) {
-        for (int occ_ind = 0; occ_ind < intra_dat.r1.n_occluders; ++occ_ind) {
-          if (pol_ind == occ_ind) continue;
-          f(start_atom1, start_atom1, pol_ind, occ_ind, intra_dat, true);
-        }
-      }
-    } else {
-      for (int pol_ind = 0; pol_ind < intra_dat.r1.n_polars; ++pol_ind) {
-        for (int occ_ind = 0; occ_ind < intra_dat.r2.n_occluders; ++occ_ind) {
-          f(start_atom1, start_atom2, pol_ind, occ_ind, intra_dat, true);
-        }
-      }
-      for (int pol_ind = 0; pol_ind < intra_dat.r2.n_polars; ++pol_ind) {
-        for (int occ_ind = 0; occ_ind < intra_dat.r1.n_occluders; ++occ_ind) {
-          f(start_atom2, start_atom1, pol_ind, occ_ind, intra_dat, false);
-        }
-      }
-    }
-    return;
-  }
-
-  auto eval_scores_for_pol_occ_pairs = ([&](int tid) {
-    if (start_atom1 == start_atom2) {
-      int const n_pol_occ_pairs =
-          intra_dat.r1.n_polars * intra_dat.r1.n_occluders;
-      for (int i = tid; i < n_pol_occ_pairs; i += nt) {
-        int pol_ind = i / intra_dat.r1.n_occluders;
-        int occ_ind = i % intra_dat.r1.n_occluders;
-
-        // No atom can occlude itself
-        if (pol_ind == occ_ind) continue;
-
-        // Now that we have the pair of polar/occluder atoms to focus on,
-        // invoke the lambda function that will operate on them
-        f(start_atom1, start_atom1, pol_ind, occ_ind, intra_dat, true);
-      }
-    } else {
-      // Similar to the inter-residue case; all atoms of tile X
-      // are evaluated against all atoms of tile Y
-      int const n_pol_occ_pairs =
-          intra_dat.r1.n_polars * intra_dat.r2.n_occluders
-          + intra_dat.r1.n_occluders * intra_dat.r2.n_polars;
-      for (int i = tid; i < n_pol_occ_pairs; i += nt) {
-        bool r1_polar = i < intra_dat.r1.n_polars * intra_dat.r2.n_occluders;
-        int pair_ind =
-            r1_polar ? i : i - intra_dat.r1.n_polars * intra_dat.r2.n_occluders;
-        TMOL_THREAD LKBallSingleResData<Real> const& occ_dat =
-            r1_polar ? intra_dat.r2 : intra_dat.r1;
-        int pol_ind = pair_ind / occ_dat.n_occluders;
-        int occ_ind = pair_ind % occ_dat.n_occluders;
-        int pol_start = r1_polar ? start_atom1 : start_atom2;
-        int occ_start = r1_polar ? start_atom2 : start_atom1;
-
-        // Now that we have the pair of polar/occluder atoms to focus on,
-        // invoke the lambda function that will operate on them
-        f(pol_start, occ_start, pol_ind, occ_ind, intra_dat, r1_polar);
-      }
-    }
-  });
-
-  DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
-      eval_scores_for_pol_occ_pairs, lane);
 }
 
 }  // namespace potentials

@@ -69,8 +69,8 @@ struct LKBallCtxT {
   //
   // One ordering, two uses. The host walks it to bind each view's buffer and
   // to record its shape; the Metal entry walks the same order to rebuild the
-  // views. See the comment in elec_ctx.hh for why the list lives in exactly
-  // one place.
+  // views. See the comment in atom_pair_ctx.hh for why the list lives in
+  // exactly one place.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
     f(rot_coords);

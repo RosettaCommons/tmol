@@ -27,11 +27,8 @@ namespace ljlk {
 namespace potentials {
 namespace ljlk_elec_detail {
 
-constexpr int tile_size = 32;
-// Must not sit below the widest block type the database carries: the shared
-// tile is indexed by a block's own connection count, so a narrower bound writes
-// past it. The unfused kernels hold the same number.
-constexpr int max_n_conn = 12;
+constexpr int tile_size = common::atom_pair_tile_size;
+constexpr int max_n_conn = common::atom_pair_max_connections;
 
 // Consecutive candidates often share the first rotamer and backbone
 // coordinates of the second. Keep one tile per worker, scoped to this
@@ -60,73 +57,6 @@ struct RotamerTileCache {
   }
 };
 
-template <typename Real>
-struct ScoringData {
-  int pose_ind;
-  int output_ind;
-  LJLKElecSingleResData<Real, int32_t> r1;
-  LJLKElecSingleResData<Real, int32_t> r2;
-  int min_separation;
-  bool crossover_3full;
-  unsigned char* conn_seps;
-  LJGlobalParams<Real> ljlk_global_params;
-  tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global_params;
-  Real total_ljatr;
-  Real total_ljrep;
-  Real total_lk;
-  Real total_elec;
-  Real total_weighted;
-};
-
-template <
-    bool weighted,
-    bool rotamer_pairs,
-    template <tmol::Device> class DeviceOperations,
-    tmol::Device D,
-    int nt,
-    typename Real,
-    typename Shared>
-TMOL_DEVICE_FUNC void store_score_totals(
-    int tid,
-    ScoringData<Real>& data,
-    Shared& shared,
-    TView<Real, 4, D> output,
-    double* pose_accum,
-    int n_outputs) {
-  // Summing thousands of FP32 block-pair energies into a pose-sized FP32
-  // total loses low bits in an order-dependent way, especially when weighted
-  // terms cancel. Both CPU and CUDA accumulate these totals in double and
-  // round once on output. Atom-pair arithmetic and derivatives retain Real.
-  if constexpr (weighted) {
-    Real const total = DeviceOperations<D>::template reduce_in_workgroup<nt>(
-        data.total_weighted, shared, tmol::portable::plus_t<Real>());
-    if (tid == 0) {
-      if constexpr (rotamer_pairs) {
-        output[0][0][0][data.output_ind] = total;
-      } else {
-        accumulate<D, double>::add(pose_accum[data.pose_ind], double(total));
-      }
-    }
-  } else {
-    Real const totals[4] = {
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_ljatr, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_ljrep, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_lk, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_elec, shared, tmol::portable::plus_t<Real>())};
-    if (tid == 0) {
-      for (int score_type = 0; score_type < 4; ++score_type) {
-        accumulate<D, double>::add(
-            pose_accum[score_type * n_outputs + data.pose_ind],
-            double(totals[score_type]));
-      }
-    }
-  }
-}
-
 }  // namespace ljlk_elec_detail
 
 template <
@@ -140,7 +70,7 @@ template <
     typename GradReal = Real>
 auto ljlk_elec_native_forward(
     ContextManager& mgr,
-    LJLKElecCtxT<common::TViewBinder<D>::template View, Real, Int> c,
+    LJLKElecCtxT<common::TViewBinder<D>::template View, Real, Int> const& c,
     TView<Int, 1, D> shared_compact_block_neighbors,
     TView<Real, 1, D> output_gradients,
     Int n_valid_rots,
@@ -152,12 +82,15 @@ auto ljlk_elec_native_forward(
   using Real3 = tmol::portable::Vec<Real, 3>;
   // Pair physics stays in Real; callers may widen only the atomic sum.
   static_assert(sizeof(GradReal) >= sizeof(Real));
-  static_assert(!require_gradient || !rotamer_pairs || weighted);
+  static_assert(!rotamer_pairs || weighted);
   // Rotamer backward only needs coordinate derivatives; its score table is
   // discarded by autograd.
   constexpr bool compute_scores = !require_gradient || !rotamer_pairs;
   using PairScores = tmol::portable::array<Real, compute_scores ? 4 : 0>;
   using Cache = RotamerTileCache<PairScores>;
+  // Only CPU rotamer forward reuses atom scores across candidates.
+  constexpr bool use_cache =
+      D == tmol::Device::CPU && rotamer_pairs && !require_gradient;
 
   int const n_poses = c.rot_offset_for_block.size(0);
   int const max_n_blocks = c.max_n_blocks;
@@ -186,7 +119,7 @@ auto ljlk_elec_native_forward(
   // loaders and reductions. Large batches retain their original dispatch.
   int const pair_shards =
       !rotamer_pairs ? common::sphere_overlap::small_pair_partitions(
-                           candidate_capacity, c.block_type_atom_types.size(1))
+                           candidate_capacity, c.ljlk.atom_types.size(1))
                      : 1;
 #else
   int const pair_shards = 1;
@@ -210,13 +143,14 @@ auto ljlk_elec_native_forward(
     constexpr auto pair_mode = decltype(pair_mode_tag)::value;
     constexpr Cache* cache = nullptr;
 #else
-  auto eval_neighbor = ([=](int candidate, Cache* cache = nullptr) {
+  auto eval_neighbor = ([&](int candidate, Cache* cache = nullptr) {
     constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
     int const pair_shard = 0;
 #endif
     Real derivative_scale = 1;
     if (require_gradient && rotamer_pairs) {
       derivative_scale = output_gradients[candidate];
+      if (derivative_scale == 0) return;
     }
     common::BlockPair pair;
     if (rotamer_pairs) {
@@ -248,11 +182,13 @@ auto ljlk_elec_native_forward(
       CTA_REAL_REDUCE_T_VARIABLE;
     } shared;
 
-    ScoringData<Real> data{};
+    using Data = LJLKElecScoringData<Real, int32_t>;
+    Data data{};
+    tmol::portable::array<Real, n_output_scores> totals{};
     prepare_ljlk_elec_pair<DeviceOperations, D, score_nt>(
         c, pair, data, shared.m, {});
 #ifndef __NVCC__
-    if (cache) {
+    if (use_cache && cache) {
       if (pair.block1 == pair.block2 || data.r1.n_atoms > tile_size
           || data.r2.n_atoms > tile_size)
         cache = nullptr;
@@ -261,9 +197,6 @@ auto ljlk_elec_native_forward(
             pair, c.rot_coords, data.r2.rot_coord_offset, data.r2.n_atoms);
     }
 #endif
-    data.pose_ind = pair.pose;
-    data.output_ind = candidate;
-
     auto load_tile = [&](int,
                          int start,
                          int count,
@@ -273,16 +206,13 @@ auto ljlk_elec_native_forward(
           c, res, conn_ats, start, count);
     };
 
-    auto eval_pairs = ([&](ScoringData<Real>& data,
-                           int start1,
-                           int start2,
-                           bool intra) {
+    auto eval_pairs = ([&](Data& data, int start1, int start2, bool intra) {
       Real const cutoff2 = ljlk_elec_cutoff2(data);
       auto pair_score = ([&](int pair_start1,
                              int pair_start2,
                              int atom1,
                              int atom2,
-                             ScoringData<Real> const& pair_data) {
+                             Data const& pair_data) {
         Real3 const delta = coord_from_shared(pair_data.r1.coords, atom1)
                             - coord_from_shared(pair_data.r2.coords, atom2);
         Real const dist2 = delta.squaredNorm();
@@ -299,7 +229,7 @@ auto ljlk_elec_native_forward(
                 dist2,
                 dist,
                 c);
-        if (require_gradient && dist != 0) {
+        if (require_gradient) {
           common::add_pair_gradient<weighted, false, D, GradReal>(
               pair_data.r1.rot_coord_offset + pair_start1 + atom1,
               pair_data.r2.rot_coord_offset + pair_start2 + atom2,
@@ -318,49 +248,47 @@ auto ljlk_elec_native_forward(
       auto evaluate = ([&](int tid) {
         int const score_tid = tid + pair_shard * score_nt;
         int const score_stride = score_nt * pair_shards;
-        auto score =
-            [&](int row, int col, int i, int j, ScoringData<Real> const& tile) {
-              if (cache && cache->reuse[j]) return cache->scores[i][j];
-              auto result = pair_score(row, col, i, j, tile);
-              if (cache) cache->scores[i][j] = result;
-              return result;
-            };
+        auto score = [&](int row, int col, int i, int j, Data const& tile) {
+          if (use_cache && cache && cache->reuse[j]) return cache->scores[i][j];
+          auto result = pair_score(row, col, i, j, tile);
+          if (use_cache && cache) cache->scores[i][j] = result;
+          return result;
+        };
         auto const scores = common::evaluate_atom_pairs<tile_size, PairScores>(
             score_tid, score_stride, start1, start2, intra, data, score);
         if constexpr (compute_scores) {
           if constexpr (weighted) {
-            data.total_weighted += c.score_weights[0] * scores[0]
-                                   + c.score_weights[1] * scores[1]
-                                   + c.score_weights[2] * scores[2]
-                                   + c.score_weights[3] * scores[3];
+            totals[0] += c.score_weights[0] * scores[0]
+                         + c.score_weights[1] * scores[1]
+                         + c.score_weights[2] * scores[2]
+                         + c.score_weights[3] * scores[3];
           } else {
-            data.total_ljatr += scores[0];
-            data.total_ljrep += scores[1];
-            data.total_lk += scores[2];
-            data.total_elec += scores[3];
+#pragma unroll
+            for (int t = 0; t < totals.size(); ++t) totals[t] += scores[t];
           }
         }
       });
       DeviceOperations<D>::template for_each_in_workgroup<score_nt>(evaluate);
     });
-    auto eval_inter = ([&](ScoringData<Real>& data, int start1, int start2) {
-      eval_pairs(data, start1, start2, false);
-    });
-
-    auto eval_intra = ([&](ScoringData<Real>& data, int start1, int start2) {
-      eval_pairs(data, start1, start2, true);
-    });
 
     common::tile_evaluate_rot_pair<DeviceOperations, D, tile_size, pair_mode>(
-        pair, data, shared.m, load_tile, eval_inter, eval_intra);
+        pair, data, shared.m, load_tile, eval_pairs);
     if (compute_scores) {
+      // Every lane participates. Only lane zero writes the reduced score.
       auto reduce = [&](int tid) {
-        store_score_totals<
-            weighted,
-            rotamer_pairs,
-            DeviceOperations,
-            D,
-            score_nt>(tid, data, shared, c.output, pose_accum, n_outputs);
+        auto const values =
+            common::reduce_pair_scores<DeviceOperations, D, score_nt>(
+                totals, shared, {});
+        if (tid != 0) return;
+        if (rotamer_pairs) {
+          c.output[0][0][0][candidate] = values[0];
+        } else {
+          // Accumulate pose scores in double and round once at the end.
+#pragma unroll
+          for (int t = 0; t < n_output_scores; ++t)
+            accumulate<D, double>::add(
+                pose_accum[t * n_outputs + pair.pose], double(values[t]));
+        }
       };
       DeviceOperations<D>::template for_each_in_workgroup<score_nt>(reduce);
     }

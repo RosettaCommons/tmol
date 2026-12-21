@@ -7,10 +7,7 @@
 // instantiates it with TView, and a Metal translation unit -- which cannot
 // include the torch tensor layer -- with tmol::portable::MetalView.
 
-#include <tmol/score/elec/potentials/params_types.hh>
-#include <tmol/score/ljlk/potentials/params_types.hh>
-#include <tmol/utility/portable/device.hh>
-#include <tmol/utility/portable/matrix.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
 
 namespace tmol {
 namespace score {
@@ -34,18 +31,11 @@ struct LJLKElecCtxT {
 
   // Chemical properties of each block type
   View<Int, 1> block_type_n_atoms;
-  View<Int, 2> block_type_atom_types;
   View<Int, 1> block_type_n_interblock_bonds;
   View<Int, 2> block_type_atoms_forming_chemical_bonds;
-  View<Int, 3> block_type_ljlk_path_distance;
   View<Int, 1> block_type_all_atoms_ligand_typed;
-  View<LJLKTypeParams<Real>, 1> ljlk_type_params;
-  View<LJGlobalParams<Real>, 1> ljlk_global_params;
-  View<Real, 2> block_type_partial_charge;
-  View<Int, 3> block_type_elec_inter_repr_path_distance;
-  View<Int, 3> block_type_elec_intra_repr_path_distance;
-  View<tmol::score::elec::potentials::ElecGlobalParams<Real>, 1>
-      elec_global_params;
+  common::AtomPairTables<false, View, Real> ljlk;
+  common::AtomPairTables<true, View, Real> elec;
 
   // Optional weights (ljatr, ljrep, lk, elec) and pose or pair energies.
   View<Real, 1> score_weights;
@@ -68,17 +58,11 @@ struct LJLKElecCtxT {
     f(pose_stack_inter_block_bondsep);
     f(dispatch_indices);
     f(block_type_n_atoms);
-    f(block_type_atom_types);
     f(block_type_n_interblock_bonds);
     f(block_type_atoms_forming_chemical_bonds);
-    f(block_type_ljlk_path_distance);
     f(block_type_all_atoms_ligand_typed);
-    f(ljlk_type_params);
-    f(ljlk_global_params);
-    f(block_type_partial_charge);
-    f(block_type_elec_inter_repr_path_distance);
-    f(block_type_elec_intra_repr_path_distance);
-    f(elec_global_params);
+    ljlk.visit_views(f);
+    elec.visit_views(f);
     f(score_weights);
     f(output);
   }

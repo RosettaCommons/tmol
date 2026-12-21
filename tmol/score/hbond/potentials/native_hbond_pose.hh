@@ -1,5 +1,6 @@
 #pragma once
 
+#include <tmol/score/common/sphere_overlap_dispatch.hh>
 #include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
 #include <tmol/score/hbond/potentials/hbond_kernels.hh>
 
@@ -19,26 +20,29 @@ struct HBondEvaluator {
   TMOL_DEVICE_FUNC void operator()(int cta) const {
     LAUNCH_BOX_32;
     SHARED_MEMORY
-    HBondSharedMem<typename Ctx::Scalar, TILE_SIZE, MAX_N_CONN, launch_t>
-        shared;
+    common::AtomPairSharedMem<typename Ctx::Scalar, launch_t> shared;
     hbond_evaluate_pair<Score, Mode, Ops, D, Pairs>(ctx, shared, cta);
   }
 };
 
 // Split the diagonal only for large CUDA derivative workloads.
-template <
-    class Score,
-    template <Device> class Ops,
-    Device D,
-    typename Ctx,
-    typename Launch>
+template <class Score, template <Device> class Ops, Device D, typename Ctx>
 void launch_hbond_pose(
-    Ctx ctx,
-    int n_poses,
-    int compact_neighbor_capacity,
+    ContextManager& mgr,
+    Ctx& ctx,
+    TView<int32_t, 1, D> neighbors,
     bool allow_split_pairs,
-    Launch launch) {
+    common::sphere_overlap::CpuNeighborShard shard = {}) {
   using Mode = PairEvaluationMode;
+  LAUNCH_BOX_32;
+  int const n_poses = ctx.rot_offset_for_block.size(0);
+  ctx.max_n_upper_triangle_inds = common::checked_triangular_size(
+      ctx.max_n_blocks, true, "hydrogen-bond block-pair dispatch");
+  auto launch = [&](auto eval) {
+    common::sphere_overlap::
+        launch_precomputed_block_neighbors<Ops, D, launch_t, int32_t>(
+            mgr, neighbors, n_poses, ctx.max_n_blocks, eval, shard);
+  };
   if (!ctx.accumulate_derivs) {
     launch(HBondEvaluator<Score, Mode::Energy, Ops, D, Ctx>{ctx});
     return;
@@ -47,12 +51,10 @@ void launch_hbond_pose(
 #ifdef __CUDACC__
   if (allow_split_pairs && !ctx.output_block_pair_energies
       && ctx.max_n_blocks > 1 && int64_t(n_poses) * ctx.max_n_blocks >= 4096
-      && compact_neighbor_capacity >= (1 << 15)) {
+      && neighbors.size(0) - 1 >= (1 << 15)) {
     launch(HBondEvaluator<Score, deriv, Ops, D, Ctx, TilePairMode::Inter>{ctx});
-    LAUNCH_BOX_32;
-    ContextManager intra_mgr;
     Ops<D>::template foreach_pose_workgroup<launch_t>(
-        intra_mgr,
+        mgr,
         n_poses,
         ctx.max_n_blocks,
         HBondEvaluator<Score, deriv, Ops, D, Ctx, TilePairMode::Intra>{ctx});
@@ -71,11 +73,11 @@ template <
     Device D,
     typename Context,
     typename Ctx>
-void launch_hbond_rotamer(Context& mgr, Ctx ctx, bool compute_derivs = false) {
+void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
   LAUNCH_BOX_32;
   using Mode = PairEvaluationMode;
   auto launch = [&](auto evaluate) {
-    if (Backward || compute_derivs)
+    if (Backward || ctx.accumulate_derivs)
       Ops<D>::template foreach_workgroup<launch_t>(
           mgr, ctx.dispatch_indices.size(1), evaluate);
     else

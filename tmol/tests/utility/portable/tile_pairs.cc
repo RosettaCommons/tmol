@@ -1,6 +1,6 @@
 #include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/common/count_pair.hh>
-#include <tmol/score/elec/potentials/elec.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
 #include <cassert>
 
 namespace common = tmol::score::common;
@@ -56,7 +56,8 @@ void check_pairs(bool intra, int n1, int n2, int lanes) {
     ++visits[start1 + i][start2 + j];
     return Scores{1};
   };
-  auto evaluate = [&](Data& d, int start1, int start2) {
+  auto evaluate = [&](Data& d, int start1, int start2, bool same_block) {
+    assert(same_block == intra);
     bool const diagonal = intra && start1 == start2;
     assert(d.r2.buffer == (diagonal ? left : right));
     for (int tid = 0; tid < lanes; ++tid) {
@@ -65,7 +66,7 @@ void check_pairs(bool intra, int n1, int n2, int lanes) {
     }
   };
   common::tile_evaluate_rot_pair<Dispatch, tmol::Device::CPU, tile_size>(
-      pair, data, shared, load, evaluate, evaluate);
+      pair, data, shared, load, evaluate);
   assert(data.r2.buffer == right);
   assert(total == (intra ? n1 * (n1 - 1) / 2 : n1 * n2));
   for (int i = 0; i < n1; ++i) {
@@ -75,10 +76,10 @@ void check_pairs(bool intra, int n1, int n2, int lanes) {
 
 void check_paths() {
   namespace cp = common::count_pair;
-  namespace elec = tmol::score::elec::potentials;
+  using Tables = common::AtomPairTables<true, tmol::portable::MetalView, float>;
   constexpr auto cpu = tmol::Device::CPU;
-  elec::ElecScoringData<float> data{};
-  elec::ElecBlockPairSharedData<float, 2, 2> shared{};
+  common::AtomPairScoringData<float, Tables, 1> data{};
+  common::AtomPairTile<float> shared{};
   common::BlockPair pair{0, 0, 1, 0, 1, 0, 1};
   int neighbors[] = {1, 1, -1, 5};
   int64_t sizes[] = {1, 1, 2, 2}, strides[] = {4, 4, 2, 1};
@@ -113,7 +114,32 @@ void check_paths() {
   assert(cp::interres_separation<2>(data, 1, 0) == 5);
 }
 
+// A diagonal tile contributes just the forward rectangle. Empty rows and
+// columns must not change the order or cause division by zero.
+template <int Lanes>
+void check_directed(int rows2, int cols2) {
+  int counts[2][3][4]{};
+  for (int tid = 0; tid < Lanes; ++tid)
+    common::for_each_directed_pair<Lanes>(
+        tid, 2, 4, rows2, cols2, [&](bool first, int i, int j) {
+          assert(i >= 0 && i < (first ? 2 : rows2));
+          assert(j >= 0 && j < (first ? cols2 : 4));
+          ++counts[first][i][j];
+        });
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 4; ++j) {
+      assert(counts[1][i][j] == (i < 2 && j < cols2));
+      assert(counts[0][i][j] == (i < rows2));
+    }
+}
+
 int main() {
+  for (int rows : {0, 3})
+    for (int cols : {0, 2}) {
+      check_directed<1>(rows, cols);
+      check_directed<3>(rows, cols);
+      check_directed<32>(rows, cols);
+    }
   check_paths();
   for (int lanes : {1, 3}) {
     check_pairs(true, 5, 5, lanes);
