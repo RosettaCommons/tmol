@@ -170,6 +170,9 @@ template <tmol::Device D, typename Ctx>
 TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
     TMOL_THREAD Ctx const& ctx, int index) {
   using score::common::accumulate;
+  using Accum = typename Ctx::Accumulator;
+  Accum const energy = Accum(ctx.sparse_energies[index]);
+  if (energy == 0) return;
   int const pose = ctx.sparse_inds[0][index];
   int const rot1 = ctx.sparse_inds[1][index];
   int const rot2 = ctx.sparse_inds[2][index];
@@ -179,8 +182,6 @@ TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
   int64_t const molten2 = ctx.orig_block_to_molten[pose][block2];
   bool const kept_block1 = molten1 >= 0;
   bool const kept_block2 = molten2 >= 0;
-  using Accum = typename Ctx::Accumulator;
-  Accum const energy = Accum(ctx.sparse_energies[index]);
 
   if (!kept_block1 && !kept_block2) {
     if (rot1 == ctx.rotamer_for_nonmolten_block[pose][block1]

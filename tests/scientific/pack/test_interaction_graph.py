@@ -517,7 +517,18 @@ def test_annealer_determinism_and_empty_pose(backend, counts):
 
 @pytest.mark.parametrize(
     "chunk_size,n_res",
-    [(7, 3), (16, 1), (16, 2), (16, 128), (16, 129), (32, 3)],
+    [
+        (7, 3),
+        (16, 1),
+        (16, 2),
+        (16, 128),
+        (16, 129),
+        (32, 3),
+        (32, 256),
+        (32, 257),
+        (32, 2048),
+        (32, 2049),
+    ],
 )
 def test_annealer_assignment_cache_boundaries(backend, chunk_size, n_res):
     counts = [35, 36, 17] if n_res == 3 else [1 if n_res <= 2 else 2] * n_res

@@ -501,11 +501,12 @@ void accumulate_build_ig_entries(
       graph.adjacency.view,
       int(ret.max_molten_blocks)};
   auto accum_entry = [=] TMOL_DEVICE_FUNC(int idx) {
+    AccReal const val = AccReal(sparse_e[idx]);
+    if (val == 0) return;
     int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
         r2 = sparse_inds[2][idx];
     int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
     bool kb1 = keep_blk[p][b1] != 0, kb2 = keep_blk[p][b2] != 0;
-    AccReal val = AccReal(sparse_e[idx]);
     if (!kb1 && !kb2) {
       if (r1 == fixed[p][b1] && r2 == fixed[p][b2])
         score::common::accumulate<D, AccReal>::add(bg[p], val);

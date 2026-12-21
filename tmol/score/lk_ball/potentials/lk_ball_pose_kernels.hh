@@ -3,6 +3,7 @@
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/score/common/tview_binder.hh>
+#include <tmol/score/common/rotamer_reuse.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_kernels.hh>
 #include <cstring>
@@ -234,7 +235,6 @@ struct LKBallRotamerTileCache {
   common::BlockPair previous{-1};
   int previous_offset2 = 0;
   bool r2_occ_reuse[lk_tile_size];
-  bool r2_pol_reuse[lk_tile_size];
   lk_ball_Vt<Real> r1_pol_r2_occ[lk_tile_size][lk_tile_size];
   lk_ball_Vt<Real> r2_pol_r1_occ[lk_tile_size][lk_tile_size];
   Shared shared;
@@ -270,12 +270,7 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
   auto& data = cache.data;
   auto& shared = cache.shared;
 
-  bool const same = cache.previous.pose == pair.pose
-                    && cache.previous.rot1 == pair.rot1
-                    && cache.previous.block2 == pair.block2
-                    && cache.previous.type2 == pair.type2;
-
-  if (!same) {
+  if (!common::detail::same_rotamer_row(cache.previous, pair)) {
     data = LKBallScoringData<Real>{};
     detail::prepare_lk_ball_pair<Ops, tmol::Device::CPU, nt>(
         ctx, pair, data, shared, {});
@@ -285,8 +280,6 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
         ctx, 0, 0, data.r2.n_atoms, data.r2, shared.m.atoms.conn_ats2, {});
     for (int occ = 0; occ < data.r2.n_occluders; ++occ)
       cache.r2_occ_reuse[occ] = false;
-    for (int pol = 0; pol < data.r2.n_polars; ++pol)
-      cache.r2_pol_reuse[pol] = false;
   } else {
     int const offset2 = ctx.rot_coord_offset[pair.rot2];
     data.r2.rot_coord_offset = offset2;
@@ -295,15 +288,17 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
         reinterpret_cast<Real*>(&ctx.water_coords[offset2][0]);
     data.totals = {};
 
+    // Polar atoms are the prefix of the occluder list. One set of flags
+    // therefore serves both directions of the interaction.
     int const prev_off = cache.previous_offset2;
     for (int occ = 0; occ < data.r2.n_occluders; ++occ) {
       int const tile_ind = data.r2.pol_occ_tile_inds[occ];
       auto const& a = ctx.rot_coords[prev_off + tile_ind];
       auto const& b = ctx.rot_coords[offset2 + tile_ind];
-      bool unchanged = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+      bool unchanged = common::detail::same_xyz(a, b);
       if (unchanged) {
         auto const& p = data.r2.lk_ball_params[occ];
-        if (p.is_donor || p.is_acceptor) {
+        if (occ < data.r2.n_polars || p.is_donor || p.is_acceptor) {
           unchanged = std::memcmp(
                           &ctx.water_coords[prev_off + tile_ind][0],
                           &ctx.water_coords[offset2 + tile_ind][0],
@@ -312,20 +307,6 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
         }
       }
       cache.r2_occ_reuse[occ] = unchanged;
-    }
-    for (int pol = 0; pol < data.r2.n_polars; ++pol) {
-      int const tile_ind = data.r2.pol_occ_tile_inds[pol];
-      auto const& a = ctx.rot_coords[prev_off + tile_ind];
-      auto const& b = ctx.rot_coords[offset2 + tile_ind];
-      bool unchanged = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-      if (unchanged) {
-        unchanged = std::memcmp(
-                        &ctx.water_coords[prev_off + tile_ind][0],
-                        &ctx.water_coords[offset2 + tile_ind][0],
-                        lk_max_n_water * 3 * sizeof(Real))
-                    == 0;
-      }
-      cache.r2_pol_reuse[pol] = unchanged;
     }
   }
   cache.previous = pair;
@@ -340,7 +321,7 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
       [&](bool first, int i, int j) {
         auto& value =
             first ? cache.r1_pol_r2_occ[i][j] : cache.r2_pol_r1_occ[i][j];
-        if (!(first ? cache.r2_occ_reuse[j] : cache.r2_pol_reuse[i])) {
+        if (!cache.r2_occ_reuse[first ? j : i]) {
           auto const& pol = first ? data.r1 : data.r2;
           auto const& occ = first ? data.r2 : data.r1;
           int const p = pol.pol_occ_tile_inds[i];
@@ -399,10 +380,19 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   if constexpr (!Backward && D == tmol::Device::CPU) {
     using Shared = LKBallSharedMem<Real, launch_t>;
     using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
+    bool const reuse = ctx.output_block_pair_energies
+                       && common::detail::multi_tile_rotamers(ctx);
     Ops<D>::foreach_independent_range(
         ctx.dispatch_indices.size(1), [&](int begin, int end) {
           Cache cache;
           for (int cta = begin; cta < end; ++cta) {
+            if (reuse && cta > begin
+                && common::detail::unchanged_interactions<true>(
+                    ctx, cta, ctx.global_params[0].distance_threshold)) {
+              for (int term = 0; term < n_lk_ball_score_types; ++term)
+                ctx.output[term][cta] = ctx.output[term][cta - 1];
+              continue;
+            }
             lk_ball_detail::lk_ball_eval_rotamer_pair_cpu_cached<
                 Potential,
                 Ops,

@@ -220,6 +220,14 @@ MGPU_DEVICE int set_quench_lite_order(
   return count_n_quench_rots;
 }
 
+// Bound the two assignment arrays to 8 or 16 KiB per CTA. Keep launch
+// dimensions and the warp index into shared memory in agreement.
+constexpr int short_cache = 256;
+constexpr int long_cache = 2048;
+constexpr int trajectory_warps(int capacity) {
+  return capacity <= short_cache ? 4 : 1;
+}
+
 // Metropolis SA: now one warp per trajectory.
 //   inner step:
 //     thread 0 picks a candidate rotamer
@@ -231,7 +239,7 @@ template <
     bool ReturnFinalScore,
     bool EntryAssignmentIsBest,
     bool TrackBestAssignment,
-    bool CacheAssignments = false,
+    int CacheSize = 0,
     tmol::Device D,
     uint n_threads,
     typename Int,
@@ -261,10 +269,10 @@ MGPU_DEVICE float warp_wide_sim_annealing(
   int64_t const assignment_size = n_res;
   int64_t const assignment_stride = 1;
   // Each warp owns one trajectory; cache its frequently read assignments.
-  // The host enables this only when all residues fit and the CTA has 4 warps.
-  if constexpr (CacheAssignments) {
-    __shared__ Int current_cache[4][256];
-    __shared__ Int best_cache[4][256];
+  if constexpr (CacheSize > 0) {
+    constexpr int warps = trajectory_warps(CacheSize);
+    __shared__ Int current_cache[warps][CacheSize];
+    __shared__ Int best_cache[warps][CacheSize];
     int const warp = threadIdx.x / 32;
     for (int k = g.thread_rank(); k < n_res; k += 32) {
       current_cache[warp][k] = current_rotamer_assignment[k];
@@ -416,7 +424,7 @@ MGPU_DEVICE float warp_wide_sim_annealing(
       accept = g.shfl(accept, 0);
 
       if (accept) {
-        if constexpr (CacheAssignments) {
+        if constexpr (CacheSize > 0) {
           // Shuffles do not order shared-memory accesses. Complete reads from
           // this proposal and the preceding best-assignment copy before
           // writing.
@@ -425,7 +433,7 @@ MGPU_DEVICE float warp_wide_sim_annealing(
         if (g.thread_rank() == 0) {
           current_rotamer_assignment[ran_res] = local_new_rot;
         }
-        if constexpr (CacheAssignments) {
+        if constexpr (CacheSize > 0) {
           g.sync();
         }
         if constexpr (TrackBestAssignment) {
@@ -460,7 +468,7 @@ MGPU_DEVICE float warp_wide_sim_annealing(
 
   }  // end outer loop
 
-  if constexpr (CacheAssignments) {
+  if constexpr (CacheSize > 0) {
     g.sync();
     for (int k = g.thread_rank(); k < n_res; k += 32) {
       original_current[k] = current_rotamer_assignment[k];
@@ -824,38 +832,31 @@ void run_cuda_annealer(
     }
   });
 
-  // Now launch the kernels we have created
-
-  // Pack four independent trajectory warps per CTA. Their global thread IDs
-  // and Philox streams stay unchanged while CTA scheduling overhead falls.
-  constexpr int annealer_cta_threads = 128;
-
-  // On Ampere and newer, longer trajectories amortize a small amount of spill
-  // traffic and benefit from extra latency hiding. Short and older-GPU
-  // workloads retain the unconstrained kernel.
-  using HitempLaunch = mgpu::launch_params_t<annealer_cta_threads, 1, 1, 6>;
-  auto launch_hitemp = [&](auto cache_tag) {
-    if (max_n_rotamers >= 128 && context.ptx_version() >= 80) {
-      mgpu::transform<HitempLaunch>(
-          hitemp_simulated_annealing,
-          n_hitemp_simA_threads,
-          context,
-          cache_tag);
-    } else {
-      mgpu::transform<annealer_cta_threads, 1>(
-          hitemp_simulated_annealing,
-          n_hitemp_simA_threads,
-          context,
-          cache_tag);
-    }
+  // Spread small grids over more SMs with one warp per CTA. Once four-warp
+  // CTAs fill the device, a large assignment cache limits occupancy.
+  constexpr int annealer_cta_threads = 32 * trajectory_warps(0);
+  auto launch = [&](auto kernel, int threads, bool high) {
+    auto run = [&](auto cache) {
+      constexpr int nt = 32 * trajectory_warps(decltype(cache)::value);
+      if (high && max_n_rotamers >= 128 && context.ptx_version() >= 80) {
+        mgpu::transform<mgpu::launch_params_t<nt, 1, 1, 6>>(
+            kernel, threads, context, cache);
+      } else {
+        mgpu::transform<nt, 1>(kernel, threads, context, cache);
+      }
+    };
+    bool const cache = context.ptx_version() >= 75;
+    if (cache && max_n_res <= short_cache)
+      run(std::integral_constant<int, short_cache>{});
+    else if (
+        cache && max_n_res <= long_cache
+        && threads
+               <= annealer_cta_threads * context.props().multiProcessorCount)
+      run(std::integral_constant<int, long_cache>{});
+    else
+      run(std::integral_constant<int, 0>{});
   };
-  bool const cache_assignments =
-      max_n_res <= 256 && context.ptx_version() >= 75;
-  if (cache_assignments) {
-    launch_hitemp(std::true_type{});
-  } else {
-    launch_hitemp(std::false_type{});
-  }
+  launch(hitemp_simulated_annealing, n_hitemp_simA_threads, true);
 
   sort_context.reset();
   mgpu::segmented_sort(
@@ -867,19 +868,7 @@ void run_cuda_annealer(
       mgpu::less_t<float>(),
       sort_context);
 
-  if (cache_assignments) {
-    mgpu::transform<annealer_cta_threads, 1>(
-        lotemp_simulated_annealing,
-        n_lotemp_simA_threads,
-        context,
-        std::true_type{});
-  } else {
-    mgpu::transform<annealer_cta_threads, 1>(
-        lotemp_simulated_annealing,
-        n_lotemp_simA_threads,
-        context,
-        std::false_type{});
-  }
+  launch(lotemp_simulated_annealing, n_lotemp_simA_threads, false);
 
   sort_context.reset();
   mgpu::segmented_sort(
