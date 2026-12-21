@@ -311,8 +311,6 @@ void plan_run_lk_ball_score_impl(
   bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
   score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
       lk_waters, {h.natoms, lk_max_n_water});
-  score.n_block_pairs = score::common::checked_triangular_size(
-      h.blocks, true, "LKBall Plan block pairs");
 
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
@@ -329,10 +327,10 @@ void plan_run_lk_ball_score_impl(
         lk_water_grad, {h.natoms, lk_max_n_water});
     score.dV_d_pose_coords = accum_grad;
     if (shard.count == 1) {
-      lk_ball_score_water_backward<Potential, false, Ops, D, Real, I, true>(
+      lk_ball_score_water_backward<Potential, Ops, true>(
           ctx, score, water, neighbors, I(h.poses), allow_split);
     } else {
-      lk_ball_pose_native<Potential, true, Ops, D, Real, I, true>(
+      lk_ball_pose_native<Potential, true, Ops, true>(
           ctx, score, neighbors, I(h.poses), allow_split, shard);
     }
     return;
@@ -340,7 +338,7 @@ void plan_run_lk_ball_score_impl(
 
   score.output =
       contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
-  lk_ball_pose_native<Potential, false, Ops, D, Real, I>(
+  lk_ball_pose_native<Potential, false, Ops>(
       ctx, score, neighbors, I(h.poses), allow_split, shard);
 
   // Fold 4 LKBall energy channels into shared accum_energy.

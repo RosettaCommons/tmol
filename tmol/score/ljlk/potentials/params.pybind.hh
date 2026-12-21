@@ -18,9 +18,9 @@ namespace detail {
   }
 
 template <typename Real>
-struct type_caster<tmol::score::ljlk::potentials::LJTypeParams<Real>> {
+struct type_caster<tmol::score::ljlk::potentials::LJLKTypeParams<Real>> {
  public:
-  typedef tmol::score::ljlk::potentials::LJTypeParams<Real> T;
+  typedef tmol::score::ljlk::potentials::LJLKTypeParams<Real> T;
 
   PYBIND11_TYPE_CASTER(T, _<T>());
 
@@ -35,26 +35,6 @@ struct type_caster<tmol::score::ljlk::potentials::LJTypeParams<Real>> {
       pybind11::print("Error casting: lj_wdepth");
       return false;
     }
-    CAST_ATTR(src, value, is_donor);
-    CAST_ATTR(src, value, is_acceptor);
-    CAST_ATTR(src, value, is_hydroxyl);
-    CAST_ATTR(src, value, is_polarh);
-
-    return true;
-  }
-};
-
-template <typename Real>
-struct type_caster<tmol::score::ljlk::potentials::LKTypeParams<Real>> {
- public:
-  typedef tmol::score::ljlk::potentials::LKTypeParams<Real> T;
-
-  PYBIND11_TYPE_CASTER(T, _<T>());
-
-  bool load(handle src, bool convert) {
-    nvtx_range_function();
-
-    CAST_ATTR(src, value, lj_radius);
     CAST_ATTR(src, value, lk_dgfree);
     CAST_ATTR(src, value, lk_lambda);
     CAST_ATTR(src, value, lk_volume);
@@ -63,6 +43,7 @@ struct type_caster<tmol::score::ljlk::potentials::LKTypeParams<Real>> {
     CAST_ATTR(src, value, is_hydroxyl);
     CAST_ATTR(src, value, is_polarh);
     CAST_ATTR(src, value, is_carbon_lk);
+    CAST_ATTR(src, value, is_hydrogen);
     value.lk_coeff =
         -value.lk_dgfree / (Real(2) * Real(5.56832799683) * value.lk_lambda);
     value.lk_inv_lambda2 = Real(1) / (value.lk_lambda * value.lk_lambda);

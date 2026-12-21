@@ -10,12 +10,11 @@ namespace tmol::score::lk_ball::potentials {
 // execution boundary converts the resulting coordinate gradient to Real.
 template <
     class Potential,
-    bool Sparse,
     template <tmol::Device> class Ops,
+    bool AccumulateEnergy = false,
     tmol::Device Dev,
     typename Real,
     typename Int,
-    bool AccumulateEnergy = false,
     class Ctx>
 void lk_ball_score_water_backward(
     ContextManager& mgr,
@@ -24,10 +23,10 @@ void lk_ball_score_water_backward(
     TView<Int, 1, Dev> neighbors,
     int n_poses,
     bool allow_split_pairs = true) {
-  if constexpr (Sparse)
-    lk_ball_rotamer_native<Potential, true, Ops, Dev, Real, Int>(mgr, score);
+  if constexpr (Ctx::is_rotamer)
+    lk_ball_rotamer_native<Potential, true, Ops, Dev>(mgr, score);
   else
-    lk_ball_pose_native<Potential, true, Ops, Dev, Real, Int, AccumulateEnergy>(
+    lk_ball_pose_native<Potential, true, Ops, AccumulateEnergy>(
         mgr, score, neighbors, n_poses, allow_split_pairs);
   water_gen_backward<Ops, Dev, Real, Int>(
       mgr, water, score.dV_d_water_coords, score.dV_d_pose_coords);

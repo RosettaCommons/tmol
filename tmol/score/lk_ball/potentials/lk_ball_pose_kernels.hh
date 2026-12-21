@@ -122,14 +122,12 @@ template <
     bool Backward,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
-    typename Real,
-    typename Int,
     typename Launch,
     bool AccumulateEnergy,
     class Ctx>
 struct LKBallPoseEvaluator {
   Ctx ctx;
-  using Shared = LKBallSharedMem<Real, Launch>;
+  using Shared = LKBallSharedMem<typename Ctx::Scalar, Launch>;
 #ifdef __NVCC__
   template <typename ModeTag>
   TMOL_DEVICE_FUNC void operator()(int cta, ModeTag pair_mode_tag) const {
@@ -141,32 +139,14 @@ struct LKBallPoseEvaluator {
     constexpr auto index_mode = pair_mode;
 #endif
     SHARED_MEMORY Shared shared;
-    if constexpr (Backward) {
-      lk_ball_eval_derivs<
-          Potential,
-          DeviceDispatch,
-          Dev,
-          Real,
-          Int,
-          Launch,
-          decltype(ctx),
-          Shared,
-          pair_mode,
-          index_mode,
-          AccumulateEnergy>(ctx, shared, cta);
-    } else {
-      lk_ball_eval_energies_by_block<
-          Potential,
-          DeviceDispatch,
-          Dev,
-          Real,
-          Int,
-          Launch,
-          decltype(ctx),
-          Shared,
-          pair_mode,
-          index_mode>(ctx, shared, cta);
-    }
+    evaluate_lk_ball_block<
+        Potential,
+        Backward,
+        DeviceDispatch,
+        Dev,
+        AccumulateEnergy,
+        pair_mode,
+        index_mode>(ctx, shared, cta);
   }
 };
 
@@ -174,10 +154,9 @@ template <
     class Potential,
     bool Backward,
     template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
     bool AccumulateEnergy = false,
+    tmol::Device Dev,
+    typename Int,
     class Ctx>
 void lk_ball_pose_native(
     ContextManager& mgr,
@@ -186,14 +165,14 @@ void lk_ball_pose_native(
     int n_poses,
     bool allow_split_pairs = true,
     common::sphere_overlap::CpuNeighborShard shard = {}) {
+  ctx.n_block_pairs = common::checked_triangular_size(
+      ctx.max_n_blocks, true, "LK-ball block-pair dispatch");
   LAUNCH_BOX_32_OCC(16);
   LKBallPoseEvaluator<
       Potential,
       Backward,
       DeviceDispatch,
       Dev,
-      Real,
-      Int,
       launch_t,
       AccumulateEnergy,
       Ctx>
@@ -204,7 +183,8 @@ void lk_ball_pose_native(
     // Use a fixed pair traversal for wider minimizer forces. Switching
     // specialization with batch size changes the order of float arithmetic.
     constexpr bool precise =
-        AccumulateEnergy && !std::is_same_v<typename Ctx::Gradient, Real>;
+        AccumulateEnergy
+        && !std::is_same_v<typename Ctx::Gradient, typename Ctx::Scalar>;
     constexpr int min_split_workgroups = 1 << 15;
     bool const split =
         allow_split_pairs && (Backward || !ctx.output_block_pair_energies)
@@ -265,7 +245,6 @@ template <
     class Potential,
     template <tmol::Device> class Ops,
     typename Real,
-    typename Int,
     typename launch_t,
     class Ctx,
     class Cache>
@@ -282,13 +261,8 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
       || ctx.block_type_n_atoms[pair.type2] > lk_tile_size) {
     using Shared = LKBallSharedMem<Real, launch_t>;
     Shared local_shared;
-    lk_ball_eval_energies_by_block<
-        Potential,
-        Ops,
-        tmol::Device::CPU,
-        Real,
-        Int,
-        launch_t>(ctx, local_shared, cta);
+    evaluate_lk_ball_block<Potential, false, Ops, tmol::Device::CPU>(
+        ctx, local_shared, cta);
     return;
   }
 
@@ -417,10 +391,9 @@ template <
     bool Backward,
     template <tmol::Device> class Ops,
     tmol::Device D,
-    typename Real,
-    typename Int,
     class Ctx>
 void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
+  using Real = typename Ctx::Scalar;
   LAUNCH_BOX_32;
 #ifndef __NVCC__
   if constexpr (!Backward && D == tmol::Device::CPU) {
@@ -434,7 +407,6 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
                 Potential,
                 Ops,
                 Real,
-                Int,
                 launch_t>(ctx, cta, cache);
           }
         });
@@ -444,12 +416,7 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
     using Shared = LKBallSharedMem<Real, launch_t>;
     SHARED_MEMORY Shared shared;
-    if constexpr (Backward)
-      lk_ball_eval_derivs<Potential, Ops, D, Real, Int, launch_t>(
-          ctx, shared, cta);
-    else
-      lk_ball_eval_energies_by_block<Potential, Ops, D, Real, Int, launch_t>(
-          ctx, shared, cta);
+    evaluate_lk_ball_block<Potential, Backward, Ops, D>(ctx, shared, cta);
   };
   if constexpr (Backward)
     Ops<D>::template foreach_workgroup<launch_t>(

@@ -226,20 +226,12 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
                         Real z,
                         PairSums<Real>& sums) {
     Real const dist = std::sqrt(dist2);
-    auto const lj = lj_score<Real>::V(
-        dist,
-        Real(5),
-        probe_params.lj_params(),
-        receptor.lj_params(),
-        lj_global);
+    auto const lj =
+        lj_score<Real>::V(dist, Real(5), probe_params, receptor, lj_global);
     sums.atr += lj[0];
     sums.rep += lj[1];
     sums.sol += lk_isotropic_score<Real>::V(
-        dist,
-        Real(5),
-        probe_params.lk_params(),
-        receptor.lk_params(),
-        lj_global);
+        dist, Real(5), probe_params, receptor, lj_global);
     if (!build_lk_ball) return;
 
     Real const fasol1 = directional_lk(dist, probe_params, receptor, lj_global);

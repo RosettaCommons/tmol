@@ -164,10 +164,10 @@ TMOL_DEVICE_FUNC void eval_hbond_tile(
             diagonal ? 0 : data.r2.n_donH,
             data.r2.n_acc,
             [&](bool first, int donor, int acceptor) {
-              TMOL_THREAD HBondSingleResData<Real> const& don =
-                  first ? data.r1 : data.r2;
-              TMOL_THREAD HBondSingleResData<Real> const& acc =
-                  first ? data.r2 : data.r1;
+              using Residue = common::PairInput<
+                  TMOL_THREAD HBondSingleResData<Real> const&>;
+              Residue don = first ? data.r1 : data.r2;
+              Residue acc = first ? data.r2 : data.r1;
               int const h = don.donH_tile_inds[donor];
               int const a = acc.acc_tile_inds[acceptor];
               int const h_atom = (first ? start1 : start2) + h;

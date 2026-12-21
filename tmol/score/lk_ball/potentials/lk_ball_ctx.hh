@@ -19,6 +19,7 @@ template <
     typename GradReal = Real,
     typename EnergyReal = Real>
 struct LKBallCtxT {
+  using Scalar = Real;
   using Gradient = GradReal;
   using Energy = EnergyReal;
   // Pose output is [term, pose, block, block], sparse output is [term, pair].

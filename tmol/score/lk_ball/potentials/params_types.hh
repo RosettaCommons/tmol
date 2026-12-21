@@ -13,7 +13,6 @@ namespace score {
 namespace lk_ball {
 namespace potentials {
 
-// same (for now) as LKTypeParams
 template <typename Real>
 struct LKBallTypeParams {
   Real lj_radius;

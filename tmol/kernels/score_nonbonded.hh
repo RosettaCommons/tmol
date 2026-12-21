@@ -784,10 +784,9 @@ struct LKBallKernel : KernelBase {
         score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
             a[37].data, {count, lk_max_n_water});
         score.output_block_pair_energies = true;
-        score.n_block_pairs = entries;
         score.output = contiguous_view<Real, 2, D>(energy.data, {4, entries});
         ContextManager ctx;
-        lk_ball_rotamer_native<Potential, false, Ops, D, Real, I>(ctx, score);
+        lk_ball_rotamer_native<Potential, false, Ops, D>(ctx, score);
         return;
       }
       if (gradient) {
@@ -867,8 +866,6 @@ struct LKBallKernel : KernelBase {
       if (gradient) {
         score.output = contiguous_view<AccumReal, 4, D>(
             static_cast<void*>(work.channel_energy), {1, poses, 1, 1});
-        score.n_block_pairs = score::common::checked_triangular_size(
-            blocks, true, "LK-ball block pairs");
         score.dTdV = contiguous_view<Real, 4, D>(
             static_cast<void*>(work.weights), {4, poses, 1, 1});
         score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
@@ -889,7 +886,7 @@ struct LKBallKernel : KernelBase {
             });
         score.dV_d_pose_coords = contiguous_view<Vec<AccumReal, 3>, 1, D>(
             precise ? static_cast<void*>(coord_grad) : gradient->data, {count});
-        lk_ball_score_water_backward<Potential, false, Ops, D, Real, I, true>(
+        lk_ball_score_water_backward<Potential, Ops, true>(
             ctx, score, water, neighbors, poses, !has_nb);
         auto total = ref_view<Real, 1, D>(energy);
         auto* ce = work.channel_energy;
@@ -905,19 +902,17 @@ struct LKBallKernel : KernelBase {
     }
     if constexpr (Sparse) {
       score.output_block_pair_energies = true;
-      score.n_block_pairs = score.dispatch_indices.size(1);
       score.output = contiguous_view<Real, 2, D>(
-          gradient ? nullptr : energy.data, {4, score.n_block_pairs});
+          gradient ? nullptr : energy.data,
+          {4, score.dispatch_indices.size(1)});
       if (!gradient)
-        lk_ball_rotamer_native<Potential, false, Ops, D, Real, I>(ctx, score);
+        lk_ball_rotamer_native<Potential, false, Ops, D>(ctx, score);
     } else {
       score.output = contiguous_view<AccumReal, 4, D>(
           Weighted || precise ? static_cast<void*>(work.channel_energy)
                               : energy.data,
           {4, poses, 1, 1});
-      score.n_block_pairs = score::common::checked_triangular_size(
-          blocks, true, "LK-ball block pairs");
-      lk_ball_pose_native<Potential, false, Ops, D, Real, I>(
+      lk_ball_pose_native<Potential, false, Ops>(
           ctx, score, neighbors, poses, !has_nb);
     }
     if constexpr (Weighted) {
@@ -963,7 +958,7 @@ struct LKBallKernel : KernelBase {
               : static_cast<void*>(
                     static_cast<Real*>(gradient->data) + channel * count * 3),
           {count});
-      lk_ball_score_water_backward<Potential, Sparse, Ops, D, Real, I>(
+      lk_ball_score_water_backward<Potential, Ops>(
           ctx, score, water, neighbors, poses, !has_nb);
       if constexpr (precise)
         downcast_buffer<Ops, D, Real>(

@@ -16,31 +16,30 @@ using common::AtomPairResult;
 struct LJLKPotential {
   enum { channels = 3 };
 
+  template <typename Real>
+  using Params = common::PairInput<TMOL_DEVICE_REF(LJLKTypeParams<Real> const)>;
+
   template <bool Derivatives, typename Real>
   static TMOL_DEVICE_FUNC AtomPairResult<Real, channels> evaluate(
       Real dist,
       int separation,
-      LJLKTypeParams<Real> p1,
-      LJLKTypeParams<Real> p2,
+      Params<Real> p1,
+      Params<Real> p2,
       LJGlobalParams<Real> global) {
     bool const heavy = !p1.is_hydrogen && !p2.is_hydrogen;
     if constexpr (Derivatives) {
-      auto lj = lj_score<Real>::V_dV(
-          dist, separation, p1.lj_params(), p2.lj_params(), global);
+      auto lj = lj_score<Real>::V_dV(dist, separation, p1, p2, global);
       typename lk_isotropic_score<Real>::V_dV_t lk{};
       if (heavy) {
-        lk = lk_isotropic_score<Real>::V_dV(
-            dist, separation, p1.lk_params(), p2.lk_params(), global);
+        lk = lk_isotropic_score<Real>::V_dV(dist, separation, p1, p2, global);
       }
       return {
           {lj.Vatr, lj.Vrep, lk.V},
           {lj.dVatr_ddist, lj.dVrep_ddist, lk.dV_ddist}};
     } else {
-      auto lj = lj_score<Real>::V(
-          dist, separation, p1.lj_params(), p2.lj_params(), global);
+      auto lj = lj_score<Real>::V(dist, separation, p1, p2, global);
       Real lk =
-          heavy ? lk_isotropic_score<Real>::V(
-                      dist, separation, p1.lk_params(), p2.lk_params(), global)
+          heavy ? lk_isotropic_score<Real>::V(dist, separation, p1, p2, global)
                 : Real(0);
       return {{lj[0], lj[1], lk}, {}};
     }

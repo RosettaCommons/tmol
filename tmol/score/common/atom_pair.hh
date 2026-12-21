@@ -142,7 +142,8 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
     else
       return ctx.params.paths;
   }();
-  auto parameter = [&](TMOL_THREAD Residue const& res, int i) {
+  auto parameter = [&](TMOL_THREAD Residue const& res,
+                       int i) -> decltype(auto) {
     if constexpr (Ctx::charged)
       return res.params[i];
     else

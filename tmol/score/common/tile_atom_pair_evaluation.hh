@@ -11,6 +11,7 @@
 
 #if !TMOL_PORTABLE_METAL
 #include <cassert>
+#include <type_traits>
 #endif
 
 namespace tmol {
@@ -18,6 +19,15 @@ namespace score {
 namespace common {
 
 enum class TilePairMode { InterAndIntra, Inter, Intra };
+
+// CUDA keeps small, read-only parameter rows and tile descriptors in
+// registers when passed by value. CPU and Metal borrow the original data.
+template <typename Ref>
+#ifdef __NVCC__
+using PairInput = std::remove_reference_t<Ref>;
+#else
+using PairInput = Ref;
+#endif
 
 // Hydrogen bonds and LK-Ball visit two directed rectangles of atoms.
 // The caller supplies a zero second row count on a diagonal tile.
