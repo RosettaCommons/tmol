@@ -88,8 +88,8 @@ from tmol_core.scoring.elec import (  # noqa: F401
 )
 from tmol_core.scoring.genbonded import (  # noqa: F401
     MAX_HIER_DEPTH,
-    GenBondedPackedData,
     GenBondedPreparation,
+    GenBondedPackedData,
     has_generic_atoms,
     _linear_centers,
 )
