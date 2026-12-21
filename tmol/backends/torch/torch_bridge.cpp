@@ -522,10 +522,6 @@ class WaterGenAutograd
   }
 };
 
-struct WaterMetaBox {
-  tensor_list tensors;
-};
-
 template <WaterScore Op>
 class LKBallPoseAutograd
     : public tmol::native::autograd::Function<LKBallPoseAutograd<Op>> {
@@ -535,10 +531,19 @@ class LKBallPoseAutograd
       Tensor rot_coords,
       Tensor water_coords,
       std::vector<Tensor> args,
+      std::vector<Tensor> water_meta,
       double max_dis,
       bool output_block_pair,
-      bool allow_split_backward,
-      WaterMetaBox water_meta) {
+      bool allow_split_backward) {
+    if (!water_meta.empty()) {
+      TORCH_CHECK(
+          rot_coords.is_cuda()
+              && rot_coords.scalar_type() == tmol::native::kFloat32,
+          "Joint LK-ball water derivatives require CUDA float32");
+      TORCH_CHECK(
+          args.size() == 24 && water_meta.size() == 33,
+          "Invalid LK-ball score/water metadata");
+    }
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
       return d.lk_ball_pose_fwd(
           Op, rot_coords, water_coords, args, max_dis, output_block_pair);
@@ -547,8 +552,7 @@ class LKBallPoseAutograd
     if (!output_block_pair)
       score = score.reshape({score.size(0), score.size(1)});
     auto saved = pack_saved({rot_coords, water_coords}, args, {nb});
-    saved.insert(
-        saved.end(), water_meta.tensors.begin(), water_meta.tensors.end());
+    saved.insert(saved.end(), water_meta.begin(), water_meta.end());
     ctx->save_for_backward(std::move(saved));
     ctx->saved_data["n_args"] = int64_t(args.size());
     ctx->saved_data["bp"] = output_block_pair;
@@ -619,18 +623,16 @@ class LKBallRotamerAutograd
 // ---------------------------------------------------------------------------
 // Operator entry points
 // ---------------------------------------------------------------------------
-using exact_pose_binding = native::AutogradOperator<ExactPoseScoreAutograd>;
-using exact_rot_binding = native::AutogradOperator<ExactRotamerScoreAutograd>;
 using na_pose_binding = native::AutogradOperator<NaTorsionPoseAutograd>;
 using torsion_angle_binding = native::AutogradOperator<GetTorsionAngleAutograd>;
 using leaf_atoms_binding = native::AutogradOperator<LeafAtomsAutograd>;
 using kin_op_binding = native::AutogradOperator<KinematicAutograd>;
-using nb_pose_binding = native::AutogradOperator<NonbondedPoseAutograd>;
-using nb_rot_binding = native::AutogradOperator<NonbondedRotamerAutograd>;
 using ljlk_elec_pose_binding = native::AutogradOperator<LJLKElecPoseAutograd>;
 using weighted_fused_sum_binding =
     native::AutogradOperator<WeightedFusedSumAutograd>;
 using water_gen_binding = native::AutogradOperator<WaterGenAutograd>;
+template <WaterScore Op>
+using lk_ball_pose_binding = native::AutogradOperator<LKBallPoseAutograd<Op>>;
 template <WaterScore Op>
 using lk_ball_rot_binding = native::AutogradOperator<LKBallRotamerAutograd<Op>>;
 
@@ -765,51 +767,6 @@ std::vector<Tensor> hbond_bases_op(
   TORCH_CHECK(args.size() == 20, "Invalid hydrogen-bond base inputs");
   return dispatch_with_mps(
       args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
-}
-
-std::vector<Tensor> lk_ball_pose_score_op(
-    Tensor rot_coords,
-    Tensor water_coords,
-    std::vector<Tensor> args,
-    double max_dis,
-    bool output_block_pair,
-    bool allow_split_backward) {
-  return LKBallPoseAutograd<WaterScore::lk_ball>::apply(
-      rot_coords,
-      water_coords,
-      std::move(args),
-      max_dis,
-      output_block_pair,
-      allow_split_backward,
-      WaterMetaBox{});
-}
-
-template <WaterScore Op, bool RequireMetadata = false>
-std::vector<Tensor> water_pair_pose_score(
-    Tensor rot_coords,
-    Tensor water_coords,
-    std::vector<Tensor> args,
-    std::vector<Tensor> water_meta,
-    double max_dis,
-    bool output_block_pair,
-    bool allow_split_backward) {
-  if (RequireMetadata || !water_meta.empty()) {
-    TORCH_CHECK(
-        rot_coords.is_cuda()
-            && rot_coords.scalar_type() == tmol::native::kFloat32,
-        "Joint LK-ball water derivatives require CUDA float32");
-    TORCH_CHECK(
-        args.size() == 24 && water_meta.size() == 33,
-        "Invalid LK-ball score/water metadata");
-  }
-  return LKBallPoseAutograd<Op>::apply(
-      rot_coords,
-      water_coords,
-      std::move(args),
-      max_dis,
-      output_block_pair,
-      allow_split_backward,
-      WaterMetaBox{std::move(water_meta)});
 }
 
 void check_pack_inputs(
@@ -990,53 +947,29 @@ TMOL_LIBRARY(tmol_constraint, m) {
   m.def("get_torsion_angle", TMOL_FN(&torsion_angle_binding::call));
 }
 
-template <int64_t Id>
-std::vector<Tensor> pose_score(
-    Tensor xyz, std::vector<Tensor> args, bool pairs) {
-  return exact_pose_binding::call(std::move(xyz), std::move(args), Id, pairs);
-}
-
-template <int64_t Id>
-std::vector<Tensor> rotamer_score(
-    Tensor xyz, std::vector<Tensor> args, bool pairs, bool topology_only) {
-  return exact_rot_binding::call(
-      std::move(xyz), std::move(args), Id, pairs, topology_only);
-}
-
-template <int64_t Id>
-std::vector<Tensor> pair_pose_score(
-    Tensor xyz,
-    std::vector<Tensor> args,
-    double reach,
-    bool pairs,
-    bool split) {
-  return nb_pose_binding::call(
-      std::move(xyz), std::move(args), Id, reach, pairs, split);
-}
-
-template <int64_t Id>
-std::vector<Tensor> pair_rotamer_score(
-    Tensor xyz, std::vector<Tensor> args, double reach, bool pairs) {
-  return nb_rot_binding::call(
-      std::move(xyz), std::move(args), Id, reach, pairs);
+template <class Operator, int64_t Id, class... Options>
+tensor_list score(Tensor xyz, tensor_list args, Options... options) {
+  return Operator::apply(xyz, args, Id, options...);
 }
 
 TMOL_LIBRARY(tmol_bridge, m) {
-#define TMOL_REGISTER_PAIR(name, type, id)             \
-  m.def("pose_" #name, TMOL_FN(&pair_pose_score<id>)); \
-  m.def("rotamer_" #name, TMOL_FN(&pair_rotamer_score<id>));
-  TMOL_ATOM_PAIR_SCORES(TMOL_REGISTER_PAIR)
-  TMOL_CHARGE_PAIR_SCORES(TMOL_REGISTER_PAIR)
+#define TMOL_REGISTER_PAIR(name, type, id, ...)                        \
+  m.def(                                                               \
+      "pose_" #name,                                                   \
+      TMOL_FN(&score<NonbondedPoseAutograd, id, double, bool, bool>)); \
+  m.def(                                                               \
+      "rotamer_" #name,                                                \
+      TMOL_FN(&score<NonbondedRotamerAutograd, id, double, bool>));
+  TMOL_PAIR_SCORES(TMOL_REGISTER_PAIR)
   TMOL_HBOND_SCORES(TMOL_REGISTER_PAIR)
 #undef TMOL_REGISTER_PAIR
-#define TMOL_REGISTER_SCORE(name, type, id, ...)  \
-  m.def("pose_" #name, TMOL_FN(&pose_score<id>)); \
-  m.def("rotamer_" #name, TMOL_FN(&rotamer_score<id>));
+#define TMOL_REGISTER_SCORE(name, type, id, ...)                           \
+  m.def("pose_" #name, TMOL_FN(&score<ExactPoseScoreAutograd, id, bool>)); \
+  m.def(                                                                   \
+      "rotamer_" #name,                                                    \
+      TMOL_FN(&score<ExactRotamerScoreAutograd, id, bool, bool>));
   TMOL_EXACT_SCORES(TMOL_REGISTER_SCORE)
 #undef TMOL_REGISTER_SCORE
-  // Keep the numeric entry points for existing graphs.
-  m.def("exact_pose_score", TMOL_FN(&exact_pose_binding::call));
-  m.def("exact_rotamer_score", TMOL_FN(&exact_rot_binding::call));
   m.def("na_torsion_pose", TMOL_FN(&na_pose_binding::call));
   m.def("na_torsion_native", TMOL_FN(&na_torsion_native_op));
   m.def("na_rotamer_topology", TMOL_FN(&na_rotamer_topology_op));
@@ -1058,8 +991,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("kin_deriv", TMOL_FN(&kin_deriv_op));
   m.def("kin_inverse", TMOL_FN(&kin_inverse_op));
   m.def("kin_stencil", TMOL_FN(&kin_stencil_op));
-  m.def("nb_pose_score", TMOL_FN(&nb_pose_binding::call));
-  m.def("nb_rotamer_score", TMOL_FN(&nb_rot_binding::call));
   m.def("ljlk_elec_pose_score", TMOL_FN(&ljlk_elec_pose_binding::call));
   m.def("weighted_fused_score_sum", TMOL_FN(&weighted_fused_sum_binding::call));
   m.def(
@@ -1076,21 +1007,14 @@ TMOL_LIBRARY(tmol_bridge, m) {
       TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
   m.def("hbond_bases", TMOL_FN(&hbond_bases_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));
-#define TMOL_REGISTER_WATER_PAIR(name, type)                               \
-  m.def("pose_" #name, TMOL_FN(&water_pair_pose_score<WaterScore::name>)); \
-  m.def(                                                                   \
-      "rotamer_" #name,                                                    \
+#define TMOL_REGISTER_WATER_PAIR(name, type)                                  \
+  m.def(                                                                      \
+      "pose_" #name, TMOL_FN(&lk_ball_pose_binding<WaterScore::name>::call)); \
+  m.def(                                                                      \
+      "rotamer_" #name,                                                       \
       TMOL_FN(&lk_ball_rot_binding<WaterScore::name>::call));
   TMOL_WATER_PAIR_SCORES(TMOL_REGISTER_WATER_PAIR)
 #undef TMOL_REGISTER_WATER_PAIR
-  // Existing Torch graphs use the original operator names.
-  m.def("lk_ball_pose_score", TMOL_FN(&lk_ball_pose_score_op));
-  m.def(
-      "lk_ball_pose_score_water",
-      TMOL_FN(&water_pair_pose_score<WaterScore::lk_ball, true>));
-  m.def(
-      "lk_ball_rotamer_score",
-      TMOL_FN(&lk_ball_rot_binding<WaterScore::lk_ball>::call));
   m.def("pack_build_ig", TMOL_FN(&pack_build_ig_op));
   m.def("pack_stream_ig", TMOL_FN(&pack_stream_ig_op));
   m.def("pack_anneal", TMOL_FN(&pack_anneal_op));

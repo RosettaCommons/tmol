@@ -41,7 +41,6 @@ class TermSpec(NamedTuple):
     residue_value: str | None = None
     options: tuple[str, ...] = ()
     kernel: str | None = None
-    legacy_id: int | None = None
 
     @property
     def public_channels(self):
@@ -67,7 +66,6 @@ _TERMS = {
         LJLK_PAIR,
         options=("soft_rep",),
         kernel="LJLKPotential",
-        legacy_id=1,
     ),
     "elec": TermSpec(
         "ElecEnergyTerm",
@@ -75,7 +73,6 @@ _TERMS = {
         ("fa_elec",),
         CHARGE_PAIR,
         kernel="ElecPotential",
-        legacy_id=0,
     ),
     "hbond": TermSpec(
         "HBondEnergyTerm",
@@ -83,7 +80,6 @@ _TERMS = {
         ("hbond",),
         HBOND_PAIR,
         kernel="hbond_score",
-        legacy_id=2,
     ),
     "cartbonded": TermSpec(
         "CartBondedEnergyTerm",
@@ -97,7 +93,6 @@ _TERMS = {
         ),
         NativeScore("bonded", "cartbonded.CartBondedPalette"),
         kernel="CartBonded",
-        legacy_id=1,
     ),
     "constraint": TermSpec("ConstraintEnergyTerm", 1, ("constraint",)),
     "disulfide": TermSpec(
@@ -113,7 +108,6 @@ _TERMS = {
             block_type_prefix=True,
         ),
         kernel="Disulfide",
-        legacy_id=4,
     ),
     "backbone_torsion": TermSpec(
         "BackboneTorsionEnergyTerm",
@@ -124,7 +118,6 @@ _TERMS = {
         ),
         public_order=(1, 0),
         kernel="BackboneTorsion",
-        legacy_id=0,
     ),
     "dunbrack": TermSpec(
         "DunbrackEnergyTerm",
@@ -132,7 +125,6 @@ _TERMS = {
         ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
         NativeScore("dunbrack"),
         kernel="Dunbrack",
-        legacy_id=3,
     ),
     "lk_ball": TermSpec(
         "LKBallEnergyTerm",
@@ -154,7 +146,6 @@ _TERMS = {
         ("gen_torsions",),
         NativeScore("bonded", "genbonded.GenBondedPalette"),
         kernel="GenBonded",
-        legacy_id=2,
     ),
     "na_torsion": TermSpec("NaTorsionEnergyTerm", 2, ("na_torsion", "na_torsion_well")),
     "metal": TermSpec(
@@ -168,7 +159,6 @@ _TERMS = {
             pose_name="metal_coordination",
         ),
         kernel="MetalCoordination",
-        legacy_id=5,
     ),
 }
 SCORE_TYPE_NAMES = tuple(

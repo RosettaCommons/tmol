@@ -72,10 +72,9 @@ For an existing execution pattern, register the potential once in
 `tmol_core/scoring/channels.py`. Append a `TermSpec` to `_TERMS`.
 The Torch build, Metal shaders, JIT extensions and JAX native wheel
 derive their entry points from that same row. Rebuild the native packages
-you use after changing it. Keep the existing order and `legacy_id` values
-for serialized graphs. Omit `legacy_id` for new terms. Terms can reuse
-a kernel with different parameters. Give each term its own key, class
-name and public channels.
+you use after changing it. Keep existing rows in order to preserve score
+indices in weight tensors. Terms can reuse a kernel with different parameters.
+Give each term its own key, class name and public channels.
 
 #### Radial atom pairs
 
