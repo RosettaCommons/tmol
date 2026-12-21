@@ -146,13 +146,15 @@ class ExactRotamerScoreAutograd
           rot_coords.requires_grad(),
           topology_only);
     });
+    if (topology_only) {
+      // Keep the empty score, indices and any per-entry identities.
+      res.erase(res.begin() + 1);
+      ctx->mark_non_differentiable(res);
+      return res;
+    }
     Tensor score = std::move(res[0]);
     Tensor dscore = std::move(res[1]);
     Tensor disp = std::move(res[2]);
-    if (topology_only) {
-      ctx->mark_non_differentiable({score, disp});
-      return {score, disp};
-    }
     if (output_block_pair) {
       auto saved = pack_saved({rot_coords}, args, {disp});
       saved.insert(saved.end(), res.begin() + 3, res.end());
@@ -826,12 +828,6 @@ std::vector<Tensor> na_torsion_native_op(
   });
 }
 
-std::vector<Tensor> connected_rotamer_dispatch_op(std::vector<Tensor> args) {
-  TORCH_CHECK(
-      args.size() == 13, "connected rotamers require 13 topology tensors");
-  return dispatch_device(args[0], [&](auto d) { return d.bonded_topo(args); });
-}
-
 std::vector<Tensor> na_rotamer_topology_op(std::vector<Tensor> args) {
   TORCH_CHECK(
       args.size() == 12, "na_rotamer_topology expects 12 input tensors");
@@ -957,7 +953,6 @@ TMOL_LIBRARY(tmol_bridge, m) {
       TMOL_FN(&score<ExactRotamerScoreAutograd, id, bool, bool>));
   TMOL_EXACT_SCORES(TMOL_REGISTER_SCORE)
 #undef TMOL_REGISTER_SCORE
-  m.def("connected_rotamer_dispatch", TMOL_FN(&connected_rotamer_dispatch_op));
   m.def("na_torsion_pose", TMOL_FN(&na_pose_binding::call));
   m.def("na_torsion_native", TMOL_FN(&na_torsion_native_op));
   m.def("na_rotamer_topology", TMOL_FN(&na_rotamer_topology_op));

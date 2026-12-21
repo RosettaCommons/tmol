@@ -248,11 +248,16 @@ def _bind_one_term(
     args = tuple(decode(p, dtype) for p in term["arguments"])
     if rotamers:
         family = cls._execution_family
-        if family == "bonded" and family not in topology:
-            # Every bonded term uses the same fixed connections and rotamer order.
-            dispatch = _score_bridge("connected_rotamer_dispatch")
-            topology[family] = tuple(dispatch([*common[:-1], args[0]]))
-        inputs = _RotamerInputs(common, topology.get(family, ()))
+        # Bonded terms share a layout. Each connection term has its own
+        # identities, fixed by the same archived rotamer order.
+        key = family if family == "bonded" else name
+        if family in ("bonded", "connection") and key not in topology:
+            empty = torch.empty((0, 3), device=device, dtype=dtype)
+            _, *dispatch = cls._native_rotamer(
+                empty, *common, *args, True, topology_only=True
+            )
+            topology[key] = tuple(dispatch)
+        inputs = _RotamerInputs(common, topology.get(key, ()))
     else:
         if common[3].shape[0] != cshape[0]:
             raise ValueError("Incompatible common scoring layout")

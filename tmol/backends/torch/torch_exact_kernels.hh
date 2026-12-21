@@ -420,24 +420,30 @@ auto exact_rotamer_typed(
     }
     return result(V, dV, disp);
   };
-  auto bonded = [&](auto spec) {
-    using Term = decltype(spec);
-    // Bound plans append the precomputed owner and dispatch tables.
-    constexpr size_t base_n = 12 + 1 + Term::tables;
-    TPack<I, 1, D> rotconn;
-    TPack<I, 2, D> disp;
+  // Bound plans append the same index and identity tables that backward
+  // already saves. Live calls enumerate them from the current topology.
+  auto prepared = [&](size_t base, auto& disp, auto& ids) {
     if constexpr (Backward) {
       disp = ensure_contig(aux.at(0));
-      rotconn = ensure_contig(aux.at(1));
-    } else if (a.size() == base_n + 2) {
-      rotconn = a[base_n];
-      disp = a[base_n + 1];
-      TORCH_CHECK(
-          disp.view.size(0) == 3 && disp.view.size(1) == rotconn.view.size(0),
-          "bonded rotamer owners and indices must have matching lengths");
+      ids = ensure_contig(aux.at(1));
     } else {
-      std::tie(rotconn, disp) = detail::bonded_dispatch<D>(mgr, a);
+      if (a.size() == base) return false;
+      TORCH_CHECK(a.size() == base + 2, "expected indices and identities");
+      disp = a[base];
+      ids = a[base + 1];
+      TORCH_CHECK(
+          disp.view.size(0) == 3
+              && disp.view.size(1) == ids.view.size(ids.view.dim() - 1),
+          "rotamer indices and identities must have matching lengths");
     }
+    return true;
+  };
+  auto bonded = [&](auto spec) {
+    using Term = decltype(spec);
+    TPack<I, 1, D> rotconn;
+    TPack<I, 2, D> disp;
+    if (!prepared(13 + Term::tables, disp, rotconn))
+      std::tie(rotconn, disp) = detail::bonded_dispatch<D>(mgr, a);
     int total = score::common::checked_dispatch_size(
         disp.view.size(1), "bonded rotamer output dispatch");
     constexpr int ch = Term::channels;
@@ -516,10 +522,7 @@ auto exact_rotamer_typed(
         n_rots_for_block,
         conns};
     TPack<I, 2, D> disp, meta;
-    if constexpr (Backward) {
-      disp = ensure_contig(aux.at(0));
-      meta = ensure_contig(aux.at(1));
-    } else {
+    if (!prepared(12 + Term::tables, disp, meta)) {
       auto counts = TPack<int64_t, 1, D>::zeros({n_rots});
       Term::template topology<false, KernelOps>(mgr, c, tables, counts.view);
       int const max_e = n_rots ? score::common::checked_dispatch_size(
@@ -548,20 +551,26 @@ auto exact_rotamer_typed(
           max_e,
           cand);
     }
-    auto V = energies(1, disp.view.size(1));
+    TORCH_CHECK(
+        meta.view.size(0) == Term::identities, "invalid connection identities");
+    int const total = score::common::checked_dispatch_size(
+        disp.view.size(1), "connection rotamer output dispatch");
+    auto V = energies(1, total, topology_only);
     auto dV = make_buf<R3, 2, D>(
-        {1, n_atoms}, Term::always_gradient || compute_derivs);
-    Term::template rotamer<Backward, KernelOps>(
-        mgr,
-        c,
-        tables,
-        disp.view,
-        meta.view,
-        compute_derivs,
-        output_block_pair,
-        V.view,
-        dV.view,
-        dTdV.view);
+        {1, topology_only ? 0 : n_atoms},
+        Term::always_gradient || compute_derivs);
+    if (!topology_only)
+      Term::template rotamer<Backward, KernelOps>(
+          mgr,
+          c,
+          tables,
+          disp.view,
+          meta.view,
+          compute_derivs,
+          output_block_pair,
+          V.view,
+          dV.view,
+          dTdV.view);
     return result(V, dV, disp, meta);
   };
   return detail::dispatch_exact(op_id, backbone, bonded, dunbrack, connection);
@@ -1416,7 +1425,6 @@ struct ExactDispatch {
       const std::vector<Tensor>& args,
       const std::vector<Tensor>& aux,
       const Tensor& dTdV);
-  static std::vector<Tensor> bonded_topo(const std::vector<Tensor>& args);
   static std::vector<Tensor> na_score(
       const Tensor& coords,
       const std::vector<Tensor>& args,
@@ -1547,16 +1555,6 @@ Tensor ExactDispatch<D>::rot_bwd(
   return dispatch_float_ret<D>(coords, [&](auto r) {
     return exact_rotamer_typed<true, D, decltype(r)>(
         op, coords, args, true, true, false, aux, dTdV);
-  });
-}
-
-template <Device D>
-std::vector<Tensor> ExactDispatch<D>::bonded_topo(
-    const std::vector<Tensor>& args) {
-  return with_device_ret<D>(args[0], [&] {
-    ContextManager mgr;
-    return unpack_packs(
-        detail::bonded_dispatch<D>(mgr, detail::exact_args(args[0], args)));
   });
 }
 

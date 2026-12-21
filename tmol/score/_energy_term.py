@@ -100,7 +100,7 @@ class EnergyTerm(ScoreTerm):
 
     @classmethod
     def _native_packing(cls, coords, *args):
-        yield cls._native_rotamer(coords, *args[:-1], topology_only=args[-1])
+        yield cls._native_rotamer(coords, *args[:-1], topology_only=args[-1])[:2]
 
     def __init__(self, **kwargs):
         pass

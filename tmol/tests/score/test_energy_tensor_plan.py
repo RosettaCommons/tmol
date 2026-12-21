@@ -457,6 +457,39 @@ def test_bound_bonded_terms_share_rotamer_indices(default_database, torch_device
     assert owned == (cost if torch_device.type == "cuda" else 0)
 
 
+@pytest.mark.parametrize(
+    "path,channel",
+    [
+        ("disulfide/6dmz_3_47_ld.cif", tmol.ScoreType.disulfide),
+        (
+            "metal_fixtures/fe_rubredoxin_30oh.cif.zst",
+            tmol.ScoreType.metal_coordination,
+        ),
+    ],
+)
+def test_bound_connection_rotamers(path, channel, torch_device):
+    pose, ctx = tmol.pose_stack_from_file(
+        DATA / path, device=torch_device, optimize_hydrogens=False, return_context=True
+    )
+    pose, rots = repack_rotamers(tmol, pose, ctx.parameter_database)
+    score = tmol.ScoreFunction(ctx.parameter_database, device=torch_device)
+    score.set_weight(channel, 1.0)
+    live = score.render_rotamer_scoring_module(pose, rots)
+    params = ScoringTensorParameters()
+    state = _export_scorer(live, tuple(rots.coords.shape), params)
+    bound, _, _ = _bind_scorer(state, params.to(torch_device), torch.float32)
+    x = rots.coords.detach().double()
+    for coords in (x, x + 0.013 * x.sin()):
+        coords.requires_grad_()
+        actual, pairs = bound.term_modules[0](coords)
+        expected, reference = live.term_modules[0](coords)
+        assert pairs.numel() and pairs.is_set_to(
+            bound.term_modules[0]._static_tail_f32[-3]
+        )
+        torch.testing.assert_close(pairs, reference)
+        _check_grad(actual, expected, coords)
+
+
 def test_lk_ball_direct_calls_match_rendered_tables(
     ubq_pdb, default_database, torch_device
 ):
