@@ -232,18 +232,21 @@ class _BoundTensorOptH(BaseTensorOptH):
         return assignment
 
     def _anneal(self, layout, indices, values, seeds, trajectories):
-        from tmol.pack.compiled._compiled import _bridge, _build_interaction_graph
+        from tmol.pack.compiled._compiled import (
+            _annealing_inputs,
+            _bridge,
+            _build_interaction_graph,
+        )
 
         ig = _build_interaction_graph(
             False, self.chunk_size, layout, indices.contiguous(), values.contiguous()
         )
-        counts = [t.int() for t in ig[1:7]]
-        e1b, *neighbors, e2b = ig[10:]
+        maximum, arrays = _annealing_inputs(ig)
         _, assignment = _bridge.pack_anneal(
-            ig[0].item(),
+            maximum,
             self.chunk_size,
             trajectories,
-            [*counts, *neighbors, e1b, e2b, _phase_seed_tensor(self.device, seeds)],
+            [*arrays, _phase_seed_tensor(self.device, seeds)],
         )
         return assignment[:, 0, :]
 

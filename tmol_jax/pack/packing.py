@@ -144,8 +144,12 @@ def anneal_cuda(
         or not 0 <= max_rotamers < 1 << 30
     ):
         raise ValueError("maximum conformer count exceeds native capacity")
-    if phase_seeds.shape != (3, 8) or phase_seeds.dtype != np.uint8:
-        raise TypeError("CUDA phase seeds require uint8[3,8]")
+    poses = arguments[0].shape[0]
+    if (
+        phase_seeds.shape not in ((3, 8), (poses, 3, 8))
+        or phase_seeds.dtype != np.uint8
+    ):
+        raise TypeError("CUDA phase seeds require uint8[3,8] or uint8[poses,3,8]")
     return dlpack_anneal(
         (*arguments, phase_seeds),
         platform="cuda",

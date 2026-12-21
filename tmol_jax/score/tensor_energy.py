@@ -31,7 +31,6 @@ from tmol_core.scoring.tensor_energy import (
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 from tmol_jax._dlpack import (
     dlpack_all_finite,
-    dlpack_anneal,
     dlpack_build_ig,
     dlpack_call_ffi,
     dlpack_gather_rows,
@@ -39,7 +38,7 @@ from tmol_jax._dlpack import (
 )
 from tmol_jax._ffi import resolve_device
 from tmol_jax.pack._native import copy_conformer_rows, correct_conformer_chi
-from tmol_jax.pack.packing import anneal_cpu, cuda_phase_seeds
+from tmol_jax.pack.packing import anneal_cpu, anneal_cuda, cuda_phase_seeds
 from tmol_jax.pack.rotamers import _eager_forward, _eager_inverse
 from tmol_jax.score import _tensor_export
 from tmol_jax.score._tensor_scorer import (
@@ -387,9 +386,9 @@ class _JaxBoundOptH(BaseTensorOptH):
             # Draw once per distinct seed, keeping a row per pose for the CUDA RNG.
             rows = {s: cuda_phase_seeds(s & ((1 << 64) - 1), 0) for s in set(seeds)}
             phases = np.stack([rows[s] for s in seeds])
-            _, assign = dlpack_anneal(
-                (*args, jax.device_put(phases, self.device)),
-                platform="cuda",
+            _, assign = anneal_cuda(
+                *args,
+                phase_seeds=jax.device_put(phases, self.device),
                 chunk_size=self.chunk_size,
                 max_rotamers=max_rots,
                 n_trajectories=trajectories,
