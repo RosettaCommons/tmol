@@ -28,13 +28,7 @@ struct PlanWorkspace {
   int32_t* neighbors = nullptr;
   size_t neighbor_capacity = 0;
 
-  // LK-ball scratch
-  Real* lk_waters = nullptr;
-  AccumReal* lk_water_grad = nullptr;
-  Real* lk_weights = nullptr;
-  double* lk_channel_energy = nullptr;
-  int32_t* lk_lockstep = nullptr;
-
+  PlanLKBallScratch<Real, AccumReal> lk{};
   DunbrackScratch<Real> dun{};
 
   PlanWorkspace(
@@ -64,11 +58,10 @@ struct PlanWorkspace {
       neighbors = storage.take<int32_t>(neighbor_capacity);
     }
     if (term_mask & PLAN_LK_BALL) {
-      lk_waters = storage.take<Real>(count * 4 * 3);
-      lk_water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
-      lk_weights = storage.take<Real>(deriv ? size_t(poses) * 4 : 0);
-      lk_channel_energy = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
-      lk_lockstep = storage.take<int32_t>(1);
+      lk.waters = storage.take<Real>(count * 4 * 3);
+      lk.water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
+      lk.channels = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
+      lk.lockstep = storage.take<int32_t>(1);
     }
     if (term_mask & PLAN_DUNBRACK) {
       check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
@@ -163,11 +156,7 @@ void run_cpu_plan(
           h,
           a,
           neighbors,
-          work.lk_waters,
-          water_grad,
-          work.lk_weights,
-          channels,
-          work.lk_lockstep,
+          {work.lk.waters, water_grad, channels, work.lk.lockstep},
           energy,
           contiguous_view<Vec<AccumReal, 3>, 1, D>(g, {deriv ? h.natoms : 0}),
           deriv,
@@ -216,8 +205,8 @@ void run_cpu_plan(
         {},
         work.accum_energy,
         grad,
-        work.lk_water_grad,
-        work.lk_channel_energy);
+        work.lk.water_grad,
+        work.lk.channels);
     return;
   }
 
@@ -225,11 +214,11 @@ void run_cpu_plan(
   // reducing the partial derivatives. A single shard does both steps inline.
   if (water_shards > 1)
     plan_run_lk_ball_water_gen_impl<KernelOps, D, Real>(
-        h, a, work.lk_waters, work.lk_lockstep);
+        h, a, work.lk.waters, work.lk.lockstep);
   thread_local std::vector<AccumReal> grad_pool, water_pool;
   PlanGradients<AccumReal> gradients(grad, n_grad, n_tasks, grad_pool);
   PlanGradients<AccumReal> water(
-      work.lk_water_grad, n_water_grad, water_shards, water_pool);
+      work.lk.water_grad, n_water_grad, water_shards, water_pool);
 
   // Adjacent shards can be much more expensive than the bonded tasks.
   // Let each worker claim another task as soon as it finishes one.
@@ -255,8 +244,8 @@ void run_cpu_plan(
     plan_run_lk_ball_water_bwd_impl<KernelOps, D, Real, AccumReal>(
         h,
         a,
-        work.lk_water_grad,
-        work.lk_lockstep,
+        work.lk.water_grad,
+        work.lk.lockstep,
         contiguous_view<Vec<AccumReal, 3>, 1, D>(grad, {h.natoms}));
   }
 }
@@ -333,31 +322,20 @@ void execute_whole_pose_plan_typed(
                                score::common::checked_dispatch_product(
                                    h.natoms, 12, "WholePosePlan lk waters"))
                          : 0;
-  size_t n_lk_wg = (has_lk && deriv) ? n_lk_w : 0;
-  size_t n_lk_wt = (has_lk && deriv)
-                       ? size_t(
-                             score::common::checked_dispatch_product(
-                                 h.poses, 4, "WholePosePlan lk weights"))
-                       : 0;
-  size_t n_lk_ce = (has_lk && !deriv)
-                       ? size_t(
-                             score::common::checked_dispatch_product(
-                                 h.poses, 4, "WholePosePlan lk energy"))
-                       : 0;
+  size_t n_channels = has_lk && !deriv
+                          ? size_t(
+                                score::common::checked_dispatch_product(
+                                    h.poses, 4, "WholePosePlan lk energy"))
+                          : 0;
   int n_init = score::common::checked_dispatch_size(
-      int64_t(
-          std::max({n_e, n_g, n_lk_w, n_lk_wg, n_lk_wt, n_lk_ce, size_t(1)})),
+      int64_t(std::max({n_e, n_g, n_lk_w, n_channels, size_t(1)})),
       "WholePosePlan init");
 
   double* acc_e = work.accum_energy;
   AccumReal* acc_g_ptr = !deriv    ? nullptr
                          : Precise ? work.accum_grad
                                    : static_cast<AccumReal*>(grad_out->data);
-  Real* lk_w = work.lk_waters;
-  AccumReal* lk_wg = work.lk_water_grad;
-  Real* lk_wt = work.lk_weights;
-  double* lk_ce = work.lk_channel_energy;
-  int32_t* lk_ls = work.lk_lockstep;
+  auto lk = work.lk;
   const Real* lk_user_w = h.weights.data() + 5;
   int64_t poses = h.poses;
   KernelOps<D>::template forall_independent<launch_t>(
@@ -365,11 +343,12 @@ void execute_whole_pose_plan_typed(
         size_t idx = size_t(i);
         if (idx < n_e) acc_e[idx] = 0.0;
         if (idx < n_g) acc_g_ptr[idx] = AccumReal(0);
-        if (idx < n_lk_w) lk_w[idx] = std::numeric_limits<Real>::quiet_NaN();
-        if (idx < n_lk_wg) lk_wg[idx] = AccumReal(0);
-        if (idx < n_lk_wt) lk_wt[idx] = lk_user_w[idx / size_t(poses)];
-        if (idx < n_lk_ce) lk_ce[idx] = 0.0;
-        if (has_lk && idx == 0) lk_ls[0] = -1;
+        if (idx < n_lk_w) {
+          lk.waters[idx] = std::numeric_limits<Real>::quiet_NaN();
+          if (deriv) lk.water_grad[idx] = AccumReal(0);
+        }
+        if (idx < n_channels) lk.channels[idx] = 0.0;
+        if (has_lk && idx == 0) lk.lockstep[0] = -1;
       });
 
   auto run_bonded = [&](uint64_t terms,
@@ -447,12 +426,8 @@ void execute_whole_pose_plan_typed(
   if constexpr (D == Device::CUDA) {
     auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         acc_g_ptr, {1, deriv ? h.natoms : 0});
-    auto grad_1d = contiguous_view<Vec<AccumReal, 3>, 1, D>(
-        acc_g_ptr, {deriv ? h.natoms : 0});
-
-    // Overlap bonded terms and LK-Ball water_gen with Step 1 neighbor build,
-    // then run LJLK/Elec, HBond, and LK-Ball score concurrently across streams.
-    auto pool = detail::CudaWorkerPool::instance().acquire();
+    PlanNonbondedCuda<Real, AccumReal> pairs{
+        h, a, neighbors, lk, acc_e, grad_2d, deriv};
     bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
     bool use_hb = (term_mask & PLAN_HBOND) != 0;
     bool use_bd =
@@ -461,121 +436,63 @@ void execute_whole_pose_plan_typed(
         != 0;
     int active_groups = int(has_lk) + int(use_lj) + int(use_hb) + int(use_bd);
     using detail::check_cuda;
-    if (pool && active_groups >= 2
-        && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
+    auto pool = active_groups >= 2
+                    ? detail::CudaWorkerPool::instance().acquire()
+                    : detail::CudaWorkerPool::Lease{};
+    if (pool && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
       struct ForkJoinGuard {
         cudaStream_t main_s;
         detail::CudaWorkerPool::Entry* e;
-        bool forked[detail::CudaWorkerPool::kWorkers] = {};
-        bool joined[detail::CudaWorkerPool::kWorkers] = {};
+        bool pending[detail::CudaWorkerPool::kWorkers] = {};
         ~ForkJoinGuard() {
           for (int i = 0; i < detail::CudaWorkerPool::kWorkers; ++i) {
-            if (forked[i] && !joined[i]) {
+            if (pending[i]) {
               cudaEventRecord(e->join_ev[i], e->streams[i]);
               cudaStreamWaitEvent(main_s, e->join_ev[i], 0);
             }
           }
         }
       } fj{main_stream, pool.get()};
-      // Launch neighbor-independent work immediately after Step 0 init.
-      if (use_bd) {
-        check_cuda(cudaStreamWaitEvent(pool->streams[2], pool->fork_ev, 0));
-        fj.forked[2] = true;
-        {
-          detail::StreamScope s2(pool->streams[2]);
+      auto fork = [&](int i, cudaEvent_t ready, cudaEvent_t done, auto run) {
+        auto stream = pool->streams[i];
+        check_cuda(cudaStreamWaitEvent(stream, ready, 0));
+        fj.pending[i] = true;
+        detail::StreamScope scope(stream);
+        run();
+        check_cuda(cudaEventRecord(done, stream));
+      };
+
+      // Bonded terms and water generation can overlap the neighbor build.
+      if (use_bd)
+        fork(2, pool->fork_ev, pool->join_ev[2], [&] {
           run_bonded(term_mask, acc_e, grad_2d);
-        }
-        check_cuda(cudaEventRecord(pool->join_ev[2], pool->streams[2]));
-      }
-      bool async_water = has_lk && has_spatial;
-      if (async_water) {
-        check_cuda(cudaStreamWaitEvent(pool->streams[1], pool->fork_ev, 0));
-        fj.forked[1] = true;
-        plan_run_lk_ball_water_gen_cuda<Real>(
-            pool->streams[1], h, a, work.lk_waters, work.lk_lockstep);
-        check_cuda(cudaEventRecord(pool->water_ev, pool->streams[1]));
-      }
-      // Step 1 on main_stream overlaps with bonded terms + water_gen.
+        });
+      if (has_lk)
+        fork(
+            1, pool->fork_ev, pool->water_ev, [&] { pairs.generate_waters(); });
       build_neighbors();
-      if (use_lj || use_hb) {
+      if (use_lj || use_hb)
         check_cuda(cudaEventRecord(pool->nb_ev, main_stream));
-      }
-      if (use_lj) {
-        check_cuda(cudaStreamWaitEvent(pool->streams[0], pool->nb_ev, 0));
-        fj.forked[0] = true;
-        plan_run_ljlk_elec_cuda<Real, AccumReal>(
-            pool->streams[0],
-            h,
-            a,
-            neighbors,
-            work.accum_energy,
-            grad_2d,
-            deriv);
-        check_cuda(cudaEventRecord(pool->join_ev[0], pool->streams[0]));
-      }
-      if (use_hb) {
-        check_cuda(cudaStreamWaitEvent(pool->streams[1], pool->nb_ev, 0));
-        fj.forked[1] = true;
-        plan_run_hbond_cuda<Real, AccumReal>(
-            pool->streams[1],
-            h,
-            a,
-            neighbors,
-            work.accum_energy,
-            grad_2d,
-            deriv);
-        check_cuda(cudaEventRecord(pool->join_ev[1], pool->streams[1]));
-      } else if (async_water) {
-        check_cuda(cudaEventRecord(pool->join_ev[1], pool->streams[1]));
-      }
+      if (use_lj)
+        fork(0, pool->nb_ev, pool->join_ev[0], [&] { pairs.ljlk_elec(); });
+      if (use_hb)
+        fork(1, pool->nb_ev, pool->join_ev[1], [&] { pairs.hbond(); });
       if (has_lk) {
-        if (async_water) {
-          check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
-        }
-        plan_run_lk_ball_score_cuda<Real, AccumReal>(
-            main_stream,
-            h,
-            a,
-            neighbors,
-            work.lk_waters,
-            work.lk_water_grad,
-            work.lk_weights,
-            work.lk_channel_energy,
-            work.lk_lockstep,
-            work.accum_energy,
-            grad_1d,
-            deriv,
-            !async_water);
+        check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
+        fj.pending[1] = use_hb;
+        pairs.lk_ball(false);
       }
       for (int i = 0; i < detail::CudaWorkerPool::kWorkers; ++i) {
-        if (fj.forked[i]) {
+        if (fj.pending[i]) {
           check_cuda(cudaStreamWaitEvent(main_stream, pool->join_ev[i], 0));
-          fj.joined[i] = true;
+          fj.pending[i] = false;
         }
       }
     } else {
       build_neighbors();
-      if (has_lk)
-        plan_run_lk_ball_score_cuda<Real, AccumReal>(
-            main_stream,
-            h,
-            a,
-            neighbors,
-            work.lk_waters,
-            work.lk_water_grad,
-            work.lk_weights,
-            work.lk_channel_energy,
-            work.lk_lockstep,
-            work.accum_energy,
-            grad_1d,
-            deriv,
-            true);
-      if (use_lj)
-        plan_run_ljlk_elec_cuda<Real, AccumReal>(
-            main_stream, h, a, neighbors, work.accum_energy, grad_2d, deriv);
-      if (use_hb)
-        plan_run_hbond_cuda<Real, AccumReal>(
-            main_stream, h, a, neighbors, work.accum_energy, grad_2d, deriv);
+      if (has_lk) pairs.lk_ball(true);
+      if (use_lj) pairs.ljlk_elec();
+      if (use_hb) pairs.hbond();
       if (use_bd) run_bonded(term_mask, acc_e, grad_2d);
     }
   } else
@@ -591,7 +508,7 @@ void execute_whole_pose_plan_typed(
         acc_g_ptr,
         deriv,
         n_g,
-        n_lk_wg,
+        deriv ? n_lk_w : 0,
         run_bonded);
   }
 
@@ -613,6 +530,8 @@ void execute_whole_pose_plan_typed(
         size_t idx = size_t(i);
         if (idx < n_e) {
           double v = acc_e[idx];
+          if (D == Device::CUDA && n_channels)
+            v += lk.energy(lk_user_w, poses, idx);
           if (ref_e) v += double(*w_ref_ptr) * double(ref_e[idx]);
           if (off_e) v += double(off_e[idx]);
           out_e[idx] = Real(v);

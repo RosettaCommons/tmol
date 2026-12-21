@@ -13,7 +13,7 @@ from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.plan import pose_score_inputs
 from tmol._load_ext import _load_bridge
-from tmol.score.common._convert_float64 import _convert_float64
+from tmol.score.common._scoring_module import _float64_parameters
 from tmol.score._standard_terms import (
     _water_inputs,
     LKBallEnergyTerm,
@@ -109,10 +109,9 @@ def _generate_reference_waters(
         water_gen_global_params = water_gen_global_params.to(torch.float64).clone()
         water_gen_global_params[:, 0] = water_distance
     coords = pose_stack.coords.reshape(-1, 3).double().contiguous()
-    params = list(
+    params = _float64_parameters(
         term._water_parameters(pose_stack, pbt.hbpbt_params, water_gen_global_params)
     )
-    _convert_float64(params)
     inputs = _water_inputs((coords, *pose_score_inputs(pose_stack)), params, False)
     with torch.no_grad():
         return _load_bridge().water_gen(coords, inputs)

@@ -545,6 +545,8 @@ class Other(TensorGroup):
         "typing.Union[bool, None]",
         "Union[None, bool]",
         '"typing.Optional[bool]"',
+        "typing.Optional['bool']",
+        "typing.Union['bool', None]",
     ],
 )
 def test_qualified_boolean_annotations_are_checked(repo, annotation):
@@ -646,19 +648,6 @@ def test_keyword_only_boundary_does_not_restart_the_order(repo):
         "primary input 'pose_stack' after 'task'",
         "required parameter 'pose_stack' is keyword-only",
     ]
-
-
-@pytest.mark.parametrize(
-    "annotation", ["typing.Optional['bool']", "typing.Union['bool', None]"]
-)
-def test_nested_forward_boolean_annotations_are_checked(repo, annotation):
-    _write(
-        repo,
-        "tmol/_impl.py",
-        f"def good(value: int, no_cache: {annotation} = None) -> None: pass",
-    )
-    found = check_api_style.collect_violations(repo)
-    assert {v.rule for v in found if v.owner == "good"} >= {"API005", "API006"}
 
 
 def test_type_names_handle_forward_references_and_all_containers(repo):

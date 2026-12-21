@@ -4,7 +4,6 @@ from typing import NamedTuple
 import torch
 from tmol._load_ext import _load_bridge
 
-from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.plan import pose_score_inputs, rotamer_score_inputs
 
@@ -20,6 +19,15 @@ def _reusable_setup(fn):
             return fn(*args, **kwargs)
 
     return setup
+
+
+@_reusable_setup
+def _float64_parameters(args):
+    """Promote floating tables while preserving indices and non-tensor options."""
+    return tuple(
+        t.double() if isinstance(t, torch.Tensor) and t.is_floating_point() else t
+        for t in args
+    )
 
 
 class _PoseInputs(NamedTuple):
@@ -46,10 +54,10 @@ def _parameter_versions(tensors):
 
 
 def _parameters_changed(versions):
-    return any(
-        t.requires_grad or version is None or t._version != version
-        for t, version in versions.items()
-    )
+    for t, version in versions.items():
+        if t.requires_grad or version is None or t._version != version:
+            return True
+    return False
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
@@ -156,16 +164,10 @@ class TermScoringModule(torch.nn.Module):
         # A detached cast would lose the gradient, and a cached one would
         # keep the pre-update parameter value across training steps.
         if _parameters_changed(self._parameter_versions):
-            return self._double_tail()
+            return _float64_parameters(self._static_tail_f32)
         if self._static_tail_f64 is None:
-            self._static_tail_f64 = self._double_tail()
+            self._static_tail_f64 = _float64_parameters(self._static_tail_f32)
         return self._static_tail_f64
-
-    @_reusable_setup
-    def _double_tail(self):
-        args = list(self._static_tail_f32)
-        _convert_float64(args)
-        return tuple(args)
 
 
 class TermPoseScoringModule(TermScoringModule):

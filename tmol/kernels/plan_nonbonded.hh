@@ -214,6 +214,29 @@ void plan_run_ljlk_elec_impl(
       shard);
 }
 
+// A weight is shared by every pose. Only the channel index advances.
+template <Device D, typename Real>
+TView<Real, 4, D> lk_ball_weights(const Real* weights, int64_t poses) {
+  int64_t shape[] = {4, poses, 1, 1}, strides[] = {1, 0, 0, 0};
+  return {const_cast<Real*>(weights), shape, strides};
+}
+
+template <typename Real, typename AccumReal>
+struct PlanLKBallScratch {
+  Real* waters;
+  AccumReal* water_grad;
+  double* channels;
+  int32_t* lockstep;
+
+  TMOL_HOST_DEVICE_FUNC double energy(
+      const Real* weights, int64_t poses, int64_t p) const {
+    double sum = 0.0;
+    for (int c = 0; c < 4; ++c)
+      sum += double(weights[c]) * channels[c * poses + p];
+    return sum;
+  }
+};
+
 template <Device D, typename Real>
 score::lk_ball::potentials::WaterGenInputs<Real, int32_t, D>
 plan_bind_lk_ball_water_inputs(
@@ -284,11 +307,7 @@ void plan_run_lk_ball_score_impl(
     const PlanHeader<D, Real>& h,
     TensorSpan a,
     TView<int32_t, 1, D> neighbors,
-    Real* lk_waters,
-    AccumReal* lk_water_grad,
-    Real* lk_weights,
-    double* lk_channel_energy,
-    int32_t* lk_lockstep,
+    PlanLKBallScratch<Real, AccumReal> lk,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 1, D> accum_grad,
     bool deriv,
@@ -298,7 +317,7 @@ void plan_run_lk_ball_score_impl(
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
   size_t t0 = h.layout.lk;
-  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk.lockstep);
 
   auto const ta = water.block_type_atom_all_bond_ranges.size(1);
   auto const tiles = water.block_type_tile_n_donH.size(1);
@@ -310,7 +329,7 @@ void plan_run_lk_ball_score_impl(
       water.block_type_atoms_forming_chemical_bonds;
   bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
   score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
-      lk_waters, {h.natoms, lk_max_n_water});
+      lk.waters, {h.natoms, lk_max_n_water});
 
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
@@ -322,9 +341,9 @@ void plan_run_lk_ball_score_impl(
     // Single-pass fused weighted energy + coordinate/water gradient.
     score.output =
         contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
-    score.dTdV = contiguous_view<Real, 4, D>(lk_weights, {4, h.poses, 1, 1});
+    score.dTdV = lk_ball_weights<D>(h.weights.data() + 5, h.poses);
     score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
-        lk_water_grad, {h.natoms, lk_max_n_water});
+        lk.water_grad, {h.natoms, lk_max_n_water});
     score.dV_d_pose_coords = accum_grad;
     if (shard.count == 1) {
       lk_ball_score_water_backward<Potential, Ops, true>(
@@ -336,23 +355,16 @@ void plan_run_lk_ball_score_impl(
     return;
   }
 
-  score.output =
-      contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
+  score.output = contiguous_view<double, 4, D>(lk.channels, {4, h.poses, 1, 1});
   lk_ball_pose_native<Potential, false, Ops>(
       ctx, score, neighbors, I(h.poses), allow_split, shard);
 
-  // Fold 4 LKBall energy channels into shared accum_energy.
-  auto w_ptr = h.weights.data() + 5;
-  auto poses = h.poses;
-  LAUNCH_BOX_128;
-  Ops<D>::template forall_independent<launch_t>(
-      ctx, int(poses), [=] TMOL_DEVICE_FUNC(int p) {
-        double sum = 0.0;
-        for (int c = 0; c < 4; ++c)
-          sum += double(w_ptr[c]) * lk_channel_energy[c * poses + p];
-        if (sum != 0.0)
-          score::common::accumulate<D, double>::add(accum_energy[p], sum);
-      });
+  // CPU tasks reduce private channels before the shard sum. CUDA folds
+  // channels once in the final output kernel after all streams have joined.
+  if constexpr (D == Device::CPU) {
+    for (int64_t p = 0; p < h.poses; ++p)
+      accum_energy[p] += lk.energy(h.weights.data() + 5, h.poses, p);
+  }
 }
 
 template <
@@ -392,50 +404,23 @@ void plan_run_hbond_impl(
 }
 
 #ifdef __CUDACC__
-// Extern CUDA launchers compiled in nonbonded_cuda.cu with --use_fast_math.
+// Defined in the nonbonded CUDA translation unit compiled with fast math.
 template <typename Real, typename AccumReal>
-void plan_run_ljlk_elec_cuda(
-    void* stream,
-    const PlanHeader<Device::CUDA, Real>& h,
-    TensorSpan a,
-    TView<int32_t, 1, Device::CUDA> neighbors,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, Device::CUDA> accum_grad,
-    bool deriv);
+struct PlanNonbondedCuda {
+  static constexpr Device D = Device::CUDA;
+  const PlanHeader<D, Real>& h;
+  TensorSpan inputs;
+  const TView<int32_t, 1, D>& neighbors;
+  PlanLKBallScratch<Real, AccumReal> lk;
+  double* energy;
+  TView<Vec<AccumReal, 3>, 2, D> grad;
+  bool deriv;
 
-template <typename Real>
-void plan_run_lk_ball_water_gen_cuda(
-    void* stream,
-    const PlanHeader<Device::CUDA, Real>& h,
-    TensorSpan a,
-    Real* lk_waters,
-    int32_t* lk_lockstep);
-
-template <typename Real, typename AccumReal>
-void plan_run_lk_ball_score_cuda(
-    void* stream,
-    const PlanHeader<Device::CUDA, Real>& h,
-    TensorSpan a,
-    TView<int32_t, 1, Device::CUDA> neighbors,
-    Real* lk_waters,
-    AccumReal* lk_water_grad,
-    Real* lk_weights,
-    double* lk_channel_energy,
-    int32_t* lk_lockstep,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 1, Device::CUDA> accum_grad,
-    bool deriv,
-    bool run_water_gen);
-
-template <typename Real, typename AccumReal>
-void plan_run_hbond_cuda(
-    void* stream,
-    const PlanHeader<Device::CUDA, Real>& h,
-    TensorSpan a,
-    TView<int32_t, 1, Device::CUDA> neighbors,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, Device::CUDA> accum_grad,
-    bool deriv);
+  void ljlk_elec() const;
+  void generate_waters() const;
+  void lk_ball(bool generate);
+  void hbond() const;
+};
 #endif
 
 }  // namespace tmol::kernels

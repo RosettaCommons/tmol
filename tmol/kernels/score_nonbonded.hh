@@ -645,11 +645,14 @@ struct LKBallWorkspace {
     auto count = Sparse ? atoms : poses * atoms;
     waters = storage.take<Real>(count * 4 * 3);
     water_gradient = storage.take<AccumReal>(derivative ? count * 4 * 3 : 0);
+    weights =
+        storage.take<Real>(derivative && !Sparse && !Weighted && poses ? 4 : 0);
+    // Keep wide energy and coordinate derivatives adjacent for one downcast.
+    channel_energy = storage.take<AccumReal>(
+        Weighted && derivative ? (Precise ? poses : 0)
+                               : (Weighted || Precise ? poses * 4 : 0));
     coordinate_gradient =
         storage.take<AccumReal>(Precise && derivative ? count * 3 : 0);
-    weights = storage.take<Real>(derivative && !Sparse ? poses * 4 : 0);
-    channel_energy =
-        storage.take<AccumReal>(Weighted || Precise ? poses * 4 : 0);
   }
 };
 
@@ -829,10 +832,13 @@ struct LKBallKernel : KernelBase {
     LAUNCH_BOX_128;
     auto lockstep = work.lockstep;
     auto water_data = work.waters;
-    auto channel_energy = work.channel_energy;
+    auto* channel_energy = Weighted && gradient && !precise
+                               ? static_cast<AccumReal*>(energy.data)
+                               : work.channel_energy;
     size_t n_waters = size_t(count) * lk_max_n_water * 3;
-    size_t n_energy =
-        (!Sparse && (Weighted || precise)) ? size_t(4) * poses : 0;
+    size_t n_energy = Weighted && gradient
+                          ? poses
+                          : (Weighted || precise ? size_t(4) * poses : 0);
     size_t n_init =
         std::max(n_waters, std::max<size_t>(Sparse ? 0 : 1, n_energy));
     Ops<D>::template forall_independent<launch_t>(
@@ -862,44 +868,7 @@ struct LKBallKernel : KernelBase {
     }
     water_gen_forward<Ops, D, Real, I>(ctx, water, waters);
 
-    if constexpr (Weighted && !Sparse) {
-      if (gradient) {
-        score.output = contiguous_view<AccumReal, 4, D>(
-            static_cast<void*>(work.channel_energy), {1, poses, 1, 1});
-        score.dTdV = contiguous_view<Real, 4, D>(
-            static_cast<void*>(work.weights), {4, poses, 1, 1});
-        score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
-            work.water_gradient, {count, lk_max_n_water});
-        auto weights = work.weights;
-        auto water_grad = work.water_gradient;
-        auto* coord_grad = work.coordinate_gradient;
-        size_t n_wgrad = size_t(count) * lk_max_n_water * 3;
-        size_t n_cgrad = precise ? size_t(count) * 3 : 0;
-        size_t n_weights = size_t(4) * poses;
-        size_t n_bwd = std::max(n_wgrad, n_weights);
-        Ops<D>::template forall_independent<launch_t>(
-            ctx, n_bwd, [=] TMOL_DEVICE_FUNC(int i) {
-              size_t idx = size_t(i);
-              if (idx < n_wgrad) water_grad[idx] = 0;
-              if (idx < n_cgrad) coord_grad[idx] = 0;
-              if (idx < n_weights) weights[idx] = user_weights[idx / poses];
-            });
-        score.dV_d_pose_coords = contiguous_view<Vec<AccumReal, 3>, 1, D>(
-            precise ? static_cast<void*>(coord_grad) : gradient->data, {count});
-        lk_ball_score_water_backward<Potential, Ops, true>(
-            ctx, score, water, neighbors, poses, !has_nb);
-        auto total = ref_view<Real, 1, D>(energy);
-        auto* ce = work.channel_energy;
-        Ops<D>::template forall_independent<launch_t>(
-            ctx, poses, [=] TMOL_DEVICE_FUNC(int p) {
-              total[p] = Real(ce[p]);
-            });
-        if constexpr (precise)
-          downcast_buffer<Ops, D, Real>(
-              ctx, coord_grad, static_cast<Real*>(gradient->data), count * 3);
-        return;
-      }
-    }
+    // Weighted gradients accumulate the energy in the backward traversal.
     if constexpr (Sparse) {
       score.output_block_pair_energies = true;
       score.output = contiguous_view<Real, 2, D>(
@@ -907,6 +876,9 @@ struct LKBallKernel : KernelBase {
           {4, score.dispatch_indices.size(1)});
       if (!gradient)
         lk_ball_rotamer_native<Potential, false, Ops, D>(ctx, score);
+    } else if (Weighted && gradient) {
+      score.output =
+          contiguous_view<AccumReal, 4, D>(channel_energy, {1, poses, 1, 1});
     } else {
       score.output = contiguous_view<AccumReal, 4, D>(
           Weighted || precise ? static_cast<void*>(work.channel_energy)
@@ -914,25 +886,28 @@ struct LKBallKernel : KernelBase {
           {4, poses, 1, 1});
       lk_ball_pose_native<Potential, false, Ops>(
           ctx, score, neighbors, poses, !has_nb);
-    }
-    if constexpr (Weighted) {
-      auto channels = score.output;
-      auto total = ref_view<Real, 1, D>(energy);
-      Ops<D>::template forall_independent<launch_t>(
-          ctx, poses, [=] TMOL_DEVICE_FUNC(int p) {
-            Real value = 0;
-            for (int c = 0; c < 4; ++c)
-              value += user_weights[c] * Real(channels[c][p][0][0]);
-            total[p] = value;
-          });
+      if constexpr (Weighted) {
+        auto channels = score.output;
+        auto total = ref_view<Real, 1, D>(energy);
+        Ops<D>::template forall_independent<launch_t>(
+            ctx, poses, [=] TMOL_DEVICE_FUNC(int p) {
+              Real value = 0;
+              for (int c = 0; c < 4; ++c)
+                value += user_weights[c] * Real(channels[c][p][0][0]);
+              total[p] = value;
+            });
+      }
     }
     if constexpr (precise && !Weighted)
       downcast_buffer<Ops, D, Real>(
           ctx, work.channel_energy, static_cast<Real*>(energy.data), 4 * poses);
     if (!gradient) return;
-    score.dTdV = contiguous_view<Real, 4, D>(
-        Sparse ? a[37].data : static_cast<void*>(work.weights),
-        {4, Sparse ? score.dispatch_indices.size(1) : poses, 1, 1});
+    if constexpr (Sparse)
+      score.dTdV = contiguous_view<Real, 4, D>(
+          a[37].data, {4, score.dispatch_indices.size(1), 1, 1});
+    else
+      score.dTdV = lk_ball_weights<D>(
+          Weighted ? user_weights.data() : work.weights, poses);
     score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         work.water_gradient, {count, lk_max_n_water});
     auto weights = work.weights;
@@ -940,7 +915,7 @@ struct LKBallKernel : KernelBase {
     auto* coord_grad = work.coordinate_gradient;
     size_t n_wgrad = size_t(count) * lk_max_n_water * 3;
     size_t n_cgrad = precise ? size_t(count) * 3 : 0;
-    size_t n_weights = Sparse ? 0 : size_t(4) * poses;
+    size_t n_weights = Sparse || Weighted || !poses ? 0 : 4;
     size_t n_bwd = std::max(n_wgrad, n_weights);
     for (int channel = 0; channel < (Sparse || Weighted ? 1 : 4); ++channel) {
       Ops<D>::template forall_independent<launch_t>(
@@ -948,9 +923,7 @@ struct LKBallKernel : KernelBase {
             size_t idx = size_t(i);
             if (idx < n_wgrad) water_grad[idx] = 0;
             if (idx < n_cgrad) coord_grad[idx] = 0;
-            if (idx < n_weights)
-              weights[idx] = Weighted ? user_weights[idx / poses]
-                                      : Real(int(idx / poses) == channel);
+            if (idx < n_weights) weights[idx] = Real(i == channel);
           });
       score.dV_d_pose_coords = contiguous_view<Vec<AccumReal, 3>, 1, D>(
           precise
@@ -958,9 +931,17 @@ struct LKBallKernel : KernelBase {
               : static_cast<void*>(
                     static_cast<Real*>(gradient->data) + channel * count * 3),
           {count});
-      lk_ball_score_water_backward<Potential, Ops>(
+      lk_ball_score_water_backward<Potential, Ops, Weighted>(
           ctx, score, water, neighbors, poses, !has_nb);
-      if constexpr (precise)
+      if constexpr (precise && Weighted)
+        downcast_energy_and_gradient<Ops, D, Real>(
+            ctx,
+            channel_energy,
+            static_cast<Real*>(energy.data),
+            static_cast<Real*>(gradient->data),
+            poses,
+            poses + n_cgrad);
+      else if constexpr (precise)
         downcast_buffer<Ops, D, Real>(
             ctx,
             coord_grad,
