@@ -67,44 +67,19 @@ class PackerEnergyTables(TensorGroup, ConvertAttrs):
     """One- and two-body energy tables plus their packed rotamer indexing."""
 
     max_n_rotamers_per_pose: int
+    chunk_size: int
     pose_n_res: Tensor[torch.int32][:]
     pose_n_rotamers: Tensor[torch.int32][:]
     pose_rotamer_offset: Tensor[torch.int32][:]
     nrotamers_for_res: Tensor[torch.int32][:, :]
     oneb_offsets: Tensor[torch.int32][:, :]
     res_for_rot: Tensor[torch.int32][:]
-    chunk_size: int
     neighbor_row_offsets: Tensor[torch.int64][:]
     neighbor_blocks: Tensor[torch.int32][:]
     neighbor_chunk_offset_offsets: Tensor[torch.int64][:]
     chunk_offsets: Tensor[torch.int64][:]
     energy1b: Tensor[torch.float32][:]
     energy2b: Tensor[torch.float32][:]
-
-
-def _run_simulated_annealing(
-    energy_tables: PackerEnergyTables,
-    n_trajectories: int = DEFAULT_ANNEAL_TRAJECTORIES,
-) -> tuple[Tensor[torch.float32][:, :], Tensor[torch.int32][:, :, :]]:
-    from tmol.pack.compiled._compiled import _pack_anneal
-
-    return _pack_anneal(
-        energy_tables.max_n_rotamers_per_pose,
-        energy_tables.pose_n_res,
-        energy_tables.pose_n_rotamers,
-        energy_tables.pose_rotamer_offset,
-        energy_tables.nrotamers_for_res,
-        energy_tables.oneb_offsets,
-        energy_tables.res_for_rot,
-        energy_tables.chunk_size,
-        energy_tables.neighbor_row_offsets,
-        energy_tables.neighbor_blocks,
-        energy_tables.neighbor_chunk_offset_offsets,
-        energy_tables.chunk_offsets,
-        energy_tables.energy1b,
-        energy_tables.energy2b,
-        validate_anneal_trajectories(n_trajectories),
-    )
 
 
 def _impose_top_rotamer_assignments(
@@ -354,18 +329,16 @@ def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
 
         if mps_offload_enabled():
             anneal_device = "mps"
-    if anneal_device is None:
-        return _run_simulated_annealing(energy_tables, n_trajectories)
-    anneal_device = torch.device(anneal_device)
-    moved = attr.evolve(
-        energy_tables,
-        **{
-            k: v.to(anneal_device)
-            for k, v in attr.asdict(energy_tables, recurse=False).items()
-            if torch.is_tensor(v)
-        },
+    from tmol.pack.compiled._compiled import _bridge
+
+    maximum, width, *arrays = attr.astuple(energy_tables, recurse=False)
+    if anneal_device is not None:
+        arrays = [t.to(anneal_device) for t in arrays]
+    scores, assignments = _bridge.pack_anneal(
+        maximum, width, validate_anneal_trajectories(n_trajectories), arrays
     )
-    scores, assignments = _run_simulated_annealing(moved, n_trajectories)
+    if anneal_device is None:
+        return scores, assignments
     return scores.to(pose_device), assignments.to(pose_device)
 
 
@@ -422,7 +395,7 @@ def _complete_graph_entries(pose_stack, rotamers, scorer, bump_check):
 def _calculate_packer_energies(
     pose_stack, sfxn, rotamer_set, task, verbose=False, *, stream_ig=None
 ):
-    from tmol.pack.compiled._compiled import _build_interaction_graph
+    from tmol.pack.compiled._compiled import _annealing_inputs, _build_interaction_graph
 
     rsm = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
     if stream_ig is None:
@@ -463,48 +436,18 @@ def _calculate_packer_energies(
             energy_values,
             n_unique,
         )
-    (
-        max_n_bc_rots_t,
-        n_molten,
-        n_bc_rots,
-        bc_rot_off,
-        n_bc_for_mb,
-        bc_off_for_mb,
-        mb_for_bc,
-        rot_nonmolten,
-        bc_to_orig,
-        bg_bg,
-        energy1b,
-        nbr_rows,
-        nbr_blocks,
-        nbr_chunk_off_off,
-        chunk_pair_off,
-        energy2b,
-    ) = graph_result
+    maximum, arrays = _annealing_inputs(graph_result)
+    rot_nonmolten, bc_to_orig, bg_bg = graph_result[7:10]
+    tables = PackerEnergyTables(maximum, chunk_size, *arrays)
     if verbose:
         _synchronize_device(pose_stack.device)
     t3 = time.perf_counter()
 
     return (
-        PackerEnergyTables(
-            max_n_rotamers_per_pose=max_n_bc_rots_t.item(),
-            pose_n_res=n_molten,
-            pose_n_rotamers=n_bc_rots,
-            pose_rotamer_offset=bc_rot_off,
-            nrotamers_for_res=n_bc_for_mb,
-            oneb_offsets=bc_off_for_mb,
-            res_for_rot=mb_for_bc,
-            chunk_size=chunk_size,
-            neighbor_row_offsets=nbr_rows,
-            neighbor_blocks=nbr_blocks,
-            neighbor_chunk_offset_offsets=nbr_chunk_off_off,
-            chunk_offsets=chunk_pair_off,
-            energy1b=energy1b,
-            energy2b=energy2b,
-        ),
+        tables,
         rot_nonmolten,
-        n_molten,
-        bc_off_for_mb,
+        graph_result[1],
+        graph_result[5],
         bc_to_orig,
         collapse,
         bg_bg,

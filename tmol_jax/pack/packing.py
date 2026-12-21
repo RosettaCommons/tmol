@@ -96,7 +96,7 @@ def _cpu_thread_budget():
     return avail if req is None else min(avail, max(1, int(req)))
 
 
-def _validate_graph_args(arguments, chunk_size, platform, label):
+def _validate_graph_args(arguments, chunk_size, platform, label, *extra):
     if len(arguments) != 12:
         raise ValueError(f"{label} annealing requires twelve prepared graph arrays")
     chunk_size = validate_positive_int32(
@@ -104,11 +104,10 @@ def _validate_graph_args(arguments, chunk_size, platform, label):
     )
     if any(a.dtype != np.float32 for a in arguments[-2:]):
         raise TypeError(f"native {label} annealing requires float32 energy tables")
-    if any(isinstance(a, jax.core.Tracer) for a in arguments):
+    arrays = (*arguments, *extra)
+    if any(isinstance(a, jax.core.Tracer) for a in arrays):
         raise TypeError(f"native {label} annealing requires eager arrays")
-    if any(
-        isinstance(a, jax.Array) and a.device.platform != platform for a in arguments
-    ):
+    if any(isinstance(a, jax.Array) and a.device.platform != platform for a in arrays):
         raise ValueError(
             f"the native {label} annealing schedule requires {label} arrays"
         )
@@ -139,7 +138,7 @@ def anneal_cuda(
     max_rotamers,
     n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
 ):
-    chunk_size = _validate_graph_args(arguments, chunk_size, "gpu", "CUDA")
+    chunk_size = _validate_graph_args(arguments, chunk_size, "gpu", "CUDA", phase_seeds)
     if (
         not isinstance(max_rotamers, (int, np.integer))
         or not 0 <= max_rotamers < 1 << 30
@@ -147,17 +146,12 @@ def anneal_cuda(
         raise ValueError("maximum conformer count exceeds native capacity")
     if phase_seeds.shape != (3, 8) or phase_seeds.dtype != np.uint8:
         raise TypeError("CUDA phase seeds require uint8[3,8]")
-    if isinstance(phase_seeds, jax.core.Tracer):
-        raise TypeError("native CUDA annealing requires eager arrays")
-    if isinstance(phase_seeds, jax.Array) and phase_seeds.device.platform != "gpu":
-        raise ValueError("native CUDA annealing requires CUDA arrays")
     return dlpack_anneal(
         (*arguments, phase_seeds),
         platform="cuda",
         chunk_size=chunk_size,
         max_rotamers=int(max_rotamers),
         n_trajectories=validate_anneal_trajectories(n_trajectories),
-        threads=1,
     )
 
 

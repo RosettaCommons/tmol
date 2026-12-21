@@ -37,33 +37,42 @@ using common::TilePairMode;
 namespace detail {
 #ifdef __CUDACC__
 // A single warp can reject separated residues before loading connectivity,
-// atom parameters and derivative data. Larger residues use the tile walker.
+// atom parameters and derivative data.
 template <typename Ctx>
 TMOL_DEVICE_FUNC bool has_hbond_contact(
     Ctx const& ctx, common::BlockPair const& p) {
-  if (p.block1 == p.block2 || ctx.block_type_n_atoms[p.type1] > TILE_SIZE
-      || ctx.block_type_n_atoms[p.type2] > TILE_SIZE)
-    return true;
-  bool contact = false;
-  common::for_each_directed_pair<32>(
-      threadIdx.x,
-      ctx.block_type_tile_n_donH[p.type1][0],
-      ctx.block_type_tile_n_acc[p.type1][0],
-      ctx.block_type_tile_n_donH[p.type2][0],
-      ctx.block_type_tile_n_acc[p.type2][0],
-      [&](bool first, int donor, int acceptor) {
-        int const h = ctx.rot_coord_offset[first ? p.rot1 : p.rot2]
-                      + ctx.block_type_tile_donH_inds[first ? p.type1 : p.type2]
-                                                     [0][donor];
-        int const a = ctx.rot_coord_offset[first ? p.rot2 : p.rot1]
-                      + ctx.block_type_tile_acc_inds[first ? p.type2 : p.type1]
-                                                    [0][acceptor];
-        contact |= within_hbond_cutoff(
-            ctx.rot_coords[h],
-            ctx.rot_coords[a],
-            ctx.global_params[0].max_ha_dis);
-      });
-  return __any_sync(0xffffffff, contact);
+  if (p.block1 == p.block2) return true;
+  for (int i = 0; i * TILE_SIZE < ctx.block_type_n_atoms[p.type1]; ++i) {
+    int const dh = ctx.block_type_tile_n_donH[p.type1][i];
+    int const acc = ctx.block_type_tile_n_acc[p.type1][i];
+    if (!dh && !acc) continue;
+    for (int j = 0; j * TILE_SIZE < ctx.block_type_n_atoms[p.type2]; ++j) {
+      bool contact = false;
+      common::for_each_directed_pair<TILE_SIZE>(
+          threadIdx.x,
+          dh,
+          acc,
+          ctx.block_type_tile_n_donH[p.type2][j],
+          ctx.block_type_tile_n_acc[p.type2][j],
+          [&](bool first, int donor, int acceptor) {
+            int const d = first ? i : j, a = first ? j : i;
+            int const h =
+                ctx.rot_coord_offset[first ? p.rot1 : p.rot2] + d * TILE_SIZE
+                + ctx.block_type_tile_donH_inds[first ? p.type1 : p.type2][d]
+                                               [donor];
+            int const x =
+                ctx.rot_coord_offset[first ? p.rot2 : p.rot1] + a * TILE_SIZE
+                + ctx.block_type_tile_acc_inds[first ? p.type2 : p.type1][a]
+                                              [acceptor];
+            contact |= within_hbond_cutoff(
+                ctx.rot_coords[h],
+                ctx.rot_coords[x],
+                ctx.global_params[0].max_ha_dis);
+          });
+      if (__any_sync(0xffffffff, contact)) return true;
+    }
+  }
+  return false;
 }
 #endif
 }  // namespace detail

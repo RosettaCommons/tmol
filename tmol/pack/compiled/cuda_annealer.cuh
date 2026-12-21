@@ -55,8 +55,9 @@ class AnnealerSortArena final : public mgpu::context_t {
   }
 };
 
-MGPU_DEVICE __inline__ float warp_sum(
-    cooperative_groups::thread_block_tile<32> g, float val) {
+template <typename T>
+MGPU_DEVICE __inline__ T warp_sum(
+    cooperative_groups::thread_block_tile<32> g, T val) {
   for (int offset = 16; offset; offset /= 2) val += g.shfl_down(val, offset);
   return g.shfl(val, 0);
 }
@@ -88,14 +89,14 @@ struct CudaInteractionGraph {
   MGPU_DEVICE
   int max_n_res() const { return n_rotamers_for_res_.size(1); }
 
-  template <int ChunkSize>
-  MGPU_DEVICE Real total_energy_for_assignment_parallel(
+  template <int ChunkSize, typename Sum = Real>
+  MGPU_DEVICE Sum total_energy_for_assignment_parallel(
       int pose,
       cooperative_groups::thread_block_tile<32> g,
       TensorAccessor<Int, 1, D> rotamer_assignment) const {
     int32_t const chunk_size =
         ChunkSize == 0 ? chunk_size_ : static_cast<int32_t>(ChunkSize);
-    Real totalE = 0;
+    Sum totalE = 0;
     int const n_res = pose_n_res_[pose];
     for (int i = g.thread_rank(); i < n_res; i += 32) {
       int const irot_local = rotamer_assignment[i];
@@ -177,8 +178,12 @@ constexpr int trajectory_warps(int capacity) {
 
 enum class AnnealPhase { high, low, full };
 
+template <AnnealPhase Phase>
+using PhaseScore =
+    std::conditional_t<Phase == AnnealPhase::full, double, float>;
+
 // One warp owns a trajectory. Cooling tracks the best state, while a
-// greedy quench starts from that state and returns the exact final score.
+// greedy quench starts from that state.
 template <
     int ChunkSize,
     bool Quench,
@@ -186,7 +191,7 @@ template <
     tmol::Device D,
     typename Int,
     typename Real>
-MGPU_DEVICE float anneal_trajectory(
+MGPU_DEVICE void anneal_trajectory(
     int pose,
     curandStatePhilox4_32_10_t* state,
     cooperative_groups::thread_block_tile<32> g,
@@ -362,12 +367,6 @@ MGPU_DEVICE float anneal_trajectory(
     }
     g.sync();
   }
-
-  if constexpr (Quench) {
-    return ig.template total_energy_for_assignment_parallel<ChunkSize>(
-        pose, g, current);
-  }
-  return 0.0f;
 }
 
 template <int ChunkSize, class IG>
@@ -420,8 +419,7 @@ void run_cuda_annealer(
                         auto phase_tag,
                         auto cache_tag,
                         auto scores,
-                        auto sorted,
-                        auto heads) {
+                        auto sorted_trajectories) {
     constexpr Phase phase = decltype(phase_tag)::value;
     constexpr bool high = phase == Phase::high, full = phase == Phase::full;
     cooperative_groups::thread_block_tile<32> g =
@@ -431,8 +429,8 @@ void run_cuda_annealer(
     int const pose = tid / 32 / trajectories, traj = tid / 32 % trajectories;
     int const n_res = ig.n_res(pose);
     if (!g.thread_rank()) {
-      sorted[pose][traj] = traj;
-      if (!traj) heads[pose] = pose * trajectories;
+      sorted_trajectories[pose][traj] = traj;
+      if (!traj) ws.segment_heads[pose] = pose * trajectories;
     }
     if (!n_res || !ig.n_rotamers(pose)) {
       if (!g.thread_rank()) scores[pose][traj] = 0;
@@ -482,23 +480,29 @@ void run_cuda_annealer(
       for (int k = lane; k < n_res; k += 32) current[k] = best[k];
       g.sync();
     }
-    float const score = anneal_trajectory<ChunkSize, true>(
+    anneal_trajectory<ChunkSize, true>(
         pose, &state, g, ig, current, current, order, phase);
+    // Keep close finalists distinct through sorting, without changing
+    // the float decisions that generate the trajectories.
+    using Sum = PhaseScore<phase>;
+    Sum const score =
+        ig.template total_energy_for_assignment_parallel<ChunkSize, Sum>(
+            pose, g, current);
     if (!lane) scores[pose][traj] = score;
   };
 
   // A large cache helps only when four-warp blocks cannot fill the device.
   constexpr int annealer_cta_threads = 32 * trajectory_warps(0);
-  auto launch = [&](auto phase, auto scores, auto sorted, auto heads) {
+  auto launch = [&](auto phase, auto scores, auto sorted) {
     int const count = n_poses * scores.size(1);
     int const threads = 32 * count;
     auto run = [&](auto cache) {
       constexpr int nt = 32 * trajectory_warps(decltype(cache)::value);
       mgpu::transform<mgpu::launch_params_t<nt, 1, 1, 5>>(
-          trajectory, threads, context, phase, cache, scores, sorted, heads);
+          trajectory, threads, context, phase, cache, scores, sorted);
     };
-    bool const cache =
-        decltype(phase)::value != Phase::full && context.ptx_version() >= 75;
+    constexpr bool full = decltype(phase)::value == Phase::full;
+    bool const cache = !full && context.ptx_version() >= 75;
     if (cache && max_n_res <= short_cache)
       run(std::integral_constant<int, short_cache>{});
     else if (
@@ -513,31 +517,30 @@ void run_cuda_annealer(
         scores.data(),
         sorted.data(),
         count,
-        heads.data(),
+        ws.segment_heads.data(),
         n_poses,
-        mgpu::less_t<float>(),
+        mgpu::less_t<PhaseScore<decltype(phase)::value>>(),
         sort_context);
   };
   launch(
       std::integral_constant<Phase, Phase::high>{},
       ws.scores_hitemp,
-      ws.sorted_hitemp_traj,
-      ws.segment_heads_hitemp);
+      ws.sorted_hitemp_traj);
   launch(
       std::integral_constant<Phase, Phase::low>{},
       ws.scores_lotemp,
-      ws.sorted_lotemp_traj,
-      ws.segment_heads_lotemp);
+      ws.sorted_lotemp_traj);
   launch(
       std::integral_constant<Phase, Phase::full>{},
-      scores_fullquench,
-      ws.sorted_fullquench_traj,
-      ws.segment_heads_fullquench);
+      ws.final_scores,
+      ws.sorted_fullquench_traj);
 
   // The caller zeroes assignments for empty poses and padding.
   auto final_reindexing = [=] MGPU_DEVICE(int tid) {
     int const pose = tid / 32 / n_fullquench_traj,
               traj = tid / 32 % n_fullquench_traj;
+    if (tid % 32 == 0)
+      scores_fullquench[pose][traj] = ws.final_scores[pose][traj];
     if (!ig.n_rotamers(pose)) return;
     int const source = ws.sorted_fullquench_traj[pose][traj];
     for (int i = tid % 32; i < ig.n_res(pose); i += 32)
