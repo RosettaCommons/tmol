@@ -286,16 +286,9 @@ class ScoreFunction(ScoreTermLifecycle):
     terms = property(lambda self: list(self.all_terms()))
     weights = property(lambda self: dict(self._weights))
 
-    def clone(self):
+    def _clone_weights(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
-        cloned.set_options(copy.deepcopy(self.term_options))
         cloned._weights = self._weights.copy()
-        for term in self.all_terms():
-            # The first channel need not be the one that selected this implementation.
-            other = copy.copy(term)
-            if hasattr(term, "_preparations"):
-                other._preparations = term._preparations.copy()
-            cloned._add_term(term.score_types_provided()[0], other)
         return cloned
 
     def set_options(self, options):

@@ -599,6 +599,15 @@ class ScoreFunction(ScoreTermLifecycle):
         lambda self: self._device, doc="Device holding the score weights."
     )
 
+    def _clone_weights(self):
+        cloned = type(self)(self._param_db, device=self._device)
+        cloned._weights = self._weights.clone()
+        cloned._trainable_weights = {
+            channel: weight.clone()
+            for channel, weight in self._trainable_weights.items()
+        }
+        return cloned
+
     def _prepare_weight(self, weight):
         dtype = self._weights.dtype
         if isinstance(weight, torch.Tensor):

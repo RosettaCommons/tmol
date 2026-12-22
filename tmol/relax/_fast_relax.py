@@ -61,9 +61,8 @@ def fast_relax(
     to choose Cartesian or kinematic moves. Set ``release_between_stages=False``
     to retain minimizer state between stages when memory permits.
 
-    Relaxation temporarily changes the score weights. For concurrent calls,
-    create a separate score function for each call by passing its parameter
-    database explicitly to ``beta2016_score_function``.
+    Packing and minimization use a private copy of the score configuration.
+    The supplied score function keeps its original weights throughout.
     """
     _check_same_device(
         ("pose_stack", pose_stack),

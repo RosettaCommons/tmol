@@ -235,6 +235,22 @@ def relax_sfxn(api, default_database, device):
     return relax_score(api, default_database, device)
 
 
+def test_fast_relax_keeps_stage_weights_private(api, ubiquitin, relax_sfxn):
+    channel = api.ScoreType.fa_ljrep
+    original = float(relax_sfxn.get_weight(channel))
+    observed = []
+
+    def minimize(pose, stage, **kwargs):
+        observed.append(float(stage.get_weight(channel)))
+        assert float(relax_sfxn.get_weight(channel)) == original
+        return pose
+
+    relax_protein(
+        api, ubiquitin, relax_sfxn, minimizer=minimize, schedule=[0.2, 1.0], seed=0
+    )
+    assert observed == pytest.approx([0.2 * original, original])
+
+
 def test_fast_relax_defaults_to_cartesian(api, ubiquitin, relax_sfxn):
     class Selected(Exception):
         pass

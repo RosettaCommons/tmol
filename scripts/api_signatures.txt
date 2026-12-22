@@ -101,6 +101,7 @@ tmol.PoseStack.to(self, device: Device) -> PoseStack
 tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
 tmol.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.ScoreFunction.all_terms(self) -> list[Any]
+tmol.ScoreFunction.clone(self) -> Self
 tmol.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
 [classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
@@ -455,6 +456,7 @@ tmol.score.EnergyTensorStore.to(self, device: Device) -> Self
 tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
 tmol.score.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.score.ScoreFunction.all_terms(self) -> list[Any]
+tmol.score.ScoreFunction.clone(self) -> Self
 tmol.score.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
 [classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.score.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
