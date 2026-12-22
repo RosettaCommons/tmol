@@ -42,8 +42,6 @@ from tmol_core.pose.sequences import (
 )
 from tmol_core.runtime import Array, Device, backend_for_array, to_numpy
 
-_bond_separation = bond_separation_for_pbt
-
 
 def _pad_stack_arrays(
     b: Any,

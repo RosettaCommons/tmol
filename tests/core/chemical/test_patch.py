@@ -60,12 +60,17 @@ def test_uncommon_patching_options():
         "oddconn",
         remove_atoms=["<H1>"],
         add_atoms=[{"name": "CDX", "atom_type": "CH3"}],
+        add_atom_aliases=[
+            {"name": "CDX", "alt_name": "CB"},
+            {"name": "CDX", "alt_name": "CX"},
+        ],
         add_bonds=[["CDX", "<S1>"]],
         icoors=[{"name": "CDX", "source": "<H1>"}],
     )
     database = evolve(ChemicalDatabase.get_default(), variants=(patch,))
     patched = PatchedChemicalDatabase.from_chem_db(database)
-    assert "CYS:oddconn" in {r.name for r in patched.residues}
+    cys = next(r for r in patched.residues if r.name == "CYS:oddconn")
+    assert [a.alt_name for a in cys.atom_aliases if a.name == "CDX"] == ["CX"]
 
 
 def test_patch_error_checks():

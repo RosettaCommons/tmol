@@ -442,7 +442,10 @@ def _assign_cluster_site(
             ]
             rotations.append(
                 _metal_rotation(
-                    m, xyz[pose, res], [p for _, p in mine], [k for k, _ in mine]
+                    m.ideal,
+                    xyz[pose, res, [m.atom, *m.satisfiers]],
+                    [p for _, p in mine],
+                    [k for k, _ in mine],
                 )
             )
         return MetalSiteAssignment(
@@ -494,7 +497,7 @@ def _cluster_assignment(
     metal_xyz = [xyz[a] for a in cluster.metal_atoms]
     for m in cluster.metals:
         center = xyz[m.atom]
-        frame = numpy.array([center, *(xyz[a] for a in m.satisfiers)])
+        frame = xyz[[m.atom, *m.satisfiers]]
         if not numpy.isfinite(frame).all() or not len(m.sites):
             rotations.append(None)
             continue
@@ -518,10 +521,9 @@ def _cluster_assignment(
             elif find_additional and excess <= tolerance:
                 order.append((excess, i))
         order = [i for _, i in sorted(order)][: len(m.sites)]
-        rotation = _metal_rotation(m, xyz, donor_xyz[order])
+        rotation = _metal_rotation(m.ideal, frame, donor_xyz[order])
         rotations.append(rotation)
-        n_frame = 1 + len(m.satisfiers)
-        rays = _unit((m.ideal[n_frame:] - m.ideal[0]) @ rotation)
+        rays = _unit((m.ideal[len(frame) :] - m.ideal[0]) @ rotation)
         free = list(range(len(m.sites)))
         for i in order:
             direction = _unit(donor_xyz[i] - center)
@@ -544,24 +546,22 @@ def _cluster_assignment(
     )
 
 
-def _metal_rotation(metal, xyz, donors, assigned=None):
-    """Row-vector map about the metal carrying its ideal atoms onto ``xyz``: satisfiers
-    fix what they can, donors (on their ``assigned`` site, else best) choose the rest.
+def _metal_rotation(ideal, frame, donors, assigned=None):
+    """Fit the ideal cluster to the metal and its internal satisfiers.
+    External donors resolve the remaining orientation.
     """
-    n_frame = 1 + len(metal.satisfiers)
-    center = numpy.asarray(xyz[metal.atom], dtype=numpy.float64)
-    b = numpy.array([xyz[j] for j in metal.satisfiers], dtype=numpy.float64)
-    b = b.reshape(-1, 3) - center
-    if not numpy.isfinite(center).all() or not numpy.isfinite(b).all():
+    frame = numpy.asarray(frame, dtype=numpy.float64)
+    if not numpy.isfinite(frame).all():
         return None
+    center = frame[0]
     donors = numpy.asarray(donors, dtype=numpy.float64).reshape(-1, 3)
     placed = numpy.isfinite(donors).all(axis=1)
     donors = _unit(donors[placed] - center)
     if assigned is not None:
         assigned = numpy.asarray(assigned, dtype=numpy.int64)[placed]
-    a = metal.ideal[1:n_frame] - metal.ideal[0]
-    free = _unit(metal.ideal[n_frame:] - metal.ideal[0])
-    candidates = _frame_candidates(a, b, free, donors)
+    a = ideal[1 : len(frame)] - ideal[0]
+    free = _unit(ideal[len(frame) :] - ideal[0])
+    candidates = _frame_candidates(a, frame[1:] - center, free, donors)
     if len(candidates) == 1 or not len(donors):
         return candidates[0]
 
@@ -599,15 +599,19 @@ def _frame_candidates(a, b, free, donors):
 
 
 def _spins(start, axis, free, donors):
-    """``start``, and ``start`` spun about ``axis`` to put a site on each donor."""
-    out = [start]
+    """Spin toward each donor with a defined azimuth about the axis."""
+    out = []
     for d in donors:
         q = d - (d @ axis) * axis
+        if q @ q < 1e-18:
+            continue
         for r in free @ start:
             p = r - (r @ axis) * axis
+            if p @ p < 1e-18:
+                continue
             theta = math.atan2(float(axis @ numpy.cross(p, q)), float(p @ q))
             out.append(start @ _about(axis, theta).T)
-    return out
+    return out or [start]
 
 
 def _about(axis, theta):

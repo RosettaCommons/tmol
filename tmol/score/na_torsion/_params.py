@@ -10,30 +10,12 @@ from tmol.types._torch import Tensor
 from tmol.types._attrs import ValidateAttrs
 
 from tmol_core.scoring.na_torsion import (  # noqa: F401
-    BACKBONE_TORSIONS,
-    SUGAR_TORSIONS,
-    CHI_TORSION,
-    TORSION_NAMES,
-    TORSION_IND,
-    POLYMERS,
-    POLYMER_IND,
-    UNKNOWN_BASE,
-    BASES,
-    N_BASE_PER_POLYMER,
     N_BASE,
-    BASE_FOR_NAME3,
-    UNKNOWN_BASE_REFERENCE,
     N_PUCKER,
     NORTH_PUCKERS,
-    SYN_MEAN,
     SYN_RANGE,
-    N_TORSION,
-    DELTA,
-    CHI,
-    REQUIRED_TORSIONS,
     sugar_ring_atoms,
     _block_type_params,
-    _scored_torsion_bonds,
 )
 
 

@@ -5,45 +5,14 @@ import math
 import attr
 import numpy
 import torch
+from tmol._load_ext import _load_bridge
 
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol_core.io import missing_atoms as _common
-from tmol_core.io.context import (  # noqa: F401
-    _BlockBuild,
-    _BlockTypeGeometry,
-    _Environment,
-    _Step,
-    _build_together,
-    _candidates,
-    _clash,
-    _connection_nodes,
-    _dihedral,
-    _geometry,
-    _normalize,
-    _overlap,
-    _perpendicular_point,
-    _place_batch,
-    _plan,
-    _resolve,
-    _rotatable,
-    _rotate_about,
-    _rotation_sign,
-    _waits_on,
-    build_missing_by_context,
-)
-from tmol_core.io.missing_atoms import (  # noqa: F401
-    BlockTypeHCompletionAnnotation,
-    BlockTypeLeafAtomICoorAnnotation,
-    BlockTypeLeafAtomsAnnotation,
-    _H_COMPLETION_MAX_NEIGH,
-    _icoor_at_is_h,
-    _icoor_at_is_inter_res,
-    _icoor_at_is_leaf,
-    _uaid_for_at,
-)
+from tmol_core.io.context import build_missing_by_context
 from tmol_core.io.optimize_hydrogens import (
     measure_opth_dihedrals_pose,
     minimize_proton_chis_pose,
@@ -53,19 +22,11 @@ from tmol_core.io.optimize_hydrogens import (
 # ---- Differentiable geometric hydrogen completion ----
 
 
-def _execute(inputs, weights, coordinate_direction, distance_direction, mode):
-    from .compiled._compiled import _ops
-
-    return _ops.hydrogen_completion(
-        list(inputs), weights, coordinate_direction, distance_direction, mode
-    )
-
-
 class _HydrogenCompletion(torch.autograd.Function):
     @staticmethod
     def forward(ctx, *inputs):
         ctx.save_for_backward(*inputs)
-        return _execute(inputs, inputs[0], inputs[0], inputs[10], 0)[0]
+        return _load_bridge().io_op(1, inputs, 0.0, 0)[0]
 
     @staticmethod
     def backward(ctx, weights):
@@ -81,7 +42,7 @@ class _HydrogenGradient(torch.autograd.Function):
     @staticmethod
     def forward(ctx, weights, *inputs):
         ctx.save_for_backward(weights, *inputs)
-        return _execute(inputs, weights, inputs[0], inputs[10], 1)[:2]
+        return tuple(_load_bridge().io_op(1, [*inputs, weights], 0.0, 1))
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -91,11 +52,15 @@ class _HydrogenGradient(torch.autograd.Function):
             coordinate_direction = torch.zeros_like(inputs[0])
         if distance_direction is None:
             distance_direction = torch.zeros_like(inputs[10])
-        coords, dist, grad_weights = _execute(
-            inputs,
-            weights,
-            coordinate_direction.contiguous(),
-            distance_direction.contiguous(),
+        coords, dist, grad_weights = _load_bridge().io_op(
+            1,
+            [
+                *inputs,
+                weights,
+                coordinate_direction.contiguous(),
+                distance_direction.contiguous(),
+            ],
+            0.0,
             2,
         )
         result = [None] * 13
@@ -338,25 +303,26 @@ def _setup_for_leaf_atom_coord_building(
 def _build_coords_from_icoors(
     pbt, coords, targets, missing, offsets, block_types, connections, dihedrals=None
 ):
-    from tmol.io.details.compiled._compiled import _gen_pose_leaf_atoms
 
     if dihedrals is None:
         dihedrals = coords.new_empty((0, 0))
     ann = pbt.build_missing_leaf_atom_icoor_ann
-    return _gen_pose_leaf_atoms(
+    return _load_bridge().leaf_atoms(
         coords,
-        targets,
-        missing,
-        offsets,
-        block_types,
-        connections,
-        pbt.n_atoms,
-        pbt.atom_downstream_of_conn,
-        ann.anc_uaids,
-        ann.geom,
-        ann.anc_uaids_backup,
-        ann.geom_backup,
-        dihedrals.detach(),
+        [
+            targets,
+            missing,
+            offsets,
+            block_types,
+            connections,
+            pbt.n_atoms,
+            pbt.atom_downstream_of_conn,
+            ann.anc_uaids,
+            ann.geom,
+            ann.anc_uaids_backup,
+            ann.geom_backup,
+            dihedrals.detach(),
+        ],
     )
 
 

@@ -1,3 +1,4 @@
+import numpy
 import torch
 
 
@@ -12,6 +13,18 @@ def resolve_device(device: torch.device | str | None) -> torch.device:
     if device.type == "cuda" and device.index is None:
         return torch.device("cuda", torch.cuda.current_device())
     return torch.device("cpu") if device.type == "cpu" else device
+
+
+def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.Tensor:
+    """Keep contiguous native strides even for empty NumPy tables."""
+    if arr.size == 0:
+        return torch.empty(
+            arr.shape,
+            dtype=dtype if dtype is not None else torch.from_numpy(arr).dtype,
+            device=device,
+        )
+    t = torch.from_numpy(numpy.ascontiguousarray(arr))
+    return t.to(device=device, dtype=dtype or t.dtype)
 
 
 def _synchronize_device(device: torch.device) -> None:

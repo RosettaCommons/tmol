@@ -7,7 +7,7 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.runtime import get_runtime
@@ -298,18 +298,6 @@ def pose_stack_from_pdb(
     )
 
 
-def _input_hydrogens(structure, ph, ordering, chemistry, find_metal_coordination):
-
-    return _structure_context._with_input_hydrogens(
-        structure,
-        ph,
-        ordering,
-        chemistry,
-        find_metal_coordination,
-        default_canonical_ordering=default_canonical_ordering,
-    )
-
-
 def _apply_fragments_and_check_missing(pose, missing, fragment_mapping, backprop):
     if fragment_mapping is not None:
         from tmol_core.ligand.fragment_imposition import (
@@ -357,7 +345,6 @@ def build_context_from_atom_array(
             ligand_seed=ligand_seed,
             ligand_hydrogens=ligand_hydrogens,
             ligand_params_output=ligand_params_output,
-            input_hydrogens=_input_hydrogens,
             ligand_preparer=ligand_preparer,
         )
         database = prepared.parameter_database
@@ -428,7 +415,6 @@ def pose_stack_from_atom_array(
             context,
             build_context=build_context_from_atom_array,
             default_database=ParameterDatabase.get_default,
-            input_hydrogens=_input_hydrogens,
             atom37_coords=atom37_coords,
             find_metal_coordination=find_additional_metal_coordination,
             device=device,

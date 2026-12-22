@@ -18,7 +18,7 @@ from biotite.structure.io.pdb import PDBFile
 import numpy as np
 
 from tmol.tests.data import data_path, read_text
-from tmol.ligand._mol2_names import _disambiguate_mol2_atom_name
+from tmol_core.ligand._mol2_names import _disambiguate_mol2_atom_name
 from tmol.ligand import load_params_file
 
 PLI_DIR = data_path("protein_ligand_test")

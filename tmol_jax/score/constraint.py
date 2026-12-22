@@ -7,11 +7,12 @@ from typing import Any, Optional, Sequence
 import jax
 import jax.numpy as jnp
 
+from tmol_core.scoring.channels import bind_score_term
 from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.scoring import constraints as common
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import zero_scores
-from tmol_jax.score._native import coordinate_energy, register
+from tmol_jax.score._native import coordinate_energy
 from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.score_types import ScoreType
 
@@ -23,14 +24,13 @@ def _norm(value):
 
 
 def torsion(atoms):
-    register("tmol_constraint_torsion")
     return coordinate_energy("tmol_constraint_torsion", atoms[:, :4], ())
 
 
+@bind_score_term
 class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
     """Score geometric constraint callbacks per pose."""
 
-    _term_key = "constraint"
     _constraint_set_type = ConstraintSet
     _constraint_ops = common.ConstraintOps(
         norm=_norm,

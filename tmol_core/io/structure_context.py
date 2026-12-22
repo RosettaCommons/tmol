@@ -672,14 +672,10 @@ def _with_input_hydrogens(
     co,
     chemdb,
     find_metal_coordination,
-    *,
-    detect_metal_bonds=None,
-    default_canonical_ordering,
 ):
     """The input with AtomWorks' protonation of residues lacking hydrogens (only
     ``co``'s if given), seeing detected metal bonds and ``chemdb`` backbone links."""
-    if detect_metal_bonds is None:
-        detect_metal_bonds = detected_metal_bonds_from_biotite
+    from tmol_core.chemical.default import default_canonical_ordering
     from .input_termini import (
         EXPLICIT_TERMINI,
         _validate_connection_hydrogens,
@@ -717,7 +713,7 @@ def _with_input_hydrogens(
     coordination = None
     res_name = _template_array(biotite_structure).res_name
     if find_metal_coordination and numpy.isin(res_name, list(metal_atom)).any():
-        coordination = detect_metal_bonds(
+        coordination = detected_metal_bonds_from_biotite(
             biotite_structure, co or default_canonical_ordering(), chemdb
         )
     backbone = {}
@@ -753,7 +749,6 @@ def prepare_pose_input(
     *,
     build_context,
     default_database,
-    input_hydrogens,
     atom37_coords,
     find_metal_coordination,
     param_db,
@@ -776,7 +771,7 @@ def prepare_pose_input(
         if prepare_ligands and atom37_coords is None:
             # Keep residue-specific hydrogen assignments. Once a ligand has been
             # registered, the second pass defers to its prepared chemistry.
-            structure = input_hydrogens(
+            structure = _with_input_hydrogens(
                 structure,
                 ligand_ph,
                 None,
@@ -791,7 +786,7 @@ def prepare_pose_input(
             **options,
         )
     if atom37_coords is None:
-        structure = input_hydrogens(
+        structure = _with_input_hydrogens(
             structure,
             ligand_ph,
             context.canonical_ordering,
@@ -825,7 +820,6 @@ def prepare_structure_context(
     chem_comp_types,
     ligand_seed,
     ligand_hydrogens,
-    input_hydrogens,
     ligand_preparer,
 ):
     """Prepare chemistry once, retaining the caller's database and strict policy.
@@ -854,7 +848,7 @@ def prepare_structure_context(
         structure, _metal_atom_names(chemdb=chemical)
     )
     if prepare_ligands:
-        structure = input_hydrogens(structure, ligand_ph, None, chemical, True)
+        structure = _with_input_hydrogens(structure, ligand_ph, None, chemical, True)
     structure, coordinating_atoms = _without_metal_coordination_bonds(structure)
     if not prepare_ligands:
         return ContextPreparation(

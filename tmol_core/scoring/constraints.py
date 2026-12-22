@@ -6,12 +6,19 @@ vectors along the last dimension and uses the zero derivative at zero length;
 array primitives without importing a framework here.
 """
 
-from dataclasses import dataclass
 from collections.abc import Callable
+from dataclasses import dataclass
 import math
+from typing import TYPE_CHECKING, TypeVar
+
 import numpy
 
-from tmol_core.runtime import backend_for_array, to_numpy
+from tmol_core.runtime import Array, backend_for_array, to_numpy
+
+if TYPE_CHECKING:
+    from tmol_core.pose.pose_stack import PoseStack
+
+PoseT = TypeVar("PoseT", bound="PoseStack")
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,13 @@ def coordinate_flatbottom(atoms, params, ops):
 def _callback(formula, atoms, parameters):
     """Bind the frontend primitives and declare the unpadded input widths."""
 
-    def score(cls, atoms=None, params=None, *, xyz=None):
+    def score(
+        cls,
+        atoms: Array | None = None,
+        params: Array | None = None,
+        *,
+        xyz: Array | None = None,
+    ) -> Array:
         # Preserve the original Torch (atoms) and JAX (xyz) keyword names.
         if xyz is not None:
             if atoms is not None:
@@ -131,8 +144,8 @@ class ConstraintFunctions:
 
     @classmethod
     def constrain_closest_interchain_ca_pair(
-        cls, pose_stack, chain_a: str, chain_b: str, *, std_dev: float = 0.5
-    ):
+        cls, pose_stack: PoseT, chain_a: str, chain_b: str, *, std_dev: float = 0.5
+    ) -> PoseT:
         """Restrain the closest CA-CA pair between two chains to its current distance."""
         labels = pose_stack.pdb_info.chain_labels
         atoms, params = closest_interchain_ca_pairs(
@@ -165,7 +178,7 @@ class ConstraintFunctions:
         )
 
     @classmethod
-    def constrain_all_ca(cls, pose_stack):
+    def constrain_all_ca(cls, pose_stack: PoseT) -> PoseT:
         """Add coordinate constraints at every available protein CA atom."""
         return cls._add_coordinate_constraints(pose_stack, atom_names=("CA",))
 

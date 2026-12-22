@@ -414,7 +414,13 @@ class ConstraintSet:
         atom_indices: Array,
         params: Array | None = None,
     ) -> ConstraintSet:
-        """Add constraints while preserving frontend parameter autograd."""
+        """Return a new set containing the existing and additional constraints.
+
+        For each constraint, supply one to four integer ``(pose, block, atom)``
+        triples in ``atom_indices``. Use ``(block, atom)`` pairs to apply the
+        same constraints to every pose. If the scoring function needs parameters,
+        pass one row of floating-point values per constraint in ``params``.
+        """
         b = self._backend()
         b.same_device(
             ("constraint_set", self.device),
@@ -455,7 +461,11 @@ class ConstraintSet:
         atom_indices: Array,
         params: Array | None = None,
     ) -> ConstraintSet:
-        """Replicate block/atom constraints over every pose in this batch."""
+        """Return a new set with the constraints replicated across all poses.
+
+        Each atom can be a ``(block, atom)`` pair or a ``(pose, block, atom)``
+        triple. This method ignores the pose column.
+        """
         atoms = (
             atom_indices if hasattr(atom_indices, "ndim") else np.asarray(atom_indices)
         )

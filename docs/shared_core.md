@@ -72,23 +72,22 @@ For an existing execution pattern, register the potential once in
 `tmol_core/scoring/channels.py`. Append a `TermSpec` to `_TERMS`.
 The Torch build, Metal shaders, JIT extensions and JAX native wheel
 derive their entry points from that same row. Rebuild the native packages
-you use after changing it. Keep the existing order and `legacy_id` values
-for serialized graphs. Omit `legacy_id` for new terms. Terms can reuse
-a kernel with different parameters. Give each term its own key, class
-name and public channels.
+you use after changing it. Keep existing rows in order to preserve score
+indices in weight tensors. Terms can reuse a kernel with different parameters.
+Give each term its own key, class name and public channels.
 
 #### Radial atom pairs
 
-For example, implement a new solvation function beside `LJLKPotential`
-in `tmol/score/ljlk/potentials/ljlk.hh` and add this row to `_TERMS`.
+For example, define `SolPotential` in `tmol/score/sol/potentials/sol.hh`
+under `tmol::score::sol::potentials` and add this row to `_TERMS`.
 
 ```python
 "sol": TermSpec("SolEnergyTerm", 2, ("fa_sol",), LJLK_PAIR, kernel="SolPotential"),
 ```
 
-The layout selects the existing chemistry, parameter tables, neighbor search
-and C++ namespace. Use `CHARGE_PAIR` for partial charges and electrostatic
-bond paths, with the potential in `tmol/score/elec/potentials/elec.hh`.
+The term key determines the potential's header and C++ namespace.
+The layout selects the chemistry, parameter tables and neighbor search.
+Use `CHARGE_PAIR` for partial charges and electrostatic bond paths.
 
 List one name in `channels` for each output, in kernel order. Implement
 `evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
@@ -128,7 +127,7 @@ In the same `TermSpec` row, set `kernel` to the C++ type in
 `tmol::kernels` and `native` to a `NativeScore` with the family and
 preparation class relative to `tmol_core.scoring`. For example, generic
 bonded scoring pairs `kernel="GenBonded"` with
-`NativeScore("bonded", "genbonded.GenBondedPalette")`. Connection terms
+`NativeScore("bonded", "genbonded.GenBondedPreparation")`. Connection terms
 use their term key for the pose symbol unless `pose_name` overrides it.
 
 For bonded terms, `prepare_native(pbt)` returns a tuple of host arrays.
@@ -143,10 +142,8 @@ mask and gradient requirements to the native type. For example, disulfide
 uses two identity rows and a forward gradient buffer. Metal coordination
 uses three rows and accepts a mobility mask.
 
-New connection scores start with the connection table. Leave
-`block_type_prefix` at its default. This flag preserves the leading block
-types in two older layouts. The registry supplies the same offset to the
-Python renderer and the generated native dispatch.
+All connection scores start with the connection table. Block types come
+from the common pose or rotamer inputs.
 
 For terms that support `movable_blocks`, share the native dependency check
 between whole-pose and block-pair scoring. A torsion can depend on a movable

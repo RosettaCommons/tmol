@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ABI_VERSION = 9
+ABI_VERSION = 11
 
 
 @lru_cache(maxsize=1)
@@ -64,44 +64,58 @@ def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
 
 
 @lru_cache(maxsize=None)
-def register(target, *, platform=None):
-    loaded = libraries()
-    registered = []
-    for plat in loaded:
-        if platform is not None and platform != plat:
-            continue
+def register(target):
+    platforms = tuple(libraries())
+    if not platforms:
+        raise RuntimeError(
+            f"{target} requires tmol-jax-native; build and install the native adapter"
+        )
+    for plat in platforms:
         symbol = native_symbol(plat, target)
         jax.ffi.register_ffi_target(
             target,
             jax.ffi.pycapsule(symbol),
             platform=plat.upper() if plat == "cuda" else plat,
         )
-        registered.append(plat)
-    if not registered:
-        raise RuntimeError(
-            f"{target} requires tmol-jax-native; build and install the native adapter"
-        )
-    return tuple(registered)
+    return platforms
+
+
+def ffi_call(target, outputs, *, aliases=None):
+    """Register the final target after selecting weights and precision."""
+    register(target)
+    return jax.ffi.ffi_call(
+        target, outputs, input_output_aliases=aliases, vmap_method="sequential"
+    )
 
 
 class PreciseTermState(NamedTuple):
     parameters: tuple
     precise_gradient: bool = False
+    reach: float | None = None
 
 
 jax.tree_util.register_pytree_node(
     PreciseTermState,
-    lambda state: ((state.parameters,), state.precise_gradient),
-    lambda precise, children: PreciseTermState(children[0], precise),
+    lambda state: ((state.parameters,), (state.precise_gradient, state.reach)),
+    lambda metadata, children: PreciseTermState(children[0], *metadata),
 )
 
 
-def fixed_params(params, dtype):
-    """Only coordinates carry derivatives. Cast floating tables to their precision."""
-    tables = tuple(
-        p.astype(dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p for p in params
+def cast_float_params(params, dtype):
+    """Match floating tables to coordinate precision in eager and traced calls."""
+    return tuple(
+        (
+            p.astype(dtype)
+            if p.dtype != dtype and jnp.issubdtype(p.dtype, jnp.floating)
+            else p
+        )
+        for p in params
     )
-    return jax.lax.stop_gradient(tables)
+
+
+def fixed_params(params, dtype):
+    """Only coordinates carry derivatives."""
+    return jax.lax.stop_gradient(cast_float_params(params, dtype))
 
 
 def coordinate_energy(
@@ -133,9 +147,9 @@ def coordinate_energy(
                 else workspace_bytes
             )
             results += (jax.ShapeDtypeStruct((size,), np.uint8),)
-        outputs = jax.ffi.ffi_call(
-            target, results if len(results) > 1 else shape, vmap_method="sequential"
-        )(x, *args, **(attributes or {}))
+        outputs = ffi_call(target, results if len(results) > 1 else shape)(
+            x, *args, **(attributes or {})
+        )
         if derivative:
             return outputs[0], outputs[1]
         return outputs[0] if len(results) > 1 else outputs
@@ -172,7 +186,6 @@ def precise_coordinate_energy(
         workspace_target = target
         if precise_dimensions is not None:
             dimensions = precise_dimensions
-        register(target)
     sizes = (
         workspace_sizes(
             workspace_target or target, dimensions, coords.dtype.itemsize * 8
@@ -352,7 +365,6 @@ def whole_pose_plan_energy(
 
     if coords.dtype not in (jnp.float32, jnp.float64):
         raise TypeError("WholePosePlan requires float32 or float64 coordinates")
-    register("tmol_whole_pose_plan")
     use_precise = bool(precise and coords.dtype == jnp.float32)
     dun_dihedrals = (
         int(parameters[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])

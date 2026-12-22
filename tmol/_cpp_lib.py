@@ -9,7 +9,7 @@ Usage::
     from tmol._cpp_lib import _ensure_loaded
 
     _ensure_loaded()
-    # Now torch.ops.tmol_ljlk.ljlk_pose_scores etc. are available
+    # Now torch.ops.tmol_bridge.pose_ljlk etc. are available
 """
 
 from __future__ import annotations
@@ -167,11 +167,11 @@ def _ensure_loaded() -> None:
             # fallthrough (not a Python callback) lets view keys resolve first.
             for namespace, operators in native._operators.items():
                 library = torch.library.Library(namespace, "IMPL", "Autograd")
+                negative = torch.library.Library(namespace, "IMPL", "Negative")
+                ops = getattr(torch.ops, namespace)
                 for operator in operators:
                     library.impl(operator, torch.library.fallthrough_kernel)
-                negative = torch.library.Library(namespace, "IMPL", "Negative")
-                for operator in operators:
-                    operation = getattr(getattr(torch.ops, namespace), operator)
+                    operation = getattr(ops, operator)
                     negative.impl(operator, partial(_resolve_negative, operation))
                 _libraries.extend((library, negative))
         except (ImportError, OSError) as exc:

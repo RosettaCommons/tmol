@@ -1,11 +1,14 @@
 """Ordered LJ/LK host parameters and validation of the active chemistry."""
 
 from dataclasses import dataclass
-from collections.abc import Mapping
 
+import attr
 import numpy as np
 
-from .atom_types import atom_type_parameters
+from . import parameter_columns
+from .atom_types import atom_type_lookup, atom_type_parameters, block_type_indices
+from .count_pair import packed_ljlk_distances
+from .radial import AtomPairPreparation, palette_atom_types, palette_type_rows
 
 LJLK_FIELDS = ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
 
@@ -21,13 +24,6 @@ LJLK_NATIVE_TYPE_FIELDS = (*LJLK_GRID_TYPE_FIELDS, "is_hydrogen")
 LJ_HBOND_FIELDS = ("lj_hbond_dis", "lj_hbond_OH_donor_dis", "lj_hbond_hdis")
 
 
-class LJLKOptions:
-    soft_repulsive = False
-
-    def set_options(self, options: dict) -> None:
-        self.soft_repulsive = options.get("soft_rep", False)
-
-
 @dataclass
 class LJLKTypeData:
     names: tuple
@@ -40,9 +36,6 @@ class LJLKTypeData:
         values.update(atom_type_flags)
         values["is_carbon_lk"] = self.is_carbon_lk
         return values
-
-    def native_parameters(self, atom_type_flags):
-        return native_ljlk_type_parameters(self.fields(atom_type_flags))
 
     def validate_block_type(self, block_type):
         validate_block_type(block_type, self.invalid_type_parameters)
@@ -119,23 +112,6 @@ def ljlk_type_columns(p, sqrt):
     )
 
 
-def native_ljlk_type_parameters(parameters):
-    """Pack the canonical 13-scalar native record from NumPy field arrays."""
-    p = {
-        name: np.asarray(parameters[name], dtype=np.float32)
-        for name in LJLK_NATIVE_TYPE_FIELDS
-    }
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.stack(ljlk_type_columns(p, np.sqrt), axis=1)
-
-
-def global_columns(parameters, fields):
-    """Read database records or device fields without converting their values."""
-    if isinstance(parameters, Mapping):
-        return tuple(parameters[name] for name in fields)
-    return tuple(getattr(parameters, name) for name in fields)
-
-
 def native_global_parameters(columns):
     return np.stack(
         [np.atleast_1d(np.asarray(v, dtype=np.float32)) for v in columns], axis=1
@@ -144,8 +120,76 @@ def native_global_parameters(columns):
 
 def ljlk_global_columns(parameters, soft_repulsive=False):
     sigma = "lj_dlin_sigma_factor_soft" if soft_repulsive else "lj_dlin_sigma_factor"
-    return global_columns(parameters, ("max_dis", sigma, *LJ_HBOND_FIELDS))
+    return parameter_columns(parameters, ("max_dis", sigma, *LJ_HBOND_FIELDS))
 
 
-def native_ljlk_global_parameters(parameters, soft_repulsive=False):
-    return native_global_parameters(ljlk_global_columns(parameters, soft_repulsive))
+class LJLKPreparation(AtomPairPreparation):
+    """Lennard-Jones and isotropic solvation tables for every frontend."""
+
+    soft_repulsive = False
+    operands = (
+        "atom_types",
+        "n_conn",
+        "conn_atoms",
+        "paths",
+        "ligand_typed",
+        "type_params",
+        "globals",
+    )
+
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
+
+    def setup_native(self, database):
+        super().setup_native(database)
+        names, flags = atom_type_parameters(database.chemical.atom_types)
+        self._type_data = ljlk_type_parameters(names, database.scoring.ljlk)
+        self._type_flags = flags
+        self._type_lookup = atom_type_lookup(names)
+
+    def validate_block(self, block):
+        block_type_indices(None, block, lookup=self._type_lookup)
+        self._type_data.validate_block_type(block)
+
+    def reach(self):
+        return float(self.param_db.scoring.ljlk.global_parameters.max_dis)
+
+    def parameter_settings(self):
+        return (self.soft_repulsive,)
+
+    def parameter_sets(self):
+        record = self.param_db.scoring.ljlk.global_parameters
+        return {
+            "type_params": self._type_data.fields(self._type_flags),
+            "global_params": {
+                name: np.asarray(value, dtype=np.float32).reshape(-1)
+                for name, value in attr.asdict(record).items()
+            },
+        }
+
+    def palette_tables(self, pbt):
+        for block in pbt.active_block_types:
+            self.validate_block(block)
+        paths, generic = packed_ljlk_distances(
+            pbt.active_block_types, pbt.max_n_atoms, self.rosetta_typed
+        )
+        return {
+            "atom_types": palette_atom_types(pbt),
+            "paths": paths,
+            "ligand_typed": generic,
+            "_type_rows": palette_type_rows(
+                self.param_db.chemical.atom_types, pbt.chem_db.atom_types
+            ),
+        }
+
+    def parameter_tables(self, sets, palette, xp):
+        rows = palette["_type_rows"]
+        types = sets["type_params"]
+        fields = {
+            name: xp.asarray(types[name][rows], dtype=xp.float32)
+            for name in LJLK_NATIVE_TYPE_FIELDS
+        }
+        with np.errstate(invalid="ignore", divide="ignore"):
+            columns = ljlk_type_columns(fields, xp.sqrt)
+        glob = ljlk_global_columns(sets["global_params"], self.soft_repulsive)
+        return {"type_params": xp.stack(columns, 1), "globals": xp.stack(glob, 1)}

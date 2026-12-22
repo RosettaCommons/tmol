@@ -8,50 +8,62 @@ from .channels import _TERMS
 
 def _header(terms):
     groups = {}
-    seen = set()
+    includes = {}
+    checks = {}
 
     def add(group, *fields):
         row = ", ".join(map(str, fields))
         groups.setdefault(group, []).append(f"V({row})")
 
-    for index, (key, term) in enumerate(terms.items()):
+    for op, (key, term) in enumerate(terms.items()):
         spec = term.native
         if spec is None:
             continue
         if not term.kernel:
             raise ValueError(f"{key} needs a native kernel")
-        # Existing Torch graphs use separate numeric spaces for pairs and
-        # exact scores. New terms inherit their permanent registry position.
-        op = index if term.legacy_id is None else term.legacy_id
         layout = spec.pair_layout
         kernel = term.kernel
+        if spec.family == "atom_pair":
+            # A term's potential lives in its own directory; its layout's
+            # tables live in the layout's directory.
+            kernel = f"tmol::score::{key}::potentials::{kernel}"
+            pair = f"tmol::score::{layout}::potentials::AtomPairLayout"
+            includes[f"tmol/score/{layout}/potentials/atom_pair_layout.hh"] = None
+            includes[f"tmol/score/{key}/potentials/{key}.hh"] = None
+            group = "CHARGE_PAIR" if spec.charged else "ATOM_PAIR"
+            add(group, key, kernel, op, pair)
+            add("PAIR", key, kernel, op, pair)
+            checks[f"{pair}::charged == {str(spec.charged).lower()}"] = None
+            continue
         if layout:
             kernel = f"tmol::score::{layout}::potentials::{kernel}"
         if spec.family == "lk_ball":
             add("WATER_PAIR", key, kernel)
             continue
-        slot = (bool(layout), op)
-        if slot in seen:
-            raise ValueError(f"{key} reuses native operation ID {op}")
-        seen.add(slot)
-
-        if spec.family == "atom_pair":
-            charged = layout == "elec"
-            add("CHARGE_PAIR" if charged else "ATOM_PAIR", key, kernel, op)
-            add("PAIR", key, kernel, op, "true" if charged else "false")
-        elif spec.family == "hbond":
+        if spec.family == "hbond":
             add("HBOND", key, kernel, op)
         else:
-            extra = ()
+            add("EXACT", key, op)
             if spec.family == "connection":
-                extra = (spec.pose_name or key, int(spec.block_type_prefix))
-            add("EXACT", key, kernel, op, *extra)
-            if spec.family in ("bonded", "connection"):
-                add(spec.family.upper(), key, kernel, op, *extra)
+                add("CONNECTION", key, kernel, op, spec.pose_name or key)
+            elif spec.family == "bonded":
+                add("BONDED", key, kernel, op)
+            else:
+                add(
+                    "TORSION",
+                    key,
+                    kernel,
+                    op,
+                    spec.family,
+                    spec.rotamer_name or key,
+                    "REACH" if spec.lockstep else "SIMPLE",
+                )
 
     lines = ["#pragma once", "// Generated from tmol_core/scoring/channels.py"]
+    lines += [f"#include <{path}>" for path in includes]
     for group, rows in groups.items():
         lines.append(f"#define TMOL_{group}_SCORES(V) " + " \\\n  ".join(rows))
+    lines += [f'static_assert({c}, "registry charge policy");' for c in checks]
     return "\n".join(lines) + "\n"
 
 

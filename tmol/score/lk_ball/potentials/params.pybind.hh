@@ -4,7 +4,7 @@
 #include <tmol/utility/tensor/pybind.h>
 
 #include "lk_ball.hh"
-#include "params.hh"
+#include "params_types.hh"
 
 namespace pybind11 {
 namespace detail {
@@ -58,26 +58,6 @@ struct type_caster<tmol::score::lk_ball::potentials::LKBallGlobalParams<Real>> {
     CAST_ATTR(src, value, lj_hbond_hdis);
     CAST_ATTR(src, value, lkb_water_dist);
     CAST_ATTR(src, value, distance_threshold);
-
-    return true;
-  }
-};
-
-template <typename Int>
-struct type_caster<
-    tmol::score::lk_ball::potentials::LKBallWaterGenTypeParams<Int>> {
- public:
-  typedef tmol::score::lk_ball::potentials::LKBallWaterGenTypeParams<Int> T;
-
-  PYBIND11_TYPE_CASTER(T, _<T>());
-
-  bool load(handle src, bool convert) {
-    nvtx_range_function();
-
-    CAST_ATTR(src, value, is_acceptor);
-    CAST_ATTR(src, value, acceptor_hybridization);
-    CAST_ATTR(src, value, is_donor);
-    CAST_ATTR(src, value, is_hydrogen);
 
     return true;
   }

@@ -233,21 +233,19 @@ def test_types_only_metal_detection_selects_keep_their_own_palette(pbt, backend)
 
 
 def test_masked_name3_restriction_that_empties_a_block_raises(ubiquitin):
-    """Restricting a selected block to name3s none of its choices has is an error.
-
-    Guards PackerTask.restrict_absent_name3s in tmol_core.pack.task, which left
-    such a block with no allowed block type and no error.
-    """
+    """A failed restriction leaves all choices intact."""
     task = PackerTask(ubiquitin(5), PackerPalette())
     mask = _mask(task, 0, 2)
     before = to_numpy(task.per_block_is_block_type_allowed).copy()
-    with pytest.raises(ValueError, match="pose 0 block 2"):
-        task.restrict_absent_name3s({"DA"}, mask)
-    np.testing.assert_array_equal(
-        to_numpy(task.per_block_is_block_type_allowed), before
-    )
+    # A single string must match a whole name, even if it contains valid names.
+    for absent in ({"DA"}, "ALAGLY"):
+        with pytest.raises(ValueError, match="pose 0 block 2"):
+            task.restrict_absent_name3s(absent, mask)
+        np.testing.assert_array_equal(
+            to_numpy(task.per_block_is_block_type_allowed), before
+        )
 
-    task.restrict_absent_name3s({"ALA"}, mask)
+    task.restrict_absent_name3s("ALA", mask)
     allowed = to_numpy(task.per_block_is_block_type_allowed)
     fixed = ~to_numpy(mask)
     np.testing.assert_array_equal(allowed[fixed], before[fixed])

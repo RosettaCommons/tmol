@@ -7,16 +7,13 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
-#include <tmol/score/elec/potentials/elec_ctx.hh>
-#include <tmol/score/elec/potentials/params.hh>
 #include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
-#include <tmol/score/hbond/potentials/params.hh>
-#include <tmol/score/ljlk/potentials/ljlk_ctx.hh>
-#include <tmol/score/ljlk/potentials/params.hh>
+#include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
-#include <tmol/score/lk_ball/potentials/params.hh>
+#include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge {
 
@@ -45,54 +42,33 @@ void bind_pair_inputs(
   c.rot_coord_offset = TCAST(a[0]);
   c.block_ind_for_rot = TCAST(a[4]);
   c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.max_n_blocks = int32_t(a[2].size(1));
   c.pose_stack_near_blocks = TCAST(a[near_blocks]);
   c.pose_stack_inter_block_bondsep = TCAST(a[near_blocks + 1]);
   c.block_type_n_atoms = TCAST(a[near_blocks + 2]);
-}
-
-template <Device D, typename Real, int OutRank, typename GradReal = Real>
-auto bind_elec_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a) {
-  score::elec::potentials::ElecCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      int32_t,
-      OutRank,
-      GradReal>
-      c{};
-  constexpr auto o = term_offset<OutRank>;
-  bind_pair_inputs(c, rot_coords, a, o);
-  c.block_type_partial_charge = TCAST(a[o + 3]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  c.block_type_inter_repr_path_distance = TCAST(a[o + 6]);
-  c.block_type_intra_repr_path_distance = TCAST(a[o + 7]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[o + 8]);
-  c.global_params = TCAST(a[o + 9]);
-  return c;
+  c.rot_offset_for_block = TCAST(a[10]);
+  c.max_n_blocks = int32_t(a[2].size(1));
 }
 
 template <Device D, typename Real, int OutRank>
-auto bind_ljlk_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a) {
-  score::ljlk::potentials::LJLKCtxT<
-      score::common::TViewBinder<D>::template View,
-      Real,
-      int32_t,
-      OutRank>
-      c{};
+auto bind_fused_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
+  kernels::FusedPairContext<D, Real> c{};
   constexpr auto o = term_offset<OutRank>;
   bind_pair_inputs(c, rot_coords, a, o);
-  c.first_rot_block_type = TCAST(a[3]);
-  c.pose_ind_for_rot = TCAST(a[5]);
-  // a[o+3], a[o+4] are legacy heavy-atom tile arrays (unused by kernel body).
-  c.block_type_atom_types = TCAST(a[o + 5]);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 6]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 7]);
-  c.block_type_path_distance = TCAST(a[o + 8]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[o + 9]);
-  c.type_params = TCAST(a[o + 10]);
-  c.global_params = TCAST(a[o + 11]);
+  kernels::bind_fused_tables<D, Real>(c, TorchViews<D>{a, o + 3});
+  return c;
+}
+
+template <
+    class Layout,
+    Device D,
+    typename Real,
+    int OutRank,
+    typename GradReal = Real>
+auto bind_atom_pair(const Tensor& rot_coords, const std::vector<Tensor>& a) {
+  kernels::AtomPairContext<Layout, D, Real, OutRank, GradReal> c{};
+  constexpr auto o = term_offset<OutRank>;
+  bind_pair_inputs(c, rot_coords, a, o);
+  kernels::bind_radial_tables(c, c.params, TorchViews<D>{a, o + 3});
   return c;
 }
 
@@ -116,24 +92,10 @@ auto bind_hbond_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a) {
       GradReal>
       c{};
   constexpr auto o = term_offset<OutRank>;
-  bind_pair_inputs(c, rot_coords, a, o + 1);
-  c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  // a[o+6..o+8] are bond tables (unused by pairwise scorer).
-  c.block_type_path_distance = TCAST(a[o + 9]);
-  c.block_type_tile_n_donH = TCAST(a[o + 10]);
-  c.block_type_tile_n_acc = TCAST(a[o + 11]);
-  c.block_type_tile_donH_inds = TCAST(a[o + 12]);
-  c.block_type_tile_acc_inds = TCAST(a[o + 13]);
-  c.block_type_tile_donor_type = TCAST(a[o + 14]);
-  c.block_type_tile_acceptor_type = TCAST(a[o + 15]);
-  c.block_type_tile_hybridization = TCAST(a[o + 16]);
-  // a[o+17] is block_type_atom_is_hydrogen (unused by pairwise scorer).
-  c.pair_params = TCAST(a[o + 18]);
-  c.pair_polynomials = TCAST(a[o + 19]);
-  c.global_params = TCAST(a[o + 20]);
-  c.derived_coords = TCAST(a[o + 21]);
-  c.derived_atom_inds = TCAST(a[o + 22]);
+  bind_pair_inputs(c, rot_coords, a, o);
+  c.block_type_n_interblock_bonds = TCAST(a[o + 3]);
+  c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 4]);
+  kernels::bind_hbond_tables<D, Real>(c, TorchViews<D>{a, o + 5});
   return c;
 }
 
@@ -161,12 +123,7 @@ auto bind_lk_ball_ctx(
   c.pose_stack_inter_residue_connections = TCAST(a[o]);
   c.block_type_n_interblock_bonds = TCAST(a[o + 4]);
   c.block_type_atoms_forming_chemical_bonds = TCAST(a[o + 5]);
-  c.block_type_tile_n_polar_atoms = TCAST(a[o + 6]);
-  c.block_type_tile_n_occluder_atoms = TCAST(a[o + 7]);
-  c.block_type_tile_pol_occ_inds = TCAST(a[o + 8]);
-  c.block_type_tile_lk_ball_params = TCAST(a[o + 9]);
-  c.block_type_path_distance = TCAST(a[o + 10]);
-  c.global_params = TCAST(a[o + 11]);
+  kernels::bind_lk_ball_tables<Real>(c, TorchViews<D>{a, o + 6});
   return c;
 }
 

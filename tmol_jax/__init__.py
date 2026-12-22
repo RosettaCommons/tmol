@@ -2,7 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.backend import (
     active_backend,
     available_backends,

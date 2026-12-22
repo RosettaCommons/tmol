@@ -83,6 +83,23 @@ struct CpuInteractionGraph {
   };
   using Neighbors = std::vector<std::vector<Neighbor>>;
 
+  // A sparse dispatch can cover entire edges with zero energy. Check each
+  // occupied chunk once before the trajectories repeatedly visit this row.
+  bool has_energy(int64_t start, int rows, int cols) const {
+    for (int64_t i = 0; i < rows; i += chunk_size) {
+      int const height = std::min<int64_t>(rows - i, chunk_size);
+      for (int64_t j = 0; j < cols; j += chunk_size) {
+        int64_t const offset = chunk_offsets[start++];
+        if (offset < 0) continue;
+        int64_t const size =
+            int64_t(height) * std::min<int64_t>(cols - j, chunk_size);
+        for (int64_t k = 0; k < size; ++k)
+          if (energy2b[offset + k] != 0) return true;
+      }
+    }
+    return false;
+  }
+
   // Cache reverse edges once per pose, before launching any trajectories.
   Neighbors neighbors(int pose, int n_res) const {
     int const start = pose * n_rotamers_for_res.size(1);
@@ -97,7 +114,10 @@ struct CpuInteractionGraph {
         int const j = neighbor_blocks[edge];
         int64_t const reverse =
             ig_find_edge(neighbor_row_offsets, neighbor_blocks, start + j, i);
-        result[i].push_back({j, neighbor_chunk_offset_offsets[reverse]});
+        auto const offset = neighbor_chunk_offset_offsets[reverse];
+        auto const counts = n_rotamers_for_res[pose];
+        if (has_energy(offset, counts[j], counts[i]))
+          result[i].push_back({j, offset});
       }
     }
     return result;

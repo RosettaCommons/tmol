@@ -556,40 +556,40 @@ ffi::Error run_sampling(
 
 #pragma GCC visibility push(default)
 #ifndef TMOL_JAX_EXCLUDE_NONBONDED
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded, NonbondedKernel<false>);
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded_weighted, NonbondedKernel<true>);
-TMOL_JAX_REACH_KERNEL(tmol_nonbonded_precise, NonbondedKernel<false, true>);
-TMOL_JAX_REACH_KERNEL(
-    tmol_nonbonded_weighted_precise, NonbondedKernel<true, true>);
-#define TMOL_JAX_PAIR(name, type, id, charged)            \
-  TMOL_JAX_REACH_KERNEL(                                  \
-      tmol_##name,                                        \
-      IndependentNonbondedKernel<                         \
-          tmol::kernels::AtomPairKernel<type, charged>>); \
-  TMOL_JAX_REACH_STAGE(                                   \
-      tmol_rotamer_##name,                                \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, charged>>);
-#define TMOL_JAX_TYPED_PRECISE(name, type, id)        \
-  TMOL_JAX_REACH_KERNEL(                              \
-      tmol_##name##_precise,                          \
-      IndependentNonbondedKernel<                     \
-          tmol::kernels::AtomPairKernel<type, false>, \
-          true>);
-#define TMOL_JAX_CHARGED_PRECISE(name, type, id) \
-  TMOL_JAX_REACH_STAGE(                          \
-      tmol_rotamer_##name##_precise,             \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, true>, true>);
-TMOL_PAIR_SCORES(TMOL_JAX_PAIR)
-TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PRECISE)
-TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PRECISE)
-#undef TMOL_JAX_PAIR
-#undef TMOL_JAX_TYPED_PRECISE
-#undef TMOL_JAX_CHARGED_PRECISE
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_nonbonded_weighted, RotamerNonbondedWeightedStage<false>);
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_nonbonded_weighted_precise,
-    RotamerNonbondedWeightedStage<true>);
+// Typed poses and charged rotamers support wide gradient accumulation.
+// The fused traversal supports both and also has an unweighted pose entry.
+#define TMOL_JAX_PAIR_POSE(name, ...)                            \
+  TMOL_JAX_REACH_KERNEL(                                         \
+      tmol_##name, NonbondedKernel<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JAX_REACH_KERNEL(                                         \
+      tmol_##name##_precise,                                     \
+      NonbondedKernel<tmol::kernels::__VA_ARGS__, true>);
+#define TMOL_JAX_PAIR_ROTAMER(name, ...)                                       \
+  TMOL_JAX_REACH_STAGE(                                                        \
+      tmol_rotamer_##name, RotamerNonbondedStage<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JAX_REACH_STAGE(                                                        \
+      tmol_rotamer_##name##_precise,                                           \
+      RotamerNonbondedStage<tmol::kernels::__VA_ARGS__, true>);
+#define TMOL_JAX_TYPED_PAIR(name, type, id, layout)      \
+  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, layout>) \
+  TMOL_JAX_REACH_STAGE(                                  \
+      tmol_rotamer_##name,                               \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, layout>>);
+#define TMOL_JAX_CHARGED_PAIR(name, type, id, layout)                \
+  TMOL_JAX_REACH_KERNEL(                                             \
+      tmol_##name,                                                   \
+      NonbondedKernel<tmol::kernels::AtomPairKernel<type, layout>>); \
+  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, layout>)
+TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PAIR)
+TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PAIR)
+TMOL_JAX_PAIR_POSE(nonbonded, FusedPairKernel<false>)
+TMOL_JAX_PAIR_POSE(nonbonded_weighted, FusedPairKernel<true>)
+TMOL_JAX_PAIR_ROTAMER(nonbonded_weighted, FusedPairKernel<true>)
+#undef TMOL_JAX_TYPED_PAIR
+#undef TMOL_JAX_CHARGED_PAIR
+#undef TMOL_JAX_PAIR_POSE
+#undef TMOL_JAX_PAIR_ROTAMER
+
 #define TMOL_JAX_WATER_PAIR(name, type)                                       \
   TMOL_JAX_REACH_KERNEL(tmol_##name, LKBallKernel<type>);                     \
   TMOL_JAX_REACH_KERNEL(                                                      \
@@ -612,7 +612,7 @@ TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 extern "C" {
-int tmol_jax_native_abi_version() { return 9; }
+int tmol_jax_native_abi_version() { return 11; }
 uint64_t tmol_whole_pose_plan_workspace_bytes(
     uint64_t term_mask,
     int64_t poses,
@@ -670,7 +670,7 @@ TMOL_JAX_ENERGY(
 TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 #undef TMOL_JAX_BONDED
 
-#define TMOL_JAX_CONNECTION(name, type, id, pose, prefix)              \
+#define TMOL_JAX_CONNECTION(name, type, id, pose)                      \
   TMOL_JAX_KERNEL(tmol_##pose, ConnectionKernel<tmol::kernels::type>); \
   TMOL_JAX_SIMPLE_STAGE(                                               \
       tmol_##name##_rotamer_topology,                                  \
@@ -680,16 +680,20 @@ TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 TMOL_CONNECTION_SCORES(TMOL_JAX_CONNECTION)
 #undef TMOL_JAX_CONNECTION
 
-TMOL_JAX_KERNEL(tmol_backbone_torsion, BackboneTorsionKernel);
-TMOL_JAX_KERNEL(tmol_backbone_torsion_precise, BackboneTorsionPreciseKernel);
+#define TMOL_JAX_TORSION(name, type, id, family, rotamer, stage) \
+  TMOL_JAX_KERNEL(tmol_##name, type##Kernel);                    \
+  TMOL_JAX_KERNEL(tmol_##name##_precise, type##PreciseKernel);   \
+  TMOL_JAX_##stage##_STAGE(                                      \
+      tmol_rotamer_##rotamer, Rotamer##type##StageT<false>);     \
+  TMOL_JAX_##stage##_STAGE(                                      \
+      tmol_rotamer_##rotamer##_precise, Rotamer##type##StageT<true>);
+TMOL_TORSION_SCORES(TMOL_JAX_TORSION)
+#undef TMOL_JAX_TORSION
 TMOL_JAX_ENERGY(
     tmol_na_torsion,
     (tmol::jax::run_kernel<tmol::kernels::NaTorsionKernel, double, double>),
     .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
-TMOL_JAX_KERNEL(tmol_dunbrack, DunbrackKernel);
-TMOL_JAX_KERNEL(tmol_dunbrack_precise, DunbrackPreciseKernel);
 TMOL_JAX_KERNEL(tmol_constraint_torsion, ConstraintTorsionKernel);
-TMOL_JAX_KERNEL(tmol_precise_torsion, PreciseTorsionKernel);
 TMOL_JAX_KERNEL(tmol_inverse_kinematics, InverseKinematicsKernel);
 TMOL_JAX_ENERGY(
     tmol_whole_pose_plan,
@@ -709,18 +713,12 @@ TMOL_JAX_ENERGY(
          run_kernel<tmol::kernels::CopyConformerRowsKernel, int64_t, int64_t>),
     .Attr<int64_t>("n_rows").Attr<int64_t>("root_shift"));
 TMOL_JAX_KERNEL(tmol_correct_conformer_chi, CorrectConformerChiKernel);
-TMOL_JAX_SIMPLE_STAGE(tmol_rotamer_dunbrack, RotamerDunbrackStage);
-TMOL_JAX_SIMPLE_STAGE(
-    tmol_rotamer_dunbrack_precise, RotamerDunbrackPreciseStage);
 TMOL_JAX_STAGE(
     tmol_rotamer_na_torsion,
     (tmol::jax::
          run_stage<tmol::kernels::RotamerNaTorsionStage, double, double>),
     .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
 TMOL_JAX_SIMPLE_STAGE(tmol_na_rotamer_topology, NaRotamerTopologyStage);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_backbone, RotamerBackboneStage);
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_backbone_precise, RotamerBackbonePreciseStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_leaf_atoms, LeafAtomStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_histidine, HistidineStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_hydrogen_completion, HydrogenStage);

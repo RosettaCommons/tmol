@@ -237,7 +237,8 @@ def test_trainable_term_tables_stay_on_host(offload, default_database, repacking
     term = score.all_terms()[0]
     score.pre_work_initialization(stack)
     term.get_score_term_attributes(stack)
-    table = term._scoring_global_params.requires_grad_()
+    palette = term.setup_packed_block_types(stack.packed_block_types)
+    table = term.derived_tables(palette)["globals"].requires_grad_()
     pose = score.render_whole_pose_scoring_module(stack)
     rotamer = score.render_rotamer_scoring_module(stack, rots)
     for scorer in (pose, rotamer):

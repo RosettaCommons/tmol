@@ -34,9 +34,9 @@ def test_scoring_annotations_track_reference_chemistry(default_database):
         if bt.name == bound.name
     )
     first_term = ElecEnergyTerm(db, device=torch.device("cpu"))
-    first = first_term.setup_block_type(block)
-    assert first.charges.sum() == pytest.approx(-2, abs=2e-6)
-    assert first_term.setup_block_type(block) is first
+    first = first_term.block_charges(block)
+    assert first.sum() == pytest.approx(-2, abs=2e-6)
+    assert first_term.block_charges(block) is first
     # The same scoring DB with different reference geometry must not inherit
     # EEM charges cached from the old chemical DB.
     base = next(r for r in db.chemical.residues if r.name == "THL")
@@ -53,9 +53,7 @@ def test_scoring_annotations_track_reference_chemistry(default_database):
         residues=tuple(changed if r is base else r for r in db.chemical.residues),
     )
     second_db = attr.evolve(db, chemical=chemical)
-    second = ElecEnergyTerm(second_db, device=torch.device("cpu")).setup_block_type(
-        block
-    )
+    second = ElecEnergyTerm(second_db, device=torch.device("cpu")).block_charges(block)
     assert second is not first
-    assert second.charges.sum() == pytest.approx(-2, abs=2e-6)
-    assert not np.allclose(first.charges, second.charges)
+    assert second.sum() == pytest.approx(-2, abs=2e-6)
+    assert not np.allclose(first, second)

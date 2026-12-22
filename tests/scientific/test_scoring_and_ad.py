@@ -20,6 +20,7 @@ from .molecules import (
     MolecularCase,
     NA_CASES,
 )
+from .score import single_term
 
 BETA2016_CHANNELS = set(
     "fa_ljatr fa_ljrep fa_lk fa_elec hbond lk_ball_iso lk_ball lk_bridge lk_bridge_uncpl "
@@ -61,7 +62,10 @@ def test_stock_term_contract(backend):
         assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
+        assert term._is_stock
+        assert term._native is channels.NATIVE_SCORES.get(key)
         assert term.class_name() == channels.term_name(key)
+        assert channels.TERM_KEY_BY_NAME[term.class_name()] == key
         assert (
             tuple(st.name for st in term.score_types()) == channels.TERM_CHANNELS[key]
         )
@@ -72,6 +76,11 @@ def test_stock_term_contract(backend):
             else score.two_body_terms()
         )
         assert term in group
+        if backend.framework == "torch":
+            creators = api.score.ScoreTermFactory.creator_map
+            creator = creators[term.score_types()[0]]
+            assert creator.score_types() == term.score_types()
+            assert all(creators[st] is creator for st in term.score_types())
         spec = channels.NATIVE_SCORES.get(key)
         if spec is None:
             continue
@@ -84,14 +93,12 @@ def test_stock_term_contract(backend):
             from tmol_jax.score._native import register
 
             assert register(term._target)
-            if spec.family == "bonded" or (
-                spec.pair_layout and spec.pair_layout != "elec"
-            ):
+            if spec.family != "connection" and not spec.charged:
                 assert register(term._target + "_precise")
             if spec.family == "lk_ball":
                 assert register(term._target + "_weighted")
                 assert register(term._target + "_weighted_precise")
-            if spec.pair_layout == "elec":
+            if spec.charged or spec.family in ("backbone_torsion", "dunbrack"):
                 assert register(term._rotamer_target + "_precise")
             if spec.family == "connection":
                 assert register(f"tmol_{key}_rotamer_topology")
@@ -330,29 +337,33 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         backend.numpy(soft.render_whole_pose_scoring_module(pose)(pose.coords))
     ).all()
 
-    import attr
-
-    c_sfxn = api.beta2016_score_function(param_db=param_db, device=backend.device)
-    c_sfxn.set_weight(api.ScoreType.constraint, 1.0)
-    constraint_term = next(t for t in c_sfxn.all_terms() if hasattr(t, "harmonic"))
+    restraint = single_term(api, param_db, backend.device, "constraint")
+    (constraint_term,) = restraint.all_terms()
     cs = api.ConstraintSet.create_empty(
         pose.n_poses, device=pose.device
     ).add_constraints(
         constraint_term.harmonic,
-        backend.array(np.array([[[0, 0, 0], [0, 1, 0]]], dtype=np.int32)),
-        backend.array(np.array([[2.5, 1.0]], dtype=np.float32)),
+        backend.array([[[0, 0, 0], [0, 1, 0]]], np.int32),
+        backend.array([[2.5, 1.0]], np.float32),
     )
-    constrained_pose = attr.evolve(pose, constraint_set=cs)
-    cv, cg = backend.scorer_value_and_grad(
-        c_sfxn.render_whole_pose_scoring_module(constrained_pose),
-        constrained_pose.coords,
-    )
-    assert np.isfinite(cv).all() and np.isfinite(cg).all()
+    combined = api.beta2016_score_function(param_db=param_db, device=backend.device)
+    combined.set_weight(api.ScoreType.constraint, 1.0)
+
+    def check_restraint(target, **options):
+        # Compare the restraint in isolation: CUDA can accumulate the other
+        # terms' float32 gradients in a different order on each call.
+        energy, grad = backend.score_and_grad(target, restraint, **options)
+        total, total_grad = backend.score_and_grad(target, combined, **options)
+        assert np.isfinite(total).all() and np.isfinite(total_grad).all()
+        np.testing.assert_allclose(total, full_v + energy, rtol=3e-5, atol=3e-4)
+        np.testing.assert_allclose(total_grad, full_g + grad, rtol=3e-5, atol=3e-4)
+        return energy, grad
+
+    cv, cg = check_restraint(pose.replace(constraint_set=cs))
+    assert cv[0] > 0
+    np.testing.assert_array_equal(np.flatnonzero(cg[0].any(axis=1)), off[0, :2])
     if backend.framework == "jax":
-        cv_kw, cg_kw = backend.scorer_value_and_grad(
-            c_sfxn.render_whole_pose_scoring_module(pose, constraint_set=cs),
-            pose.coords,
-        )
+        cv_kw, cg_kw = check_restraint(pose, constraint_set=cs)
         np.testing.assert_allclose(cv_kw, cv, rtol=1e-6, atol=1e-6)
         np.testing.assert_allclose(cg_kw, cg, rtol=1e-6, atol=1e-6)
     assert np.isfinite(

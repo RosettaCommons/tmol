@@ -14,6 +14,9 @@ python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]"
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 
+After editing `tmol_core/` or switching branches,
+[refresh the core wheel](../installation.md#refresh-the-core-wheel).
+
 Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
 in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API and
 must be rebuilt when changing that runtime.

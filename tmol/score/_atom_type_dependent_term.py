@@ -39,7 +39,9 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             param_db.chemical, settings=(self.device,)
         )
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray]:
         super().setup_block_type(block_type)
         cached = _cached_annotation(
             block_type, "_atom_type_annotation", self._atom_type_key
@@ -63,7 +65,9 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             fields=("atom_types", "heavy_atom_inds"),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         super().setup_packed_block_types(packed_block_types)
         cached = _cached_annotation(
             packed_block_types, "_atom_type_annotation", self._packed_atom_type_key

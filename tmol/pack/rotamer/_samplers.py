@@ -12,13 +12,10 @@ from tmol.chemical import RefinedResidueType
 from tmol.database import ParameterDatabase
 from tmol_core.chemical.patching import PatchedChemicalDatabase
 from tmol.kinematics._kinematics import KinForest
-from tmol_core.pose.builder import (  # noqa: F401
-    ConjugatedGroup,
-    _find_conjugated_groups,
-    _lockstep_group_for_block,
-)
+from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.runtime import get_runtime, to_numpy
 from tmol.score._annotation_cache import (
     AnnotationKey,
     _get_or_store_annotation,
@@ -29,22 +26,13 @@ from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
-from tmol.utility._device import _check_same_device
+from tmol.utility._device import _check_same_device, _dev_tensor
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.kinematics.scan_ordering import (
     repeat_local_kinforest,
     repeat_local_scan_plan,
 )
-from tmol_core.pack.chi import (  # noqa: F401
-    DEFAULT_CHI_SAMPLE_LIMIT,
-    apply_chi_sample_budget as _apply_chi_sample_budget,
-    budgeted_chi_samples as _budgeted_chi_samples,
-    checked_sample_count,
-    chi_depths as _chi_depths,
-    chi_moving_roots as _chi_moving_roots,
-    n_conformers as _n_conformers,
-    sidechain_roots_for_chis as _sc_roots_for_chis,
-)
+from tmol_core.pack.chi import DEFAULT_CHI_SAMPLE_LIMIT
 from tmol_core.pack.conjugated import (
     cached_group_sampling_topology,
     group_torsion_nodes,
@@ -63,52 +51,19 @@ from tmol_core.pack.dunbrack import (  # noqa: F401
     prepare_dunbrack_sampler_residue,
 )
 from tmol_core.pack.fingerprint import (  # noqa: F401
-    AtomFingerprint,
-    MCFingerprint,
-    MCFingerprints,
-    _mainchain_region,
-    _mc_inds_for_chiral_mc_atom,
     annotate_residue_type_with_sampler_fingerprints as _annotate_residue_type_with_sampler_fingerprints,  # noqa: E501
     create_mainchain_fingerprint,
     create_non_sidechain_fingerprint,
-    fingerprint_mapping_layout,
-    pack_fingerprint_rows,
     prepare_pbt_atom_copy_plan,
 )
-from tmol_core.pack.kinematics import (  # noqa: F401
-    PackedRotamerKintree,
-    RotamerKintree,
+from tmol_core.pack.kinematics import (
     annotate_residue_rotamer_kinematics,
-    pack_rotamer_kinematics,
     prepare_block_group_rotamer_kinematics,
     prepare_pbt_rotamer_kinematics,
-    prepare_rotamer_kinematics,
 )
-from tmol_core.pack.na_sampling import (  # noqa: F401
-    CHI_STEPS,
-    MAX_SYN_WELL,
-    annotate_na_sampler_residue,
-    expanded_samples as _expanded_samples,
-    na_chi_counts,
-    pack_na_sampler_params,
-    proton_combinations as _proton_combinations,
-)
-from tmol_core.pack.opth import (  # noqa: F401
-    OptHSamplerPackedBlockTypeCache,
-    OptHSamplerRTCache,
-    _build_empty_proton_cache,
-    _compute_nhq_downstream_kfo,
-    annotate_opth_residue,
-    opth_builds_residue,
-    opth_sampling_counts,
-    opth_sampling_fill,
-    opth_sampling_proton,
-    pack_opth_metadata,
-)
+from tmol_core.pack.opth import opth_sampling_proton
 from tmol_core.pack.samplers import (  # noqa: F401
     ChiSampler,
-    ConformerSample,
-    ConformerSampler,
     ConjugatedChiSamplerBase,
     ConjugatedSCSampler,
     FallbackSampler,
@@ -118,17 +73,13 @@ from tmol_core.pack.samplers import (  # noqa: F401
     OptHSamplerBase,
     SidechainSampler,
     _check_task_sample_budget,
-    _checked_sample_count,
     _sampler_for_task,
 )
 from tmol_core.pack.sampling_request import (
     backbone_dihedral_indices,
     build_dunbrack_request,
 )
-from tmol_core.pack.sidechain import (  # noqa: F401
-    sidechain_atoms_from_parents as _bfs_sidechain_atoms_jit,
-    sidechain_region,
-)
+from tmol_core.pack.sidechain import sidechain_region
 from tmol_core.pack.task import PackerTask, SetPackerTask
 
 # ---------------------------------------------------------------------------
@@ -136,30 +87,16 @@ from tmol_core.pack.task import PackerTask, SetPackerTask
 # ---------------------------------------------------------------------------
 
 
-def _host_array(value: torch.Tensor) -> numpy.ndarray:
-    return value.detach().cpu().numpy()
-
-
-def _inverse_cpu(*arrays):
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
-    return _inverse_kin(*(torch.from_numpy(a) for a in arrays)).numpy()
-
-
 @_validate_args
 def _bfs_sidechain_atoms(restype: RefinedResidueType, sc_roots: list[int]):
     return sidechain_region(restype, sc_roots)[1]
 
 
-def _rotamer_kinforest_from_data(data, n_atoms, atom_names, mainchain_atoms, ideal):
-    return prepare_rotamer_kinematics(
-        data, n_atoms, atom_names, mainchain_atoms, ideal, _inverse_cpu
-    )
-
-
 @_validate_args
 def _construct_single_residue_kinforest(restype: RefinedResidueType):
-    annotate_residue_rotamer_kinematics(restype, _inverse_cpu)
+    annotate_residue_rotamer_kinematics(
+        restype, get_runtime("torch").inverse_kinematics_cpu
+    )
 
 
 def _construct_block_group_kinforest(
@@ -168,7 +105,7 @@ def _construct_block_group_kinforest(
     return prepare_block_group_rotamer_kinematics(
         block_types,
         links,
-        inverse_kinematics=_inverse_cpu,
+        inverse_kinematics=get_runtime("torch").inverse_kinematics_cpu,
         anchor=anchor,
         kinforest_data=kinforest_data,
     )
@@ -176,7 +113,7 @@ def _construct_block_group_kinforest(
 
 @_validate_args
 def _coalesce_single_residue_kinforests(pbt: PackedBlockTypes):
-    prepare_pbt_rotamer_kinematics(pbt, inverse_kinematics=_inverse_cpu)
+    prepare_pbt_rotamer_kinematics(pbt)
 
 
 @_validate_args
@@ -424,7 +361,7 @@ class DunbrackChiSampler(ChiSampler):
                 raise ValueError("Dunbrack residue-to-library names must be unique")
             self._sampling_metadata = DunbrackSamplingMetadata(
                 resolver.all_table_indices["dun_table_name"].to_dict(),
-                resolver.scoring_db_aux.nchi_for_table_set.cpu().tolist(),
+                resolver.block_parameters[1]["nchi_for_table_set"].tolist(),
                 resolver.sampling_db.n_rotamers_for_tableset.cpu().tolist(),
             )
             self._annotation_resolver, self._annotation_settings = resolver, None
@@ -543,8 +480,8 @@ class DunbrackChiSampler(ChiSampler):
             task,
             pbt._dun_sampler_host_metadata,
             task.conformer_sampler_index[id(self)],
-            _host_array(pbt.atom_downstream_of_conn),
-            to_numpy=_host_array,
+            to_numpy(pbt.atom_downstream_of_conn),
+            to_numpy=to_numpy,
             real_dtype=(
                 numpy.float64
                 if pose_stack.coords.dtype == torch.float64
@@ -562,16 +499,8 @@ class DunbrackChiSampler(ChiSampler):
             )
 
         def dev_arr(v):
-            r = torch.tensor(
-                v,
-                device=self.device,
-                dtype=pose_stack.coords.dtype if v.dtype.kind == "f" else None,
-            )
-            return (
-                r
-                if r.numel()
-                else torch.empty(r.shape, dtype=r.dtype, device=self.device)
-            )
+            dtype = pose_stack.coords.dtype if v.dtype.kind == "f" else None
+            return _dev_tensor(v, self.device, dtype)
 
         sampled_chi = self.launch_rotamer_building(
             pose_stack.coords.reshape(-1, 3),
@@ -597,28 +526,30 @@ class DunbrackChiSampler(ChiSampler):
         self.annotate_packed_block_types(pbt)
         indices = backbone_dihedral_indices(
             pbt._dun_sampler_host_metadata,
-            _host_array(pose_stack.block_type_ind),
-            _host_array(pose_stack.block_coord_offset),
-            _host_array(pose_stack.inter_residue_connections),
-            _host_array(pbt.atom_downstream_of_conn),
+            to_numpy(pose_stack.block_type_ind),
+            to_numpy(pose_stack.block_coord_offset),
+            to_numpy(pose_stack.inter_residue_connections),
+            to_numpy(pbt.atom_downstream_of_conn),
             pose_stack.max_n_pose_atoms,
         )
         return torch.tensor(indices[:, :, bb_dihedral_ind], device=self.device)
 
     def _sampling_database_for_dtype(self, dtype):
         resolver = self.dun_param_resolver
-        if dtype == resolver.sampling_db.rotameric_prob_tables.dtype:
-            return resolver.sampling_db
-        return SimpleNamespace(
-            **_sampling_precision_cache.get_or_create(
-                resolver,
-                dtype,
-                lambda: {
-                    f.name: (v.to(dtype=dtype) if v.is_floating_point() else v)
-                    for f in attr.fields(type(resolver.sampling_db))
-                    for v in (getattr(resolver.sampling_db, f.name),)
+        tables = resolver.sampling_db
+        if dtype == tables.rotameric_prob_tables.dtype:
+            return tables
+        return _sampling_precision_cache.get_or_create(
+            resolver,
+            dtype,
+            lambda: attr.evolve(
+                tables,
+                **{
+                    k: v.to(dtype=dtype)
+                    for k, v in attr.asdict(tables, recurse=False).items()
+                    if v.is_floating_point()
                 },
-            )
+            ),
         )
 
     def launch_rotamer_building(
@@ -684,6 +615,7 @@ class DunbrackChiSampler(ChiSampler):
 def create_dunbrack_sampler_from_database(
     param_db: ParameterDatabase, *, device: torch.device | None = None
 ) -> DunbrackChiSampler:
+    """Build a Dunbrack side-chain sampler using the pose's database and device."""
     return DunbrackChiSampler.from_database(
         DunbrackParamResolver.from_database(
             param_db.scoring.dun, resolve_device(device)
@@ -758,14 +690,14 @@ class OptHSampler(OptHSamplerBase):
         chi_for_rotamers,
     ):
         c = pose_stack.packed_block_types.opth_sample_cache
-        owners = _host_array(gbt_for_rotamer)
+        owners = to_numpy(gbt_for_rotamer)
         atoms, sources = opth_sampling_proton(
-            _host_array(task.cons_bt_block_type)[owners],
-            numpy.arange(len(owners)) - _host_array(rot_offset_for_gbt)[owners],
+            to_numpy(task.cons_bt_block_type)[owners],
+            numpy.arange(len(owners)) - to_numpy(rot_offset_for_gbt)[owners],
             SimpleNamespace(
-                has_proton_chi=_host_array(c.has_proton_chi),
-                chi_defining_atom=_host_array(c.chi_defining_atom),
-                n_samples_per_chi=_host_array(c.n_samples_per_chi),
+                has_proton_chi=to_numpy(c.has_proton_chi),
+                chi_defining_atom=to_numpy(c.chi_defining_atom),
+                n_samples_per_chi=to_numpy(c.n_samples_per_chi),
                 expanded_samples=c.expanded_samples,
             ),
             chi_for_rotamers.shape[1],
@@ -835,6 +767,11 @@ class NaChiRotamerSampler(NaChiSamplerBase):
         sample_syn: bool = True,
         device: torch.device | None = None,
     ) -> "NaChiRotamerSampler":
+        """Build a nucleic-acid chi sampler from the chemical and scoring tables.
+
+        ``chi_sample_level=0`` samples the well centers. Levels 1–4 add
+        offsets from the centers. Set ``sample_syn=False`` to skip syn states.
+        """
         device = resolve_device(device)
         return cls(
             params=NaTorsionParams.from_database(param_db.scoring.na_torsion, device),
@@ -918,7 +855,7 @@ def _repeated_kinforest(rot_kf, count, device):
 
 
 def _fold_group_conformers(rot_kf, dofs):
-    from tmol.kinematics.compiled._compiled_ops import _forward_only_op
+    from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
     count, n_atoms = dofs.shape[0], dofs.shape[1] - 1
     if count == 0:
@@ -932,13 +869,13 @@ def _fold_group_conformers(rot_kf, dofs):
             ]
         )
     nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
-    coords = _forward_only_op(
+    coords = _forward_with_ht_op(
         torch.cat([dofs[0, :1], dofs[:, 1:].reshape(-1, 9)]),
         torch.tensor(nodes, dtype=torch.int32, device=dofs.device),
         torch.tensor(scans, dtype=torch.int32, device=dofs.device),
         torch.tensor(gens, dtype=torch.int32, device="cpu"),
         _repeated_kinforest(rot_kf, count, dofs.device),
-    )
+    )[0]
     return coords[1:].reshape(count, n_atoms, 3)[
         :, torch.tensor(numpy.argsort(rot_kf.id), device=dofs.device)
     ]

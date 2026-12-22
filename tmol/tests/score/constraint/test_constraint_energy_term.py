@@ -12,8 +12,6 @@ from tests.scientific.score.constraints import jagged_constraints
 def test_prepared_constraints_reuse_indices_and_read_current_parameters(
     default_database, torch_device, monkeypatch, block_pair
 ):
-    from tmol.score.constraint.potentials import _compiled
-
     pose = tmol.extended_pose_stack_from_sequences("VVVV", device=torch_device)
     term = tmol.score.ConstraintEnergyTerm(default_database, device=torch_device)
 
@@ -42,7 +40,9 @@ def test_prepared_constraints_reuse_indices_and_read_current_parameters(
             x.flatten(0, 1), *module.common_parameters, cs, None, _sparse_rotamers=False
         )
         with monkeypatch.context() as m:
-            m.setattr(_compiled, "_expand_constraint_candidates", pytest.fail)
+            m.setattr(
+                torch.ops.tmol_constraint, "expand_constraint_candidates", pytest.fail
+            )
             m.setattr(torch.Tensor, "item", pytest.fail)
             actual = module(x)
         if block_pair:

@@ -9,6 +9,8 @@ namespace tmol {
 namespace score {
 namespace common {
 
+enum { atom_pair_tile_size = 32, atom_pair_max_connections = 12 };
+
 enum class PairEvaluationMode { Energy, EnergyAndDerivatives, Backward };
 
 // One workgroup evaluates either a sparse [pose, rotamer, rotamer] column

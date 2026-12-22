@@ -1,6 +1,7 @@
 """TMol: GPU-accelerated molecular modeling with PyTorch and optional JAX."""
 
 import contextlib
+from functools import cache as _cache
 from importlib import import_module as _import_module
 from importlib.metadata import PackageNotFoundError, version
 
@@ -11,8 +12,6 @@ from tmol_core.backend import (
     set_backend,
     use_backend,
 )
-
-from . import _legacy_imports  # noqa: F401
 
 
 def _include_paths():
@@ -27,15 +26,9 @@ def _include_paths():
     return [os.path.abspath(os.path.dirname(__file__) + "/..")]
 
 
-_TORCH_INITIALIZED = False
-
-
+@_cache
 def _ensure_torch_initialized():
     """Load precompiled native PyTorch operators once when Torch is active."""
-    global _TORCH_INITIALIZED
-    if _TORCH_INITIALIZED:
-        return
-    _TORCH_INITIALIZED = True
     from tmol._load_ext import _ensure_compiled_or_jit
 
     # Extensions may not be built yet (e.g. during sdist creation).

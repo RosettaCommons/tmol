@@ -1,11 +1,14 @@
 """LK-ball type, residue and padded topology preparation for native execution."""
 
 from dataclasses import dataclass, fields
+from typing import Generic, TypeVar
 import numpy
+from tmol_core.chemical.bonds import native_bond_inputs
+from . import parameter_columns
+from .hbond import LK_BALL_TILE_FIELDS, _pack_tiles
 from .ljlk import (
     LJ_HBOND_FIELDS,
     LJLK_TYPE_FLAGS,
-    global_columns,
     lk_isotropic_coefficients,
     native_global_parameters,
 )
@@ -50,23 +53,45 @@ def native_lk_ball_type_parameters(parameters):
 
 
 def native_lk_ball_global_parameters(parameters):
-    return native_global_parameters(global_columns(parameters, LK_BALL_GLOBAL_FIELDS))
+    return native_global_parameters(
+        parameter_columns(parameters, LK_BALL_GLOBAL_FIELDS)
+    )
 
 
 def native_water_gen_global_parameters(parameters):
     """Water geometry fields; raw shared database angles are already radians."""
-    return native_global_parameters(global_columns(parameters, WATER_GEN_GLOBAL_FIELDS))
+    return native_global_parameters(
+        parameter_columns(parameters, WATER_GEN_GLOBAL_FIELDS)
+    )
+
+
+_Array = TypeVar("_Array")
 
 
 @dataclass(frozen=True)
-class LKBallBlockData:
-    tile_n_polar_atoms: numpy.ndarray
-    tile_n_occluder_atoms: numpy.ndarray
-    tile_pol_occ_inds: numpy.ndarray
-    tile_lk_ball_params: numpy.ndarray
+class LKBallBlockData(Generic[_Array]):
+    """One residue or a padded palette with a leading residue dimension."""
+
+    tile_n_polar_atoms: _Array
+    tile_n_occluder_atoms: _Array
+    tile_pol_occ_inds: _Array
+    tile_lk_ball_params: _Array
 
 
 LK_BALL_SCORING_FIELDS = tuple(f.name for f in fields(LKBallBlockData))
+
+
+def water_tables(pbt, hb, global_params, torsions, bonds=None):
+    return (
+        *native_bond_inputs(pbt, bonds),
+        *parameter_columns(hb, ("is_hydrogen", *LK_BALL_TILE_FIELDS)),
+        global_params,
+        *torsions,
+    )
+
+
+def lk_ball_tables(lk, separation, global_params):
+    return separation, *parameter_columns(lk, LK_BALL_SCORING_FIELDS), global_params
 
 
 def prepare_lk_ball_block(
@@ -113,11 +138,7 @@ def pack_lk_ball_blocks(blocks, n_tiles=None, tile_size=32):
             (*shape, tile_size, len(LK_BALL_TYPE_FIELDS)), dtype=numpy.float32
         ),
     )
-    for i, block in enumerate(blocks):
-        for name, target in arrays.items():
-            source = getattr(block, name)
-            target[i, : source.shape[0]] = source
-    return arrays
+    return _pack_tiles(blocks, arrays)
 
 
 def prepare_lk_ball_palette(pbt, hbond_blocks, ljlk_fields, *, tile_size=32):

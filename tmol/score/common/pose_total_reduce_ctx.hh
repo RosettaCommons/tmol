@@ -2,7 +2,8 @@
 
 // State the pose-total reduction reads.
 //
-// Templated on the view so the field list is declared once; see elec_ctx.hh.
+// Templated on the view so the field list is declared once; see
+// atom_pair_ctx.hh.
 
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>

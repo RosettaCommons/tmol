@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from importlib.machinery import ModuleSpec
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +13,7 @@ import weakref
 import numpy as np
 import pytest
 
-from tests.data import DATA, tile_examples
+from tests.data import DATA
 from tmol_core import backend as backend_registry, relax
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.chemical import default as chem_default, packed, restypes
@@ -45,7 +46,6 @@ from tmol_core.scoring import (
     ljlk,
     metal,
 )
-from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -103,12 +103,19 @@ def test_backend_registry_and_caches(monkeypatch):
     monkeypatch.setenv(backend_registry.ENV_VAR, "jax")
     assert backend_registry._initial_backend() == "jax"
     monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
-    monkeypatch.setattr(
-        backend_registry, "available_backends", lambda: ("torch", "jax")
-    )
+    specs = {
+        name: ModuleSpec(name, None, origin="test")
+        for name in ("torch", "tmol", "jax", "tmol_jax")
+    }
+    monkeypatch.setattr(backend_registry, "find_spec", specs.get)
+    assert backend_registry.available_backends() == ("torch", "jax")
     assert backend_registry._initial_backend() == "torch"
-    monkeypatch.setattr(backend_registry, "available_backends", lambda: ("jax",))
+    # A directory containing only tmol/tests/data is a namespace package.
+    specs["tmol"].origin = None
+    assert backend_registry.available_backends() == ("jax",)
     assert backend_registry._initial_backend() == "jax"
+    del specs["jax"]
+    assert backend_registry.available_backends() == ()
 
     o1, o2 = type("O", (), {})(), type("O", (), {})()
     it = iter(range(1, 9))
@@ -166,20 +173,19 @@ def test_chemical_and_scoring_host_contracts(chemistry):
         2, *(len(b.connections) for b in bts)
     )
     anames, flags = atom_types.atom_type_parameters(chemistry.atom_types)
-    assert ljlk.ljlk_type_parameters(anames, scoring["ljlk"]).native_parameters(
-        flags
-    ).shape[0] == len(anames)
-    assert (
-        ljlk.native_ljlk_global_parameters(scoring["ljlk"].global_parameters).shape[1]
-        >= 1
-    )
-    assert elec.prepare_electrostatic_parameters(
+    lj = ljlk.ljlk_type_parameters(anames, scoring["ljlk"])
+    assert lj.values.shape == (len(anames), len(ljlk.LJLK_FIELDS))
+    charge_table = elec.partial_charge_table(scoring["elec"])
+    charges, ligand = elec.pack_elec_charges(
         bts,
+        [
+            elec.partial_charges_for_block(b, charge_table, chem_db=chemistry)
+            for b in bts
+        ],
+        frozenset(scoring["genbonded"].rosetta_typed),
         max_at,
-        scoring["elec"],
-        scoring["genbonded"].rosetta_typed,
-        chem_db=chemistry,
-    ).charges.shape == (len(bts), max_at)
+    )
+    assert charges.shape == (len(bts), max_at) and ligand.shape == (len(bts),)
     paths, generic = count_pair.packed_ljlk_distances(
         bts, max_at, scoring["genbonded"].rosetta_typed
     )
@@ -541,14 +547,6 @@ def test_find_connection_pairs_for_residue_subset_w_errors1(chemistry):
 
 def test_find_connection_pairs_for_residue_subset_w_errors2(chemistry):
     _check_bad_port(chemistry, "dslf", "gslf", "gslf")
-
-
-@tile_examples([0, 1, 2, 3])
-@pytest.mark.parametrize("dtype", [np.int32, np.int64])
-def test_host_tiles(indices, return_args, limit, padded, counts, dtype):
-    values, sizes = tile_subset_indices(np.array(indices, dtype), 8, return_args, limit)
-    np.testing.assert_array_equal(values, np.array(padded, dtype), strict=True)
-    np.testing.assert_array_equal(sizes, np.array(counts, dtype), strict=True)
 
 
 def test_leaf_icoor_can_reference_any_declared_connection():

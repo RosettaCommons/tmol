@@ -15,7 +15,7 @@ from tmol.pack import (
 )
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.tests.data import no_termini_pose_stack_from_pdb
-from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
+from tmol_core.array import exclusive_cumsum
 from tests.scientific.score.dunbrack import table_indices
 from . import get_compiled
 
@@ -614,7 +614,7 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
     ) = results
 
     all_considered_restypes = task.cons_bt_block_type.cpu().numpy()
-    offsets_for_gbt = _exclusive_cumsum1d(n_rots_for_gbt)
+    offsets_for_gbt = exclusive_cumsum(n_rots_for_gbt)
 
     n_rots_for_gbt_gold = numpy.zeros(
         all_considered_restypes.shape[0], dtype=numpy.int32

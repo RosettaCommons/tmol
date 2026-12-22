@@ -1,7 +1,6 @@
 """JAX scoring with the complete declared beta2016 preset composition."""
 
-from tmol_core._compat import lazy_exports as _lazy_exports
-
+from tmol_core._exports import lazy_exports as _lazy_exports
 from .energy_term import EnergyTerm
 from .fragment_interactions import (
     calculate_fragment_interactions,

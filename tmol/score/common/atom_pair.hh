@@ -40,14 +40,9 @@ TMOL_DEVICE_FUNC void add_pair_gradient(
     TMOL_THREAD Weights const& weights,
     GradientView gradients,
     Real scale = Real(1)) {
-  tmol::portable::Vec<Real, 3> unit({0, 0, 0});
-  if (dist != 0) {
-    // Preserve the established rounding for each parameter layout.
-    if constexpr (Charged)
-      unit = delta * (Real(1) / dist);
-    else
-      unit = delta / dist;
-  }
+  if (dist == 0) return;
+  // Preserve the established rounding for each parameter layout.
+  auto const unit = Charged ? delta * (Real(1) / dist) : delta / dist;
   // Backward contracts all channels into one atom gradient. The forward
   // derivative path retains an independent gradient for each channel.
 #pragma unroll
@@ -72,33 +67,42 @@ TMOL_DEVICE_FUNC void add_pair_gradient(
   }
 }
 
+template <typename Real, class Tables, int Channels>
+struct AtomPairScoringData {
+  struct Residue {
+    int block_type, rot_coord_offset, n_atoms, n_conn;
+    TMOL_SHARED_PTR(Real) coords;
+    TMOL_DEVICE_PTR(typename Tables::Atom) params;
+    TMOL_SHARED_PTR(unsigned char) path_dist;
+  };
+  Residue r1, r2;
+  int min_separation;
+  TMOL_SHARED_PTR(unsigned char) conn_seps;
+  typename Tables::GlobalParams global_params;
+  tmol::portable::array<Real, Channels> totals;
+};
+
 template <
     PairEvaluationMode Mode,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
     class Potential,
-    int TileSize,
-    typename Data,
-    typename Types,
-    typename Paths,
-    typename Load,
     typename Ctx,
     typename Shared,
     typename PoseAccum>
 TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
     TMOL_THREAD Ctx const& ctx,
     TMOL_SHARED_REF(Shared) shared,
-    TMOL_THREAD Data& data,
-    Types type_params,
-    Paths intra_paths,
-    TMOL_THREAD Load const& load_tile,
     int cta,
     PoseAccum cpu_pose_accum,
     WorkgroupLane<D> lane = {},
     int pair_shard = 0,
     int pair_shards = 1) {
   using Real = typename Ctx::Scalar;
+  using Data =
+      AtomPairScoringData<Real, typename Ctx::Tables, Potential::channels>;
   constexpr int nt = Shared::nt;
+  constexpr int TileSize = atom_pair_tile_size;
   BlockPair pair;
   constexpr int channels = Potential::channels;
   constexpr bool derivatives = Mode != PairEvaluationMode::Energy;
@@ -108,16 +112,32 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
   if (!pair.load<Mode>(ctx, cta, weights)) return;
 
   auto const gradients = ctx.dV_dcoords;
+  Data data{};
+  using Residue = typename Data::Residue;
   bool const crossover_3full = pair.crossover_3full(ctx);
   count_pair::prepare<DeviceDispatch, D, nt>(ctx, pair, data, shared.m, lane);
-  data.global_params = ctx.global_params[0];
+  data.global_params = ctx.params.global_params[0];
   data.r1.coords = shared.m.coords1;
   data.r2.coords = shared.m.coords2;
   data.r1.path_dist = shared.m.path_dist1;
   data.r2.path_dist = shared.m.path_dist2;
 
-  // These local lambdas inherit the device context. Explicit CUDA lambda
-  // annotations cannot be used with a local tile loader as a template argument.
+  auto load_tile = [&](int,
+                       int start,
+                       int count,
+                       TMOL_THREAD Residue& res,
+                       TMOL_SHARED_PTR(int const) conn_ats) {
+    res.coords = common::load_tile_coords<DeviceDispatch, D, nt>(
+        res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
+    res.params = ctx.params.atoms(res.block_type, start);
+    count_pair::load_paths<DeviceDispatch, D, nt, TileSize>(
+        ctx.params.paths, res, conn_ats, start, count, lane);
+  };
+  auto const intra_paths = ctx.params.intra_path_view();
+  auto parameter = [&](TMOL_THREAD Residue const& res,
+                       int i) -> decltype(auto) {
+    return ctx.params.parameter(res.params, i);
+  };
   auto evaluate_tile = [=](TMOL_THREAD Data& tile,
                            int start1,
                            int start2,
@@ -139,13 +159,13 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
           auto const result = Potential::template evaluate<derivatives, Real>(
               dist,
               separation,
-              atoms.r1.parameter(i, type_params),
-              atoms.r2.parameter(j, type_params),
+              parameter(atoms.r1, i),
+              parameter(atoms.r2, j),
               atoms.global_params);
           if (derivatives) {
             add_pair_gradient<
                 weighted,
-                Data::charged,
+                Ctx::charged,
                 D,
                 typename Ctx::GradientReal>(
                 atoms.r1.rot_coord_offset + offset1 + i,
@@ -187,26 +207,14 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
     };
     DeviceDispatch<D>::template for_each_in_workgroup<nt>(evaluate, lane);
   };
-  auto inter = [=](TMOL_THREAD Data& tile, int i, int j) {
-    evaluate_tile(tile, i, j, false);
-  };
-  auto intra = [=](TMOL_THREAD Data& tile, int i, int j) {
-    evaluate_tile(tile, i, j, true);
-  };
 
   tile_evaluate_rot_pair<DeviceDispatch, D, TileSize>(
-      pair, data, shared.m, load_tile, inter, intra, lane);
+      pair, data, shared.m, load_tile, evaluate_tile, lane);
 
   if constexpr (Mode != PairEvaluationMode::Backward) {
     auto reduce_energies = [&](int tid) {
-      auto reduce = [&](Real value) {
-        return DeviceDispatch<D>::template reduce_in_workgroup<nt>(
-            value, shared, tmol::portable::plus_t<Real>(), lane);
-      };
-      Scores totals{};
-#pragma unroll
-      for (int term = 0; term < channels; ++term)
-        totals[term] = reduce(data.totals[term]);
+      auto const totals =
+          reduce_pair_scores<DeviceDispatch, D, nt>(data.totals, shared, lane);
       if (tid != 0) return;
 #pragma unroll
       for (int term = 0; term < channels; ++term) {
@@ -216,7 +224,7 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
           int const p = pair.pose;
           if (ctx.output_block_pair_energies) {
             ctx.output[term][p][pair.block1][pair.block2] = totals[term];
-          } else if constexpr (D == tmol::Device::CPU && !Data::charged) {
+          } else if constexpr (D == tmol::Device::CPU && !Ctx::charged) {
             cpu_pose_accum[channels * p + term] += totals[term];
           } else {
             accumulate<D, Real>::add(ctx.output[term][p][0][0], totals[term]);

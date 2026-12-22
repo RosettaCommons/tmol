@@ -5,7 +5,7 @@ import torch
 
 from tmol import EdgeType
 from tmol.kinematics import NodeType
-from tmol.kinematics._scan_ordering import (
+from tmol.kinematics._kinematics import (
     _annotate_block_type_with_gen_scan_path_segs,
     _annotate_packed_block_type_with_gen_scan_path_segs,
 )
@@ -269,8 +269,8 @@ def test_roundtrip_without_jump_stub(parent_list, jump_list, torch_device):
     """Jump stubs with fewer than three atoms still preserve all coordinates."""
     from types import SimpleNamespace
 
-    from tmol.kinematics._datatypes import KinForest
-    from tmol.kinematics._scan_ordering import KinForestScanOrdering
+    from tmol.kinematics._kinematics import KinForest
+    from tmol.kinematics._kinematics import KinForestScanOrdering
     from tmol.kinematics.compiled._compiled_ops import _get_id_and_frame_xyz
 
     def ints(values):

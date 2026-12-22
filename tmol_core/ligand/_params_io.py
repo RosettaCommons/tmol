@@ -15,6 +15,7 @@ import yaml
 
 from tmol_core.chemical import RawResidueType
 from tmol_core.ligand._params_file import TMOL_FORMAT_VERSION
+from tmol_core.ligand.execution import ConformerExecution
 from tmol_core.database.cartbonded import CartRes
 from tmol_core.database.elec import PartialCharges
 
@@ -310,7 +311,7 @@ def write_params_from_mol2(
     mode: str = "auto",
     geometry: str = "optimize",
     seed: int | None = None,
-    conformer_execution=None,
+    conformer_execution: ConformerExecution | None = None,
 ) -> None:
     """Build params from a mol2 file and write a tmol ``.tmol`` file.
 

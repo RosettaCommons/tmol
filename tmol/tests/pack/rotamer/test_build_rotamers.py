@@ -13,7 +13,6 @@ from tmol.pack.rotamer._build_rotamers import (
     _annotate_packed_block_types,
     _construct_kinforest_for_conformers,
     _construct_scans_for_conformers,
-    _exc_cumsum_from_inc_cumsum,
     _measure_pose_dofs,
     _measure_dofs_from_orig_coords,
     _annotate_everything,
@@ -22,7 +21,7 @@ from tmol.pack.rotamer._build_rotamers import (
     _get_rotamer_origin_data,
 )
 from tmol.pack import FixedAAChiSampler
-from tmol.pack.rotamer._chi_sampler import (
+from tmol.pack.rotamer._samplers import (
     _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler,
 )
 
@@ -30,9 +29,9 @@ from tmol.pack.rotamer._chi_sampler import (
 from tmol import PackedBlockTypes, PoseStackBuilder, PackerTask, PackerPalette
 from tmol.pack import SetPackerTask
 
-from tmol.kinematics.compiled._compiled_ops import _forward_only_op
+from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
-from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
+from tmol_core.array import exclusive_cumsum
 
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 
@@ -201,13 +200,13 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
         ).to(torch_device)
     )
 
-    new_coords = _forward_only_op(
+    new_coords = _forward_with_ht_op(
         dofs_new,
         _p(_t(leu_rt.rotamer_kinforest.nodes)),
         _p(_t(leu_rt.rotamer_kinforest.scans)),
         _p(torch.tensor(leu_rt.rotamer_kinforest.gens, dtype=torch.int32)),  # CPU!
         leu_kinforest,
-    )
+    )[0]
     assert new_coords.shape == (leu_rt.n_atoms + 1, 3)
 
     reordered_coords = torch.zeros(
@@ -265,7 +264,7 @@ def test_measure_original_dofs(
         coords if len(fragments) == 1 else coords.flatten(), forest
     )
     nodes, scans, gens = _construct_scans_for_conformers(
-        pbt, types, n_atoms, _exclusive_cumsum1d(n_atoms).long().cpu().numpy()
+        pbt, types, n_atoms, exclusive_cumsum(n_atoms).long().cpu().numpy()
     )
     stacked = torch.stack(
         (
@@ -278,17 +277,17 @@ def test_measure_original_dofs(
         ),
         dim=1,
     )
-    refolded = _forward_only_op(
+    refolded = _forward_with_ht_op(
         dofs,
         torch.as_tensor(nodes, dtype=torch.int32, device=torch_device),
         torch.as_tensor(scans, dtype=torch.int32, device=torch_device),
         torch.as_tensor(gens, dtype=torch.int32, device="cpu"),
         stacked,
-    )
+    )[0]
     # Skip the virtual root and check the full packed range of every block.
     ids = forest.id[1:].long()
     expected = torch.repeat_interleave(
-        offsets - _exclusive_cumsum1d(n_atoms), n_atoms.long()
+        offsets - exclusive_cumsum(n_atoms), n_atoms.long()
     )
     expected += torch.arange(len(ids), device=poses.device)
     torch.testing.assert_close(ids.sort().values, expected)
@@ -453,9 +452,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
     sampler_n_rots_for_gbt[task.allowed_cons_bt] = 2
     sampler_gbt_for_rotamer = gbt_for_rot.to(torch.int32)
 
-    n_dof_atoms_offset_for_rot = _exclusive_cumsum1d(
-        pbt.n_atoms[block_type_ind_for_rot]
-    )
+    n_dof_atoms_offset_for_rot = exclusive_cumsum(pbt.n_atoms[block_type_ind_for_rot])
 
     dst, src = _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
         poses,
@@ -517,9 +514,9 @@ def repeated_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
     owners = owners.long()
     types = task.cons_bt_block_type[owners].long()
     counts = pbt.n_atoms[types]
-    cumulative = counts.cumsum(0)
-    total = cumulative[-1].item()
-    offsets = _exc_cumsum_from_inc_cumsum(cumulative.cpu().numpy())
+    starts, total = exclusive_cumsum(counts.long(), return_totals=True)
+    total = total.item()
+    offsets = starts.cpu().numpy()
     host_types = types.int().cpu().numpy()
     forest = _construct_kinforest_for_conformers(
         pbt, host_types, total, counts.int(), offsets, pbt.device
@@ -530,7 +527,6 @@ def repeated_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
     # Row zero belongs to the virtual root.
     dofs = torch.zeros((total + 1, 9), dtype=torch.float32, device=pbt.device)
     dofs[1:] = pbt.rotamer_kinforest.dofs_ideal[types][pbt.atom_is_real[types] != 0]
-    starts = torch.as_tensor(offsets, device=pbt.device, dtype=torch.int64)
     for i, sampler in enumerate(samplers):
         sampler.fill_dofs_for_samples(
             poses,
@@ -578,7 +574,5 @@ def test_rotamer_coordinates_and_origins(repeated_rotamers):
         blocks.long(), batch.task.cons_bt_block[batch.owners].long()
     )
     torch.testing.assert_close(counts, per_block.sum(1).to(counts.dtype))
-    torch.testing.assert_close(starts, _exclusive_cumsum1d(counts))
-    torch.testing.assert_close(
-        offsets.flatten(), _exclusive_cumsum1d(per_block.flatten())
-    )
+    torch.testing.assert_close(starts, exclusive_cumsum(counts))
+    torch.testing.assert_close(offsets.flatten(), exclusive_cumsum(per_block.flatten()))

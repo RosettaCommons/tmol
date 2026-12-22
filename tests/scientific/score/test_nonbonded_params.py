@@ -4,11 +4,10 @@ import attr
 import numpy as np
 import pytest
 
-from tests.data import data_path, tile_examples
+from tests.data import data_path
 from tmol_core.database.elec import CountPairReps, PartialCharges
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CLASSES
-from tmol_core.scoring.tiling import tile_subset_indices
 
 
 def _residue(restypes, name):
@@ -82,16 +81,8 @@ def test_reused_packed_set_does_not_hide_missing_charges(
 
 
 @pytest.mark.jax_only
-def test_ljlk_normalizes_wide_atom_type_indices(backend, default_database, ala_pose):
-    pbt = ala_pose.packed_block_types
-    types = to_numpy(pbt.atom_types).astype(np.int64)
-    prepare = backend.prepare_term("ljlk", default_database)
-    pbt.atom_types = types + 2**32
-    with pytest.raises(OverflowError, match="atom type indices"):
-        prepare(ala_pose)
-
-    pbt.atom_types = types
-    state = prepare(ala_pose)
+def test_ljlk_tables_use_32_bit_indices(backend, default_database, ala_pose):
+    state = backend.prepare_term("ljlk", default_database)(ala_pose)
     assert all(p.dtype != np.int64 for p in state.parameters)
 
 
@@ -425,33 +416,6 @@ def test_unknown_pair_reference_is_actionable(
         _prepare_hbond(backend, default_database, ala_pose, hb)
 
 
-@tile_examples([0, 1, 2])
-@pytest.mark.parametrize("dtype", [np.int32, np.int64])
-def test_device_tiles(backend, indices, return_args, limit, padded, counts, dtype):
-    with backend.double_precision():
-        source = backend.array(indices, dtype)
-        values, sizes = tile_subset_indices(source, 8, return_args, limit)
-    assert values.device == sizes.device == source.device
-    np.testing.assert_array_equal(
-        to_numpy(values), np.array(padded, dtype), strict=True
-    )
-    np.testing.assert_array_equal(to_numpy(sizes), np.array(counts, dtype), strict=True)
-
-
-@pytest.mark.parametrize("max_entry, n_tiles", [(None, 0), (11, 2)])
-def test_empty_tiles(backend, max_entry, n_tiles):
-    source = backend.array([], np.int32)
-    for return_args in (False, True):
-        values, sizes = tile_subset_indices(source, 8, return_args, max_entry)
-        assert values.device == sizes.device == source.device
-        np.testing.assert_array_equal(
-            to_numpy(values), np.full(n_tiles * 8, -1, np.int32), strict=True
-        )
-        np.testing.assert_array_equal(
-            to_numpy(sizes), np.zeros(n_tiles, np.int32), strict=True
-        )
-
-
 def test_beta_nov16_water_ljlk_parameters(default_database):
     params = {
         row.name: row for row in default_database.scoring.ljlk.atom_type_parameters
@@ -476,9 +440,8 @@ def test_hbond_in_sfxn(default_database, api, device, backend):
 
 def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
     """1MBO: the dioxygen on the haem iron (OXY) is an acceptor whose base is
-    undefined, so gen_hbond_bases leaves its base coordinates NaN. Its pairs
-    scored 0 with a NaN gradient (NaN * 0), which minimization spread into NaN
-    coordinates."""
+    undefined. Its pairs must contribute zero energy and zero gradient so
+    minimization keeps the coordinates finite."""
     structure = api.atom_array_from_file(
         data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
     )
@@ -656,8 +619,7 @@ def test_used_unregistered_chemical_type_rejected(
                 else getattr(backend.term_classes(), TERM_CLASSES[term])
             )
             cls(database, device=backend.device).setup_block_type(ala)
-        elif term in ("base", "ljlk"):
-            # LJ/LK checks palette compatibility before mapping individual atoms.
+        elif term == "base":
             from tmol_core.scoring.atom_types import (
                 atom_type_parameters,
                 block_type_indices,
@@ -666,11 +628,6 @@ def test_used_unregistered_chemical_type_rejected(
             names, _ = atom_type_parameters(atoms)
             block_type_indices(names, ala)
         else:
-            backend.prepare_term(term, database)(ala_pose)
-    if backend.framework == "jax" and term == "ljlk":
-        with pytest.raises(
-            ValueError, match="scoring database atom types differ from pose chemistry"
-        ):
             backend.prepare_term(term, database)(ala_pose)
 
 

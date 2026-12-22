@@ -173,7 +173,7 @@ struct BlockCentricIndexedBonds {
 #endif  // !TMOL_PORTABLE_METAL
 
 // Templated on the view so the field list is declared exactly once; see
-// elec_ctx.hh for why. The two members that used to hold a pose slice --
+// atom_pair_ctx.hh for why. The two members that used to hold a pose slice --
 // an accessor returned by indexing a view once -- now hold the full view and
 // the pose index, because the type of a slice differs between TView (which
 // yields a TensorAccessor) and MetalView (which yields a MetalView), and

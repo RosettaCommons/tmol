@@ -4,14 +4,12 @@ import numpy
 import pytest
 import torch
 
-from tmol.kinematics.compiled._compiled_ops import _forward_only_op, _inverse_kin
-from tmol.pack.rotamer._conjugated_chi_sampler import (
+from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op, _inverse_kin
+from tmol.pack.rotamer._samplers import (
     ConjugatedChiSampler,
     _fold_group_conformers,
     _measure_member_dofs,
     _KINEMATICS_BATCH_ATOMS,
-)
-from tmol.pack.rotamer._single_residue_kinforest import (
     _construct_single_residue_kinforest,
 )
 from tests.scientific.pack.groups import FIXTURES, group_pose
@@ -58,7 +56,9 @@ def test_group_and_member_batches_match_scalar_calls(fixture, dtype, torch_devic
                 continue
             expected = torch.stack(
                 [
-                    _forward_only_op(d, nodes, scans, gens, tree)[1:][original_order]
+                    _forward_with_ht_op(d, nodes, scans, gens, tree)[0][1:][
+                        original_order
+                    ]
                     for d in dofs
                 ]
             )

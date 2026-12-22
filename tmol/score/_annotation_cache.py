@@ -13,10 +13,8 @@ from tmol.utility.weak_identity_cache import (
 from tmol_core.cache import (  # noqa: F401
     AnnotationKey,
     _AnnotationLRU,
-    _DEFAULT_ANNOTATION_CACHE_SIZE,
     _annotation_cache_size,
     _cached_annotation,
-    _invalidate_annotation,
     _latest_annotation,
     _store_annotation as _core_store_annotation,
     register_annotation_hooks,

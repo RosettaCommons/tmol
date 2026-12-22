@@ -13,10 +13,22 @@ from tmol import (
     MoveMap,
 )
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+from tmol.optimization._minimizers import CartesianSfxnNetwork
 from tmol.optimization import KinForestSfxnNetwork
 from tmol.optimization._minimizers import _build_kinforest_network
 from tmol.kinematics import PoseStackKinematicsModule
+
+
+def test_minimizer_map_rejects_truncated_pose_width(monkeypatch):
+    from tmol.kinematics._kinematics import MinimizerMap
+
+    pose = extended_pose_stack_from_sequences("AA", device="cpu")
+    kin = PoseStackKinematicsModule(pose, FoldForest.reasonable_fold_forest(pose))
+    moves = MoveMap.from_pose_stack(pose)
+    # Exercise the width check without allocating a large pose.
+    monkeypatch.setattr(type(pose), "max_n_pose_atoms", pose.max_n_pose_atoms + 2**32)
+    with pytest.raises((OverflowError, RuntimeError), match="minimizer map pose width"):
+        MinimizerMap(pose, kin.kmd, moves)
 
 
 def test_cart_minimize_w_pose_and_sfxn_smoke(ubq_pdb, default_database, torch_device):

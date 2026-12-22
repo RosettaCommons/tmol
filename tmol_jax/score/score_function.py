@@ -18,13 +18,13 @@ from tmol_core.scoring.channels import (
     TERM_FOR_CHANNEL,
 )
 from tmol_core.scoring.plan import (
-    PLAN_BONDED_SPECS,
+    PLAN_BITS,
+    PLAN_BONDED_BITS,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
     PLAN_SPATIAL,
-    PLAN_SPEC_BY_KEY,
     PLAN_WEIGHT_NAMES,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
@@ -138,11 +138,10 @@ def _evaluate_whole_pose(coords, prepared, sum_terms, apply_weights, plan):
 
 
 def _prepare_shared_neighbors(pose_stack, entries, fused_state):
-    from tmol_jax.score._native import register
     from tmol_jax.score.terms import _pose_topology, pose_block_neighbors
 
     reaches = ([fused_state.reach] if fused_state is not None else []) + [
-        t._reach(s) for t, s in entries if t._is_spatial
+        s.reach for t, s in entries if t._is_spatial
     ]
     with jax.default_device(pose_stack.coords.device):
         topo = _pose_topology(pose_stack)
@@ -153,11 +152,7 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
             topo.first_rot_block_type,
             topo.n_atoms,
         )
-    register("tmol_pose_block_neighbors")
     return float(max(reaches)), topology, pose_block_neighbors
-
-
-_PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in FUSED_PAIR_TERMS)
 
 
 def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
@@ -171,7 +166,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     by_key, extra = {}, []
     for term, state in entries:
         key = getattr(term, "_term_key", None)
-        if key in _PLAN_KEYS:
+        if key in PLAN_BITS and key not in FUSED_PAIR_TERMS:
             if key in ("lk_ball", "hbond", "ref") or has_params(state):
                 by_key[key] = (term, state)
         elif has_params(state):
@@ -179,13 +174,9 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     if fused_state is not None:
         by_key.update(dict.fromkeys(FUSED_PAIR_TERMS, (None, fused_state)))
 
-    def _reach(k):
-        if k in FUSED_PAIR_TERMS:
-            return fused_state.reach
-        term, state = by_key[k]
-        return term._reach(state)
-
-    term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(by_key, _reach)
+    term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
+        by_key, lambda key: by_key[key][1].reach
+    )
     ref_state = by_key["ref"][1] if "ref" in by_key else None
     ports = int(pose_stack.inter_residue_connections.shape[2])
     if (
@@ -202,13 +193,13 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     if term_mask & PLAN_LJLK_ELEC:
         payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:]
     if term_mask & PLAN_LK_BALL:
-        lk_p = by_key["lk_ball"][1][0]
+        lk_p = by_key["lk_ball"][1].parameters
         payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
     if term_mask & PLAN_HBOND:
         payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]
-    for spec in PLAN_BONDED_SPECS:
-        if term_mask & spec.bit:
-            payloads[spec.bit] = by_key[spec.key][1].parameters[4:]
+    for key, bit in PLAN_BONDED_BITS.items():
+        if term_mask & bit:
+            payloads[bit] = by_key[key][1].parameters[4:]
 
     head, tail, flags = assemble_plan_operands(
         header=topo,
@@ -403,11 +394,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if fused_terms:
                 from tmol_jax.score.terms import nonbonded_energy, prepare_nonbonded
 
-                fused_state = prepare_nonbonded(
-                    pose_stack,
-                    self.param_db,
-                    soft_repulsive=fused_terms[0].soft_repulsive,
-                )
+                fused_state = prepare_nonbonded(pose_stack, fused_terms)
 
         # Reweighting compares database identity without keeping the database alive.
         param_db_ref = weakref.ref(self._param_db)

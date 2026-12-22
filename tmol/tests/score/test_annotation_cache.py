@@ -21,33 +21,20 @@ from tmol.score._annotation_cache import (
 from tmol.tests._torch import requires_cuda
 
 
-@pytest.mark.parametrize(
-    "term_type, fields",
-    [
-        (LJLKEnergyTerm, ("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile")),
-        (
-            ElecEnergyTerm,
-            (
-                "elec_partial_charge",
-                "elec_inter_repr_path_distance",
-                "elec_intra_repr_path_distance",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("term_type", [LJLKEnergyTerm, ElecEnergyTerm])
 def test_pair_annotations(
-    fresh_default_packed_block_types, default_database, torch_device, term_type, fields
+    fresh_default_packed_block_types, default_database, torch_device, term_type
 ):
     term = term_type(param_db=default_database, device=torch_device)
     pbt = fresh_default_packed_block_types
-    for block in pbt.active_block_types:
-        term.setup_block_type(block)
-        for field in fields:
-            assert hasattr(block, field), field
-    term.setup_packed_block_types(pbt)
-    for field in fields:
-        assert hasattr(pbt, field), field
-        assert getattr(pbt, field).device == torch_device
+    packed = term.setup_packed_block_types(pbt)
+    assert term.setup_packed_block_types(pbt) is packed
+    for name, table in packed.items():
+        if not name.startswith("_"):
+            assert table.device == torch_device
+            assert table.shape[0] == pbt.n_types
+    for name, field in term.exports.items():
+        assert getattr(pbt, field) is packed[name]
 
 
 @pytest.mark.parametrize(

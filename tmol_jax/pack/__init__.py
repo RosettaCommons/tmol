@@ -1,29 +1,15 @@
 """Shared chemistry and native conformer assembly, scoring and packing."""
 
-from tmol_core._compat import register_lazy_aliases as _register_lazy_aliases
-
-_register_lazy_aliases(
-    {
-        "tmol_jax.pack.annealing": "tmol_jax.pack.packing",
-        "tmol_jax.pack.batching": "tmol_jax.pack.packing",
-        "tmol_jax.pack.conjugated": "tmol_jax.pack.samplers",
-        "tmol_jax.pack.imposition": "tmol_jax.pack.packing",
-        "tmol_jax.pack.interaction_graph": "tmol_jax.pack.graph",
-        "tmol_jax.pack.rotamer_set": "tmol_core.pack.rotamer_set",
-        "tmol_jax.pack.score_function": "tmol_jax.pack.scoring",
-    }
-)
-
-from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence  # noqa: E402
-from tmol_core.pack.rotamer_set import RotamerSet  # noqa: E402
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask  # noqa: E402
-from .packing import (  # noqa: E402
+from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence
+from tmol_core.pack.rotamer_set import RotamerSet
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from .packing import (
     impose_top_rotamer_assignments,
     pack_rotamers,
     prepare_pose_imposition,
 )
-from .rotamers import build_rotamers  # noqa: E402
-from .samplers import (  # noqa: E402
+from .rotamers import build_rotamers
+from .samplers import (
     ConjugatedChiSampler,
     ConjugatedSCSampler,
     DunbrackChiSampler,

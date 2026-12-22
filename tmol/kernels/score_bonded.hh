@@ -22,12 +22,6 @@
 
 namespace tmol::kernels {
 
-TMOL_KERNEL_ELEM_T(score::backbone_torsion::potentials::RamaTableParams, 4);
-TMOL_KERNEL_ELEM_T(score::disulfide::potentials::DisulfideGlobalParams, 33);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalSiteParams, 4);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalFanParams, 2);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalBridgeParams, 2);
-
 // ---------------------------------------------------------------------------
 // GenBonded & CartBonded (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
@@ -411,7 +405,7 @@ using BackboneTorsionKernel = BackboneTorsionKernelT<false>;
 using BackboneTorsionPreciseKernel = BackboneTorsionKernelT<true>;
 
 template <bool PreciseGradient = false>
-struct RotamerBackboneStageT : StageBase {
+struct RotamerBackboneTorsionStageT : StageBase {
   static int fill(int64_t op, size_t idx, bool cuda_f32) {
     return (idx == 0 && !(PreciseGradient && cuda_f32 && op == 1)) ? 0 : -1;
   }
@@ -478,12 +472,10 @@ struct RotamerBackboneStageT : StageBase {
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double) {
-    detail::run_sparse_score<RotamerBackboneStageT, Ops, D>(
+    detail::run_sparse_score<RotamerBackboneTorsionStageT, Ops, D>(
         s, 1 + size_t(PreciseGradient), "invalid sparse backbone operands");
   }
 };
-using RotamerBackboneStage = RotamerBackboneStageT<false>;
-using RotamerBackbonePreciseStage = RotamerBackboneStageT<true>;
 
 // ---------------------------------------------------------------------------
 // Dunbrack (whole-pose & sparse rotamer)
@@ -614,10 +606,6 @@ struct DunbrackKernelT : KernelBase {
       const DunbrackScratch<Real>& work,
       TView<Real, 1, D> weights = {}) {
     using I = int32_t;
-    using Derivative = typename DunbrackScratch<Real>::Derivative;
-    auto rots = p.coord_offset.size(0),
-         dihedrals = std::get<20>(tables).size(1);
-    auto drots = deriv ? rots : 0;
     std::apply(
         [&](auto... t) {
           score::dunbrack::potentials::
@@ -634,13 +622,7 @@ struct DunbrackKernelT : KernelBase {
                   deriv,
                   e,
                   g,
-                  contiguous_view<Vec<I, 4>, 2, D>(
-                      work.atoms, {rots, dihedrals}),
-                  contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
-                  contiguous_view<Derivative, 2, D>(
-                      work.dihedral_derivatives, {drots, dihedrals}),
-                  contiguous_view<Derivative, 2, D>(
-                      work.term_derivatives, {drots, 3}),
+                  work,
                   {},
                   {},
                   {},
@@ -698,7 +680,6 @@ struct RotamerDunbrackStageT : StageBase {
   template <template <Device> class Ops, Device D, typename Real, bool Bwd>
   static void run_typed(const StageCtx& s) {
     using I = int32_t;
-    using Derivative = typename DunbrackWorkspace<Real>::Derivative;
     Views<D> in{s.a}, out{s.out};
     auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
     auto off = in.template v<I, 1>(1, {-1});
@@ -724,13 +705,6 @@ struct RotamerDunbrackStageT : StageBase {
     s.clear();
 
     DunbrackWorkspace<Real> work(rots, dihedrals, Bwd, s.out[1].data, 0, gvals);
-    auto s_atoms =
-        contiguous_view<Vec<I, 4>, 2, D>(work.atoms, {rots, dihedrals});
-    auto s_vals = contiguous_view<Real, 2, D>(work.values, {rots, dihedrals});
-    auto s_dder = contiguous_view<Derivative, 2, D>(
-        work.dihedral_derivatives, {Bwd ? rots : 0, dihedrals});
-    auto s_tder = contiguous_view<Derivative, 2, D>(
-        work.term_derivatives, {Bwd ? rots : 0, 3});
     ContextManager ctx;
     OptionalAccumulator<PreciseGradient, Ops, D, Real> deriv;
     using GradReal = typename decltype(deriv)::Value;
@@ -753,10 +727,7 @@ struct RotamerDunbrackStageT : StageBase {
                   args.values,
                   contiguous_view<Vec<GradReal, 3>, 2, D>(
                       gptr, {3, Bwd ? atoms : 0}),
-                  s_atoms,
-                  s_vals,
-                  s_dder,
-                  s_tder,
+                  work,
                   o0,
                   o1,
                   o2,
@@ -772,8 +743,6 @@ struct RotamerDunbrackStageT : StageBase {
         s, 3, "invalid sparse Dunbrack operands");
   }
 };
-using RotamerDunbrackStage = RotamerDunbrackStageT<false>;
-using RotamerDunbrackPreciseStage = RotamerDunbrackStageT<true>;
 
 // ---------------------------------------------------------------------------
 // Disulfide & Metal Coordination (whole-pose, rotamer topology, sparse rotamer)
@@ -1249,24 +1218,31 @@ auto bind_na_context(
       1};
 }
 
+template <typename Int>
+int64_t na_pose_blocks(TensorSpan a, int64_t poses) {
+  auto i = ElemSpec<Int>::dtype, b = DType::Bool;
+  require_shape(a[1], i, {poses, -1});
+  auto blocks = a[1].shape[1];
+  score::common::checked_dispatch_product(poses, blocks, "NA blocks");
+  require_shape(a[2], b, {poses, blocks});
+  require_shape(a[3], i, {poses, blocks, 10, 4});
+  require_shape(a[4], b, {poses, blocks, 10});
+  require_shape(a[5], i, {poses, blocks, 5});
+  require_shape(a[6], b, {poses, blocks, 5});
+  require_shape(a[7], i, {poses, blocks});
+  return blocks;
+}
+
 struct NaTorsionKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k, double pucker_temp, double blend_sdev) {
     check(k.a.size() == 23, "NA kernel expects 23 operands");
-    auto real = ElemSpec<Real>::dtype, i = DType::I32, b = DType::Bool;
+    auto real = ElemSpec<Real>::dtype;
     require_shape(k.a[0], real, {-1, -1, 3});
     auto poses = k.a[0].shape[0], atoms = k.a[0].shape[1];
-    require_shape(k.a[1], i, {poses, -1});
-    auto blocks = k.a[1].shape[1];
+    auto blocks = na_pose_blocks<int32_t>(k.a, poses);
     auto natoms =
         score::common::checked_dispatch_product(poses, atoms, "NA atoms");
-    score::common::checked_dispatch_product(poses, blocks, "NA blocks");
-    require_shape(k.a[2], b, {poses, blocks});
-    require_shape(k.a[3], i, {poses, blocks, 10, 4});
-    require_shape(k.a[4], b, {poses, blocks, 10});
-    require_shape(k.a[5], i, {poses, blocks, 5});
-    require_shape(k.a[6], b, {poses, blocks, 5});
-    require_shape(k.a[7], i, {poses, blocks});
     require_shape(k.energy, real, {2, poses});
     if (k.gradient) require_shape(*k.gradient, real, {2, poses, atoms, 3});
     auto ctx = bind_na_context<Real, int32_t>(
@@ -1289,9 +1265,8 @@ struct NaTorsionKernel : KernelBase {
 };
 
 struct NaRotamerTopologyStage : StageBase {
-  template <template <Device> class Ops, Device D>
+  template <template <Device> class Ops, Device D, typename I = int32_t>
   static void run(const StageCtx& s) {
-    using I = int32_t;
     check(
         s.op == 0 && s.a.size() == 12 && s.out.size() == 8,
         "invalid NA candidate topology operands");
@@ -1303,6 +1278,9 @@ struct NaRotamerTopologyStage : StageBase {
     auto a6 = in.template v<Vec<I, 2>, 3>(6, {p, n, -1});
     auto a8 = in.template v<I, 1>(8, {-1});
     auto t = a8.size(0);
+    auto rings = in.template v<I, 2>(10, {t, -1});
+    auto torsions = in.template v<Vec<I, 3>, 3>(9, {t, -1, 4});
+    auto nr = rings.size(1), nt = torsions.size(1);
     score::na_torsion::potentials::NARotamerTopology<I, D> ctx{
         a0,
         in(1, {r}),
@@ -1312,18 +1290,18 @@ struct NaRotamerTopologyStage : StageBase {
         in(11, {t}),
         a4,
         in(5, {p, n}),
-        in(10, {t, 5}),
+        rings,
         a6,
-        in(7, {t, a6.size(2), -1}),
-        in(9, {t, 10, 4}),
+        in(7, {t, -1, -1}),
+        torsions,
         out(0, {r}),
         out(1, {r}),
         out(2, {r}),
-        out(3, {r, 10, 4}),
-        out(4, {r, 10, 4}),
-        out(5, {r, 10}),
-        out(7, {r, 5}),
-        out(6, {r, 5})};
+        out(3, {r, nt, 4}),
+        out(4, {r, nt, 4}),
+        out(5, {r, nt}),
+        out(7, {r, nr}),
+        out(6, {r, nr})};
     s.clear();
     ContextManager mgr;
     score::na_torsion::potentials::na_torsion_rotamer_topology_native<Ops, D>(
@@ -1379,11 +1357,7 @@ struct RotamerNaTorsionStage : StageBase {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Constraint Torsion
-// ---------------------------------------------------------------------------
-template <bool DoublePrecision = false>
-struct TorsionKernel : KernelBase {
+struct ConstraintTorsionKernel : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
 
   template <template <Device> class Ops, Device D, typename Real>
@@ -1400,12 +1374,9 @@ struct TorsionKernel : KernelBase {
     TView<Vec<Real, 3>, 2, D> deriv{};
     if (k.gradient) deriv = ref_view<Vec<Real, 3>, 2, D>(*k.gradient);
     ContextManager ctx;
-    score::constraint::potentials::
-        launch_torsion_angle_native<DoublePrecision, Ops, D, Real>(
-            ctx, xyz, value, deriv, k.gradient != nullptr);
+    score::constraint::potentials::launch_torsion_angle_native<Ops, D, Real>(
+        ctx, xyz, value, deriv, k.gradient != nullptr);
   }
 };
-using ConstraintTorsionKernel = TorsionKernel<false>;
-using PreciseTorsionKernel = TorsionKernel<true>;
 
 }  // namespace tmol::kernels

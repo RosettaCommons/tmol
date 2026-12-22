@@ -13,7 +13,7 @@ from tmol import (
     atom_array_from_file,
     pose_stack_from_atom_array,
 )
-from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
+from tmol.score._standard_terms import MetalCoordinationEnergyTerm
 
 
 def render(term, pose_stack, block_pair=False):

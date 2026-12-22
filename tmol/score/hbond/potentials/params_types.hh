@@ -1,11 +1,5 @@
 #pragma once
 
-// Plain parameter structs, free of the torch tensor layer.
-//
-// Split out of params.hh so that device-side scalar math can include the
-// struct definitions without dragging in TensorUtil.h (and through it Eigen
-// and torch), which exist only for the enable_tensor_view specializations.
-//
 // The polynomial tables are float64 on the host and CUDA, and MPS has no
 // float64 at either the tensor or the shader level. Rounding the coefficients
 // to plain float32 is not an option -- these are degree-10 fits that cancel
@@ -38,6 +32,8 @@ struct HBondPolynomials {
   HBondPoly<Real> cosBAH_poly;
   HBondPoly<Real> cosAHD_poly;
 };
+template <typename Real>
+Real tensor_lane(HBondPolynomials<Real>);
 
 // What a backend stores a polynomial coefficient in. float64 everywhere it
 // exists; a pair of float32 on Metal, which is the same eight bytes, so the
@@ -71,6 +67,8 @@ struct HBondGlobalParams {
   Real threshold_distance;
   Real max_ha_dis;
 };
+template <typename Real>
+Real tensor_lane(HBondGlobalParams<Real>);
 
 template <typename Real>
 struct HBondPairParams {
@@ -78,6 +76,8 @@ struct HBondPairParams {
   Real acceptor_weight;
   Real donor_weight;
 };
+template <typename Real>
+Real tensor_lane(HBondPairParams<Real>);
 
 }  // namespace potentials
 }  // namespace hbond

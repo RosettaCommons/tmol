@@ -21,11 +21,15 @@ class NativeScore:
     pose_name: str | None = None
     rotamer_name: str | None = None
     pair_layout: str | None = None
-    # Two pre-existing layouts include block types before the connection table.
-    block_type_prefix: bool = False
 
-    def connection_inputs(self, block_types, connections):
-        return (block_types, connections) if self.block_type_prefix else (connections,)
+    @property
+    def charged(self):
+        return self.pair_layout == "elec"
+
+    @property
+    def connection_index(self):
+        # Backbone rotamer enumeration also needs the original block types.
+        return 1 if self.family == "backbone_torsion" else 0
 
     @property
     def lockstep(self):
@@ -41,7 +45,6 @@ class TermSpec(NamedTuple):
     residue_value: str | None = None
     options: tuple[str, ...] = ()
     kernel: str | None = None
-    legacy_id: int | None = None
 
     @property
     def public_channels(self):
@@ -51,8 +54,12 @@ class TermSpec(NamedTuple):
 
 
 # Terms with the same layout share chemistry, options and neighbor selection.
-LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
-CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+LJLK_PAIR = NativeScore(
+    "atom_pair", "ljlk.LJLKPreparation", movable=False, pair_layout="ljlk"
+)
+CHARGE_PAIR = NativeScore(
+    "atom_pair", "elec.ElecPreparation", movable=False, pair_layout="elec"
+)
 HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
 WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
 
@@ -67,7 +74,6 @@ _TERMS = {
         LJLK_PAIR,
         options=("soft_rep",),
         kernel="LJLKPotential",
-        legacy_id=1,
     ),
     "elec": TermSpec(
         "ElecEnergyTerm",
@@ -75,7 +81,6 @@ _TERMS = {
         ("fa_elec",),
         CHARGE_PAIR,
         kernel="ElecPotential",
-        legacy_id=0,
     ),
     "hbond": TermSpec(
         "HBondEnergyTerm",
@@ -83,7 +88,6 @@ _TERMS = {
         ("hbond",),
         HBOND_PAIR,
         kernel="hbond_score",
-        legacy_id=2,
     ),
     "cartbonded": TermSpec(
         "CartBondedEnergyTerm",
@@ -95,9 +99,8 @@ _TERMS = {
             "cart_impropers",
             "cart_hxltorsions",
         ),
-        NativeScore("bonded", "cartbonded.CartBondedPalette"),
+        NativeScore("bonded", "cartbonded.CartBondedPreparation"),
         kernel="CartBonded",
-        legacy_id=1,
     ),
     "constraint": TermSpec("ConstraintEnergyTerm", 1, ("constraint",)),
     "disulfide": TermSpec(
@@ -110,21 +113,20 @@ _TERMS = {
             identities=2,
             always_gradient=True,
             movable=False,
-            block_type_prefix=True,
         ),
         kernel="Disulfide",
-        legacy_id=4,
     ),
     "backbone_torsion": TermSpec(
         "BackboneTorsionEnergyTerm",
         2,
         ("rama", "omega"),
         NativeScore(
-            "backbone_torsion", rotamer_name="backbone", block_type_prefix=True
+            "backbone_torsion",
+            "backbone_torsion.BackboneTorsionPreparation",
+            rotamer_name="backbone",
         ),
         public_order=(1, 0),
         kernel="BackboneTorsion",
-        legacy_id=0,
     ),
     "dunbrack": TermSpec(
         "DunbrackEnergyTerm",
@@ -132,7 +134,6 @@ _TERMS = {
         ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
         NativeScore("dunbrack"),
         kernel="Dunbrack",
-        legacy_id=3,
     ),
     "lk_ball": TermSpec(
         "LKBallEnergyTerm",
@@ -152,9 +153,8 @@ _TERMS = {
         "GenBondedEnergyTerm",
         2,
         ("gen_torsions",),
-        NativeScore("bonded", "genbonded.GenBondedPalette"),
+        NativeScore("bonded", "genbonded.GenBondedPreparation"),
         kernel="GenBonded",
-        legacy_id=2,
     ),
     "na_torsion": TermSpec("NaTorsionEnergyTerm", 2, ("na_torsion", "na_torsion_well")),
     "metal": TermSpec(
@@ -168,7 +168,6 @@ _TERMS = {
             pose_name="metal_coordination",
         ),
         kernel="MetalCoordination",
-        legacy_id=5,
     ),
 }
 SCORE_TYPE_NAMES = tuple(
@@ -208,6 +207,11 @@ def term_name(key):
     return TERM_CLASSES[key].removesuffix("EnergyTerm")
 
 
+TERM_KEY_BY_NAME = MappingProxyType({term_name(key): key for key in _TERMS})
+if len(TERM_KEY_BY_NAME) != len(_TERMS):
+    raise ValueError("Score terms must have distinct rendered names")
+
+
 class ResidueValue:
     """One coordinate-independent scalar per block type, shared by scoring and packing."""
 
@@ -234,28 +238,43 @@ class ResidueValue:
         raise NotImplementedError
 
 
-def bind_score_terms(namespace, palette, residue):
+def bind_score_term(cls):
+    """Bind a stock class by its registered name. Custom subclasses inherit it."""
+    key = TERM_KEY_BY_NAME[cls.__name__.removesuffix("EnergyTerm")]
+    cls._term_key = key
+    cls._native = NATIVE_SCORES.get(key)
+    if cls._native:
+        cls._execution_family = cls._native.family
+        cls._bind_native()
+    else:
+        cls._execution_family = "residue" if key in RESIDUE_SCORES else key
+    return cls
+
+
+def bind_score_terms(namespace, palette, residue, atom_pair):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
 
     def preparation(path):
         module, cls = path.split(".")
         return getattr(import_module(f".{module}", __package__), cls)
 
-    for key, term in _TERMS.items():
+    for term in _TERMS.values():
         name, spec = term.name, term.native
         if name in namespace:
+            bind_score_term(namespace[name])
             continue
         if term.residue_value:
             bases = (preparation(term.residue_value), residue)
+        elif spec and spec.preparation:
+            frontend = atom_pair if spec.family == "atom_pair" else palette
+            bases = (frontend, preparation(spec.preparation))
         elif spec and spec.pair_layout:
             # Inherit the layout's chemistry and options, never its scoring target.
             bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
-        elif spec and spec.preparation:
-            bases = (palette, preparation(spec.preparation))
         else:
             continue
-        namespace[name] = type(
-            name, bases, {"__module__": namespace["__name__"], "_term_key": key}
+        namespace[name] = bind_score_term(
+            type(name, bases, {"__module__": namespace["__name__"]})
         )
 
 
@@ -264,24 +283,15 @@ class ScoreTerm:
 
     _score_type: type[Enum]
     _term_key: str | None = None
-    _class_name: str | None = None
-    _n_bodies: int | None = None
-    _takes_movable_blocks: bool | None = None
     preparation_settings: tuple = ()
-
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        cls._native = NATIVE_SCORES.get(cls._term_key)
-        if cls._native:
-            cls._execution_family = cls._native.family
-        elif cls._term_key in RESIDUE_SCORES:
-            cls._execution_family = "residue"
-        else:
-            cls._execution_family = cls._term_key
+    _native: NativeScore | None = None
+    _execution_family: str | None = None
 
     def _init_preparations(self, param_db):
         self.param_db = param_db
         self._preparations = PreparationCache()
+        if self._native and self._native.preparation:
+            self.setup_native(param_db)
 
     @property
     def _is_stock(self):
@@ -297,8 +307,6 @@ class ScoreTerm:
 
     @classmethod
     def class_name(cls) -> str:
-        if cls._class_name is not None:
-            return cls._class_name
         if cls._term_key is None:
             raise NotImplementedError
         return term_name(cls._term_key)
@@ -310,15 +318,11 @@ class ScoreTerm:
         return [cls._score_type[name] for name in TERM_CHANNELS[cls._term_key]]
 
     def n_bodies(self) -> int:
-        if self._n_bodies is not None:
-            return self._n_bodies
         if self._term_key is None:
             raise NotImplementedError
         return TERM_N_BODIES[self._term_key]
 
     def takes_movable_blocks(self) -> bool:
-        if self._takes_movable_blocks is not None:
-            return self._takes_movable_blocks
         return self._term_key in MOVABLE_BLOCK_TERMS
 
     def set_options(self, options: dict) -> None:

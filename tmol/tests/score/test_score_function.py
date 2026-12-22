@@ -1,4 +1,5 @@
 import torch
+from tmol._load_ext import _load_bridge
 import os
 import subprocess
 import sys
@@ -27,7 +28,6 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _coordinate_independent_score,
 )
-from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
 
 
 def _separate_unweighted_scores(scorer, coords):
@@ -81,7 +81,12 @@ def test_custom_hbond_pose_call_is_preserved(ubq_pdb, default_database, torch_de
 def test_rendered_pair_tables_are_independent(ubq_pdb, default_database, torch_device):
     pose = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
     score = ScoreFunction(default_database, device=torch_device)
-    for channel in (ScoreType.fa_elec, ScoreType.hbond, ScoreType.lk_ball):
+    for channel in (
+        ScoreType.fa_ljatr,
+        ScoreType.fa_elec,
+        ScoreType.hbond,
+        ScoreType.lk_ball,
+    ):
         score.set_weight(channel, 1)
     score.pre_work_initialization(pose)
     for term in score.all_terms():
@@ -147,7 +152,7 @@ def test_fused_compact_specialization_preserves_subsets(
         coords.requires_grad_(gradient)
         with torch.set_grad_enabled(gradient):
             scores = (
-                term.forward_weighted(coords, neighbor_list, score_weights)
+                term(coords, neighbor_list, score_weights)
                 if weighted
                 else term(coords, neighbor_list)
             )
@@ -613,15 +618,17 @@ def test_compact_block_neighbor_capacity_checks(shape, message):
     first_rot_block_type = torch.empty(shape, dtype=torch.int32)
 
     with pytest.raises(RuntimeError, match=message):
-        _build_compact_block_neighbors(
+        _load_bridge().build_compact_block_neighbors(
             empty_float,
-            empty_int,
-            first_rot_block_type,
-            empty_int,
-            empty_int,
-            empty_int,
-            empty_int,
-            torch.empty((0, 0), dtype=torch.int32),
+            [
+                empty_int,
+                first_rot_block_type,
+                empty_int,
+                empty_int,
+                empty_int,
+                empty_int,
+                torch.empty((0, 0), dtype=torch.int32),
+            ],
             6.0,
         )
 
@@ -1736,7 +1743,6 @@ def test_packing_releases_previous_page_before_allocating_next(
     monkeypatch, topology_only
 ):
     import weakref
-    from tmol.score.ljlk.potentials import _compiled as potentials
 
     class Term(torch.nn.Module):
         def __init__(self, name, width, cutoff):
@@ -1778,7 +1784,7 @@ def test_packing_releases_previous_page_before_allocating_next(
         return scores, indices, torch.empty(0)
 
     monkeypatch.setattr(fused, "iter_packing_dispatches", dispatches)
-    monkeypatch.setattr(potentials, "_ljlk_elec_weighted_rotamer_scores", score)
+    monkeypatch.setattr(_load_bridge(), "ljlk_elec_weighted_rotamer_scores", score)
     n_pages = 0
     with torch.no_grad():
         for _, indices, values in scorer._iter_weighted_sparse_entries(
@@ -1881,6 +1887,8 @@ def test_whole_pose_accumulation_preserves_term_hooks(
     if scorer._native_score_capture is None:
         pytest.skip("Requires stable native operators")
     term = next(t for t in scorer._execution_modules if t.classname == term_name)
+    if term_name != "Disulfide":  # This pose has no disulfide bonds.
+        assert score_function_module._can_capture_score_term(term)
     coords = pose.coords.detach().clone().requires_grad_()
     nested = beta2016_score_function(
         device=torch_device
@@ -1891,6 +1899,7 @@ def test_whole_pose_accumulation_preserves_term_hooks(
             lambda module, args, output: output.square()
             + nested._score_with_gradients(args[0])
         ):
+            assert not score_function_module._can_capture_score_term(term)
             actual = scorer._score_with_gradients(coords)
             expected = (scorer.unweighted_scores(coords) * scorer.weights).sum(0)
             torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-5)

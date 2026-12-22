@@ -2,8 +2,8 @@ from functools import wraps
 from typing import NamedTuple
 
 import torch
+from tmol._load_ext import _load_bridge
 
-from tmol.score.common._convert_float64 import _convert_float64
 from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.plan import pose_score_inputs, rotamer_score_inputs
 
@@ -19,6 +19,15 @@ def _reusable_setup(fn):
             return fn(*args, **kwargs)
 
     return setup
+
+
+@_reusable_setup
+def _float64_parameters(args):
+    """Promote floating tables while preserving indices and non-tensor options."""
+    return tuple(
+        t.double() if isinstance(t, torch.Tensor) and t.is_floating_point() else t
+        for t in args
+    )
 
 
 class _PoseInputs(NamedTuple):
@@ -45,10 +54,10 @@ def _parameter_versions(tensors):
 
 
 def _parameters_changed(versions):
-    return any(
-        t.requires_grad or version is None or t._version != version
-        for t, version in versions.items()
-    )
+    for t, version in versions.items():
+        if t.requires_grad or version is None or t._version != version:
+            return True
+    return False
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
@@ -72,6 +81,16 @@ def _coordinate_independent_score(
     if torch.is_grad_enabled() and coords.requires_grad:
         return _CoordinateIndependentScore.apply(coords, score, materialize)
     return score
+
+
+def _diagonal_rotamer_scores(scores, poses, n_poses, output_block_pairs):
+    """Place each rotamer on the diagonal or sum its channels into its pose."""
+    if output_block_pairs:
+        rot = torch.arange(poses.numel(), dtype=torch.int32, device=poses.device)
+        return scores, torch.stack((poses.to(torch.int32), rot, rot))
+    out = scores.new_zeros((scores.shape[0], n_poses))
+    out.index_add_(1, poses.to(torch.int64), scores)
+    return out, poses.new_empty(0, dtype=torch.int32)
 
 
 class ZeroTermPoseScoringModule(torch.nn.Module):
@@ -145,16 +164,10 @@ class TermScoringModule(torch.nn.Module):
         # A detached cast would lose the gradient, and a cached one would
         # keep the pre-update parameter value across training steps.
         if _parameters_changed(self._parameter_versions):
-            return self._double_tail()
+            return _float64_parameters(self._static_tail_f32)
         if self._static_tail_f64 is None:
-            self._static_tail_f64 = self._double_tail()
+            self._static_tail_f64 = _float64_parameters(self._static_tail_f32)
         return self._static_tail_f64
-
-    @_reusable_setup
-    def _double_tail(self):
-        args = list(self._static_tail_f32)
-        _convert_float64(args)
-        return tuple(args)
 
 
 class TermPoseScoringModule(TermScoringModule):
@@ -194,20 +207,17 @@ class TermPoseScoringModule(TermScoringModule):
         ``movable_blocks`` is an int [n_poses, max_n_blocks] mask; pairs of two
         frozen blocks are omitted. ``None`` keeps every pair.
         """
-        from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
-
         flat = coords.detach().flatten(start_dim=0, end_dim=-2)
         if movable_blocks is None:
             movable_blocks = self._empty_movable_blocks
-        return _build_compact_block_neighbors(
+        return _load_bridge().build_compact_block_neighbors(
             flat,
-            self.common_parameters[0],
-            self.common_parameters[3],
-            self.common_parameters[4],
-            self.common_parameters[5],
-            self.common_parameters[6],
-            self._neighbor_block_type_n_atoms,
-            movable_blocks,
+            [
+                self.common_parameters[0],
+                *self.common_parameters[3:7],
+                self._neighbor_block_type_n_atoms,
+                movable_blocks,
+            ],
             reach,
         )[0]
 
@@ -290,8 +300,6 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
 
 def _iter_rotamer_dispatches(common, n_atoms, reach, window):
     """Compute spheres once and stream pair indices in native candidate order."""
-    from tmol._load_ext import _load_bridge
-
     bridge = _load_bridge()
     coords, offsets = common[:2]
     first_bt, rot_bt = common[4], common[7]
@@ -304,27 +312,6 @@ def _iter_rotamer_dispatches(common, n_atoms, reach, window):
         yield bridge.rotamer_dispatch_page(
             block_spheres, args, reach, begin, begin + size
         )
-
-
-def _shared_rotamer_tensors(coords, args, *, param_end):
-    """Pack the tensor arguments for terms that can reuse a pair list.
-
-    The first 12 tensors describe the rotamer set. Skip the scalar
-    max_n_rots_per_pose and any options after the term parameters.
-    [0, 0] requests a search. [3, 0] is a valid list containing no pairs.
-    """
-    shared = args[-1]
-    if shared.ndim != 2 or (shared.size(0) != 3 and shared.shape != (0, 0)):
-        raise RuntimeError(
-            "shared rotamer dispatch indices must have shape [3, nnz] or [0, 0]"
-        )
-    if shared.dtype != torch.int32:
-        raise RuntimeError("shared rotamer dispatch indices must have dtype int32")
-    if shared.device != coords.device:
-        raise RuntimeError(
-            "shared rotamer dispatch indices must be on the coordinate device"
-        )
-    return [*args[:12], *args[13:param_end], shared]
 
 
 class TermRotamerScoringModule(TermScoringModule):

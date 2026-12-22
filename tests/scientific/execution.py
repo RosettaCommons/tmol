@@ -81,7 +81,7 @@ def score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
 def _minimize_torch(pose, score, options):
     """Check every Torch optimizer evaluation, including line search trials."""
     import torch
-    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
     from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 
     network = CartesianSfxnNetwork(score, pose)
@@ -261,16 +261,8 @@ class Execution:
             actual, expected, atol=atol, rtol=rtol, strict=True, equal_nan=False
         )
 
-    def _elec_resolver(self, elec, chem_db=None):
-        from tmol.score.elec._params import ElecParamResolver
-
-        return ElecParamResolver.from_database(elec, self.device, chem_db=chem_db)
-
     def charge_lookup(self, elec, chem_db=None):
-        """Resolve host charges from the selected frontend's parameter database."""
-        if self.framework == "torch":
-            return self._elec_resolver(elec, chem_db).get_partial_charges_for_block
-
+        """Resolve host charges from a parameter database."""
         from tmol_core.scoring import elec as params
 
         table = params.partial_charge_table(elec)
@@ -279,11 +271,6 @@ class Execution:
         )
 
     def count_pair_reps(self, elec, block):
-        if self.framework == "torch":
-            return self._elec_resolver(elec).get_bonded_path_length_mapping_for_block(
-                block
-            )
-
         from tmol_core.scoring import elec as params
 
         return params.representative_mapping_for_block(

@@ -1,7 +1,8 @@
 """Torch canonical form, ordering, PDB record I/O, chain deduction, and deconstruction."""
 
+from collections.abc import Sequence
 from os import path
-from typing import List, Optional, Union
+from typing import List, Mapping, Optional, Union
 
 import attr
 import numpy
@@ -12,7 +13,6 @@ import torch
 from tmol.chemical import ResidueTypeSet
 from tmol.database import ParameterDatabase
 from tmol_core.chemical import GEOMETRY_NAMES
-from tmol_core.io.alternates import _records_with_one_alternate
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from tmol_core.pose.pose_stack import PoseStack
@@ -23,11 +23,8 @@ from tmol.utility import resolve_device
 from tmol_core.io.canonical import declared_metal_connections
 from tmol_core.io.canonical_ordering import (  # noqa: F401
     CanonicalOrdering as CoreCanonicalOrdering,
-    CysSpecialCaseIndices,
     HisSpecialCaseIndices,
-    PolymerConnectionIndices,
     only_coordinates_a_metal as _only_coordinates_a_metal,
-    ordered_set,
 )
 from tmol_core.io.chain_deduction import (
     chain_indices_for_pose as _chain_inds_for_pose_stack,
@@ -72,12 +69,20 @@ class CanonicalForm:
 
 
 class CanonicalOrdering(CoreCanonicalOrdering):
-    """Shared chemical ordering with Torch device-array conversion."""
+    """Map residue and atom names to indices for structure input and output.
+
+    ``restype_io_equiv_classes`` lists the residue names in index order.
+    Each entry groups variants, such as internal and terminal forms, that
+    share a name. ``restypes_ordered_atom_names[name]`` lists the atom slots
+    across those variants. ``restypes_atom_index_mapping[name]`` also accepts
+    atom name aliases. Use the same ordering for input coordinates and the
+    context that builds the pose.
+    """
 
     def create_src_2_tmol_mappings(
         self,
-        src_aa_name3s: list[str],
-        src_atom_names_for_name3s: list[list[str]],
+        src_aa_name3s: Sequence[str],
+        src_atom_names_for_name3s: Mapping[str, Sequence[str]],
         *,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -225,6 +230,8 @@ def _canonical_form_from_pdb(
     residue_end: Optional[int] = None,
     res_not_connected: Optional[Tensor[torch.bool][:, :, 2]] = None,
 ) -> CanonicalForm:
+    from tmol_core.io.alternates import _records_with_one_alternate
+
     atom_records = _records_with_one_alternate(_parse_pdb(pdb_lines_or_fname))
     if residue_start is not None or residue_end is not None:
         atom_records = _select_atom_records_res_subset(

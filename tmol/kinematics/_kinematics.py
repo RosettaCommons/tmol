@@ -22,19 +22,7 @@ from tmol_core.kinematics import (  # noqa: F401
     scan_ordering as _core_scan_ordering,
 )
 from tmol_core.kinematics.chemical import (  # noqa: F401
-    BTGenerationalSegScanPathSegs,
-    ResidueKinforestData,
-    _annotate_block_type_for_in_and_out_pair,
     _annotate_block_type_with_gen_scan_path_segs,
-    _annotate_block_type_with_residue_kinforest_data,
-    _block_group_kinforest_data,
-    _bond_csgraph,
-    _gather_scan_path_data,
-    _handle_case_of_no_exit_scan_path_segment,
-    _handle_case_on_primary_exit_path,
-    _mark_kin_uaids_controlling_torsions,
-    _record_scan_path_segments,
-    _tree_bond_indices,
     empty_packed_kinematic_stencils as _empty_packed_kinematic_stencils,
     prepare_packed_kinematic_stencils as _prepare_packed_kinematic_stencils,
 )
@@ -42,10 +30,6 @@ from tmol_core.kinematics.fold_forest import EdgeType, FoldForest  # noqa: F401
 from tmol_core.kinematics.move_map import (  # noqa: F401
     CartesianMoveMap,
     MoveMap as CoreMoveMap,
-)
-from tmol_core.kinematics.scan_ordering import (  # noqa: F401
-    _get_children,
-    _get_scans,
 )
 from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     collect_torsion_labels,
@@ -472,7 +456,14 @@ class PoseStackKinematicsModule(torch.nn.Module):
 
 
 class MoveMap(CoreMoveMap[torch.Tensor]):
-    """Hierarchical internal-coordinate degrees of freedom for a pose stack."""
+    """Select which torsions and jumps can move during minimization.
+
+    Start with ``MoveMap.from_pose_stack(pose)``. To enable backbone
+    torsions, call ``set_move_all_mc_tors_for_blocks(0, 2)`` for block 2 of
+    pose 0 or pass a boolean ``[pose, block]`` mask as the only argument.
+    Separate index tensors select paired entries. Pass ``value=False`` to
+    fix selected entries even when a broader setting allows movement.
+    """
 
     __slots__ = ()
 

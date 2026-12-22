@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from tmol_core.geometry import numpy_coord_dihedrals
+from tmol_core.runtime import to_numpy
 
 # A hydrogen farther than this from its input position was placed by optH;
 # refolding the unchanged atoms moves them by orders of magnitude less.
@@ -23,12 +24,6 @@ def proton_chi_torsion_mask(active_block_types, max_n_torsions: int) -> np.ndarr
             if sample.is_proton and sample.chi_dihedral in index:
                 table[i, index[sample.chi_dihedral]] = True
     return table
-
-
-def _host_array(value) -> np.ndarray:
-    return (
-        value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
-    )
 
 
 def _pdb_block_label(pdb_info, pi: int, bi: int) -> str:
@@ -98,10 +93,10 @@ def format_missing_heavy_atoms_for_pose(pose, block_has_missing_atoms) -> str:
     """Format missing-heavy-atom diagnostics for a Torch or JAX PoseStack."""
     return format_missing_heavy_atoms_error(
         pose.packed_block_types.active_block_types,
-        _host_array(pose.block_type_ind),
-        _host_array(pose.block_coord_offset),
-        _host_array(pose.coords),
-        _host_array(block_has_missing_atoms),
+        to_numpy(pose.block_type_ind),
+        to_numpy(pose.block_coord_offset),
+        to_numpy(pose.coords),
+        to_numpy(block_has_missing_atoms),
         pdb_info=getattr(pose, "pdb_info", None),
     )
 
@@ -110,10 +105,10 @@ def format_missing_ligand_atoms_error(pose, block_has_missing_atoms) -> str | No
     """Return an error string if any non-polymer block has missing heavy atoms."""
     bad = format_missing_block_atoms(
         pose.packed_block_types.active_block_types,
-        _host_array(pose.block_type_ind),
-        _host_array(pose.block_coord_offset),
-        _host_array(pose.coords),
-        _host_array(block_has_missing_atoms),
+        to_numpy(pose.block_type_ind),
+        to_numpy(pose.block_coord_offset),
+        to_numpy(pose.coords),
+        to_numpy(block_has_missing_atoms),
         pdb_info=getattr(pose, "pdb_info", None),
         skip_polymer=True,
     )
@@ -129,12 +124,12 @@ def format_missing_ligand_atoms_error(pose, block_has_missing_atoms) -> str | No
 
 def format_nan_coords_error(pose, nan_atom_mask) -> str | None:
     """Return a descriptive error string for flagged NaN real atoms, or None."""
-    mask = _host_array(nan_atom_mask)
+    mask = to_numpy(nan_atom_mask)
     if not mask.any():
         return None
     active_block_types = pose.packed_block_types.active_block_types
-    block_type_ind = _host_array(pose.block_type_ind)
-    block_coord_offset = _host_array(pose.block_coord_offset)
+    block_type_ind = to_numpy(pose.block_type_ind)
+    block_coord_offset = to_numpy(pose.block_coord_offset)
     pdb_info = getattr(pose, "pdb_info", None)
     bad = []
     for pi, at_idx in zip(*np.nonzero(mask)):

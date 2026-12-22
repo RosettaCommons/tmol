@@ -1,36 +1,41 @@
 """Factories for constructing standard score terms."""
 
-from typing import Any, Dict
-
 import torch
 
-from tmol_core.scoring.channels import TERM_CLASSES
+from tmol_core.scoring.channels import TERM_CLASSES, TERM_FOR_CHANNEL
 from tmol.database import ParameterDatabase
 from tmol.score._energy_term import EnergyTerm
-from tmol.score._score_types import ScoreType, _score_types_for_term
+from tmol.score._score_types import ScoreType
 
 
 class TermCreator:
-    """Base class for registering score terms with the ScoreTermFactory."""
+    """Resolve a registered term lazily so importing the factory stays acyclic."""
 
-    @classmethod
+    def __init__(self, key: str):
+        self.key = key
+
+    def score_types(self):
+        return EnergyTerm._registered_term_class(self.key).score_types()
+
     def create_term(
-        cls, param_db: ParameterDatabase, *, device: torch.device | None = None
-    ):
-        raise NotImplementedError()
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ) -> EnergyTerm:
+        return EnergyTerm._registered_term_class(self.key)(param_db, device=device)
 
-    @classmethod
-    def score_types(cls):
-        raise NotImplementedError()
+
+def _stock_creators():
+    # Preserve the public creator map and one creator per multichannel term.
+    creators = {key: TermCreator(key) for key in TERM_CLASSES}
+    return {ScoreType[name]: creators[key] for name, key in TERM_FOR_CHANNEL.items()}
 
 
 class ScoreTermFactory:
     """Factory mapping ScoreType channels to term creators."""
 
-    creator_map: Dict = {}
+    creator_map: dict[ScoreType, TermCreator] = _stock_creators()
 
     @classmethod
-    def factory_register(cls, creator: "TermCreator") -> None:
+    def factory_register(cls, creator: TermCreator) -> None:
         for st in creator.score_types():
             assert st not in cls.creator_map
             cls.creator_map[st] = creator
@@ -42,25 +47,8 @@ class ScoreTermFactory:
         param_db: ParameterDatabase,
         *,
         device: torch.device | None = None,
-    ) -> Any:
+    ) -> EnergyTerm:
         return cls.creator_map[score_type].create_term(param_db, device=device)
 
-
-class _LazyTermCreator(TermCreator):
-    def __init__(self, key: str):
-        self.key = key
-
-    def score_types(self):
-        return _score_types_for_term(self.key)
-
-    def create_term(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
-    ):
-        term = EnergyTerm._registered_term_class(self.key)
-        return term(param_db, device=device)
-
-
-for _key in TERM_CLASSES:
-    ScoreTermFactory.factory_register(_LazyTermCreator(_key))
 
 __all__ = []

@@ -17,9 +17,9 @@ DATA = data_path("atomworks_regressions")
 
 def test_partial_sugar_rings_construct_score_and_minimize(torch_device, monkeypatch):
     from tmol.io import build_context_from_atom_array
-    from tmol.io.details import _build_missing_leaf_atoms as leaf
+    from tmol.io.details import _missing_atoms as leaf
     from rdkit import Chem
-    from tmol.ligand._conjugate_model import _capped_conjugate_models
+    from tmol_core.ligand._conjugate_model import _capped_conjugate_models
 
     array = atom_array_from_file(DATA / "partial_sugar_rings_2msb.cif.zst")
     sugars = [

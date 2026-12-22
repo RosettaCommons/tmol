@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 import logging
 import os
 
@@ -61,7 +62,7 @@ def _load_ops(module_name: str, file: str, sources, ops_name: str):
         module_name: Pass ``__name__`` from the calling module.
         file: Pass ``__file__`` from the calling module.
         sources: Source filenames relative to ``file``'s directory.
-        ops_name: The ``torch.ops`` namespace (e.g. ``"tmol_ljlk"``).
+        ops_name: The ``torch.ops`` namespace (e.g. ``"tmol_bridge"``).
     """
     if _ensure_compiled_or_jit():
         from tmol.utility._cpp_extension import (
@@ -81,6 +82,7 @@ def _load_ops(module_name: str, file: str, sources, ops_name: str):
     return getattr(torch.ops, ops_name)
 
 
+@cache
 def _load_bridge():
     """Return the unified ``torch.ops.tmol_bridge`` namespace."""
     from pathlib import Path

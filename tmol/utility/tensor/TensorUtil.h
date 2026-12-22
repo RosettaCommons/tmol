@@ -4,6 +4,8 @@
 #include <tmol/utility/tensor/native.hh>
 
 #include <array>
+#include <type_traits>
+#include <utility>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
 
@@ -25,7 +27,7 @@ inline bool operator==(const native::DeviceType& lhs, const tmol::Device& rhs) {
   return rhs == lhs;
 };
 
-template <typename ToT>
+template <typename ToT, typename = void>
 struct enable_tensor_view {
   static const bool enabled = false;
 };
@@ -55,6 +57,23 @@ static_assert(sizeof(bool) == 1);
 
 FORALL_SCALAR_TYPES_EXCEPT_HALF(SCALAR_VIEW)
 #undef SCALAR_VIEW
+
+// Resolve nested records down to the tensor scalar. A Metal DoubleFloat
+// coefficient occupies two float slots in a polynomial table.
+template <typename T>
+using TensorLane = decltype(tensor_lane(std::declval<T>()));
+
+template <typename T>
+struct enable_tensor_view<T, std::void_t<TensorLane<T>>>
+    : enable_tensor_view<TensorLane<T>> {
+  using PrimitiveType =
+      typename enable_tensor_view<TensorLane<T>>::PrimitiveType;
+  static_assert(sizeof(T) % sizeof(PrimitiveType) == 0);
+  static constexpr int nconsumed_dims = 1;
+  static constexpr int consumed_dims(int i) {
+    return i == 0 ? sizeof(T) / sizeof(PrimitiveType) : 0;
+  }
+};
 
 // tmol::portable::Mat mirrors Eigen's fixed-size layout and is the element
 // type of tmol's device-side tensors. Mat<T, M, 1> consumes one [M] dimension,

@@ -31,15 +31,14 @@ typedef WorkgroupLane<tmol::Device::MPS> Lane;
 typedef LKBallCtxT<tmol::portable::MetalView, float, int32_t, 4> PoseCtx;
 // Rotamer scoring: output is [term, rot_pair].
 typedef LKBallCtxT<tmol::portable::MetalView, float, int32_t, 2> RotCtx;
-typedef LKBallSharedMem<float, lk_tile_size, lk_max_n_water, lk_max_n_conn, launch_t>
-    LKBallShared;
+typedef LKBallSharedMem<float, launch_t> LKBallShared;
 
 #define TMOL_N_SIMDS ((launch_t::sm_ptx::nt + 31) / 32)
 
 // PREAMBLE runs once the context is built and WORK is the index the body
 // decodes: the threadgroup itself for rotamer pairs, the candidate read from
 // the block-neighbor list for whole poses.
-#define TMOL_LK_BALL_ENTRY_AT(ENTRY_NAME, TYPE, BODY, CTX_T, PREAMBLE, WORK) \
+#define TMOL_LK_BALL_ENTRY_AT(ENTRY_NAME, TYPE, BACKWARD, CTX_T, PREAMBLE, WORK) \
   kernel void ENTRY_NAME(  \
     device const int64_t* meta [[buffer(0)]],  \
       TMOL_MPS_BIND_24, \
@@ -55,25 +54,25 @@ typedef LKBallSharedMem<float, lk_tile_size, lk_max_n_water, lk_max_n_conn, laun
   CTX_T ctx = tmol::score::common::mps_build_ctx<CTX_T>(ptrs, meta);  \
   PREAMBLE;  \
   Lane lane(tid, n_threads, reduce_scratch);  \
-  BODY<TYPE<float, lk_max_n_water>, DeviceOperations, tmol::Device::MPS, float, int32_t, launch_t>(  \
+  evaluate_lk_ball_block<TYPE<float, lk_max_n_water>, BACKWARD, DeviceOperations, tmol::Device::MPS>(  \
       ctx, shared, WORK, lane);  \
   }
 
-#define TMOL_LK_BALL_ENTRY(ENTRY_NAME, TYPE, BODY, CTX_T) \
-  TMOL_LK_BALL_ENTRY_AT(ENTRY_NAME, TYPE, BODY, CTX_T, (void)0, int(cta))
+#define TMOL_LK_BALL_ENTRY(ENTRY_NAME, TYPE, BACKWARD, CTX_T) \
+  TMOL_LK_BALL_ENTRY_AT(ENTRY_NAME, TYPE, BACKWARD, CTX_T, (void)0, int(cta))
 
 // Whole-pose entries walk the compact block-neighbor list.
-#define TMOL_LK_BALL_POSE_ENTRY(ENTRY_NAME, TYPE, BODY)                      \
+#define TMOL_LK_BALL_POSE_ENTRY(ENTRY_NAME, TYPE, BACKWARD)                      \
   TMOL_LK_BALL_ENTRY_AT(                                                \
       ENTRY_NAME, TYPE,                                                       \
-      BODY,                                                             \
+      BACKWARD,                                                             \
       PoseCtx,                                                          \
       TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                                \
           candidate, ctx.block_neighbors, cta),                         \
       candidate)
 
 #define TMOL_WATER_ENTRIES(name, type) \
-  TMOL_LK_BALL_POSE_ENTRY(name##_eval_energies_by_block_f32, type, lk_ball_eval_energies_by_block) \
-  TMOL_LK_BALL_POSE_ENTRY(name##_eval_derivs_f32, type, lk_ball_eval_derivs) \
-  TMOL_LK_BALL_ENTRY(name##_eval_rotamer_energies_by_block_f32, type, lk_ball_eval_energies_by_block, RotCtx)
+  TMOL_LK_BALL_POSE_ENTRY(name##_eval_energies_by_block_f32, type, false) \
+  TMOL_LK_BALL_POSE_ENTRY(name##_eval_derivs_f32, type, true) \
+  TMOL_LK_BALL_ENTRY(name##_eval_rotamer_energies_by_block_f32, type, false, RotCtx)
 TMOL_WATER_PAIR_SCORES(TMOL_WATER_ENTRIES)

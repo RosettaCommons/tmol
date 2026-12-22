@@ -3,6 +3,7 @@
 from importlib import import_module
 from inspect import Parameter, signature
 from operator import attrgetter
+from typing import get_type_hints
 
 import pytest
 
@@ -87,7 +88,16 @@ def test_relax_minimizers_are_public(api):
     ],
 )
 def test_generated_options_are_keyword_only(api, backend, constructor, names):
-    parameters = signature(attrgetter(constructor)(api)).parameters
+    cls = attrgetter(constructor)(api)
+    parameters = signature(cls).parameters
+    # attrs uses the converter's input annotation in the public constructor.
+    assert not [p.name for p in parameters.values() if p.annotation is Parameter.empty]
+    if constructor in (
+        "pack.NaChiRotamerSampler",
+        "pack.OptHSampler",
+        "PackedBlockTypes",
+    ):
+        assert parameters.keys() <= get_type_hints(cls.__init__).keys()
     if constructor == "pack.NaChiRotamerSampler" and backend.framework == "torch":
         names += ("device",)
     for name in names:

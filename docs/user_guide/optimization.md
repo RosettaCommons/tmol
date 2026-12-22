@@ -145,6 +145,12 @@ from tmol import fast_relax
 relaxed_pose_stack = fast_relax(pose_stack, sfxn)
 ```
 
+FastRelax temporarily changes the weights in `sfxn`. In PyTorch, calling
+`beta2016_score_function(device=device)` twice returns the same object.
+For overlapping calls, give each its own score function by passing
+`param_db=ParameterDatabase.get_default()` or the pose's
+`context.parameter_database`.
+
 The `minimizer` argument chooses the minimization mode and carries its
 settings. `CartesianRelaxMinimizer` minimizes atom coordinates, optionally
 restricted by a `CartesianMoveMap`. `KinematicRelaxMinimizer` minimizes

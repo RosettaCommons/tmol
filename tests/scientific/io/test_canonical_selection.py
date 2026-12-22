@@ -35,7 +35,7 @@ def _histidine(backend, co, coords, present):
     types = backend.array([[co.his_inds.his_co_aa_inds[0]]], np.int32)
     variants = backend.array([[0]], np.int32)
     if backend.framework == "torch":
-        from tmol.io.details._his_taut_resolution import _resolve_his_tautomerization
+        from tmol.io.details._canonical_details import _resolve_his_tautomerization
 
         return _resolve_his_tautomerization(co, types, variants, coords, present)
 
@@ -86,7 +86,7 @@ def test_resolve_his(backend, canonical_defaults, proton, aliases, resolution, v
     # Native state numbers follow HisTautomerResolution in params_types.hh.
     states = {"HD1": 1, "HE2": 2, "NH_is_ND1": 3, "NN_is_ND1": 4}
     if backend.framework == "torch":
-        from tmol.io.details import _his_taut_resolution as his
+        from tmol.io.details import _canonical_details as his
 
         assert (
             his.HisTautomerResolution["his_taut_" + resolution].value
@@ -111,7 +111,7 @@ def test_resolve_his(backend, canonical_defaults, proton, aliases, resolution, v
 def _disulfides(backend, context, types, coords, declared=None, search=True):
     co = context.canonical_ordering
     if backend.framework == "torch":
-        from tmol.io.details._disulfide_search import _find_disulfides
+        from tmol.io.details._canonical_details import _find_disulfides
 
         return _find_disulfides(co, types, coords, declared, search)
     from tmol_jax.io._completion import resolve_input_variants
@@ -263,7 +263,7 @@ def _closures(backend, polymer, explicit=None, search=True):
     chains, types, coords = polymer
     ports = np.array([[0, 1], [-1, -1]], np.int32)
     if backend.framework == "torch":
-        from tmol.io.details._cyclic_search import _find_cyclic_closures
+        from tmol.io.details._canonical_details import _find_cyclic_closures
 
         co = SimpleNamespace(
             polymer_conn_inds=SimpleNamespace(

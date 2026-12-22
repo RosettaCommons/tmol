@@ -24,22 +24,9 @@ namespace potentials {
 
 using tmol::score::common::WorkgroupLane;
 
-enum { LJLK_ELEC_TILE = 32, LJLK_ELEC_MAX_N_CONN = 12 };
-
-template <typename Real>
-struct LJLKElecScoringData {
-  LJLKElecSingleResData<Real, short> r1;
-  LJLKElecSingleResData<Real, short> r2;
-  int min_separation;
-  bool crossover_3full;
-  TMOL_SHARED_PTR(unsigned char) conn_seps;
-  LJGlobalParams<Real> ljlk_global_params;
-  tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global_params;
-  Real w_ljatr;
-  Real w_ljrep;
-  Real w_lk;
-  Real w_elec;
-  Real total_weighted;
+enum {
+  LJLK_ELEC_TILE = common::atom_pair_tile_size,
+  LJLK_ELEC_MAX_N_CONN = common::atom_pair_max_connections
 };
 
 template <typename Real, int TILE, int MAX_CONN, typename launch_t>
@@ -68,7 +55,7 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
     WorkgroupLane<D> lane = {}) {
   CTA_LAUNCH_T_PARAMS;
   enum { TILE = LJLK_ELEC_TILE };
-  typedef LJLKElecScoringData<Real> Data;
+  using Data = LJLKElecScoringData<Real, short>;
 
   auto write_zero = ([&](int tid) {
     if (tid == 0) ctx.output[0][0][0][cta] = 0;
@@ -81,16 +68,10 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
   }
 
   Data data{};
-  common::count_pair::prepare<DeviceDispatch, D, nt>(
+  prepare_ljlk_elec_pair<DeviceDispatch, D, nt>(
       ctx, pair, data, shared.m, lane);
-  bind_ljlk_elec_tiles(data, shared.m);
-  data.crossover_3full = pair.crossover_3full(ctx);
-  data.ljlk_global_params = ctx.ljlk_global_params[0];
-  data.elec_global_params = ctx.elec_global_params[0];
-  data.w_ljatr = ctx.score_weights[0];
-  data.w_ljrep = ctx.score_weights[1];
-  data.w_lk = ctx.score_weights[2];
-  data.w_elec = ctx.score_weights[3];
+  Real total_weighted = 0;
+  auto const weights = ctx.score_weights;
 
   auto load_tile = [&](int,
                        int start,
@@ -98,16 +79,7 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
                        TMOL_THREAD LJLKElecSingleResData<Real, short>& res,
                        TMOL_SHARED_PTR(int const) conn_ats) {
     load_ljlk_elec_tile<DeviceDispatch, D, nt, TILE>(
-        res,
-        conn_ats,
-        start,
-        count,
-        ctx.rot_coords,
-        ctx.block_type_atom_types,
-        ctx.block_type_partial_charge,
-        ctx.block_type_ljlk_path_distance,
-        ctx.block_type_elec_inter_repr_path_distance,
-        lane);
+        ctx, res, conn_ats, start, count, lane);
   };
 
   // Sum the weighted energy of one tile pair into the running total.
@@ -132,41 +104,30 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
               atom1,
               atom2,
               intra,
-              pair_data.crossover_3full,
               pair_data,
               dist2,
               dist,
-              ctx.ljlk_type_params,
-              ctx.block_type_ljlk_path_distance,
-              ctx.block_type_elec_intra_repr_path_distance);
-          result[0] = pair_data.w_ljatr * scores.energy[0]
-                      + pair_data.w_ljrep * scores.energy[1]
-                      + pair_data.w_lk * scores.energy[2]
-                      + pair_data.w_elec * scores.energy[3];
+              ctx);
+          result[0] =
+              weights[0] * scores.energy[0] + weights[1] * scores.energy[1]
+              + weights[2] * scores.energy[2] + weights[3] * scores.energy[3];
           return result;
         });
         auto evaluate = ([&](int tid) {
           auto const partial =
               common::evaluate_atom_pairs<TILE, tmol::portable::array<Real, 1>>(
                   tid, nt, start1, start2, intra, data, pair_energy);
-          data.total_weighted += partial[0];
+          total_weighted += partial[0];
         });
         DeviceDispatch<D>::template for_each_in_workgroup<nt>(evaluate, lane);
       });
 
-  auto eval_inter = ([&](TMOL_THREAD Data& data, int start1, int start2) {
-    eval_tile_pair(data, start1, start2, false);
-  });
-  auto eval_intra = ([&](TMOL_THREAD Data& data, int start1, int start2) {
-    eval_tile_pair(data, start1, start2, true);
-  });
-
   common::tile_evaluate_rot_pair<DeviceDispatch, D, TILE>(
-      pair, data, shared.m, load_tile, eval_inter, eval_intra, lane);
+      pair, data, shared.m, load_tile, eval_tile_pair, lane);
 
   auto reduce = [&](int tid) {
     Real const total = DeviceDispatch<D>::template reduce_in_workgroup<nt>(
-        data.total_weighted, shared, tmol::portable::plus_t<Real>(), lane);
+        total_weighted, shared, tmol::portable::plus_t<Real>(), lane);
     if (tid == 0) ctx.output[0][0][0][cta] = total;
   };
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(reduce, lane);

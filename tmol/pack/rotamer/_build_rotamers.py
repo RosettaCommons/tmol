@@ -27,14 +27,12 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device
-from tmol_core.pack.chi import (  # noqa: F401
+from tmol_core.pack.chi import (
     chi4_by_defining_atom,
-    chi_moves_fourth_atom as _turns_its_fourth_atom,
     ring_chi_phi_c_corrections,
 )
-from tmol_core.pack.conformer_layout import (  # noqa: F401
+from tmol_core.pack.conformer_layout import (
     KINFOREST_FIELDS,
-    _load_rotamer_parents,
     compact_conformer_forest,
     construct_conformer_scans,
     prepare_conformer_layout,
@@ -512,10 +510,6 @@ def _correct_phi_c_from_measured_chi(
         )
 
 
-def _exc_cumsum_from_inc_cumsum(cumsum):
-    return numpy.concatenate((numpy.zeros(1, dtype=numpy.int64), cumsum[:-1]))
-
-
 def _annotate_restype(
     restype: RefinedResidueType,
     samplers: tuple[ChiSampler, ...],
@@ -676,7 +670,10 @@ def _calculate_rotamer_coords(
     gens: NDArray[numpy.int32][:],
     rot_dofs_kto: Tensor[torch.float32][:, 9],
 ) -> Tensor[torch.float32][:, 3]:
-    from tmol.kinematics.compiled._compiled_ops import _forward_kin_op, _forward_only_op
+    from tmol.kinematics.compiled._compiled_ops import (
+        _forward_kin_op,
+        _forward_with_ht_op,
+    )
 
     def _t(x):
         return torch.tensor(x, dtype=torch.int32, device=pbt.device)
@@ -715,9 +712,9 @@ def _calculate_rotamer_coords(
             kf_stack,
         )
     else:
-        new_coords_kto = _forward_only_op(
+        new_coords_kto = _forward_with_ht_op(
             rot_dofs_kto, _t(nodes), _t(scans), _tcpu(gens), kf_stack
-        )
+        )[0]
     new_coords_rto = torch.zeros(
         (n_atoms_total, 3), dtype=torch.float32, device=pbt.device
     )

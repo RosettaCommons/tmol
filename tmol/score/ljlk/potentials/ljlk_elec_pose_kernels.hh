@@ -9,10 +9,13 @@
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/counting.hh>
+#include <tmol/score/common/rotamer_reuse.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
 #include <tmol/score/common/tile_atom_pair_evaluation.hh>
 #include <tmol/score/common/upper_triangle_indices.hh>
+#include <tmol/score/common/tview_binder.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_tile.hh>
 #include <type_traits>
 
@@ -25,11 +28,8 @@ namespace ljlk {
 namespace potentials {
 namespace ljlk_elec_detail {
 
-constexpr int tile_size = 32;
-// Must not sit below the widest block type the database carries: the shared
-// tile is indexed by a block's own connection count, so a narrower bound writes
-// past it. The unfused kernels hold the same number.
-constexpr int max_n_conn = 12;
+constexpr int tile_size = common::atom_pair_tile_size;
+constexpr int max_n_conn = common::atom_pair_max_connections;
 
 // Consecutive candidates often share the first rotamer and backbone
 // coordinates of the second. Keep one tile per worker, scoped to this
@@ -43,86 +43,16 @@ struct RotamerTileCache {
 
   template <typename Coords>
   void prepare(common::BlockPair pair, Coords coords, int offset, int count) {
-    bool const same = previous.pose == pair.pose && previous.rot1 == pair.rot1
-                      && previous.block2 == pair.block2
-                      && previous.type2 == pair.type2;
+    bool const same = common::detail::same_rotamer_row(previous, pair);
     for (int j = 0; j < count; ++j) {
-      reuse[j] = same;
-      if (!same) continue;
-      auto const& a = coords[previous_offset + j];
-      auto const& b = coords[offset + j];
-      reuse[j] = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+      reuse[j] = same
+                 && common::detail::same_xyz(
+                     coords[previous_offset + j], coords[offset + j]);
     }
     previous = pair;
     previous_offset = offset;
   }
 };
-
-template <typename Real>
-struct ScoringData {
-  int pose_ind;
-  int output_ind;
-  LJLKElecSingleResData<Real, int32_t> r1;
-  LJLKElecSingleResData<Real, int32_t> r2;
-  int min_separation;
-  unsigned char* conn_seps;
-  LJGlobalParams<Real> ljlk_global_params;
-  tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global_params;
-  Real total_ljatr;
-  Real total_ljrep;
-  Real total_lk;
-  Real total_elec;
-  Real total_weighted;
-};
-
-template <
-    bool weighted,
-    bool rotamer_pairs,
-    template <tmol::Device> class DeviceOperations,
-    tmol::Device D,
-    int nt,
-    typename Real,
-    typename Shared>
-TMOL_DEVICE_FUNC void store_score_totals(
-    int tid,
-    ScoringData<Real>& data,
-    Shared& shared,
-    TView<Real, 4, D> output,
-    double* pose_accum,
-    int n_outputs) {
-  // Summing thousands of FP32 block-pair energies into a pose-sized FP32
-  // total loses low bits in an order-dependent way, especially when weighted
-  // terms cancel. Both CPU and CUDA accumulate these totals in double and
-  // round once on output. Atom-pair arithmetic and derivatives retain Real.
-  if constexpr (weighted) {
-    Real const total = DeviceOperations<D>::template reduce_in_workgroup<nt>(
-        data.total_weighted, shared, tmol::portable::plus_t<Real>());
-    if (tid == 0) {
-      if constexpr (rotamer_pairs) {
-        output[0][0][0][data.output_ind] = total;
-      } else {
-        accumulate<D, double>::add(pose_accum[data.pose_ind], double(total));
-      }
-    }
-  } else {
-    Real const totals[4] = {
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_ljatr, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_ljrep, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_lk, shared, tmol::portable::plus_t<Real>()),
-        DeviceOperations<D>::template reduce_in_workgroup<nt>(
-            data.total_elec, shared, tmol::portable::plus_t<Real>())};
-    if (tid == 0) {
-      for (int score_type = 0; score_type < 4; ++score_type) {
-        accumulate<D, double>::add(
-            pose_accum[score_type * n_outputs + data.pose_ind],
-            double(totals[score_type]));
-      }
-    }
-  }
-}
 
 }  // namespace ljlk_elec_detail
 
@@ -137,33 +67,10 @@ template <
     typename GradReal = Real>
 auto ljlk_elec_native_forward(
     ContextManager& mgr,
-    TView<tmol::portable::Vec<Real, 3>, 1, D> rot_coords,
-    TView<Int, 1, D> rot_coord_offset,
-    TView<Int, 2, D> first_rot_for_block,
-    TView<Int, 1, D> block_ind_for_rot,
-    TView<Int, 1, D> block_type_ind_for_rot,
-    TView<Int, 2, D> rot_offset_for_block,
-    TView<Int, 4, D> pose_stack_near_blocks,
-    TView<int8_t, 5, D> pose_stack_inter_block_bondsep,
-    TView<Int, 1, D> block_type_n_atoms,
-    TView<Int, 2, D> block_type_atom_types,
-    TView<Int, 1, D> block_type_n_interblock_bonds,
-    TView<Int, 2, D> block_type_atoms_forming_chemical_bonds,
-    TView<Int, 3, D> block_type_ljlk_path_distance,
-    TView<Int, 1, D> block_type_all_atoms_ligand_typed,
-    TView<LJLKTypeParams<Real>, 1, D> ljlk_type_params,
-    TView<LJGlobalParams<Real>, 1, D> ljlk_global_params,
-    TView<Real, 2, D> block_type_partial_charge,
-    TView<Int, 3, D> block_type_elec_inter_repr_path_distance,
-    TView<Int, 3, D> block_type_elec_intra_repr_path_distance,
-    TView<tmol::score::elec::potentials::ElecGlobalParams<Real>, 1, D>
-        elec_global_params,
+    LJLKElecCtxT<common::TViewBinder<D>::template View, Real, Int> const& c,
     TView<Int, 1, D> shared_compact_block_neighbors,
-    TView<Int, 2, D> rotamer_dispatch_indices,
-    TView<Real, 1, D> score_weights,
     TView<Real, 1, D> output_gradients,
     Int n_valid_rots,
-    TView<Real, 4, D> output,
     TView<tmol::portable::Vec<GradReal, 3>, 2, D> dV_dcoords,
     double* pose_accum,
     bool allow_split_pairs = false,
@@ -172,23 +79,23 @@ auto ljlk_elec_native_forward(
   using Real3 = tmol::portable::Vec<Real, 3>;
   // Pair physics stays in Real; callers may widen only the atomic sum.
   static_assert(sizeof(GradReal) >= sizeof(Real));
-  static_assert(!require_gradient || !rotamer_pairs || weighted);
+  static_assert(!rotamer_pairs || weighted);
   // Rotamer backward only needs coordinate derivatives; its score table is
   // discarded by autograd.
   constexpr bool compute_scores = !require_gradient || !rotamer_pairs;
   using PairScores = tmol::portable::array<Real, compute_scores ? 4 : 0>;
   using Cache = RotamerTileCache<PairScores>;
+  // Only CPU rotamer forward reuses atom scores across candidates.
+  constexpr bool use_cache =
+      D == tmol::Device::CPU && rotamer_pairs && !require_gradient;
 
-  int const n_atoms = rot_coords.size(0);
-  int const n_poses = first_rot_for_block.size(0);
-  int const max_n_blocks = first_rot_for_block.size(1);
+  int const n_poses = c.rot_offset_for_block.size(0);
+  int const max_n_blocks = c.max_n_blocks;
   int const max_n_upper_triangle_inds = score::common::checked_triangular_size(
       max_n_blocks, true, "fused LJ/LK-electrostatics block-pair dispatch");
-  (void)block_ind_for_rot;
 
   int constexpr n_output_scores = weighted ? 1 : 4;
-  int const n_outputs =
-      rotamer_pairs ? rotamer_dispatch_indices.size(1) : n_poses;
+  int const n_outputs = rotamer_pairs ? c.dispatch_indices.size(1) : n_poses;
   LAUNCH_BOX_32_OCC_AS(launch_t, 32);
   CTA_REAL_REDUCE_T_TYPEDEF;
   // CPU workgroup lanes run serially; one lane traverses each tile directly.
@@ -209,7 +116,7 @@ auto ljlk_elec_native_forward(
   // loaders and reductions. Large batches retain their original dispatch.
   int const pair_shards =
       !rotamer_pairs ? common::sphere_overlap::small_pair_partitions(
-                           candidate_capacity, block_type_atom_types.size(1))
+                           candidate_capacity, c.ljlk.atom_types.size(1))
                      : 1;
 #else
   int const pair_shards = 1;
@@ -217,11 +124,11 @@ auto ljlk_elec_native_forward(
 
   auto finalize_pose_scores = [&]() {
     if constexpr (!rotamer_pairs) {
-      if (output.data() == nullptr) return;
+      if (c.output.data() == nullptr) return;
       DeviceOperations<D>::template forall<launch_t>(
           mgr, n_outputs, [=] TMOL_DEVICE_FUNC(int p) {
             for (int term = 0; term < n_output_scores; ++term) {
-              output[term][p][0][0] = Real(pose_accum[term * n_outputs + p]);
+              c.output[term][p][0][0] = Real(pose_accum[term * n_outputs + p]);
             }
           });
     }
@@ -233,63 +140,37 @@ auto ljlk_elec_native_forward(
     constexpr auto pair_mode = decltype(pair_mode_tag)::value;
     constexpr Cache* cache = nullptr;
 #else
-  auto eval_neighbor = ([=](int candidate, Cache* cache = nullptr) {
+  auto eval_neighbor = ([&](int candidate, Cache* cache = nullptr) {
     constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
     int const pair_shard = 0;
 #endif
     Real derivative_scale = 1;
     if (require_gradient && rotamer_pairs) {
       derivative_scale = output_gradients[candidate];
+      if (derivative_scale == 0) return;
     }
-    int pose_ind;
-    int rot_ind1;
-    int rot_ind2;
-    int block_ind1;
-    int block_ind2;
-    // A normal branch is intentional here. NVCC rejects first capture of a
-    // view from an extended device lambda inside constexpr-if; rotamer_pairs
-    // is a template constant, so optimized code still contains one path.
+    common::BlockPair pair;
     if (rotamer_pairs) {
-      pose_ind = rotamer_dispatch_indices[0][candidate];
-      rot_ind1 = rotamer_dispatch_indices[1][candidate];
-      rot_ind2 = rotamer_dispatch_indices[2][candidate];
-    } else if (pair_mode == common::TilePairMode::Intra) {
-      pose_ind = candidate / max_n_blocks;
-      block_ind1 = candidate % max_n_blocks;
-      block_ind2 = block_ind1;
-      rot_ind1 = rot_offset_for_block[pose_ind][block_ind1];
-      rot_ind2 = rot_ind1;
-    } else {
-      pose_ind = candidate / max_n_upper_triangle_inds;
-      auto const pair = common::upper_triangle_inds_from_linear_index(
-          candidate % max_n_upper_triangle_inds, max_n_blocks + 1);
-      block_ind1 = common::get<0>(pair);
-      block_ind2 = common::get<1>(pair) - 1;
-      rot_ind1 = rot_offset_for_block[pose_ind][block_ind1];
-      rot_ind2 = rot_offset_for_block[pose_ind][block_ind2];
-    }
-    if (!rotamer_pairs && pair_mode == common::TilePairMode::Inter
-        && block_ind1 == block_ind2)
-      return;
-
-    int const block_type1 =
-        rot_ind1 < 0 ? -1 : block_type_ind_for_rot[rot_ind1];
-    int const block_type2 =
-        rot_ind2 < 0 ? -1 : block_type_ind_for_rot[rot_ind2];
-    if (block_type1 < 0 || block_type2 < 0) {
-      // Sparse forward owns an uninitialized output slot. Backward has no
-      // score storage, and whole-pose output is already zeroed.
-      if (rotamer_pairs && compute_scores) {
-        DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
-            [&](int tid) {
-              if (tid == 0) output[0][0][0][candidate] = 0;
-            });
+      if (!pair.load_sparse(c, candidate)) {
+        // Sparse forward owns an uninitialized output slot for padded pairs.
+        if (compute_scores) {
+          DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
+              [&](int tid) {
+                if (tid == 0) c.output[0][0][0][candidate] = 0;
+              });
+        }
+        return;
       }
-      return;
-    }
-    if (rotamer_pairs) {
-      block_ind1 = block_ind_for_rot[rot_ind1];
-      block_ind2 = block_ind_for_rot[rot_ind2];
+    } else if (pair_mode == common::TilePairMode::Intra) {
+      int const block = candidate % max_n_blocks;
+      if (!pair.load_pose(c, candidate / max_n_blocks, block, block)) return;
+    } else {
+      auto const indices = common::upper_triangle_inds_from_linear_index(
+          candidate % max_n_upper_triangle_inds, max_n_blocks + 1);
+      int const b1 = common::get<0>(indices), b2 = common::get<1>(indices) - 1;
+      if (pair_mode == common::TilePairMode::Inter && b1 == b2) return;
+      if (!pair.load_pose(c, candidate / max_n_upper_triangle_inds, b1, b2))
+        return;
     }
 
     SHARED_MEMORY union shared_mem_union {
@@ -298,74 +179,37 @@ auto ljlk_elec_native_forward(
       CTA_REAL_REDUCE_T_VARIABLE;
     } shared;
 
-    common::BlockPair const pair{
-        pose_ind,
-        block_ind1,
-        block_ind2,
-        rot_ind1,
-        rot_ind2,
-        block_type1,
-        block_type2};
-    ScoringData<Real> data{};
-    common::count_pair::prepare<DeviceOperations, D, score_nt>(
-        pair,
-        data,
-        shared.m,
-        rot_coord_offset,
-        block_type_n_atoms,
-        block_type_n_interblock_bonds,
-        block_type_atoms_forming_chemical_bonds,
-        pose_stack_near_blocks,
-        pose_stack_inter_block_bondsep);
-    bind_ljlk_elec_tiles(data, shared.m);
+    using Data = LJLKElecScoringData<Real, int32_t>;
+    Data data{};
+    tmol::portable::array<Real, n_output_scores> totals{};
+    prepare_ljlk_elec_pair<DeviceOperations, D, score_nt>(
+        c, pair, data, shared.m, {});
 #ifndef __NVCC__
-    if (cache) {
-      if (block_ind1 == block_ind2 || data.r1.n_atoms > tile_size
+    if (use_cache && cache) {
+      if (pair.block1 == pair.block2 || data.r1.n_atoms > tile_size
           || data.r2.n_atoms > tile_size)
         cache = nullptr;
       else
         cache->prepare(
-            pair, rot_coords, data.r2.rot_coord_offset, data.r2.n_atoms);
+            pair, c.rot_coords, data.r2.rot_coord_offset, data.r2.n_atoms);
     }
 #endif
-    data.pose_ind = pose_ind;
-    data.output_ind = candidate;
-    data.ljlk_global_params = ljlk_global_params[0];
-    data.elec_global_params = elec_global_params[0];
-
-    auto load_tile = [=] TMOL_DEVICE_FUNC(
-                         int,
+    auto load_tile = [&](int,
                          int start,
                          int count,
                          LJLKElecSingleResData<Real, int32_t>& res,
                          int const* conn_ats) {
       load_ljlk_elec_tile<DeviceOperations, D, score_nt, tile_size>(
-          res,
-          conn_ats,
-          start,
-          count,
-          rot_coords,
-          block_type_atom_types,
-          block_type_partial_charge,
-          block_type_ljlk_path_distance,
-          block_type_elec_inter_repr_path_distance);
+          c, res, conn_ats, start, count);
     };
 
-    auto eval_pairs = ([=] TMOL_DEVICE_FUNC(
-                           ScoringData<Real>& data,
-                           int start1,
-                           int start2,
-                           bool intra) {
-      bool const crossover_3full =
-          block_type_all_atoms_ligand_typed[data.r1.block_type]
-          && block_type_all_atoms_ligand_typed[data.r2.block_type];
+    auto eval_pairs = ([&](Data& data, int start1, int start2, bool intra) {
       Real const cutoff2 = ljlk_elec_cutoff2(data);
-      auto pair_score = ([=] TMOL_DEVICE_FUNC(
-                             int pair_start1,
+      auto pair_score = ([&](int pair_start1,
                              int pair_start2,
                              int atom1,
                              int atom2,
-                             ScoringData<Real> const& pair_data) {
+                             Data const& pair_data) {
         Real3 const delta = coord_from_shared(pair_data.r1.coords, atom1)
                             - coord_from_shared(pair_data.r2.coords, atom2);
         Real const dist2 = delta.squaredNorm();
@@ -378,21 +222,18 @@ auto ljlk_elec_native_forward(
                 atom1,
                 atom2,
                 intra,
-                crossover_3full,
                 pair_data,
                 dist2,
                 dist,
-                ljlk_type_params,
-                block_type_ljlk_path_distance,
-                block_type_elec_intra_repr_path_distance);
-        if (require_gradient && dist != 0) {
+                c);
+        if (require_gradient) {
           common::add_pair_gradient<weighted, false, D, GradReal>(
               pair_data.r1.rot_coord_offset + pair_start1 + atom1,
               pair_data.r2.rot_coord_offset + pair_start2 + atom2,
               dist,
               delta,
               result.derivative,
-              score_weights,
+              c.score_weights,
               dV_dcoords,
               derivative_scale);
         }
@@ -404,61 +245,50 @@ auto ljlk_elec_native_forward(
       auto evaluate = ([&](int tid) {
         int const score_tid = tid + pair_shard * score_nt;
         int const score_stride = score_nt * pair_shards;
-        auto score =
-            [&](int row, int col, int i, int j, ScoringData<Real> const& tile) {
-              if (cache && cache->reuse[j]) return cache->scores[i][j];
-              auto result = pair_score(row, col, i, j, tile);
-              if (cache) cache->scores[i][j] = result;
-              return result;
-            };
+        auto score = [&](int row, int col, int i, int j, Data const& tile) {
+          if (use_cache && cache && cache->reuse[j]) return cache->scores[i][j];
+          auto result = pair_score(row, col, i, j, tile);
+          if (use_cache && cache) cache->scores[i][j] = result;
+          return result;
+        };
         auto const scores = common::evaluate_atom_pairs<tile_size, PairScores>(
             score_tid, score_stride, start1, start2, intra, data, score);
-        if constexpr (!require_gradient || !rotamer_pairs) {
+        if constexpr (compute_scores) {
           if constexpr (weighted) {
-            data.total_weighted +=
-                score_weights[0] * scores[0] + score_weights[1] * scores[1]
-                + score_weights[2] * scores[2] + score_weights[3] * scores[3];
+            totals[0] += c.score_weights[0] * scores[0]
+                         + c.score_weights[1] * scores[1]
+                         + c.score_weights[2] * scores[2]
+                         + c.score_weights[3] * scores[3];
           } else {
-            data.total_ljatr += scores[0];
-            data.total_ljrep += scores[1];
-            data.total_lk += scores[2];
-            data.total_elec += scores[3];
+#pragma unroll
+            for (int t = 0; t < totals.size(); ++t) totals[t] += scores[t];
           }
         }
       });
       DeviceOperations<D>::template for_each_in_workgroup<score_nt>(evaluate);
     });
-    auto eval_inter =
-        ([=] TMOL_DEVICE_FUNC(ScoringData<Real>& data, int start1, int start2) {
-          eval_pairs(data, start1, start2, false);
-        });
-
-    auto eval_intra =
-        ([=] TMOL_DEVICE_FUNC(ScoringData<Real>& data, int start1, int start2) {
-          eval_pairs(data, start1, start2, true);
-        });
-
-    // Explicit captures avoid NVCC first-capture inside constexpr-if.
-    auto store_energies =
-        ([=, pose_accum = pose_accum, n_outputs = n_outputs] TMOL_DEVICE_FUNC(
-             ScoringData<Real>& data, shared_mem_union& sm) {
-          if constexpr (!require_gradient || !rotamer_pairs) {
-            auto reduce = ([&](int tid) {
-              store_score_totals<
-                  weighted,
-                  rotamer_pairs,
-                  DeviceOperations,
-                  D,
-                  score_nt>(tid, data, sm, output, pose_accum, n_outputs);
-            });
-            DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
-                reduce);
-          }
-        });
 
     common::tile_evaluate_rot_pair<DeviceOperations, D, tile_size, pair_mode>(
-        pair, data, shared.m, load_tile, eval_inter, eval_intra);
-    store_energies(data, shared);
+        pair, data, shared.m, load_tile, eval_pairs);
+    if (compute_scores) {
+      // Every lane participates. Only lane zero writes the reduced score.
+      auto reduce = [&](int tid) {
+        auto const values =
+            common::reduce_pair_scores<DeviceOperations, D, score_nt>(
+                totals, shared, {});
+        if (tid != 0) return;
+        if (rotamer_pairs) {
+          c.output[0][0][0][candidate] = values[0];
+        } else {
+          // Accumulate pose scores in double and round once at the end.
+#pragma unroll
+          for (int t = 0; t < n_output_scores; ++t)
+            accumulate<D, double>::add(
+                pose_accum[t * n_outputs + pair.pose], double(values[t]));
+        }
+      };
+      DeviceOperations<D>::template for_each_in_workgroup<score_nt>(reduce);
+    }
   });
 
 #ifdef __NVCC__
@@ -527,14 +357,33 @@ auto ljlk_elec_native_forward(
       DeviceOperations<D>::template foreach_workgroup<launch_t>(
           mgr, n_outputs, eval_neighbor);
     } else {
+      bool const wide = common::detail::multi_tile_rotamers(c);
+      auto reuse = [=] TMOL_DEVICE_FUNC(int i) {
+        auto const reach = max(
+            c.ljlk.global_params[0].max_dis, c.elec.global_params[0].max_dis);
+        auto changed = [&](int, int old, int now, int j) {
+          return common::detail::same_xyz(
+                     c.rot_coords[old + j], c.rot_coords[now + j])
+                     ? -1
+                     : j;
+        };
+        if (!common::detail::unchanged_interactions(c, i, reach, changed))
+          return false;
+        DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
+            [&](int tid) {
+              if (!tid) c.output[0][0][0][i] = c.output[0][0][0][i - 1];
+            });
+        return true;
+      };
 #ifdef __NVCC__
-      DeviceOperations<D>::template foreach_independent_workgroup<launch_t>(
-          mgr, n_outputs, eval_neighbor);
+      common::detail::launch_rotamer_pairs<DeviceOperations, D, launch_t>(
+          mgr, n_outputs, wide, eval_neighbor, reuse);
 #else
       DeviceOperations<D>::foreach_independent_range(
           n_outputs, [&](int begin, int end) {
             Cache cache;
-            for (int i = begin; i < end; ++i) eval_neighbor(i, &cache);
+            for (int i = begin; i < end; ++i)
+              if (!wide || i == begin || !reuse(i)) eval_neighbor(i, &cache);
           });
 #endif
     }

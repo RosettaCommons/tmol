@@ -3,7 +3,6 @@ from tmol._load_ext import _load_bridge
 _bridge = _load_bridge()
 
 _forward_kin_op = _bridge.kin_forward
-_forward_only_op = _bridge.kin_forward_only
 _forward_with_ht_op = _bridge.kin_forward_with_ht
 _kin_deriv_op = _bridge.kin_deriv
 _inverse_kin = _bridge.kin_inverse
@@ -33,28 +32,11 @@ def _calculate_ff_edge_delays(*tensors):
     return _bridge.kin_stencil(5, list(tensors), 0, 0)
 
 
-def _get_jump_atom_indices(*tensors):
-    return _bridge.kin_stencil(6, list(tensors), 0, 0)
-
-
 def _get_block_parent_connectivity_from_toposort(*tensors):
     return _bridge.kin_stencil(7, list(tensors), 0, 0)[0]
 
 
-def _get_kinforest_scans_from_stencils(max_n_atoms, t0, t1, t2, t3, max_delay, *rest):
-    return _bridge.kin_stencil(
-        8, [t0, t1, t2, t3, *rest], int(max_n_atoms), int(max_delay)
-    )
-
-
-_get_kinforest_scans_from_stencils2 = _get_kinforest_scans_from_stencils
-
-
 def _minimizer_map_from_movemap(kinforest_id, max_n_atoms, *rest):
-    pre = list(rest[:12])
-    flags = rest[12:18]
-    post = list(rest[18:])
-    mask = sum((1 << i) for i, flag in enumerate(flags) if flag)
-    return _bridge.kin_stencil(9, [kinforest_id, *pre, *post], int(max_n_atoms), mask)[
-        0
-    ]
+    mask = sum(1 << i for i, flag in enumerate(rest[12:18]) if flag)
+    tensors = [kinforest_id, *rest[:12], *rest[18:]]
+    return _bridge.kin_stencil(9, tensors, int(max_n_atoms), mask)[0]

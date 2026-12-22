@@ -315,8 +315,7 @@ void bonded_rotamer(
                   out{&values[0][entry], values.stride(0), gradient, {}, false};
               tables.evaluate_cpu_cached(coords, a, b, out, cache);
               for (int ch = 0; ch < Tables::channels; ++ch) {
-                if (out.scores[ch] != 0)
-                  values[0][entry + ch * values.stride(0)] += out.scores[ch];
+                if (out.scores[ch] != 0) values[ch][entry] += out.scores[ch];
               }
             }
           });

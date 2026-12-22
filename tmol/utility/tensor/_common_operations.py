@@ -3,94 +3,9 @@ from collections.abc import Sequence
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
-from tmol_core.array import exclusive_cumsum
 from tmol.types._torch import Tensor
-from tmol.types._functional import _validate_args
 
 IntTensor1D = Tensor[torch.int32][:] | Tensor[torch.int64][:]
-IntTensor2D = Tensor[torch.int32][:, :] | Tensor[torch.int64][:, :]
-RepeatCount = int | torch.Tensor
-
-
-@_validate_args
-def _stretch(t: IntTensor1D, count: RepeatCount) -> IntTensor1D:
-    """Repeat each element of a one-dimensional integer tensor.
-
-    Args:
-        t: Values to repeat.
-        count: Number of repeats, as an integer or scalar integer tensor.
-
-    Returns:
-        A flattened tensor with each input element repeated ``count`` times.
-    """
-    return t.repeat(count).view(count, -1).permute(1, 0).contiguous().view(-1)
-
-
-@_validate_args
-def _stretch2(t: IntTensor2D, count: RepeatCount) -> IntTensor2D:
-    """Repeat each element along the second dimension of an integer tensor.
-
-    Args:
-        t: Two-dimensional values to repeat.
-        count: Number of repeats, as an integer or scalar integer tensor.
-
-    Returns:
-        A tensor with each row element repeated ``count`` times.
-    """
-    return (
-        t.repeat(1, count)
-        .view(t.shape[0], count, -1)
-        .permute(0, 2, 1)
-        .contiguous()
-        .view(t.shape[0], -1)
-    )
-
-
-@_validate_args
-def _exclusive_cumsum1d(inds: IntTensor1D) -> IntTensor1D:
-    """Compute an exclusive prefix sum over a one-dimensional integer tensor.
-
-    Args:
-        inds: Values to accumulate.
-
-    Returns:
-        Same-shaped prefix sums where each value is the sum of preceding
-        elements. An empty input remains empty.
-    """
-    return exclusive_cumsum(inds)
-
-
-@_validate_args
-def _exclusive_cumsum2d(inds: IntTensor2D) -> IntTensor2D:
-    """Compute exclusive prefix sums along each row of an integer tensor.
-
-    Args:
-        inds: Values to accumulate along dimension one.
-
-    Returns:
-        Same-shaped row-wise prefix sums where each value is the sum of
-        preceding columns. Zero-width inputs remain zero-width.
-    """
-    return exclusive_cumsum(inds)
-
-
-@_validate_args
-def _exclusive_cumsum2d_and_totals(
-    inds: IntTensor2D,
-) -> (
-    tuple[Tensor[torch.int32][:, :], Tensor[torch.int32][:]]
-    | tuple[Tensor[torch.int64][:, :], Tensor[torch.int64][:]]
-):
-    """Compute row-wise exclusive prefix sums and inclusive row totals.
-
-    Args:
-        inds: Values to accumulate along dimension one.
-
-    Returns:
-        The same-shaped exclusive prefix sums and the sum of each row. A
-        zero-width row has a total of zero.
-    """
-    return exclusive_cumsum(inds, return_totals=True)
 
 
 def _print_row_numbered_tensor(tensor: torch.Tensor) -> None:

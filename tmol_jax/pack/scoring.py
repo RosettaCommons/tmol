@@ -17,8 +17,6 @@ from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     ONE_BODY_CHANNEL_NAMES,
-    NATIVE_SCORES,
-    PAIR_LAYOUTS,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
@@ -37,27 +35,16 @@ from tmol_jax._ffi import (
 )
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
-from tmol_jax.score._native import fixed_params, hbond_neighbor_reach, workspace_sizes
+from tmol_jax.score._native import cast_float_params, fixed_params, workspace_sizes
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
+    DunbrackEnergyTerm,
+    dunbrack_dimensions,
     na_packed_state,
-    prepare_hbond,
     prepare_nonbonded,
-    water_inputs,
 )
 
 _S = jax.ShapeDtypeStruct
-_PRECISE_TARGETS = frozenset(
-    (
-        "tmol_rotamer_backbone_precise",
-        *(
-            f"tmol_rotamer_{key}_precise"
-            for key, layout in PAIR_LAYOUTS.items()
-            if layout == "elec"
-        ),
-        "tmol_rotamer_nonbonded_weighted_precise",
-    )
-)
 _PAIR_TYPES = tuple(ScoreType[name] for name in FUSED_PAIR_CHANNEL_NAMES)
 _ONE_BODY_TYPES = frozenset(ScoreType[name] for name in ONE_BODY_CHANNEL_NAMES)
 
@@ -69,14 +56,6 @@ def _ffi_attrs(op=0, reach=None, extra=None):
     if extra:
         attrs.update(extra)
     return attrs
-
-
-def _resolve_precise(target, coords, workspace=None):
-    if target in _PRECISE_TARGETS:
-        if coords.dtype == jnp.float32:
-            return target, workspace_sizes(target, (coords.shape[0],), 32)
-        return target.removesuffix("_precise"), workspace
-    return target, workspace
 
 
 def validate_rotamer_context(pose, rotamers):
@@ -181,7 +160,6 @@ def _evaluate(
     backward=False,
     workspace=None,
 ):
-    target, workspace = _resolve_precise(target, coords, workspace)
     operands = (coords, *parameters, indices, *((weights,) if backward else ()))
     out = _S(coords.shape if backward else (channels, indices.shape[1]), coords.dtype)
     outputs = out if workspace is None else (out, _S((workspace[backward],), jnp.uint8))
@@ -204,11 +182,6 @@ def coordinate_vjp(coords, parameters, evaluate):
     return value(coords, *fixed_params(parameters, coords.dtype))
 
 
-_GRADIENT_SCRATCH = frozenset(
-    f"tmol_rotamer_{key}" for key, spec in NATIVE_SCORES.items() if spec.always_gradient
-)
-
-
 class _SparseScore(NamedTuple):
     """Native sparse call shared by spatial and connected rotamer pairs."""
 
@@ -218,26 +191,54 @@ class _SparseScore(NamedTuple):
     reach: float = 0.0
     block_shape: tuple | None = None
     uses_waters: bool = False
+    precise_gradient: bool = False
+    always_gradient: bool = False
 
-    def workspace(self, coords):
+    @classmethod
+    def fused(cls, params, weights, reach, gpu):
+        return cls(
+            "tmol_rotamer_nonbonded_weighted",
+            1,
+            (*params, weights),
+            reach,
+            precise_gradient=gpu,
+        )
+
+    @classmethod
+    def pair(cls, term, params, reach, block_shape, gpu):
+        spec = term._native
+        return cls(
+            term._rotamer_target,
+            len(term.score_types()),
+            params,
+            reach,
+            None if spec.family == "atom_pair" else block_shape,
+            uses_waters=spec.family == "lk_ball",
+            precise_gradient=gpu and spec.charged,
+        )
+
+    def target_and_workspace(self, coords):
+        if self.precise_gradient and coords.dtype == jnp.float32:
+            target = self.target + "_precise"
+            return target, workspace_sizes(target, (coords.shape[0],), 32)
         if self.block_shape is not None:
-            return workspace_sizes(
+            return self.target, workspace_sizes(
                 self.target,
                 (*self.block_shape, coords.shape[0]),
                 coords.dtype.itemsize * 8,
             )
-        if self.target in _GRADIENT_SCRATCH:
-            return (coords.size * coords.dtype.itemsize, 0)
-        return None
+        if self.always_gradient:
+            return self.target, (coords.size * coords.dtype.itemsize, 0)
+        return self.target, None
 
     def eager(self, coords, indices, waters):
-        operands = (coords, *_cast_float_params(self.parameters, coords.dtype), indices)
+        operands = (coords, *cast_float_params(self.parameters, coords.dtype), indices)
         if self.uses_waters and waters is not None:
             # Streaming pages can share the waters generated for all conformers.
             operands += (waters,)
             target, scratch, op = self.target, (_S((0,), np.uint8),), 3
         else:
-            target, ws = _resolve_precise(self.target, coords, self.workspace(coords))
+            target, ws = self.target_and_workspace(coords)
             scratch = () if ws is None else (_S((int(ws[0]),), np.uint8),)
             op = 0
         return dlpack_call_ffi(
@@ -250,7 +251,7 @@ class _SparseScore(NamedTuple):
 
 
 def _sparse_values(coords, state, indices):
-    workspace = state.workspace(coords)
+    target, workspace = state.target_and_workspace(coords)
     return coordinate_vjp(
         coords,
         (*state.parameters, indices),
@@ -259,7 +260,7 @@ def _sparse_values(coords, state, indices):
             args[:-1],
             args[-1],
             w,
-            target=state.target,
+            target=target,
             channels=state.channels,
             reach=state.reach,
             backward=backward,
@@ -268,62 +269,16 @@ def _sparse_values(coords, state, indices):
     )
 
 
-def _rot_common(rot):
-    return (
-        rot.coord_offset_for_rot,
-        rot.block_ind_for_rot,
-        rot.pose_for_rot,
-        rot.block_type_ind_for_rot,
-        rot.first_rot_block_type,
-        rot.rot_offset_for_block,
-    )
-
-
-def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
-    common = _rot_common(rotamers)
-    if weights is not None:
-        st = prepare_nonbonded(pose, term.param_db, soft_repulsive=term.soft_repulsive)
-        tgt = "tmol_rotamer_nonbonded_weighted" + (
-            "_precise" if pose.device.platform == "gpu" else ""
+def _prepare_pair(pose, rotamers, term, *, fused=(), weights=None):
+    gpu = pose.device.platform == "gpu"
+    if fused:
+        state = prepare_nonbonded(pose, fused, rotamers=rotamers)
+        return _SparseScore.fused(
+            state.parameters, jnp.asarray(weights, pose.coords.dtype), state.reach, gpu
         )
-        return _SparseScore(
-            tgt,
-            1,
-            (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
-            st.reach,
-        )
-    params, reach, _ = term.setup_for_pose_stack(pose)
-    target = term._rotamer_target
-    if pose.device.platform == "gpu" and target + "_precise" in _PRECISE_TARGETS:
-        target += "_precise"
-    return _SparseScore(target, len(term.score_types()), (*common, *params[5:]), reach)
-
-
-def _prepare_hbond(pose, rotamers, term):
-    params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
-    return _SparseScore(
-        term._rotamer_target,
-        len(term.score_types()),
-        params,
-        hbond_neighbor_reach(),
-        rotamers.first_rot_block_type.shape,
-    )
-
-
-def _prepare_lk_ball(pose, rotamers, term):
-    params, reach, _ = term.setup_for_pose_stack(pose)
-    return _SparseScore(
-        term._rotamer_target,
-        len(term.score_types()),
-        (
-            *water_inputs(rotamers),
-            *params[5:],
-            rotamers.block_type_ind_for_rot,
-            rotamers.group_for_block,
-        ),
-        reach,
-        rotamers.first_rot_block_type.shape,
-        uses_waters=True,
+    params, reach = term._pair_parameters(pose, rotamers)
+    return _SparseScore.pair(
+        term, params, reach, rotamers.first_rot_block_type.shape, gpu
     )
 
 
@@ -349,8 +304,15 @@ def _prepare_backbone(pose, rotamers, term, *, movable=()):
         rotamers.group_for_block,
         *movable,
     )
-    tgt = term._rotamer_target + ("_precise" if pose.device.platform == "gpu" else "")
-    return _SparseScore(tgt, len(term.score_types()), params), indices
+    return (
+        _SparseScore(
+            term._rotamer_target,
+            len(term.score_types()),
+            params,
+            precise_gradient=pose.device.platform == "gpu",
+        ),
+        indices,
+    )
 
 
 def _connected_candidates(pose, rotamers):
@@ -375,7 +337,7 @@ def _connected_candidates(pose, rotamers):
 
 
 def _prepare_bonded(pose, rotamers, term, *, tables, candidates, movable=()):
-    params, _ = tables
+    params = tables.parameters
     owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
@@ -403,7 +365,7 @@ def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
         rotamers.block_type_ind_for_rot,
         rotamers.n_rots_for_block,
     )
-    count_params = _cast_float_params(params, rotamers.coords.dtype)
+    count_params = cast_float_params(params, rotamers.coords.dtype)
     target = f"tmol_{term._term_key}_rotamer_topology"
     # Rotamer counts vary with the coordinates at each packing step.
     # Run the existing handlers eagerly without compiling each new shape.
@@ -434,6 +396,7 @@ def _prepare_connection(pose, rotamers, term, *, tables, movable=()):
             term._rotamer_target,
             len(term.score_types()),
             (*params, identities, *movable),
+            always_gradient=term._native.always_gradient,
         ),
         indices,
     )
@@ -471,8 +434,8 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
 
 
 def _dunbrack_target_ws(coords, params, precise):
-    target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
-    dims = (params[0].size, params[24].shape[1])
+    target, ws_target = DunbrackEnergyTerm._rotamer_target, DunbrackEnergyTerm._target
+    dims = dunbrack_dimensions(params)
     if precise and coords.dtype == jnp.float32:
         target += "_precise"
         ws_target += "_precise"
@@ -639,9 +602,6 @@ def _residue_values(coords, state):
 # Only the adapter functions are local. Channel order and spatial eligibility
 # come from the same term and plan as whole-pose scoring.
 _EXECUTION = {
-    "atom_pair": (_prepare_nonbonded, _sparse_values),
-    "hbond": (_prepare_hbond, _sparse_values),
-    "lk_ball": (_prepare_lk_ball, _sparse_values),
     "bonded": (_prepare_bonded, sparse_bonded_scores),
     "backbone_torsion": (_prepare_backbone, sparse_bonded_scores),
     "connection": (_prepare_connection, sparse_bonded_scores),
@@ -650,17 +610,6 @@ _EXECUTION = {
     "constraint": (_prepare_constraints, sparse_constraint_scores),
     "residue": (_prepare_residue_values, _residue_values),
 }
-
-
-def _cast_float_params(params, dtype):
-    return tuple(
-        (
-            p.astype(dtype)
-            if (jnp.issubdtype(p.dtype, jnp.floating) and p.dtype != dtype)
-            else p
-        )
-        for p in params
-    )
 
 
 def _cached_diag(poses, diag_cache):
@@ -700,7 +649,7 @@ def _eval_entry_raw_eager(
         rots = params[0].shape[0]
         vals = dlpack_call_ffi(
             target,
-            (coords, *_cast_float_params(params, coords.dtype)),
+            (coords, *cast_float_params(params, coords.dtype)),
             _S((3, rots), coords.dtype),
             scratch=(_S((int(ws[0]),), np.uint8), _S((3, rots), np.int32)),
             attrs=_ffi_attrs(0),
@@ -710,7 +659,7 @@ def _eval_entry_raw_eager(
         params, attrs_items, poses = state
         vals = dlpack_call_ffi(
             "tmol_rotamer_na_torsion",
-            (coords, *_cast_float_params(params, coords.dtype)),
+            (coords, *cast_float_params(params, coords.dtype)),
             _S((2, params[0].shape[0]), coords.dtype),
             attrs=_ffi_attrs(0, extra=dict(attrs_items)),
         )
@@ -798,13 +747,16 @@ class RotamerScorer:
                         "Block-pair and rotamer scoring require registered terms. "
                         f"Use whole-pose scoring for {type(term).__name__}."
                     )
-                key = term._term_key
-                if fused and key == "elec":
+                if fused and term is fused[1]:
                     continue
-                prepare, evaluate = _EXECUTION[term._execution_family]
+                if term._native and term._native.pair_layout:
+                    prepare, evaluate = _prepare_pair, _sparse_values
+                else:
+                    prepare, evaluate = _EXECUTION[term._execution_family]
                 provided = tuple(term.score_types_provided())
                 opts = {}
-                if fused and key == "ljlk":
+                if fused and term is fused[0]:
+                    opts["fused"] = fused
                     opts["weights"] = tuple(
                         score_function.get_weight(st) for st in _PAIR_TYPES
                     )
@@ -965,7 +917,7 @@ class RotamerScorer:
                         state.target,
                         (
                             coords,
-                            *_cast_float_params(state.parameters, coords.dtype),
+                            *cast_float_params(state.parameters, coords.dtype),
                             empty_cand,
                         ),
                         _S((coords.shape[0], 4, 3), coords.dtype),

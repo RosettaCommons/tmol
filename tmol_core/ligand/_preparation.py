@@ -9,6 +9,7 @@ from tmol_core.chemical.default import default_patched_chemical_database
 import hashlib
 import itertools
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Optional
 
@@ -54,6 +55,7 @@ from tmol_core.ligand._structure_to_smiles import ligand_smiles_from_atom_array
 from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 from tmol_core.ligand._polymer_profile import _na_base_reference
 from tmol_core.ligand._rotamer_reference import _cached_profiles
+from tmol_core.ligand.execution import ConformerExecution
 
 logger = logging.getLogger(__name__)
 
@@ -1924,7 +1926,7 @@ def prepare_ligands(  # noqa: C901
     input_hydrogen_names: bool = True,
     return_fragment_definitions: bool = False,
     return_cut_partners: bool = False,
-    conformer_execution=None,
+    conformer_execution: ConformerExecution | None = None,
 ) -> tuple:
     """Detect, prepare, and register all non-standard residues.
 
@@ -2487,8 +2489,8 @@ def prepare_ligand_from_cif(
     seed: int | None = None,
     param_db: Optional[ParameterDatabase] = None,
     strict_atom_types: bool = False,
-    conformer_execution=None,
-    atom_array_reader=None,
+    conformer_execution: ConformerExecution | None = None,
+    atom_array_reader: Callable[[str], struc.AtomArray] | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a CIF file and inject it into a database.
 
@@ -2528,7 +2530,7 @@ def prepare_ligand_from_smiles(
     param_db: Optional[ParameterDatabase] = None,
     strict_atom_types: bool = False,
     protonate: bool = True,
-    conformer_execution=None,
+    conformer_execution: ConformerExecution | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a SMILES string and inject it into a database.
 
@@ -2685,7 +2687,7 @@ def prepare_ligand_from_mol2(
     seed: int | None = None,
     param_db: Optional[ParameterDatabase] = None,
     strict_atom_types: bool = False,
-    conformer_execution=None,
+    conformer_execution: ConformerExecution | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a Tripos mol2 file and inject it.
 

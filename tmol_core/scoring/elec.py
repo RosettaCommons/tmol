@@ -7,12 +7,15 @@ NumPy array; frontends own device materialization and topology-aware caching.
 import math
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from .count_pair import electrostatic_distances
+from .radial import AtomPairPreparation
 from typing import TypeAlias
 
+import attr
 import numpy as np
 
 PartialChargeTable: TypeAlias = Mapping[str, Mapping[str, Mapping[str, float]]]
@@ -262,118 +265,120 @@ class ElecBlockGeometry:
     intra: np.ndarray
 
 
-@dataclass(frozen=True)
-class ElecBlockParameters:
-    charges: np.ndarray
-    geometry: ElecBlockGeometry
-    rosetta_typed: frozenset
-
-
-@dataclass(frozen=True)
-class PackedElecParameters:
-    charges: np.ndarray
-    inter: np.ndarray | None
-    intra: np.ndarray | None
-    all_ligand_typed: np.ndarray | None
-    global_parameters: np.ndarray | None = None
-
-
-def prepare_elec_block(
-    block_type, charges, representatives, rosetta_typed, previous=None
-):
-    """Combine validated charge rows with chemistry and parameter-owned geometry.
-
-    A previous geometry may be reused only when both representative indices and
-    the generic/canonical atom-type convention match. Charges are always fresh.
-    """
-    rosetta_typed = frozenset(rosetta_typed)
-    if (
-        previous is not None
-        and previous.rosetta_typed == rosetta_typed
-        and np.array_equal(representatives, previous.geometry.representatives)
-    ):
-        geometry = previous.geometry
-    else:
-        inter, intra = electrostatic_distances(
-            block_type, representatives, rosetta_typed
-        )
-        geometry = ElecBlockGeometry(representatives, inter, intra)
-    return ElecBlockParameters(charges, geometry, rosetta_typed)
-
-
-def pack_elec_parameters(
-    block_types,
-    block_parameters,
-    max_n_atoms,
-    *,
-    include_geometry=True,
-    include_ligand_flags=True,
-):
-    """Pack native electrostatic rows with the canonical zero-padding convention.
-
-    Adapters retaining unchanged device geometry or flags may omit those host
-    allocations. All physical atom axes and ligand flags are prepared here.
-    """
-    if len(block_parameters) != len(block_types):
-        raise ValueError("electrostatic parameter rows must match block types")
-    n_types = len(block_types)
-    charges = np.zeros((n_types, max_n_atoms), dtype=np.float32)
-    shape = (n_types, max_n_atoms, max_n_atoms)
-    inter = np.zeros(shape, dtype=np.int32) if include_geometry else None
-    intra = np.zeros(shape, dtype=np.int32) if include_geometry else None
-    for i, (block, params) in enumerate(zip(block_types, block_parameters)):
-        charges[i, : block.n_atoms] = params.charges
-        if include_geometry:
-            inter[i, : block.n_atoms, : block.n_atoms] = params.geometry.inter
-            intra[i, : block.n_atoms, : block.n_atoms] = params.geometry.intra
-    ligand = (
-        np.asarray(
-            [
-                all(atom.atom_type not in params.rosetta_typed for atom in block.atoms)
-                for block, params in zip(block_types, block_parameters)
-            ],
-            dtype=np.int32,
-        )
-        if include_ligand_flags
-        else None
+def pack_elec_charges(block_types, charges, rosetta_typed, max_n_atoms):
+    """Zero-padded charge rows and all-ligand-typed flags in block order."""
+    packed = np.zeros((len(block_types), max_n_atoms), dtype=np.float32)
+    for i, (block, row) in enumerate(zip(block_types, charges)):
+        packed[i, : block.n_atoms] = row
+    ligand = np.asarray(
+        [
+            all(atom.atom_type not in rosetta_typed for atom in block.atoms)
+            for block in block_types
+        ],
+        dtype=np.int32,
     )
-    return PackedElecParameters(charges, inter, intra, ligand)
+    return packed, ligand
 
 
-def prepare_electrostatic_parameters(
-    block_types,
-    max_n_atoms,
-    database,
-    rosetta_typed,
-    *,
-    charge_overrides=None,
-    chem_db=None,
-):
-    """Resolve complete native electrostatic tables from one parameter database.
+_GEOMETRY = WeakIdentityLRU(capacity=4096)
+_CHARGES = WeakIdentityLRU(capacity=4096)
+_PACKED_GEOMETRY = WeakIdentityLRU(capacity=8)
 
-    ``charge_overrides`` optionally supplies one atom-name mapping or None per
-    block type. Missing rows, invalid representatives, compound variants and
-    non-finite overrides use the same lookup and validation as individual blocks.
-    """
-    if charge_overrides is None:
-        charge_overrides = (None,) * len(block_types)
-    if len(charge_overrides) != len(block_types):
-        raise ValueError("charge overrides must match block types")
-    charges = partial_charge_table(database)
-    representatives = count_pair_table(database)
-    rosetta_typed = frozenset(rosetta_typed)
-    blocks = [
-        prepare_elec_block(
-            block,
-            partial_charges_for_block(
-                block, charges, overrides=override, chem_db=chem_db
-            ),
-            representative_mapping_for_block(block, representatives),
-            rosetta_typed,
-        )
-        for block, override in zip(block_types, charge_overrides)
-    ]
-    return replace(
-        pack_elec_parameters(block_types, blocks, max_n_atoms),
-        global_parameters=native_elec_global_parameters(database.global_parameters),
+
+def _block_geometry(block, representatives, rosetta_typed):
+    """Bond-path geometry, shared by databases that differ only in charges."""
+
+    def build():
+        inter, intra = electrostatic_distances(block, representatives, rosetta_typed)
+        return ElecBlockGeometry(representatives, inter, intra)
+
+    key = (rosetta_typed, representatives.tobytes())
+    return _GEOMETRY.get_or_create(block, key, build)
+
+
+def _packed_geometry(block_types, geometry, max_n_atoms):
+    def build():
+        shape = (len(block_types), max_n_atoms, max_n_atoms)
+        inter, intra = np.zeros(shape, dtype=np.int32), np.zeros(shape, dtype=np.int32)
+        for i, (block, g) in enumerate(zip(block_types, geometry)):
+            inter[i, : block.n_atoms, : block.n_atoms] = g.inter
+            intra[i, : block.n_atoms, : block.n_atoms] = g.intra
+        return inter, intra
+
+    return _PACKED_GEOMETRY.get_or_create_many(geometry, (max_n_atoms,), build)
+
+
+class ElecPreparation(AtomPairPreparation):
+    """Partial charges and count-pair representatives for every frontend."""
+
+    operands = (
+        "charges",
+        "n_conn",
+        "conn_atoms",
+        "inter_paths",
+        "intra_paths",
+        "ligand_typed",
+        "globals",
     )
+    exports = MappingProxyType(
+        {
+            "charges": "elec_partial_charge",
+            "inter_paths": "elec_inter_repr_path_distance",
+            "intra_paths": "elec_intra_repr_path_distance",
+            "ligand_typed": "elec_all_atoms_ligand_typed",
+        }
+    )
+
+    def reach(self):
+        return float(self.param_db.scoring.elec.global_parameters.elec_max_dis)
+
+    def palette_settings(self, pbt):
+        return charge_override_settings(pbt.active_block_types)
+
+    def parameter_sets(self):
+        record = self.param_db.scoring.elec.global_parameters
+        return {
+            "global_params": {
+                name: np.asarray(value, dtype=np.float32)
+                for name, value in attr.asdict(record).items()
+            }
+        }
+
+    def block_charges(self, block):
+        """Charges in atom order, from this database's chemistry and charge rows."""
+        chemical, elec = self.param_db.chemical, self.param_db.scoring.elec
+
+        def build():
+            table = partial_charge_table(elec)
+            return partial_charges_for_block(block, table, chem_db=chemical)
+
+        settings = charge_override_settings((block,))
+        return _CHARGES.get_or_create_many((block, chemical, elec), settings, build)
+
+    def palette_tables(self, pbt):
+        types = pbt.active_block_types
+        reps = count_pair_table(self.param_db.scoring.elec)
+        geometry = tuple(
+            _block_geometry(
+                block, representative_mapping_for_block(block, reps), self.rosetta_typed
+            )
+            for block in types
+        )
+        charges, ligand = pack_elec_charges(
+            types,
+            [self.block_charges(block) for block in types],
+            self.rosetta_typed,
+            pbt.max_n_atoms,
+        )
+        inter, intra = _packed_geometry(types, geometry, pbt.max_n_atoms)
+        return {
+            "charges": charges,
+            "inter_paths": inter,
+            "intra_paths": intra,
+            "ligand_typed": ligand,
+        }
+
+    def parameter_tables(self, sets, palette, xp):
+        # Spline constants come from the double-precision database record.
+        record = self.param_db.scoring.elec.global_parameters
+        return {"globals": xp.asarray(native_elec_global_parameters(record))}

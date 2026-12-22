@@ -15,7 +15,7 @@ from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import encode_i64
 from tmol_jax._host import invoke
-from tmol_jax.score._native import cfunc, register
+from tmol_jax.score._native import cfunc, ffi_call
 
 
 @partial(jit_without_autotuning, static_argnames=("flip",))
@@ -48,10 +48,7 @@ def _conformer_dofs(
     inputs = (dofs, *arguments)
     if not isinstance(dofs, jax.core.Tracer):
         return dlpack_call_ffi(target, inputs, output, attrs=attrs, copy_aliases={0: 0})
-    register(target)
-    return jax.ffi.ffi_call(
-        target, output, input_output_aliases={0: 0}, vmap_method="sequential"
-    )(*inputs, **attrs)
+    return ffi_call(target, output, aliases={0: 0})(*inputs, **attrs)
 
 
 def copy_conformer_dofs(dofs, source, *metadata, sampler):
@@ -123,10 +120,6 @@ def _sampling_buffer(value):
     return encode_i64(value) if value.dtype == np.int64 else value
 
 
-def _sampling_put(value, device):
-    return jax.device_put(_sampling_buffer(value), device)
-
-
 class SamplingStorage:
     """Typed runtime buffers owned by one immutable sampler parameter snapshot."""
 
@@ -159,22 +152,8 @@ class SamplingStorage:
         return self._device[key]
 
 
-def _sampling_inputs(tables, coordinates, request):
-    if isinstance(coordinates, jax.core.Tracer):
-        raise TypeError("dynamic chi sampling requires eager coordinates")
-    coordinates = np.asarray(coordinates)
-    if coordinates.dtype not in (np.dtype("float32"), np.dtype("float64")):
-        raise TypeError("sampling coordinates must be float32 or float64")
-    if coordinates.dtype == np.float64 and not jax.config.x64_enabled:
-        raise ValueError("float64 sampling requires JAX x64 to preserve output dtype")
-    array = partial(_sampling_array, dtype=coordinates.dtype)
-    return coordinates, tables.host(coordinates.dtype), tuple(array(v) for v in request)
-
-
 @lru_cache(maxsize=1)
 def _cuda_sampling():
-    for target in ("tmol_sampling_plan", "tmol_sampling_emit"):
-        register(target, platform="cuda")
     return cfunc(
         "cuda",
         "tmol_sampling_workspace_bytes",
@@ -190,19 +169,24 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
     if not isinstance(tables, SamplingStorage):
         tables = SamplingStorage(tables)
     device = coordinates.device if isinstance(coordinates, jax.Array) else None
+    if device is None:
+        coordinates = np.asarray(coordinates)
+    elif device.platform not in ("cpu", "gpu"):
+        raise NotImplementedError("chi sampling supports native CPU and CUDA")
+    dtype = coordinates.dtype
+    if dtype not in (np.dtype("float32"), np.dtype("float64")):
+        raise TypeError("sampling coordinates must be float32 or float64")
+    if dtype == np.float64 and not jax.config.x64_enabled:
+        raise ValueError("float64 sampling requires JAX x64 to preserve output dtype")
+    all_tables = tables.host(dtype)
+    req = tuple(_sampling_array(value, dtype) for value in request)
     if device is None or device.platform == "cpu":
-        coords, arguments, req = _sampling_inputs(tables, coordinates, request)
         return jax.device_put(
-            invoke(12, coords, *arguments, *req, max_samples_per_restype),
+            invoke(
+                12, np.asarray(coordinates), *all_tables, *req, max_samples_per_restype
+            ),
             device or jax.devices("cpu")[0],
         )
-    if device.platform != "gpu":
-        raise NotImplementedError("chi sampling supports native CPU and CUDA")
-    if coordinates.dtype not in (np.dtype("float32"), np.dtype("float64")):
-        raise TypeError("sampling coordinates must be float32 or float64")
-    _, all_tables, req = _sampling_inputs(
-        tables, np.empty((0, 3), coordinates.dtype), request
-    )
     if len(req) != 9:
         raise ValueError("native sampling requires nine prepared request arrays")
     counts, offsets, dimensions = invoke(
@@ -214,67 +198,47 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
     possible, width = map(int, dimensions)
     ntypes, nblocks = len(counts), len(req[0])
     size = _cuda_sampling()
-    active = tables.device(coordinates.dtype, device)
+    active = tables.device(dtype, device)
     req_bufs = jax.device_put(
         tuple(map(_sampling_buffer, (*req, counts, offsets))), device
     )
     inputs = (coordinates,) + active + req_bufs[:-2]
+    shape = jax.ShapeDtypeStruct
+
+    def stage(name, count, extra, outputs):
+        ws_bytes = size(count, ntypes, dtype.itemsize * 8, int(name == "emit"))
+        if ws_bytes == (1 << 64) - 1:
+            raise ValueError("invalid sampling workspace extent")
+        return dlpack_call_ffi(
+            "tmol_sampling_" + name,
+            (*inputs, *extra),
+            outputs,
+            scratch=(shape((ws_bytes,), np.uint8),),
+            attrs={"count": np.int64(count)},
+            platform="cuda",
+        )
+
     with jax.default_device(device):
-        plan = _sampling_plan_cuda(
-            inputs,
+        plan = stage(
+            "plan",
+            possible,
             req_bufs[-2:],
-            possible=possible,
-            ntypes=ntypes,
-            nblocks=nblocks,
-            width=width,
-            ws_bytes=size(possible, ntypes, coordinates.dtype.itemsize * 8, 0),
+            (
+                shape((2 * nblocks,), dtype),
+                shape((ntypes,), np.int32),
+                shape((ntypes, width), np.int32),
+                shape((ntypes,), np.int32),
+            ),
         )
         host_offsets, total = invoke(
             14, np.asarray(jax.device_get(plan[3])), max_samples_per_restype
         )
-        device_offsets = _sampling_put(host_offsets, device)
-        identities, chi = _sampling_emit_cuda(
-            inputs,
-            plan,
-            device_offsets,
-            count=int(total[0]),
-            width=width,
-            ws_bytes=size(int(total[0]), ntypes, coordinates.dtype.itemsize * 8, 1),
+        device_offsets = jax.device_put(_sampling_buffer(host_offsets), device)
+        count = int(total[0])
+        identities, chi = stage(
+            "emit",
+            count,
+            (*plan, device_offsets),
+            (shape((count,), np.int32), shape((count, width), dtype)),
         )
     return plan[3], device_offsets, identities, chi
-
-
-def _sampling_plan_cuda(inputs, extra, *, possible, ntypes, nblocks, width, ws_bytes):
-    if ws_bytes == (1 << 64) - 1:
-        raise ValueError("invalid sampling workspace extent")
-    shape, dtype = jax.ShapeDtypeStruct, inputs[0].dtype
-    return dlpack_call_ffi(
-        "tmol_sampling_plan",
-        (*inputs, *extra),
-        (
-            shape((2 * nblocks,), dtype),
-            shape((ntypes,), np.int32),
-            shape((ntypes, width), np.int32),
-            shape((ntypes,), np.int32),
-        ),
-        scratch=(shape((ws_bytes,), np.uint8),),
-        attrs={"count": np.int64(possible)},
-        platform="cuda",
-    )
-
-
-def _sampling_emit_cuda(inputs, plan, device_offsets, *, count, width, ws_bytes):
-    if ws_bytes == (1 << 64) - 1:
-        raise ValueError("invalid sampling workspace extent")
-    shape, dtype = jax.ShapeDtypeStruct, inputs[0].dtype
-    return dlpack_call_ffi(
-        "tmol_sampling_emit",
-        (*inputs, *plan, device_offsets),
-        (
-            shape((count,), np.int32),
-            shape((count, width), dtype),
-        ),
-        scratch=(shape((ws_bytes,), np.uint8),),
-        attrs={"count": np.int64(count)},
-        platform="cuda",
-    )

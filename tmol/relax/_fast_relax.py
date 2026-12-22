@@ -19,7 +19,6 @@ from tmol_core.relax import (  # noqa: F401
     KinematicRelaxMinimizer,
     RelaxMinimizer,
     RelaxScheduleEntry,
-    _resolve_graph_mode as _graph_mode,
     default_relax_task_operation,
     fast_relax as _shared_fast_relax,
 )
@@ -50,7 +49,22 @@ def fast_relax(
     release_between_stages: bool = True,
     verbose: bool = False,
 ) -> PoseStack:
-    """Relax poses through repeated side-chain packing and minimization."""
+    """Alternate side-chain packing and minimization, keeping the best pose per input.
+
+    Each repeat runs the full ``schedule``. A number scales the initial
+    repulsive weight for both packing and minimization. A dictionary can set
+    ``fa_rep_pack_frac`` and ``fa_rep_min_frac`` separately, with optional
+    ``cst_frac`` and ``min_rtol``. Acceptance uses the original weights.
+
+    The default task repacks the input sequence. Supplying ``task_operations``
+    replaces that setup. Use ``seed`` for reproducible packing and ``minimizer``
+    to choose Cartesian or kinematic moves. Set ``release_between_stages=False``
+    to retain minimizer state between stages when memory permits.
+
+    Relaxation temporarily changes the score weights. For concurrent calls,
+    create a separate score function for each call by passing its parameter
+    database explicitly to ``beta2016_score_function``.
+    """
     _check_same_device(
         ("pose_stack", pose_stack),
         ("sfxn", sfxn),

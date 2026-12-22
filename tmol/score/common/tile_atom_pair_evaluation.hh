@@ -3,6 +3,7 @@
 #include <tmol/score/common/block_pair.hh>
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/array.hh>
+#include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/portable/metal_view.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/math.hh>
@@ -10,6 +11,7 @@
 
 #if !TMOL_PORTABLE_METAL
 #include <cassert>
+#include <type_traits>
 #endif
 
 namespace tmol {
@@ -18,26 +20,55 @@ namespace common {
 
 enum class TilePairMode { InterAndIntra, Inter, Intra };
 
-// helper code for summing over portable::arrays at compile time
-// https://stackoverflow.com/a/47563100
-//
-// `value` is an enumerator rather than a static data member: MSL requires
-// program-scope variables to live in the constant address space, which rules
-// out `static constexpr` data members.
-template <int N>
-struct num {
-  enum { value = N };
-};
+// CUDA keeps small, read-only parameter rows and tile descriptors in
+// registers when passed by value. CPU and Metal borrow the original data.
+template <typename Ref>
+#ifdef __NVCC__
+using PairInput = std::remove_reference_t<Ref>;
+#else
+using PairInput = Ref;
+#endif
 
-template <class F, int... Is>
-TMOL_DEVICE_FUNC void for_(F func, tmol::portable::index_sequence<Is...>) {
-  using expander = int[];
-  (void)expander{0, ((void)func(num<Is>{}), 0)...};
+// Hydrogen bonds and LK-Ball visit two directed rectangles of atoms.
+// The caller supplies a zero second row count on a diagonal tile.
+template <int nt, typename Func>
+TMOL_DEVICE_FUNC void for_each_directed_pair(
+    int tid, int rows1, int cols1, int rows2, int cols2, Func visit) {
+  if constexpr (nt == 1) {
+    // The CPU visits each row in order without dividing per atom pair.
+    for (int i = 0; i < rows1; ++i)
+      for (int j = 0; j < cols2; ++j) visit(true, i, j);
+    for (int i = 0; i < rows2; ++i)
+      for (int j = 0; j < cols1; ++j) visit(false, i, j);
+  } else {
+    int const forward = rows1 * cols2;
+    int const total = forward + rows2 * cols1;
+    for (int i = tid; i < total; i += nt) {
+      bool const first = i < forward;
+      int const k = first ? i : i - forward;
+      int const count = first ? cols2 : cols1;
+      visit(first, k / count, k % count);
+    }
+  }
 }
 
-template <int N, typename F>
-TMOL_DEVICE_FUNC void for_(F func) {
-  for_(func, tmol::portable::make_index_sequence<N>());
+template <
+    template <tmol::Device> class Dispatch,
+    tmol::Device D,
+    int nt,
+    typename Real,
+    int N,
+    typename Shared>
+TMOL_DEVICE_FUNC tmol::portable::array<Real, N> reduce_pair_scores(
+    TMOL_THREAD tmol::portable::array<Real, N> const& scores,
+    TMOL_SHARED_REF(Shared) shared,
+    WorkgroupLane<D> lane) {
+  tmol::portable::array<Real, N> totals{};
+#pragma unroll
+  for (int t = 0; t < N; ++t)
+    totals[t] = Dispatch<D>::template reduce_in_workgroup<nt>(
+        scores[t], shared, tmol::portable::plus_t<Real>(), lane);
+  return totals;
 }
 
 // Distribute the tile's atom pairs across all lanes and optional shards.
@@ -58,8 +89,10 @@ TMOL_DEVICE_FUNC Scores evaluate_atom_pairs(
   bool const diagonal = intra && start1 == start2;
   auto visit = [&](int atom1, int atom2) {
     auto const values = score(start1, start2, atom1, atom2, data);
-    for_<Scores::size()>(
-        [&](auto term) { total[term.value] += values[term.value]; });
+    if constexpr (Scores::size() != 0) {
+#pragma unroll
+      for (int t = 0; t < Scores::size(); ++t) total[t] += values[t];
+    }
   };
   if (stride == 1) {
     // A single CPU lane visits rows in the same order without dividing
@@ -108,7 +141,7 @@ TMOL_DEVICE_FUNC void evaluate_tiles(
       Dispatch<D>::synchronize_workgroup(lane);
       auto const second = data.r2;
       data.r2 = data.r1;
-      eval(data, i, i);
+      eval(data, i, i, Intra);
       data.r2 = second;
     }
 
@@ -116,7 +149,7 @@ TMOL_DEVICE_FUNC void evaluate_tiles(
       if (j != 0) Dispatch<D>::synchronize_workgroup(lane);
       load(j / TILE, j, min(int(TILE), n2 - j), data.r2, m.conn_ats2);
       Dispatch<D>::synchronize_workgroup(lane);
-      eval(data, i, j);
+      eval(data, i, j, Intra);
     }
   }
   // The reduction may reuse the tile storage.
@@ -133,23 +166,20 @@ template <
     typename Data,
     typename Shared,
     typename Load,
-    typename Inter,
-    typename Intra>
+    typename Eval>
 TMOL_DEVICE_FUNC void tile_evaluate_rot_pair(
     TMOL_THREAD BlockPair const& pair,
     TMOL_THREAD Data& data,
     TMOL_SHARED_REF(Shared) m,
     TMOL_THREAD Load const& load,
-    TMOL_THREAD Inter const& inter,
-    TMOL_THREAD Intra const& intra,
+    TMOL_THREAD Eval const& eval,
     WorkgroupLane<D> lane = {}) {
   assert(pair.block1 != pair.block2 || pair.rot1 == pair.rot2);
   if (Mode == TilePairMode::Intra
       || (Mode == TilePairMode::InterAndIntra && pair.block1 == pair.block2)) {
-    detail::evaluate_tiles<true, Dispatch, D, TILE>(data, m, load, intra, lane);
+    detail::evaluate_tiles<true, Dispatch, D, TILE>(data, m, load, eval, lane);
   } else {
-    detail::evaluate_tiles<false, Dispatch, D, TILE>(
-        data, m, load, inter, lane);
+    detail::evaluate_tiles<false, Dispatch, D, TILE>(data, m, load, eval, lane);
   }
 }
 

@@ -7,6 +7,7 @@ import attr
 import numpy
 import toolz.functoolz
 import torch
+from tmol._load_ext import _load_bridge
 
 from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
 from tmol_core.pose.bond_separation import InterBlockBondsep
@@ -26,28 +27,18 @@ from tmol_core.io import canonical_selection as _sel
 from tmol_core.io import connections as _connections
 from tmol_core.io import metal_detection as _metal_common
 from tmol_core.io import missing_atoms as _missing
-from tmol_core.io.canonical import (  # noqa: F401
-    _assign_var_inds_for_bt,
-    _map_term_to_int,
-    _term_and_spcase_var_candidate_lists,
-)
 from tmol_core.io.canonical_ordering import histidine_atom_indices
-from tmol_core.io.disulfides import (  # noqa: F401
-    find_disulfide_pairs as _find_disulf_numba,
+from tmol_core.io.disulfides import (
     prepare_disulfide_search,
     resolve_disulfides,
 )
-from tmol_core.io.methyl_branches import (  # noqa: F401
-    _DEFINITIONS,
+from tmol_core.io.methyl_branches import (
     _ORIENTATION_ROUNDOFF_BOUND,
-    _SOURCE_EQUIVALENT,
     _normalized_methyl_volume,
-    annotate_methyl_source_equivalence as _annotate_methyl_source_equivalence,
     methyl_type_tables_np,
 )
-from tmol_core.io.missing_atoms import (  # noqa: F401
+from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE as _BONDED_H_TOLERANCE,
-    LIGAND_HYDROGEN_MODES,
     validate_ligand_hydrogens as _validate_ligand_hydrogens,
 )
 
@@ -167,7 +158,6 @@ def _resolve_his_tautomerization(
     his_inds = canonical_ordering.his_inds
     if not his_inds.his_co_aa_inds:
         return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
-    from tmol.io.details.compiled._compiled import _resolve_his_taut
 
     his_pose_ind, his_res_ind = torch.nonzero(
         torch.isin(
@@ -180,23 +170,19 @@ def _resolve_his_tautomerization(
     )
     if his_pose_ind.shape[0] == 0:
         return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
-    dst = torch.tile(
-        torch.arange(
-            canonical_ordering.max_n_canonical_atoms,
-            dtype=torch.int64,
-            device=res_types.device,
-        ),
-        (res_types.shape[0], res_types.shape[1], 1),
-    )
-    his_taut = _resolve_his_taut(
-        coords,
-        res_types,
-        res_type_variants,
-        his_pose_ind,
-        his_res_ind,
-        atom_is_present,
-        _his_atom_inds_tensor(his_inds, coords.device),
-        dst,
+    res_type_variants, dst, his_taut = _load_bridge().io_op(
+        0,
+        [
+            coords,
+            res_types,
+            res_type_variants,
+            his_pose_ind,
+            his_res_ind,
+            atom_is_present,
+            _his_atom_inds_tensor(his_inds, coords.device),
+        ],
+        0.0,
+        0,
     )
     dst3 = dst.unsqueeze(3).expand(-1, -1, -1, 3)
     return (
@@ -442,19 +428,21 @@ def _annotate_pbt_w_hydrogen_parents(pbt: PackedBlockTypes):
 
 
 def _hydrogens_on_their_parents(pbt, block_types64, block_coords, missing_atoms):
-    from tmol.io.details.compiled._compiled import _ops
-
     _annotate_pbt_w_hydrogen_parents(pbt)
     inputs = [
-        block_types64,
         block_coords,
+        block_types64,
         missing_atoms,
         pbt.hydrogen_parent,
         pbt.hydrogen_parent_distance.to(block_coords.dtype),
     ]
     if block_coords.device.type == "mps":
         inputs = [x.cpu() for x in inputs]
-    return _ops.hydrogen_input(inputs, _BONDED_H_TOLERANCE).to(block_coords.device)
+    return (
+        _load_bridge()
+        .io_op(2, inputs, _BONDED_H_TOLERANCE, 0)[0]
+        .to(block_coords.device)
+    )
 
 
 @_validate_args

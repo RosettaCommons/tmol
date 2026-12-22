@@ -3,6 +3,7 @@
 #include <cassert>
 #include <type_traits>
 
+#include <tmol/kernels/tensor_ref.hh>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/connection.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -89,7 +90,8 @@ template <
     typename SizeInt = int64_t,
     size_t OutRank = 4,
     typename EnergyReal = Real,
-    typename GradReal = Real>
+    typename GradReal = Real,
+    typename Scratch>
 void dunbrack_pose(
     ContextManager& mgr,
     TView<Vec<Real, 3>, 1, D> rot_coords,
@@ -133,10 +135,7 @@ void dunbrack_pose(
     bool compute_derivs,
     TView<EnergyReal, OutRank, D> values,
     TView<Vec<GradReal, 3>, 2, D> dV_dx,
-    TView<Vec<Int, 4>, 2, D> dihedral_atom_inds,
-    TView<Real, 2, D> dihedral_values,
-    TView<tmol::portable::Mat<Real, 4, 3>, 2, D> dihedral_deriv,
-    TView<tmol::portable::Mat<Real, 4, 3>, 2, D> dterm_dtor_xyz,
+    Scratch const& work,
     TView<Int, 1, D> pose_ind_for_rot = {},
     TView<Int, 1, D> block_ind_for_rot = {},
     TView<Int, 1, D> block_type_ind_for_rot = {},
@@ -157,6 +156,17 @@ void dunbrack_pose(
 
   bool const accumulate_derivs =
       Backward || (compute_derivs && !output_block_pair_energies);
+  auto const width = block_dih_uaids.size(1);
+  auto const rows = accumulate_derivs ? n_rots : 0;
+  using kernels::contiguous_view;
+  auto dihedral_atom_inds =
+      contiguous_view<Vec<Int, 4>, 2, D>(work.atoms, {n_rots, width});
+  auto dihedral_values =
+      contiguous_view<Real, 2, D>(work.values, {n_rots, width});
+  auto dihedral_deriv = contiguous_view<CoordQuad<Real>, 2, D>(
+      work.dihedral_derivatives, {rows, width});
+  auto dterm_dtor_xyz =
+      contiguous_view<CoordQuad<Real>, 2, D>(work.term_derivatives, {rows, 3});
   LAUNCH_BOX_32;
 
   auto func = ([=] TMOL_DEVICE_FUNC(int ind, auto deriv_tag) {
@@ -264,24 +274,27 @@ void dunbrack_pose(
         rotameric_assignment,
         semirotameric_assignment);
 
+    auto const dterm = calc_derivs ? dterm_dtor_xyz[rotamer_index]
+                                   : TensorAccessor<CoordQuad<Real>, 1, D>();
+    auto const dtor = calc_derivs ? dihedral_deriv[rotamer_index]
+                                  : TensorAccessor<CoordQuad<Real>, 1, D>();
     // Keep the per-atom accumulation order phi, psi, then optional chi.
     auto add_derivatives = [=] TMOL_DEVICE_FUNC(int term, int chi) {
       auto const inds = dihedral_atom_inds[rotamer_index];
       auto const phi = inds[0], psi = inds[1];
       auto const side = chi < 0 ? Vec<Int, 4>::Constant(-1) : inds[chi];
-      auto const deriv = dterm_dtor_xyz[rotamer_index];
       Real const weight = weights[term];
       auto dst = dV_dx[weighted ? 0 : term];
       for (int j = 0; j < DIH_N_ATOMS; ++j) {
         if (phi[j] >= 0)
           detail::emit_dunbrack_derivative<D>(
-              dst[phi[j]], deriv[0].row(j) * weight);
+              dst[phi[j]], dterm[0].row(j) * weight);
         if (psi[j] >= 0)
           detail::emit_dunbrack_derivative<D>(
-              dst[psi[j]], deriv[1].row(j) * weight);
+              dst[psi[j]], dterm[1].row(j) * weight);
         if (side[j] >= 0)
           detail::emit_dunbrack_derivative<D>(
-              dst[side[j]], deriv[2].row(j) * weight);
+              dst[side[j]], dterm[2].row(j) * weight);
       }
     };
     auto add_energy = [=] TMOL_DEVICE_FUNC(int term, Real value) {
@@ -307,10 +320,8 @@ void dunbrack_pose(
           block_rotamer_table_set[block_type_index],
           dihedral_values[rotamer_index],
           rotameric_assignment,
-          calc_derivs ? dterm_dtor_xyz[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
-          calc_derivs ? dihedral_deriv[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
+          dterm,
+          dtor,
           calc_derivs);
 
       add_energy(0, prob);
@@ -338,10 +349,8 @@ void dunbrack_pose(
           ii,
           rotameric_assignment,
           // Out
-          calc_derivs ? dterm_dtor_xyz[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
-          calc_derivs ? dihedral_deriv[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
+          dterm,
+          dtor,
           calc_derivs);
       if constexpr (OutRank == 2)
         add_energy(1, Erotdev);
@@ -367,10 +376,8 @@ void dunbrack_pose(
           dihedral_values[rotamer_index],
           semirotameric_assignment,
 
-          calc_derivs ? dterm_dtor_xyz[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
-          calc_derivs ? dihedral_deriv[rotamer_index]
-                      : TensorAccessor<CoordQuad<Real>, 1, D>(),
+          dterm,
+          dtor,
           calc_derivs);
 
       add_energy(2, Esemi);

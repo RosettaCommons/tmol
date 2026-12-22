@@ -6,7 +6,7 @@ import torch
 
 from tmol import PoseStack, PackedBlockTypes
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _canonical_form_from_pdb,
     _default_canonical_ordering,
     _default_packed_block_types,

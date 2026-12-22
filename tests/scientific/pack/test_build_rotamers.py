@@ -172,13 +172,11 @@ def test_construct_scans_for_rotamers(mixed, packed_types, backend):
     indices = np.array([0, 1, 1] if mixed else [0, 0, 0], np.int32)
     forest = pbt.rotamer_kinforest
     if backend.framework == "torch":
-        from tmol.pack.rotamer._build_rotamers import (
-            _construct_scans_for_conformers,
-            _exc_cumsum_from_inc_cumsum,
-        )
+        from tmol.pack.rotamer._build_rotamers import _construct_scans_for_conformers
+        from tmol_core.array import host_offsets
 
         counts = pbt.n_atoms[backend.array(indices, np.int64)]
-        offsets = _exc_cumsum_from_inc_cumsum(to_numpy(counts.cumsum(0)))
+        offsets = host_offsets(to_numpy(counts))
         nodes, scans, gens = _construct_scans_for_conformers(
             pbt, indices, counts, offsets
         )
@@ -487,7 +485,7 @@ def test_same_sampler_class_can_have_different_ownership_in_one_task(
 
 def test_copy_source_is_union_of_nonnested_regions(device, backend):
     if backend.framework == "torch":
-        from tmol.pack.rotamer._mainchain_fingerprint import (
+        from tmol.pack.rotamer._samplers import (
             _find_unique_fingerprints as pack,
         )
     else:

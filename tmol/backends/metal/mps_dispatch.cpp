@@ -8,11 +8,10 @@
 
 #include <tmol/backends/metal/pack/compiled/annealer.mps.impl.hh>
 #include <tmol/backends/metal/pack/compiled/streaming_interaction_graph_mps_kernels_source.h>
-#include <tmol/backends/metal/score/elec/potentials/elec_mps_kernels_source.h>
+#include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/gen_hbond_bases_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
 #include <tmol/backends/metal/score/ljlk/potentials/ljlk_elec_mps_kernels_source.h>
-#include <tmol/backends/metal/score/ljlk/potentials/ljlk_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels_source.h>
 
@@ -23,7 +22,6 @@
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
 #include <tmol/score/elec/potentials/elec.hh>
 #include <tmol/score/ljlk/potentials/ljlk.hh>
-#include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 
 namespace tmol::torch_bridge {
@@ -65,24 +63,35 @@ struct PairShader {
   const char* rotamer_derivatives = nullptr;
 };
 
+template <class T>
+struct TypeTag {
+  using type = T;
+};
+
+// Calls f(TypeTag<Layout>) with the atom-pair layout registered for op_id.
+template <class F>
+void with_pair_layout(int64_t op_id, F&& f) {
+  switch (op_id) {
+#define TMOL_PAIR_LAYOUT(name, type, id, layout) \
+  case id:                                       \
+    return f(TypeTag<layout>{});
+    TMOL_PAIR_SCORES(TMOL_PAIR_LAYOUT)
+#undef TMOL_PAIR_LAYOUT
+    default:
+      TORCH_CHECK(false, "unknown Metal atom-pair score op_id");
+  }
+}
+
 PairShader pair_shader(int64_t op_id) {
   switch (op_id) {
-#define TMOL_TYPED_SHADER(name, type, id)    \
-  case id:                                   \
-    return {                                 \
-        PairLayout::AtomType,                \
-        type::channels,                      \
-        #name "_eval_energies_by_block_f32", \
-        #name "_eval_energies_f32",          \
+#define TMOL_PAIR_SHADER(name, type, id, layout)                     \
+  case id:                                                           \
+    return {                                                         \
+        layout::charged ? PairLayout::Charge : PairLayout::AtomType, \
+        type::channels,                                              \
+        #name "_eval_energies_by_block_f32",                         \
+        #name "_eval_energies_f32",                                  \
         #name "_eval_rotamer_energies_by_block_f32"};
-#define TMOL_CHARGED_SHADER(name, type, id)    \
-  case id:                                     \
-    return {                                   \
-        PairLayout::Charge,                    \
-        type::channels,                        \
-        #name "_eval_energies_by_block_2_f32", \
-        #name "_eval_energies_f32",            \
-        #name "_eval_energies_by_block_f32"};
 #define TMOL_HBOND_SHADER(name, type, id)       \
   case id:                                      \
     return {                                    \
@@ -95,10 +104,8 @@ PairShader pair_shader(int64_t op_id) {
         #name "_rotamer_eval_derivs_energies_f32"};
     TMOL_HBOND_SCORES(TMOL_HBOND_SHADER)
 #undef TMOL_HBOND_SHADER
-    TMOL_ATOM_PAIR_SCORES(TMOL_TYPED_SHADER)
-    TMOL_CHARGE_PAIR_SCORES(TMOL_CHARGED_SHADER)
-#undef TMOL_TYPED_SHADER
-#undef TMOL_CHARGED_SHADER
+    TMOL_PAIR_SCORES(TMOL_PAIR_SHADER)
+#undef TMOL_PAIR_SHADER
     default:
       TORCH_CHECK(false, "unknown Metal atom-pair score op_id");
   }
@@ -120,15 +127,10 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
   bool accum_derivs = compute_derivs && !output_block_pair;
   bool cell_red = !output_block_pair;
   auto const shader = pair_shader(op_id);
+  auto nb = detail::resolve_pose_nb<D, Real>(
+      mgr, rot_coords, a, a[13], Real(max_dis));
   if (shader.layout != PairLayout::HBond) {
     auto const channels = shader.channels;
-    auto nb = detail::resolve_pose_nb<D, Real>(
-        mgr,
-        rot_coords,
-        a,
-        a[13],
-        a[shader.layout == PairLayout::Charge ? 21 : 23],
-        Real(max_dis));
     auto dV = accum_derivs
                   ? TPack<Vec<Real, 3>, 2, D>::zeros({channels, n_atoms})
                   : TPack<Vec<Real, 3>, 2, D>::empty({channels, 0});
@@ -139,39 +141,29 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
     auto cells = cell_red ? TPack<Real, 4, D>::zeros(
                                 {channels, n_poses, max_blocks, max_blocks})
                           : TPack<Real, 4, D>{};
-    auto launch = [&](auto& c, auto source) {
+    auto launch = [&](auto c) {
+      c.block_neighbors = nb.view;
       c.output = cell_red ? cells.view : sc.view;
       c.dV_dcoords = dV.view;
       c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
           max_blocks, true, "atom-pair dispatch");
       c.output_block_pair_energies = true;
       score::common::sphere_overlap::mps_launch_block_neighbors<D>(
-          source, accum_derivs ? shader.derivatives : shader.pose, c, nb.view);
+          TMOL_MPS_SOURCE(kAtomPairMetalShaderSource),
+          accum_derivs ? shader.derivatives : shader.pose,
+          c,
+          nb.view);
     };
-    if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_elec_ctx<D, Real, 4>(rot_coords, a);
-      c.block_neighbors = nb.view;
-      launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
-    } else {
-      auto c = detail::bind_ljlk_ctx<D, Real, 4>(rot_coords, a);
-      c.shared_compact_block_neighbors = nb.view;
-      c.require_gradient = compute_derivs;
-      c.max_dis = Real(max_dis);
-      launch(c, TMOL_MPS_SOURCE(kLJLKMetalShaderSource));
-    }
+    with_pair_layout(op_id, [&](auto tag) {
+      using Layout = typename decltype(tag)::type;
+      launch(detail::bind_atom_pair<Layout, D, Real, 4>(rot_coords, a));
+    });
     if (cell_red)
       score::common::
           pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
               mgr, cells.view, sc.view);
     return {sc.tensor, dV.tensor, nb.tensor};
   }
-  auto nb = detail::resolve_pose_nb<D, Real>(
-      mgr,
-      rot_coords,
-      a,
-      a[14],
-      a[34],
-      Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                          : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
   auto sc = output_block_pair
@@ -239,44 +231,37 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
   auto& mgr = shared_ctx_mgr();
   int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
   auto const shader = pair_shader(op_id);
+  auto disp = detail::resolve_rot_dispatch<D, Real>(
+      mgr,
+      rot_coords,
+      a,
+      a[14],
+      shader.layout == PairLayout::AtomType ? Tensor() : a.back(),
+      Real(max_dis));
   if (shader.layout != PairLayout::HBond) {
     auto const channels = shader.channels;
-    auto disp = detail::resolve_rot_dispatch<D, Real>(
-        mgr,
-        rot_coords,
-        a,
-        a[14],
-        shader.layout == PairLayout::Charge ? a[22] : Tensor(),
-        Real(max_dis));
     auto dV = TPack<Vec<Real, 3>, 2, D>::empty({channels, 0});
     auto sc = output_block_pair
                   ? TPack<Real, 2, D>::zeros({channels, disp.view.size(1)})
                   : TPack<Real, 2, D>::zeros({channels, n_poses});
-    auto launch = [&](auto& c, auto source) {
+    auto launch = [&](auto c) {
       c.dispatch_indices = disp.view;
       c.output = sc.view;
       c.output_block_pair_energies = true;
       c.max_n_upper_triangle_inds = 0;
       score::common::mps_launch_if<D>(
-          source, shader.rotamers, c, disp.view.size(1), true);
+          TMOL_MPS_SOURCE(kAtomPairMetalShaderSource),
+          shader.rotamers,
+          c,
+          disp.view.size(1),
+          true);
     };
-    if (shader.layout == PairLayout::Charge) {
-      auto c = detail::bind_elec_ctx<D, Real, 2>(rot_coords, a);
-      launch(c, TMOL_MPS_SOURCE(kElecMetalShaderSource));
-    } else {
-      auto c = detail::bind_ljlk_ctx<D, Real, 2>(rot_coords, a);
-      c.max_dis = Real(max_dis);
-      launch(c, TMOL_MPS_SOURCE(kLJLKMetalShaderSource));
-    }
+    with_pair_layout(op_id, [&](auto tag) {
+      using Layout = typename decltype(tag)::type;
+      launch(detail::bind_atom_pair<Layout, D, Real, 2>(rot_coords, a));
+    });
     return {sc.tensor, dV.tensor, disp.tensor};
   }
-  auto disp = detail::resolve_rot_dispatch<D, Real>(
-      mgr,
-      rot_coords,
-      a,
-      a[15],
-      a[35],
-      Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                            : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
   auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
@@ -318,28 +303,8 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
       Real(max_dis));
   int64_t n_pairs = disp.view.size(1);
   auto out_t = TPack<Real, 4, D>::empty({1, 1, 1, n_pairs});
-  score::ljlk::potentials::
-      LJLKElecRotCtxT<score::common::TViewBinder<D>::template View, Real, Int>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.pose_stack_near_blocks = TCAST(a[12]);
-  c.pose_stack_inter_block_bondsep = TCAST(a[13]);
+  auto c = detail::bind_fused_pair<D, Real, 2>(rot_coords, a);
   c.dispatch_indices = disp.view;
-  c.block_type_n_atoms = TCAST(a[14]);
-  c.block_type_atom_types = TCAST(a[15]);
-  c.block_type_n_interblock_bonds = TCAST(a[16]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[17]);
-  c.block_type_ljlk_path_distance = TCAST(a[18]);
-  c.block_type_all_atoms_ligand_typed = TCAST(a[19]);
-  c.ljlk_type_params = TCAST(a[20]);
-  c.ljlk_global_params = TCAST(a[21]);
-  c.block_type_partial_charge = TCAST(a[22]);
-  c.block_type_elec_inter_repr_path_distance = TCAST(a[23]);
-  c.block_type_elec_intra_repr_path_distance = TCAST(a[24]);
-  c.elec_global_params = TCAST(a[25]);
   c.score_weights = TCAST(score_weights);
   c.output = out_t.view;
   if (n_pairs > 0) {
@@ -357,13 +322,12 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
       empty_g.tensor.squeeze(0)};
 }
 
-std::vector<Tensor> MpsDispatch::hbond_bases(
-    bool compute_coords, const std::vector<Tensor>& a) {
-  detail::check_mps_f32(a[0], "hbond_bases");
-  return detail::hbond_bases<D, Real>(compute_coords, a, [&](auto& c) {
+Tensor MpsDispatch::hbond_base_indices(
+    int64_t n_atoms, const std::vector<Tensor>& a) {
+  return detail::hbond_base_indices<D>(n_atoms, a, [](auto& c) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kHBondBasesMetalShaderSource),
-        compute_coords ? "hbond_bases_gen_f32" : "hbond_bases_indices_f32",
+        "hbond_base_indices",
         c,
         c.rot_coord_offset.size(0),
         true);
@@ -418,7 +382,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
   detail::check_mps_f32(rot_coords, "lk_ball_pose_fwd");
   int64_t n_poses = a[7].size(0), max_blocks = a[2].size(1);
   auto nb = detail::resolve_pose_nb<D, Real>(
-      shared_ctx_mgr(), rot_coords, a, a[14], a[23], Real(max_dis));
+      shared_ctx_mgr(), rot_coords, a, a[14], Real(max_dis));
   auto sc = output_block_pair
                 ? TPack<Real, 4, D>::zeros({4, n_poses, max_blocks, max_blocks})
                 : TPack<Real, 4, D>::zeros({4, n_poses, 1, 1});
@@ -480,7 +444,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
   detail::check_mps_f32(rot_coords, "lk_ball_rot_fwd");
   int64_t n_poses = a[7].size(0);
   auto disp = detail::resolve_rot_dispatch<D, Real>(
-      shared_ctx_mgr(), rot_coords, a, a[15], a[24], Real(max_dis));
+      shared_ctx_mgr(), rot_coords, a, a[15], a.back(), Real(max_dis));
   auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({4, disp.view.size(1)})
                               : TPack<Real, 2, D>::zeros({4, n_poses});
   auto c = detail::bind_lk_ball_ctx<D, Real, 2>(rot_coords, water_coords, a);
@@ -500,7 +464,7 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
 std::vector<Tensor> MpsDispatch::pack_stream_ig(
     int64_t op, int64_t chunk_size, const std::vector<Tensor>& a) {
   detail::check_mps_f32(a.back(), "pack_stream_ig");
-  GraphViews<D> in{a};
+  TorchViews<D> in{a};
   auto launch = [&](char const* shader, auto c) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),

@@ -4,7 +4,7 @@ import torch
 import tmol
 from tests.scientific.pose import pdb_fragment, ragged_ubiquitin
 from tmol import PackedBlockTypes, PoseStackBuilder
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,

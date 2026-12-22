@@ -10,6 +10,8 @@ from functools import cached_property
 import attr
 import numpy
 
+from tmol_core.chemical.bonds import native_bond_inputs
+from . import parameter_columns
 from .atom_types import (
     HYBRIDIZATION_NAMES,
     atom_type_lookup,
@@ -39,10 +41,24 @@ LK_BALL_TILE_FIELDS = (
 )
 
 
-def hbond_base_tiles(tiles):
-    """Select the geometric fields in native base-generation order."""
-    n_don, n_acc, donors, acceptors, _, _, hybridization = tiles
-    return n_don, n_acc, donors, acceptors, hybridization
+def hbond_tables(pbt, hb, bonds=None):
+    """Bond topology and tile metadata shared by scoring and base generation."""
+    hydrogen, *tiles = parameter_columns(hb, ("is_hydrogen", *HBOND_TILE_FIELDS))
+    separation = pbt.bond_separation if bonds is None else bonds["bond_separation"]
+    return (*native_bond_inputs(pbt, bonds), hydrogen, separation, *tiles)
+
+
+def hbond_parameter_tables(params):
+    """Native order after the per-residue tables, before the base indices."""
+    return parameter_columns(
+        params, ("pair_param_table", "pair_poly_table", "global_param_table")
+    )
+
+
+def hbond_base_inputs(tables):
+    """Base generation skips bond separation and the two parameter type indices."""
+    n_don, n_acc, donors, acceptors, _, _, hybridization = tables[8:]
+    return *tables[:7], n_don, n_acc, donors, acceptors, hybridization
 
 
 @dataclass
@@ -313,6 +329,15 @@ def prepare_hbond_block(block_type, chemistry, tile_size=32):
     )
 
 
+def _pack_tiles(blocks, arrays):
+    """Copy the populated tile rows, preserving each field's padding."""
+    for i, block in enumerate(blocks):
+        for name, target in arrays.items():
+            source = getattr(block, name)
+            target[i, : source.shape[0]] = source
+    return arrays
+
+
 def pack_hbond_blocks(blocks, max_n_atoms=None, tile_size=32):
     """Pack all residue annotations; zero counts/flags and -1 index padding."""
     blocks = tuple(blocks)
@@ -344,11 +369,7 @@ def pack_hbond_blocks(blocks, max_n_atoms=None, tile_size=32):
         }
     )
     arrays["is_hydrogen"] = numpy.zeros((len(blocks), max_n_atoms), dtype=numpy.int32)
-    for i, block in enumerate(blocks):
-        for name, target in arrays.items():
-            source = getattr(block, name)
-            target[i, : source.shape[0]] = source
-    return arrays
+    return _pack_tiles(blocks, arrays)
 
 
 def native_hbond_parameters(chemical_database, hbond_database):
