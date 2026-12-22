@@ -37,6 +37,11 @@ absolute gradient component over movable variables across the batch
 segments. With `fixed_iterations=True` or zero iterations, the optimizer
 skips convergence checks and reports `converged=unchecked`.
 
+A stalled segment failed to find a downhill step even after restarting
+with the steepest descent direction. This can happen when a step is too
+small to change the coordinates or energy at the current precision.
+Other poses in the batch can still converge.
+
 The default `gradtol=None` allows stopping on energy changes alone.
 To require a small gradient, set `gradtol` in `optimizer_kwargs`.
 

@@ -601,6 +601,7 @@ your own mmCIF containing a nonstandard polymer:</p>
 <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="s2">"modified_polymer.cif"</span><span class="p">)</span>
 <span class="n">pose</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">ligand_seed</span><span class="o">=</span><span class="mi">17</span><span class="p">,</span> <span class="n">packer_seed</span><span class="o">=</span><span class="mi">19</span><span class="p">,</span>
     <span class="n">ligand_params_output</span><span class="o">=</span><span class="s2">"modified.tmol"</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>

@@ -575,7 +575,9 @@ PyTorch scorer, keep its <code class="docutils literal notranslate"><span class=
 finishes, or pass <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> explicitly.</p>
 <p>For custom ligands, load with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True,</span> <span class="pre">return_context=True</span></code> and
 unpack <code class="docutils literal notranslate"><span class="pre">pose,</span> <span class="pre">context</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">scorer=beta2016_score_function(context.parameter_database,</span> <span class="pre">device=device)</span></code>
-to <code class="docutils literal notranslate"><span class="pre">from_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> so both stages use the prepared ligand parameters.</p>
+to <code class="docutils literal notranslate"><span class="pre">from_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> so both stages use the prepared ligand parameters.
+When rebuilding a store, <a class="reference internal" href="../user_guide/benchmarking.html#compare-fastrelax-outcomes"><span class="std std-ref">set the input seeds</span></a>
+as well. The scorer’s <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls hydrogen optimization during replay.</p>
 <p>To save and reuse the plan, call <code class="docutils literal notranslate"><span class="pre">plan.save(&quot;pose.bin&quot;)</span></code> and then
 <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">EnergyTensorPlan.load(&quot;pose.bin&quot;,</span> <span class="pre">device=device)</span></code>. Loading binds the
 scorer for you. Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_file(path,</span> <span class="pre">device=device)</span></code> to start from a file.</p>
