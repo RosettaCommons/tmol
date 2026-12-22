@@ -49,7 +49,15 @@ def _header(terms):
             elif spec.family == "bonded":
                 add("BONDED", key, kernel, op)
             else:
-                add("TORSION", key, kernel, op)
+                add(
+                    "TORSION",
+                    key,
+                    kernel,
+                    op,
+                    spec.family,
+                    spec.rotamer_name or key,
+                    "REACH" if spec.lockstep else "SIMPLE",
+                )
 
     lines = ["#pragma once", "// Generated from tmol_core/scoring/channels.py"]
     lines += [f"#include <{path}>" for path in includes]

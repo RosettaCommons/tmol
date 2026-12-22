@@ -158,7 +158,7 @@ def test_native_gradient_copy_compiles_for_both_torch_abis(tmp_path, stable):
 @requires_cxx
 @pytest.mark.parametrize(
     "header",
-    ["tmol/score/common/sphere_overlap.impl.hh", "tmol/score/unresolved_atom.hh"],
+    ["tmol/score/common/sphere_overlap.impl.hh", "tmol/score/unresolved_atom_types.hh"],
 )
 def test_kernel_header_is_self_contained(tmp_path, header):
     check_header(tmp_path, header, defines=_torch_flags())

@@ -8,7 +8,7 @@
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh>
-#include <tmol/score/lk_ball/potentials/params.hh>
+#include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge::detail {
 

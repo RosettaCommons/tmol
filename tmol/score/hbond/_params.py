@@ -17,6 +17,7 @@ from tmol_core.chemical.patching import PatchedChemicalDatabase
 from .._chemical_database import AcceptorHybridization  # noqa: F401
 from tmol_core.scoring.hbond import hbond_pair_parameters, native_hbond_parameters
 from tmol.utility import resolve_device
+from tmol.utility._device import _dev_tensor
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 
 
@@ -25,15 +26,6 @@ class HBondPolyParams(TensorGroup, ConvertAttrs):
     range: Tensor[torch.double][..., 2]
     bound: Tensor[torch.double][..., 2]
     coeffs: Tensor[torch.double][..., 11]
-
-    @classmethod
-    def full(cls, shape, fill_value):
-        shape = (shape,) if isinstance(shape, int) else tuple(shape)
-        return cls(
-            range=torch.full(shape + (2,), fill_value),
-            bound=torch.full(shape + (2,), fill_value),
-            coeffs=torch.full(shape + (11,), fill_value),
-        )
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -148,33 +140,14 @@ class CompactedHBondDatabase(_HBondResolver):
     def _from_database(cls, chemical_database, hbond_database, device):
         host = native_hbond_parameters(chemical_database, hbond_database)
 
-        def tensor(values, target):
-            # Empty NumPy arrays may carry zero strides; native struct views
-            # still require a contiguous consumed parameter dimension.
-            return (
-                torch.tensor(values, device=target)
-                if values.size
-                else torch.empty(
-                    values.shape, dtype=torch.from_numpy(values).dtype, device=target
-                )
-            )
-
-        global_param_table = torch.nn.Parameter(
-            tensor(host["global_param_table"], device), requires_grad=False
-        )
-        pair_param_table = torch.nn.Parameter(
-            tensor(host["pair_param_table"], device), requires_grad=False
-        )
-        poly_device = torch.device("cpu") if device.type == "mps" else device
-        packed = tensor(host["pair_poly_table"], poly_device)
-
         if device.type == "mps":
-            packed = _metal_polynomials(packed).to(device)
-
-        pair_poly_table = torch.nn.Parameter(packed, requires_grad=False)
-
+            poly = torch.from_numpy(host["pair_poly_table"])
+            host["pair_poly_table"] = _metal_polynomials(poly).numpy()
         return cls(
-            global_param_table=global_param_table,
-            pair_param_table=pair_param_table,
-            pair_poly_table=pair_poly_table,
+            **{
+                name: torch.nn.Parameter(
+                    _dev_tensor(value, device), requires_grad=False
+                )
+                for name, value in host.items()
+            }
         )

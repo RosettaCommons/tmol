@@ -10,10 +10,10 @@
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
-#include <tmol/score/hbond/potentials/params.hh>
+#include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
-#include <tmol/score/lk_ball/potentials/params.hh>
+#include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge {
 

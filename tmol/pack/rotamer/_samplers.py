@@ -26,7 +26,7 @@ from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
-from tmol.utility._device import _check_same_device
+from tmol.utility._device import _check_same_device, _dev_tensor
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.kinematics.scan_ordering import (
     repeat_local_kinforest,
@@ -361,7 +361,7 @@ class DunbrackChiSampler(ChiSampler):
                 raise ValueError("Dunbrack residue-to-library names must be unique")
             self._sampling_metadata = DunbrackSamplingMetadata(
                 resolver.all_table_indices["dun_table_name"].to_dict(),
-                resolver.scoring_db_aux.nchi_for_table_set.cpu().tolist(),
+                resolver.block_parameters[1]["nchi_for_table_set"].tolist(),
                 resolver.sampling_db.n_rotamers_for_tableset.cpu().tolist(),
             )
             self._annotation_resolver, self._annotation_settings = resolver, None
@@ -499,16 +499,8 @@ class DunbrackChiSampler(ChiSampler):
             )
 
         def dev_arr(v):
-            r = torch.tensor(
-                v,
-                device=self.device,
-                dtype=pose_stack.coords.dtype if v.dtype.kind == "f" else None,
-            )
-            return (
-                r
-                if r.numel()
-                else torch.empty(r.shape, dtype=r.dtype, device=self.device)
-            )
+            dtype = pose_stack.coords.dtype if v.dtype.kind == "f" else None
+            return _dev_tensor(v, self.device, dtype)
 
         sampled_chi = self.launch_rotamer_building(
             pose_stack.coords.reshape(-1, 3),
@@ -544,18 +536,20 @@ class DunbrackChiSampler(ChiSampler):
 
     def _sampling_database_for_dtype(self, dtype):
         resolver = self.dun_param_resolver
-        if dtype == resolver.sampling_db.rotameric_prob_tables.dtype:
-            return resolver.sampling_db
-        return SimpleNamespace(
-            **_sampling_precision_cache.get_or_create(
-                resolver,
-                dtype,
-                lambda: {
-                    f.name: (v.to(dtype=dtype) if v.is_floating_point() else v)
-                    for f in attr.fields(type(resolver.sampling_db))
-                    for v in (getattr(resolver.sampling_db, f.name),)
+        tables = resolver.sampling_db
+        if dtype == tables.rotameric_prob_tables.dtype:
+            return tables
+        return _sampling_precision_cache.get_or_create(
+            resolver,
+            dtype,
+            lambda: attr.evolve(
+                tables,
+                **{
+                    k: v.to(dtype=dtype)
+                    for k, v in attr.asdict(tables, recurse=False).items()
+                    if v.is_floating_point()
                 },
-            )
+            ),
         )
 
     def launch_rotamer_building(

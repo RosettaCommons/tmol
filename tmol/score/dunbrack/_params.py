@@ -8,7 +8,8 @@ import torch
 
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
-from tmol.types._attrs import ValidateAttrs, ConvertAttrs
+from tmol.types._attrs import ValidateAttrs
+from tmol.utility._device import _dev_tensor
 from tmol.types._functional import _validate_args
 from tmol.numeric._bspline import BSplineInterpolation
 from tmol.utility import resolve_device
@@ -17,6 +18,7 @@ from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol.database.scoring import DunbrackRotamerLibrary
 
 from tmol_core.scoring.dunbrack import (
+    DUNBRACK_SAMPLING_TABLE_ARGUMENTS,
     dunbrack_sampling_tables,
     prepare_dunbrack_sampling_extra,
     prepare_dunbrack_tables,
@@ -53,14 +55,7 @@ def _device_arrays(value, device, memo=None):
         memo = {}
     if isinstance(value, numpy.ndarray):
         if id(value) not in memo:
-            tensor = torch.from_numpy(value)
-            # NumPy gives empty arrays zero strides; native typed views require
-            # the usual positive consumed-dimension strides even with no rows.
-            memo[id(value)] = (
-                tensor.to(device)
-                if value.size
-                else torch.empty(value.shape, dtype=tensor.dtype, device=device)
-            )
+            memo[id(value)] = _dev_tensor(value, device)
         return memo[id(value)]
     if isinstance(value, tuple):
         return tuple(_device_arrays(v, device, memo) for v in value)
@@ -74,83 +69,13 @@ def _table_dataframe(mapping):
     )
 
 
-@attr.s(auto_attribs=True, slots=True, frozen=True)
-class ScoringDunbrackDatabaseView(ConvertAttrs):
-    """The tables for the dunbrack database needed for scoring
-    stored on the device
-    """
-
-    rotameric_neglnprob_tables: Tensor[torch.float][:, :, :]
-    rotprob_table_sizes: Tensor[torch.long][:, 2]
-    rotprob_table_strides: Tensor[torch.long][:, 2]
-    rotameric_mean_tables: Tensor[torch.float][:, :, :]
-    rotameric_sdev_tables: Tensor[torch.float][:, :, :]
-    rotmean_table_sizes: Tensor[torch.long][:, 2]
-    rotmean_table_strides: Tensor[torch.long][:, 2]
-
-    rotameric_bb_start: Tensor[torch.float][:, :]
-    rotameric_bb_step: Tensor[torch.float][:, :]
-    rotameric_bb_periodicity: Tensor[torch.float][:, :]
-
-    rotameric_rotind2tableind: Tensor[torch.int32][:]
-    semirotameric_rotind2tableind: Tensor[torch.int32][:]
-
-    semirotameric_tables: Tensor[torch.float][:, :, :, :]
-    semirot_table_sizes: Tensor[torch.long][:, 3]
-    semirot_table_strides: Tensor[torch.long][:, 3]
-    semirot_start: Tensor[torch.float][:, :]
-    semirot_step: Tensor[torch.float][:, :]
-    semirot_periodicity: Tensor[torch.float][:, :]
-
-
-@attr.s(auto_attribs=True, slots=True, frozen=True)
-class ScoringDunbrackDatabaseAux(ConvertAttrs):
-    rotameric_prob_tableset_offsets: Tensor[torch.int32][:]
-    rotameric_meansdev_tableset_offsets: Tensor[torch.int32][:]
-    nchi_for_table_set: Tensor[torch.int32][:]
-    rotameric_chi_ri2ti_offsets: Tensor[torch.int32][:]
-    semirotameric_tableset_offsets: Tensor[torch.int32][:]
-
-
-@attr.s(auto_attribs=True, slots=True, frozen=True)
-class SamplingDunbrackDatabaseView(ConvertAttrs):
-    """The tables that are needed in order to sample
-    side-chain conformations.
-    """
-
-    rotameric_prob_tables: Tensor[torch.float][:, :, :]
-    rotprob_table_sizes: Tensor[torch.long][:, 2]
-    rotprob_table_strides: Tensor[torch.long][:, 2]
-    rotameric_mean_tables: Tensor[torch.float][:, :, :]
-    rotameric_sdev_tables: Tensor[torch.float][:, :, :]
-    rotmean_table_sizes: Tensor[torch.long][:, 2]
-    rotmean_table_strides: Tensor[torch.long][:, 2]
-    rotameric_meansdev_tableset_offsets: Tensor[torch.int32][:]
-
-    n_rotamers_for_tableset: Tensor[torch.long][:]
-    n_rotamers_for_tableset_offsets: Tensor[torch.int32][:]
-    sorted_rotamer_2_rotamer: Tensor[torch.long][:, :, :]
-
-    rotameric_bb_start: Tensor[torch.float][:, :]
-    rotameric_bb_step: Tensor[torch.float][:, :]
-    rotameric_bb_periodicity: Tensor[torch.float][:, :]
-    rotameric_bb_source_start: Tensor[torch.float][:, :]
-    rotameric_bb_is_mirrored: Tensor[torch.bool][:]
-
-    rotameric_rotind2tableind: Tensor[torch.int32][:]
-    semirotameric_rotind2tableind: Tensor[torch.int32][:]
-    all_chi_rotind2tableind: Tensor[torch.int32][:]
-    all_chi_rotind2tableind_offsets: Tensor[torch.int32][:]
-
-    semirotameric_tables: Tensor[torch.float][:, :, :, :]
-    semirot_table_sizes: Tensor[torch.long][:, 3]
-    semirot_table_strides: Tensor[torch.long][:, 3]
-    semirot_start: Tensor[torch.float][:, :]
-    semirot_step: Tensor[torch.float][:, :]
-    semirot_periodicity: Tensor[torch.float][:, :]
-
-    nchi_for_table_set: Tensor[torch.int32][:]
-    rotwells: Tensor[torch.int32][:, :]
+# Keep the sampler's named fields in the same order as the native arguments.
+SamplingDunbrackDatabaseView = attr.make_class(
+    "SamplingDunbrackDatabaseView",
+    DUNBRACK_SAMPLING_TABLE_ARGUMENTS,
+    slots=True,
+    frozen=True,
+)
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
@@ -159,9 +84,9 @@ class DunbrackParamResolver(ValidateAttrs):
     # working set, and release an entry when its immutable source expires.
     _from_dun_db_cache = WeakIdentityLRU(capacity=4)
 
-    # These live on the device
-    scoring_db: ScoringDunbrackDatabaseView
-    scoring_db_aux: ScoringDunbrackDatabaseAux
+    # Retain the ordered field mappings built by tmol_core for both frontends.
+    scoring_db: dict
+    scoring_db_aux: dict
 
     # This will live on the CPU
     all_table_indices: pandas.DataFrame
@@ -191,8 +116,8 @@ class DunbrackParamResolver(ValidateAttrs):
         }
         view = SamplingDunbrackDatabaseView(
             **dunbrack_sampling_tables(
-                attr.asdict(self.scoring_db, recurse=False),
-                attr.asdict(self.scoring_db_aux, recurse=False),
+                self.scoring_db,
+                self.scoring_db_aux,
                 dev_extra,
             )
         )
@@ -218,18 +143,13 @@ class DunbrackParamResolver(ValidateAttrs):
         )
         memo = {}
 
-        def record(record_type, arrays):
-            return record_type(
-                **{
-                    name: _device_arrays(value, device, memo)
-                    for name, value in arrays.items()
-                }
-            )
+        def record(arrays):
+            return {k: _device_arrays(v, device, memo) for k, v in arrays.items()}
 
         resolver = cls(
             block_parameters=prepared.block_parameters,
-            scoring_db=record(ScoringDunbrackDatabaseView, prepared.scoring_db),
-            scoring_db_aux=record(ScoringDunbrackDatabaseAux, prepared.scoring_db_aux),
+            scoring_db=record(prepared.scoring_db),
+            scoring_db_aux=record(prepared.scoring_db_aux),
             all_table_indices=_table_dataframe(prepared.all_table_indices),
             rotameric_table_indices=_table_dataframe(prepared.rotameric_table_indices),
             semirotameric_table_indices=_table_dataframe(
@@ -258,8 +178,6 @@ class DunbrackParamResolver(ValidateAttrs):
             device,
         )
 
-    # TO DO: DECIDE IF THIS IS PART OF THE API OF THIS CLASS
-    # SURE SEEMS LIKE IT IS
     def _indices_from_names(
         self,
         dataframe: pandas.DataFrame,

@@ -58,30 +58,17 @@ static_assert(sizeof(bool) == 1);
 FORALL_SCALAR_TYPES_EXCEPT_HALF(SCALAR_VIEW)
 #undef SCALAR_VIEW
 
-// Packed records occupy one trailing dimension, measured in primitive
-// scalar slots. On Metal a DoubleFloat coefficient occupies two float slots.
-template <template <typename> class Record, typename T>
-struct PackedTensorView : enable_tensor_view<T> {
-  using Primitive = typename enable_tensor_view<T>::PrimitiveType;
-  static_assert(sizeof(Record<T>) % sizeof(Primitive) == 0);
-  static constexpr int nconsumed_dims = 1;
-  static constexpr int consumed_dims(int i) {
-    return i == 0 ? sizeof(Record<T>) / sizeof(Primitive) : 0;
-  }
-};
-
-// A record with a "Real tensor_lane(Record<Real>);" declaration views as one
-// trailing dimension of Real.
+// Resolve nested records down to the tensor scalar. A Metal DoubleFloat
+// coefficient occupies two float slots in a polynomial table.
 template <typename T>
-struct enable_tensor_view<
-    T,
-    std::void_t<decltype(tensor_lane(std::declval<T>()))>> {
-  using PrimitiveType = decltype(tensor_lane(std::declval<T>()));
+using TensorLane = decltype(tensor_lane(std::declval<T>()));
+
+template <typename T>
+struct enable_tensor_view<T, std::void_t<TensorLane<T>>>
+    : enable_tensor_view<TensorLane<T>> {
+  using PrimitiveType =
+      typename enable_tensor_view<TensorLane<T>>::PrimitiveType;
   static_assert(sizeof(T) % sizeof(PrimitiveType) == 0);
-  static const bool enabled = enable_tensor_view<PrimitiveType>::enabled;
-  static tmol::native::ScalarType scalar_type() {
-    return enable_tensor_view<PrimitiveType>::scalar_type();
-  }
   static constexpr int nconsumed_dims = 1;
   static constexpr int consumed_dims(int i) {
     return i == 0 ? sizeof(T) / sizeof(PrimitiveType) : 0;

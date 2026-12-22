@@ -46,11 +46,8 @@ from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.score.hbond._hbond_dependent_term import HBondDependentTerm
 from tmol.score.hbond._params import CompactedHBondDatabase
 from tmol.score.ljlk._params import LJLKParamResolver
-from tmol.score.lk_ball._params import (
-    LKBallBlockTypeParams,
-    LKBallPackedBlockTypesParams,
-)
 from tmol.utility import resolve_device
+from tmol.utility._device import _dev_tensor
 from tmol.numeric._bspline import BSplineInterpolation
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.pack.rotamer_set import RotamerSet
@@ -70,10 +67,12 @@ from tmol_core.scoring.dunbrack_topology import (
 )
 from tmol_core.scoring.hbond import (
     hbond_base_inputs,
+    hbond_parameter_tables,
     hbond_tables,
 )
 from tmol_core.scoring.ljlk import ljlk_type_parameters
 from tmol_core.scoring.lk_ball import (
+    LKBallBlockData,
     WATER_TORSION_FIELDS,
     lk_ball_tables,
     water_tables,
@@ -92,17 +91,6 @@ from tmol_core.scoring.plan import (
 from tmol_core.scoring.ref import reference_energies
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
-
-
-def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.Tensor:
-    if arr.size == 0:
-        return torch.empty(
-            arr.shape,
-            dtype=dtype if dtype is not None else torch.from_numpy(arr).dtype,
-            device=device,
-        )
-    t = torch.from_numpy(numpy.ascontiguousarray(arr))
-    return t.to(device=device, dtype=dtype or t.dtype)
 
 
 _water_torsions = attrgetter(*WATER_TORSION_FIELDS)
@@ -240,6 +228,7 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
 
 
 @cache
+@cache
 def _hbond_neighbor_reach():
     return _load_bridge().hbond_neighbor_reach()
 
@@ -305,12 +294,8 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         return self.iter_packing_rotamer_scores
 
     def _param_tables(self, coords_dtype):
-        db = self.hb_param_db
-        return (
-            db.pair_param_table.to(coords_dtype),
-            db.pair_poly_table,
-            db.global_param_table.to(coords_dtype),
-        )
+        pair, poly, glob = hbond_parameter_tables(self.hb_param_db)
+        return pair.to(coords_dtype), poly, glob.to(coords_dtype)
 
     def setup_poses(self, pose_stack: PoseStack) -> None:
         super().setup_poses(pose_stack)
@@ -390,7 +375,7 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             sep.near_blocks,
             sep.bondsep,
             *hbond_tables(pbt, hb),
-            *self._param_tables(torch.float32),
+            *hbond_parameter_tables(self.hb_param_db),
             getattr(pose_stack, "_hbond_allow_split_pairs", False),
             bases,
         )
@@ -494,10 +479,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
         )
         self._lk_ball_packed_key = AnnotationKey.from_sources(
             *srcs,
-            settings=(
-                self.ljlk_param_resolver.type_params.lj_radius.device,
-                self.tile_size,
-            ),
+            settings=(device, self.tile_size),
         )
         gp = param_db.scoring.ljlk.global_parameters
         self._max_dis = float(gp.max_dis)
@@ -518,40 +500,43 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
     def get_rotamer_score_term_function(self) -> Callable:
         return self.rotamer_score_lk_ball
 
-    def setup_block_type(self, block_type: RefinedResidueType) -> LKBallBlockTypeParams:
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> LKBallBlockData[numpy.ndarray]:
+        super().setup_block_type(block_type)
+        return self._lk_ball_block(block_type)
+
+    def _lk_ball_block(self, block_type):
         self.ljlk_param_resolver.validate_block_type(block_type)
-        atom_params = super().setup_block_type(block_type)
         return _get_or_store_annotation(
             block_type,
             "_lk_ball_annotation",
             self._lk_ball_block_key,
-            lambda: LKBallBlockTypeParams(
-                **vars(
-                    prepare_lk_ball_block(
-                        block_type,
-                        block_type.hbbt_params,
-                        atom_params[0],
-                        self._lk_ball_type_params,
-                        self.tile_size,
-                    )
-                )
+            lambda: prepare_lk_ball_block(
+                block_type,
+                block_type.hbbt_params,
+                block_type.atom_types,
+                self._lk_ball_type_params,
+                self.tile_size,
             ),
             attr="lk_ball_params",
         )
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
-    ) -> LKBallPackedBlockTypesParams:
+    ) -> LKBallBlockData[torch.Tensor]:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
 
         def build():
-            blocks = [self.setup_block_type(bt) for bt in pbt.active_block_types]
+            # The parent setup already populated both atom and H-bond fields.
             prep = pack_lk_ball_blocks(
-                blocks, pbt.hbpbt_params.tile_donH_inds.shape[1], self.tile_size
+                (self._lk_ball_block(bt) for bt in pbt.active_block_types),
+                pbt.hbpbt_params.tile_donH_inds.shape[1],
+                self.tile_size,
             )
-            return LKBallPackedBlockTypesParams(
-                **{k: torch.tensor(v, device=pbt.device) for k, v in prep.items()}
+            return LKBallBlockData(
+                **{k: _dev_tensor(v, pbt.device) for k, v in prep.items()}
             )
 
         return _get_or_store_annotation(
@@ -651,9 +636,7 @@ class DunbrackEnergyTerm(EnergyTerm):
         self.global_params = DunbrackParamResolver.from_database(
             param_db.scoring.dun, device
         )
-        self.dunbrack_db = attr.astuple(
-            self.global_params.scoring_db, recurse=False, tuple_factory=list
-        )
+        self.dunbrack_db = list(self.global_params.scoring_db.values())
         self.device = device
         self._block_annotation_key = AnnotationKey.from_sources(param_db.scoring.dun)
         self._annotation_key = AnnotationKey.from_sources(self.global_params)
@@ -668,14 +651,13 @@ class DunbrackEnergyTerm(EnergyTerm):
 
     def setup_block_type(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
         super().setup_block_type(block_type)
-        cached = _get_or_store_annotation(
+        return _get_or_store_annotation(
             block_type,
             "_dunbrack_annotation",
             self._block_annotation_key,
             lambda: self._create_block_attrs(block_type),
+            attr="dunbrack_attrs",
         )
-        block_type.dunbrack_attrs = cached
-        return cached
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
@@ -689,15 +671,14 @@ class DunbrackEnergyTerm(EnergyTerm):
             )
             return [_dev_tensor(v, self.device, torch.int32) for v in prep.values()]
 
-        cached = _get_or_store_annotation(
+        return _get_or_store_annotation(
             pbt,
             "_dunbrack_packed_annotation",
             self._annotation_key,
             build,
             block_fields=("dunbrack_attrs",),
+            attr="dunbrack_packed_block_data",
         )
-        pbt.dunbrack_packed_block_data = cached
-        return cached
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types

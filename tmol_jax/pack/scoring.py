@@ -38,6 +38,8 @@ from tmol_jax.score._execution import restore_pytree_operands, split_pytree_oper
 from tmol_jax.score._native import cast_float_params, fixed_params, workspace_sizes
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
+    DunbrackEnergyTerm,
+    dunbrack_dimensions,
     na_packed_state,
     prepare_nonbonded,
 )
@@ -432,8 +434,8 @@ def _prepare_dunbrack(pose, rotamers, term, *, movable=()):
 
 
 def _dunbrack_target_ws(coords, params, precise):
-    target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
-    dims = (params[0].size, params[24].shape[1])
+    target, ws_target = DunbrackEnergyTerm._rotamer_target, DunbrackEnergyTerm._target
+    dims = dunbrack_dimensions(params)
     if precise and coords.dtype == jnp.float32:
         target += "_precise"
         ws_target += "_precise"

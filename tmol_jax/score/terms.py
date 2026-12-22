@@ -22,6 +22,7 @@ from tmol_core.scoring.dunbrack_topology import (
 )
 from tmol_core.scoring.hbond import (
     hbond_base_inputs,
+    hbond_parameter_tables,
     hbond_tables,
     native_hbond_parameters,
     prepare_hbond_palette,
@@ -80,12 +81,6 @@ def _validate_native_connections(pbt):
         raise NotImplementedError(
             "native nonbonded scoring supports at most 12 ports per residue"
         )
-
-
-def _ljlk_fields(pbt, database):
-    return prepared_palette(
-        pbt, database, "ljlk_fields", lambda: ljlk_palette_fields(pbt, database)
-    )
 
 
 def _pose_topology(pose, *, spatial=True):
@@ -333,14 +328,9 @@ class HBondEnergyTerm(_PairEnergyTerm):
             _, hb = prepare_hbond_metadata(pbt, database)
             bonds = prepare_bond_metadata(pbt)
             params = native_hbond_parameters(database.chemical, database.scoring.hbond)
+            pair, poly, glob = hbond_parameter_tables(params)
             return jax.device_put(
-                (
-                    hbond_tables(pbt, hb, bonds),
-                    params["pair_param_table"],
-                    np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
-                    params["global_param_table"],
-                ),
-                device=device,
+                (hbond_tables(pbt, hb, bonds), pair, poly.view(np.uint8), glob), device
             )
 
         tables, *params = prepared_palette(
@@ -389,7 +379,9 @@ class LKBallEnergyTerm(_PairEnergyTerm):
         def build_chem():
             def meta():
                 hb_b, hb_p = prepare_hbond_metadata(pbt, database)
-                lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
+                lk = prepare_lk_ball_palette(
+                    pbt, hb_b, ljlk_palette_fields(pbt, database)
+                )
                 return hb_p, lk
 
             hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
@@ -468,6 +460,18 @@ def _prepare_dunbrack_snapshot(
     )
 
 
+def prepare_dunbrack_blocks(pbt, tables):
+    """Use the same library-specific block layout for scoring and plan export."""
+
+    def prepare():
+        params = tables.block_parameters
+        return pack_dunbrack_blocks(
+            [prepare_dunbrack_block(bt, *params) for bt in pbt.active_block_types]
+        )
+
+    return prepared_palette(pbt, tables, "dunbrack_blocks", prepare)
+
+
 def native_parameters(arrays, dtype, device):
     out = []
     for a in arrays:
@@ -488,17 +492,20 @@ def device_dunbrack_tables(tables, dtype, device):
     )
 
 
+def dunbrack_dimensions(parameters):
+    return parameters[0].size, parameters[24].shape[1]
+
+
 class DunbrackEnergyTerm(_NativeEnergyTerm):
     _workspace_target = "tmol_dunbrack_energy"
-    _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
-    _precise_dimensions = classmethod(
-        lambda cls, p, c: (
-            p[0].size,
-            p[24].shape[1],
-            c.shape[0],
-            c.shape[0] * c.shape[1],
-        )
-    )
+
+    @classmethod
+    def _dimensions(cls, parameters, coords):
+        return (*dunbrack_dimensions(parameters), coords.shape[0])
+
+    @classmethod
+    def _precise_dimensions(cls, parameters, coords):
+        return (*cls._dimensions(parameters, coords), coords.size // 3)
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, additional_block_types=()):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
@@ -547,12 +554,7 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
         tables = prepare_dunbrack_parameters(
             self.param_db, table_indices=table_indices, include_sampling=False
         )
-        blocks = pack_dunbrack_blocks(
-            [
-                prepare_dunbrack_block(bt, *tables.block_parameters)
-                for bt in pbt.active_block_types
-            ]
-        )
+        blocks = prepare_dunbrack_blocks(pbt, tables)
         if not np.any(blocks["rotamer_table_set"] >= 0):
             return ()
         dev = pbt.n_atoms.device

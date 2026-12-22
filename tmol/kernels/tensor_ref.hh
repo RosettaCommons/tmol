@@ -160,14 +160,6 @@ struct ElemSpec<Vec<T, N>> {
   static constexpr int lanes = N;
   static constexpr size_t align = alignof(T);
 };
-template <>
-struct ElemSpec<tmol::UnresolvedAtomID<int32_t>> {
-  static_assert(sizeof(tmol::UnresolvedAtomID<int32_t>) == 3 * sizeof(int32_t));
-  static constexpr DType dtype = DType::I32;
-  static constexpr int lanes = 3;
-  static constexpr size_t align = alignof(int32_t);
-};
-
 // A record of N scalars declares "Real tensor_lane(Record<Real>);" beside it;
 // argument-dependent lookup finds it and it is never defined.
 template <typename T>
@@ -189,15 +181,6 @@ struct ElemSpec<T, std::void_t<TensorLane<T>>> {
     static constexpr DType dtype = ElemSpec<SCALAR>::dtype;  \
     static constexpr int lanes = (LANES);                    \
     static constexpr size_t align = ElemSpec<SCALAR>::align; \
-  }
-
-#define TMOL_KERNEL_ELEM_T(TYPE, LANES)                          \
-  template <typename Real>                                       \
-  struct ElemSpec<TYPE<Real>> {                                  \
-    static_assert(sizeof(TYPE<Real>) == (LANES) * sizeof(Real)); \
-    static constexpr DType dtype = ElemSpec<Real>::dtype;        \
-    static constexpr int lanes = (LANES);                        \
-    static constexpr size_t align = alignof(Real);               \
   }
 
 inline void check_ref(
@@ -292,9 +275,10 @@ struct CheckedRef {
     if constexpr (IsDualPoly<T>::value) {
       // Each polynomial record holds 48 doubles, optionally packed as bytes.
       if (ref.dtype == DType::U8)
-        check_ref(ref, DType::U8, shape, R, 384, alignof(double));
+        check_ref(ref, DType::U8, shape, R, sizeof(T), alignof(double));
       else
-        check_ref(ref, DType::F64, shape, R, 48, alignof(double));
+        check_ref(
+            ref, DType::F64, shape, R, ElemSpec<T>::lanes, alignof(double));
     } else if constexpr (ElemSpec<T>::dtype == DType::I64) {
       check_i64_ref(ref, shape, R, ElemSpec<T>::lanes);
     } else {

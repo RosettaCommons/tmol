@@ -19,12 +19,6 @@
 
 namespace tmol::kernels {
 
-TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallTypeParams, 9);
-TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallGlobalParams, 5);
-TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallWaterGenGlobalParams, 4);
-TMOL_KERNEL_ELEM_T(score::hbond::potentials::HBondPairParams, 3);
-TMOL_KERNEL_ELEM_T(score::hbond::potentials::HBondGlobalParams, 6);
-
 template <>
 struct IsDualPoly<score::hbond::potentials::HBondPolynomials<double>>
     : std::true_type {};
