@@ -78,16 +78,16 @@ Give each term its own key, class name and public channels.
 
 #### Radial atom pairs
 
-For example, implement a new solvation function beside `LJLKPotential`
-in `tmol/score/ljlk/potentials/ljlk.hh` and add this row to `_TERMS`.
+For example, define `SolPotential` in `tmol/score/sol/potentials/sol.hh`
+under `tmol::score::sol::potentials` and add this row to `_TERMS`.
 
 ```python
 "sol": TermSpec("SolEnergyTerm", 2, ("fa_sol",), LJLK_PAIR, kernel="SolPotential"),
 ```
 
-The layout selects the existing chemistry, parameter tables, neighbor search
-and C++ namespace. Use `CHARGE_PAIR` for partial charges and electrostatic
-bond paths, with the potential in `tmol/score/elec/potentials/elec.hh`.
+The term key determines the potential's header and C++ namespace.
+The layout selects the chemistry, parameter tables and neighbor search.
+Use `CHARGE_PAIR` for partial charges and electrostatic bond paths.
 
 List one name in `channels` for each output, in kernel order. Implement
 `evaluate<Derivatives, Real>(distance, separation, first, second, globals)`
@@ -127,7 +127,7 @@ In the same `TermSpec` row, set `kernel` to the C++ type in
 `tmol::kernels` and `native` to a `NativeScore` with the family and
 preparation class relative to `tmol_core.scoring`. For example, generic
 bonded scoring pairs `kernel="GenBonded"` with
-`NativeScore("bonded", "genbonded.GenBondedPalette")`. Connection terms
+`NativeScore("bonded", "genbonded.GenBondedPreparation")`. Connection terms
 use their term key for the pose symbol unless `pose_name` overrides it.
 
 For bonded terms, `prepare_native(pbt)` returns a tuple of host arrays.
