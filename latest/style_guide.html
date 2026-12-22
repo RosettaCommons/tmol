@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" current active">
   <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
@@ -318,6 +332,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -480,7 +508,9 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 1</p>
+<p>Version: 2</p>
+<p>See <a class="reference internal" href="#native-kernels-and-backend-architecture"><span class="std std-ref">native kernels and backend architecture</span></a>
+for C++, CUDA, Metal and adapter changes.</p>
 <p>The code rules apply to all project-owned Python code and notebook cells,
 including tools, tests and private implementations; vendored dependencies are
 excluded. The API and review rules are enforced on the
@@ -513,7 +543,7 @@ with the public methods and fields of public classes. That includes methods
 inherited from TMol base classes, <code class="docutils literal notranslate"><span class="pre">__call__</span></code>, and fields assigned on <code class="docutils literal notranslate"><span class="pre">self</span></code>.
 A name re-exported under an alias is checked under its public name, and every
 <code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code> is checked as well as the implementation. Implementation modules
-are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_pose_stack.py</span></code>) and their objects are
+are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_packed_block_types.py</span></code>) and their objects are
 re-exported through a package <code class="docutils literal notranslate"><span class="pre">__init__.py</span></code>. Helpers that are not exported
 start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p>
 <p>The API rules below apply only to public names. Private helpers may use
@@ -567,9 +597,8 @@ element-wise comparison on tensors and arrays.</p>
 </details>
 <details>
 <summary>Reasoning: FMT3</summary>
-<p>TMol’s C++ and CUDA kernels live next to their Python modules
-and are reviewed together, so they get the same mechanical formatting for the
-same reasons as FMT1.</p>
+<p>Consistent formatting makes it easier to review changes across a shared
+kernel and its frontend adapters.</p>
 </details>
 <details>
 <summary>Comparison with PyTorch: FMT3</summary>
@@ -730,6 +759,9 @@ option (API005). Everything after it is keyword-only, in the same order.</p>
 primary input of <code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>.</p></li>
 <li><p>An index into a configuration object follows that object: <code class="docutils literal notranslate"><span class="pre">score_type</span></code>
 follows <code class="docutils literal notranslate"><span class="pre">score_function</span></code>.</p></li>
+<li><p>The <code class="docutils literal notranslate"><span class="pre">unknown_residues</span></code> policy follows the environment that defines which
+residues are known. Keep it keyword-only so positional <code class="docutils literal notranslate"><span class="pre">context</span></code>, <code class="docutils literal notranslate"><span class="pre">param_db</span></code>
+and <code class="docutils literal notranslate"><span class="pre">canonical_ordering</span></code> arguments retain their existing positions.</p></li>
 <li><p>Tensor options follow PyTorch’s order
 (<code class="docutils literal notranslate"><span class="pre">torch.zeros(*size,</span> <span class="pre">dtype=None,</span> <span class="pre">device=None,</span> <span class="pre">requires_grad=False)</span></code>).
 Methods named <code class="docutils literal notranslate"><span class="pre">to</span></code> are exempt and follow <code class="docutils literal notranslate"><span class="pre">torch.Tensor.to(device,</span> <span class="pre">dtype)</span></code>.
@@ -1665,6 +1697,184 @@ a Parquet index or lazy sample sequence is an architectural choice for a dataset
 consumer, not a requirement for TMol’s molecular representation.</p>
 </section>
 </section>
+<section id="native-kernels-and-backend-architecture">
+<h2>Native kernels and backend architecture<a class="headerlink" href="#native-kernels-and-backend-architecture" title="Link to this heading">#</a></h2>
+<section id="where-code-belongs">
+<h3>Where code belongs<a class="headerlink" href="#where-code-belongs" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Change</p></th>
+<th class="head"><p>Location</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Shared host data, validation and preparation</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Tensor views, workspaces and buffer ownership</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/tensor_ref.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">dlpack.hh</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>CPU scheduling, device operations and CUDA streams</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/host_parallel.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">ops.hh</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Shared operations and orchestration</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/</span></code>, with operation contracts in <code class="docutils literal notranslate"><span class="pre">registry.hh</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Domain math and derivatives</p></td>
+<td><p>The owning module, such as <code class="docutils literal notranslate"><span class="pre">tmol/score/*/potentials/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/pack/compiled/</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol/kinematics/compiled/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Portable math, views and device qualifiers</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/utility/portable/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/utility/tensor/</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Registration, streams, allocations and error translation</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Device launches and shaders</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/cpu/</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda/</span></code> and <code class="docutils literal notranslate"><span class="pre">metal/</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>User APIs, array conversion and autodiff</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol_jax/</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>For a new operation, first find its counterpart in the other frontend.
+Define the shape and dtype contract once. Keep the computation with its
+owning module and bind both frontends to it. When extending an existing
+operation, reuse its dispatch and workspace layout.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-constant-per-residue-type"><span class="std std-ref">constant per-residue scores</span></a>,
+define the value and any configurable options in shared Python code.</p>
+<p>For <a class="reference internal" href="shared_core.html#registering-a-native-score"><span class="std std-ref">native score registration</span></a>,
+declare the execution family and C++ kernel together in one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. The builds generate native bindings
+from this registry.
+Reuse the family dispatch for both frontends. Keep public score indices
+and named operators stable. Put a new term’s validation, topology and
+table order in shared code.</p>
+<p>For bonded terms, bind the table shapes once in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
+Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
+generic bonded terms use <code class="docutils literal notranslate"><span class="pre">tmol/score/common/bonded.hh</span></code> for dispatch, masks,
+channel weights and reduction. Keep parameter lookup and evaluation in the
+term’s <code class="docutils literal notranslate"><span class="pre">*_pair.hh</span></code>. For torsions across a connection, use the path table in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/connection.hh</span></code> starting at <code class="docutils literal notranslate"><span class="pre">FIRST_TORSION_PATH</span></code>.</p>
+<p>For radial atom pairs, use the <a class="reference internal" href="shared_core.html#radial-atom-pairs"><span class="std std-ref">existing parameter layouts</span></a>
+when possible. Keep the formula and radial derivative together in the
+potential. Share them with any fused optimization. The traversal in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/atom_pair.hh</span></code> owns the Cartesian gradients and
+reductions. <code class="docutils literal notranslate"><span class="pre">tmol/kernels/atom_pair.hh</span></code> owns CPU and CUDA launches.
+For <a class="reference internal" href="shared_core.html#hydrogen-bonds"><span class="std std-ref">hydrogen bonds</span></a>, reuse the native
+donor and acceptor traversal and base-atom indexing.
+For <a class="reference internal" href="shared_core.html#water-mediated-pairs"><span class="std std-ref">water-mediated pairs</span></a>, keep
+water generation and its chain rule separate from the pair potential.</p>
+<p>For other tiled block pairs, keep one traversal and select energy, energy
+with derivatives or backward work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/block_pair.hh</span></code> for the shared index layout. Check
+padding before accessing dependent tables. In the Torch adapter an
+<code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects
+zero pairs. Test both shapes because they have the same element count.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">count_pair::prepare</span></code> once per block pair. Bind both residue views to
+their own storage and pass one tile loader to <code class="docutils literal notranslate"><span class="pre">tile_evaluate_rot_pair</span></code>.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+<code class="docutils literal notranslate"><span class="pre">evaluate_atom_pairs</span></code> for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.</p>
+<p>For Torch pair scoring, bind common inputs in
+<code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/nonbonded_inputs.hh</span></code> and reuse <code class="docutils literal notranslate"><span class="pre">NeighborDispatch</span></code> for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an <code class="docutils literal notranslate"><span class="pre">extern</span> <span class="pre">template</span></code> declaration.</p>
+<p>For Metal kernels, put common inputs in a member shared by the forward and
+backward contexts. Metal does not support class inheritance. Count the
+metadata buffer toward the 31-buffer limit and test both shader entries.
+See <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh</span></code> for an example.</p>
+</section>
+<section id="backend-architecture-arch1arch6">
+<h3>Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)<a class="headerlink" href="#backend-architecture-arch1arch6" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>ID</p></th>
+<th class="head"><p>Rule</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>ARCH1</p></td>
+<td><p>Keep <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code> independent of Torch and JAX. The installed JAX frontend must run without Torch.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ARCH2</p></td>
+<td><p>Shared headers may depend on other portable TMol headers, C++17 and supported third-party math headers. Keep Torch, ATen, XLA FFI and pybind11 types at the adapter boundary.</p></td>
+</tr>
+<tr class="row-even"><td><p>ARCH3</p></td>
+<td><p>Adapters check inputs, borrow views, select the device and stream, bind storage and call shared operations. Keep formulas and traversal in shared code.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ARCH4</p></td>
+<td><p>Version the native interface. Catch standard and unknown exceptions before they cross a C or FFI boundary. Preserve the status, error text or failure sentinel expected by the caller.</p></td>
+</tr>
+<tr class="row-even"><td><p>ARCH5</p></td>
+<td><p>Keep internal symbols hidden. Restrict <code class="docutils literal notranslate"><span class="pre">--use_fast_math</span></code> to the opt-in nonbonded CUDA translation units. Use <code class="docutils literal notranslate"><span class="pre">detail::TuMathTag</span></code> to keep exact and fast instantiations distinct at link time.</p></td>
+</tr>
+<tr class="row-odd"><td><p>ARCH6</p></td>
+<td><p>Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add <a class="reference internal" href="shared_core.html#writing-a-shared-test"><span class="std std-ref">shared tests</span></a> in <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="native-kernel-rules-ker1ker8">
+<h3>Native kernel rules (<code class="docutils literal notranslate"><span class="pre">KER1</span></code>–<code class="docutils literal notranslate"><span class="pre">KER8</span></code>)<a class="headerlink" href="#native-kernel-rules-ker1ker8" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>ID</p></th>
+<th class="head"><p>Rule</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>KER1</p></td>
+<td><p>Start headers with <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code> and include their direct dependencies. Keep helpers in <code class="docutils literal notranslate"><span class="pre">detail</span></code>. Use inline definitions or templates in shared headers. Define exported symbols in a single translation unit per library.</p></td>
+</tr>
+<tr class="row-odd"><td><p>KER2</p></td>
+<td><p>Use portable math, <code class="docutils literal notranslate"><span class="pre">TView</span></code> and the existing device qualifiers. Use <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">constexpr</span></code> for device selection. Guard CUDA syntax and CUDA-only includes with <code class="docutils literal notranslate"><span class="pre">__CUDACC__</span></code> so a host compiler can parse shared headers.</p></td>
+</tr>
+<tr class="row-even"><td><p>KER3</p></td>
+<td><p>Accept the caller’s stream and workspace on captured paths. Measure and bind scratch space with the same layout. Avoid allocations, device-wide synchronization and mutable global state during capture. On eager paths, use RAII and transfer ownership exactly once.</p></td>
+</tr>
+<tr class="row-odd"><td><p>KER4</p></td>
+<td><p>Validate rank, dtype, dimensions, alignment, device and non-empty pointers before access. Check products, byte counts and alignment rounding before allocation or narrowing. Handle empty work explicitly. Reserve <code class="docutils literal notranslate"><span class="pre">assert</span></code> for internal debug checks.</p></td>
+</tr>
+<tr class="row-even"><td><p>KER5</p></td>
+<td><p>Specify launch bounds for CUDA kernels. For positive <code class="docutils literal notranslate"><span class="pre">n</span></code> and <code class="docutils literal notranslate"><span class="pre">nt</span></code>, use <code class="docutils literal notranslate"><span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">/</span> <span class="pre">nt</span> <span class="pre">+</span> <span class="pre">1</span></code> to count blocks. Check grid limits, CUDA status codes and launch errors at dispatch.</p></td>
+</tr>
+<tr class="row-odd"><td><p>KER6</p></td>
+<td><p>Preserve the documented accumulation precision. Use the caller’s thread pool when available. Give workers disjoint outputs or reduce private sums in a fixed order. Wait for started work before propagating errors, including scheduling failures.</p></td>
+</tr>
+<tr class="row-even"><td><p>KER7</p></td>
+<td><p>Metal floating-point buffers use <code class="docutils literal notranslate"><span class="pre">float32</span></code>. Handle required double precision on the CPU, guard optional buffers, and synchronize the device that did the work when timing.</p></td>
+</tr>
+<tr class="row-odd"><td><p>KER8</p></td>
+<td><p>Document shapes, units, strides, padding, sentinels and permitted aliasing at the boundary. Apply FMT3 to C++ and CUDA. Indent Metal templates with two spaces.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="checking-a-native-change">
+<h3>Checking a native change<a class="headerlink" href="#checking-a-native-change" title="Link to this heading">#</a></h3>
+<p>Run the focused tests from an editable build. Select the backends available
+on the machine, then run the affected GPU lanes before merging a device change.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pre-commit<span class="w"> </span>run<span class="w"> </span>clang-format<span class="w"> </span>--all-files
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/native<span class="w"> </span>tmol/tests/utility/test_cpp_extension.py
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu
+</pre></div>
+</div>
+<p>The portability tests check that <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code> is the first directive in
+project headers. They compile each host-compatible <code class="docutils literal notranslate"><span class="pre">tmol/kernels/*.hh</span></code>
+independently and a broader set together. CUDA-only headers need NVCC.
+<code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code> checks imported symbols in wheels.
+Runtime tests check ABI versions and frontend isolation. Review ownership,
+exception handling, stream use, precision and capture safety in the code.
+For performance changes, follow the <a class="reference internal" href="user_guide/benchmarking.html"><span class="std std-doc">benchmarking guide</span></a>
+and compare synchronized timings, peak memory and results on matching inputs.</p>
+</section>
+</section>
 <section id="inconsistencies-with-pytorch">
 <h2>Inconsistencies with PyTorch<a class="headerlink" href="#inconsistencies-with-pytorch" title="Link to this heading">#</a></h2>
 <p>TMol is used alongside PyTorch, so where TMol names the same thing differently,
@@ -1915,6 +2125,145 @@ violation. <code class="docutils literal notranslate"><span class="pre">--all</s
 violation. Review-only conventions still require human review, and provisional
 rules remain informational until adopted.</p>
 </section>
+<section id="signature-compatibility">
+<h2>Signature compatibility<a class="headerlink" href="#signature-compatibility" title="Link to this heading">#</a></h2>
+<p><strong>Checked</strong> by <code class="docutils literal notranslate"><span class="pre">scripts/check_api_signatures.py</span></code>, in pre-commit and CI. It
+records each <a class="reference internal" href="#what-counts-as-public"><span class="std std-ref">public</span></a> signature in
+<code class="docutils literal notranslate"><span class="pre">scripts/api_signatures.txt</span></code> and fails when a recorded signature disappears or
+changes in a way that could change an existing call. Each failure names one of
+the cases below.</p>
+<p>These changes keep every existing call binding as before. The check records
+them in the snapshot and fails once, like black, so the updated snapshot can be
+staged and committed with the change:</p>
+<ul class="simple">
+<li><p>a new optional parameter after the existing positional ones or among the
+keyword-only ones;</p></li>
+<li><p>a default for a required parameter;</p></li>
+<li><p>a positional-only parameter becoming positional-or-keyword;</p></li>
+<li><p>a keyword-only parameter becoming positional-or-keyword after the existing
+positional ones;</p></li>
+<li><p>a new overload, <code class="docutils literal notranslate"><span class="pre">*args</span></code> or <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>.</p></li>
+</ul>
+<p>Where a signature already has <code class="docutils literal notranslate"><span class="pre">*args</span></code> or <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>, COMPAT010 and COMPAT011 narrow
+this list.</p>
+<p>A break is accepted only with a migration entry, committed with the change: a
+release note fragment, <code class="docutils literal notranslate"><span class="pre">changes/+&lt;signature&gt;.breaking.md</span></code>, that is one row of
+the release’s migration table. The check writes the row with what changed and
+<code class="docutils literal notranslate"><span class="pre">TODO</span></code> in place of the calls; the entry is complete once those cells hold an
+existing call and its replacement. Each break has one entry: don’t write
+another breaking fragment for it. At release, the entries are renamed after the
+pull requests that added them, so the notes link to them, then <code class="docutils literal notranslate"><span class="pre">towncrier</span> <span class="pre">build</span></code> publishes them and removes them. The check finds an entry by the
+signature in its <code class="docutils literal notranslate"><span class="pre">tmol-api</span></code> comment, not its file name. An entry describes the break
+from the signature callers of the last release use: the check updates it after
+later compatible changes and deletes it when that signature is restored. CI
+checks that every break in a pull request has a complete entry, so a snapshot
+regenerated by hand doesn’t skip one, and that every entry the pull request
+adds or changes belongs to a break.</p>
+<section id="compat001">
+<h3>COMPAT001<a class="headerlink" href="#compat001" title="Link to this heading">#</a></h3>
+<p><strong>Public path removed</strong></p>
+<p>The function, class, method or module path no longer exists. This includes a
+definition that is no longer exported, or that moved out of a public module
+such as <code class="docutils literal notranslate"><span class="pre">tmol.dock.ga</span></code>. Imports and attribute access fail.</p>
+</section>
+<section id="compat002">
+<h3>COMPAT002<a class="headerlink" href="#compat002" title="Link to this heading">#</a></h3>
+<p><strong>Parameter removed or renamed</strong></p>
+<p>Calls that pass it fail. A rename breaks calls that pass it by keyword, even if
+its position is unchanged.</p>
+</section>
+<section id="compat003">
+<h3>COMPAT003<a class="headerlink" href="#compat003" title="Link to this heading">#</a></h3>
+<p><strong>New required parameter</strong></p>
+<p>Existing calls don’t pass it.</p>
+</section>
+<section id="compat004">
+<h3>COMPAT004<a class="headerlink" href="#compat004" title="Link to this heading">#</a></h3>
+<p><strong>Positional parameters reordered</strong></p>
+<p>The existing positional parameters must stay first, in the same order. A swap,
+or a new parameter inserted before them, makes calls that pass by position bind
+values to the wrong parameters, often without an error.</p>
+</section>
+<section id="compat005">
+<h3>COMPAT005<a class="headerlink" href="#compat005" title="Link to this heading">#</a></h3>
+<p><strong>Parameter kind changed</strong></p>
+<p>Becoming keyword-only breaks calls that pass it by position; becoming
+positional-only breaks calls that pass it by keyword.</p>
+</section>
+<section id="compat006">
+<h3>COMPAT006<a class="headerlink" href="#compat006" title="Link to this heading">#</a></h3>
+<p><strong>Default removed or changed</strong></p>
+<p>Without its default, calls that omit the parameter fail. With a different
+default, they still run but behave differently. Defaults are compared as source
+text, so <code class="docutils literal notranslate"><span class="pre">1</span></code> → <code class="docutils literal notranslate"><span class="pre">1.0</span></code> counts.</p>
+</section>
+<section id="compat007">
+<h3>COMPAT007<a class="headerlink" href="#compat007" title="Link to this heading">#</a></h3>
+<p><strong>Annotation changed</strong></p>
+<p>This covers parameter and return annotations, including those of <code class="docutils literal notranslate"><span class="pre">*args</span></code> and
+<code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>. Calls still run, but callers type-checked against the old
+annotation may fail, and a different return type can break what they do with
+the result. Annotations are compared as source text, so the check can’t tell
+widening from narrowing and reports both, as well as respellings such as
+<code class="docutils literal notranslate"><span class="pre">Optional[int]</span></code> → <code class="docutils literal notranslate"><span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span></code>. A missing annotation means <code class="docutils literal notranslate"><span class="pre">Any</span></code> to a type
+checker, so adding or removing <code class="docutils literal notranslate"><span class="pre">Any</span></code> is not a change. Nor is the return
+annotation of <code class="docutils literal notranslate"><span class="pre">__init__</span></code>: a constructor call returns the new instance.</p>
+</section>
+<section id="compat008">
+<h3>COMPAT008<a class="headerlink" href="#compat008" title="Link to this heading">#</a></h3>
+<p><strong>Decorator changed</strong></p>
+<p>This covers <code class="docutils literal notranslate"><span class="pre">&#64;staticmethod</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;classmethod</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;property</span></code> with its setter and
+deleter, <code class="docutils literal notranslate"><span class="pre">&#64;cached_property</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;abstractmethod</span></code>, and <code class="docutils literal notranslate"><span class="pre">async</span></code>. Each
+changes how the name is used: a property is read without a call, a class method
+receives the class first, an async function returns a coroutine, and an
+abstract method must be overridden by subclasses.</p>
+<p>It also covers decorators that change what callers can do with a call:
+<code class="docutils literal notranslate"><span class="pre">&#64;contextmanager</span></code> and <code class="docutils literal notranslate"><span class="pre">&#64;asynccontextmanager</span></code> (used with <code class="docutils literal notranslate"><span class="pre">with</span></code>),
+<code class="docutils literal notranslate"><span class="pre">&#64;torch.no_grad</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;torch.enable_grad</span></code> and <code class="docutils literal notranslate"><span class="pre">&#64;torch.inference_mode</span></code> (whether
+results carry gradients and can be used by autograd), and <code class="docutils literal notranslate"><span class="pre">&#64;functools.cache</span></code> and
+<code class="docutils literal notranslate"><span class="pre">&#64;functools.lru_cache</span></code> (arguments must be hashable). Other decorators, such as
+argument validation, are not checked. Removing a property’s setter or deleter makes
+assigning to or deleting the attribute fail.</p>
+</section>
+<section id="compat009">
+<h3>COMPAT009<a class="headerlink" href="#compat009" title="Link to this heading">#</a></h3>
+<p><strong><code class="docutils literal notranslate"><span class="pre">*args</span></code> or <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> removed</strong></p>
+<p>Calls that passed extra positional or keyword arguments fail.</p>
+</section>
+<section id="compat010">
+<h3>COMPAT010<a class="headerlink" href="#compat010" title="Link to this heading">#</a></h3>
+<p><strong>New positional parameter where there was <code class="docutils literal notranslate"><span class="pre">*args</span></code></strong></p>
+<p>Extra positional arguments used to go to <code class="docutils literal notranslate"><span class="pre">*args</span></code>. A new positional parameter
+takes the first of them instead: after <code class="docutils literal notranslate"><span class="pre">f(a,</span> <span class="pre">*args)</span></code> → <code class="docutils literal notranslate"><span class="pre">f(a,</span> <span class="pre">b=1,</span> <span class="pre">*args)</span></code>,
+<code class="docutils literal notranslate"><span class="pre">f(1,</span> <span class="pre">2)</span></code> binds <code class="docutils literal notranslate"><span class="pre">b=2</span></code> and leaves <code class="docutils literal notranslate"><span class="pre">args</span></code> empty.</p>
+</section>
+<section id="compat011">
+<h3>COMPAT011<a class="headerlink" href="#compat011" title="Link to this heading">#</a></h3>
+<p><strong>New keyword name where there was <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code></strong></p>
+<p>With <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>, every keyword the signature doesn’t name is already accepted:
+it goes into <code class="docutils literal notranslate"><span class="pre">kwargs</span></code>, which is often forwarded to another function. So any
+name that becomes passable by keyword changes calls that already used it:</p>
+<ul class="simple">
+<li><p>A new optional parameter captures that keyword. After
+<code class="docutils literal notranslate"><span class="pre">f(x,</span> <span class="pre">/,</span> <span class="pre">**kwargs)</span></code> → <code class="docutils literal notranslate"><span class="pre">f(x,</span> <span class="pre">/,</span> <span class="pre">*,</span> <span class="pre">scale=1.0,</span> <span class="pre">**kwargs)</span></code>, <code class="docutils literal notranslate"><span class="pre">f(1,</span> <span class="pre">scale=5)</span></code> no
+longer puts <code class="docutils literal notranslate"><span class="pre">scale</span></code> in <code class="docutils literal notranslate"><span class="pre">kwargs</span></code>, so it is no longer forwarded. Nothing fails.</p></li>
+<li><p>A positional-only parameter becoming positional-or-keyword collides with it.
+After <code class="docutils literal notranslate"><span class="pre">f(x,</span> <span class="pre">/,</span> <span class="pre">**kwargs)</span></code> → <code class="docutils literal notranslate"><span class="pre">f(x,</span> <span class="pre">**kwargs)</span></code>, <code class="docutils literal notranslate"><span class="pre">f(1,</span> <span class="pre">x=2)</span></code> raises
+<code class="docutils literal notranslate"><span class="pre">TypeError:</span> <span class="pre">multiple</span> <span class="pre">values</span> <span class="pre">for</span> <span class="pre">argument</span> <span class="pre">'x'</span></code>.</p></li>
+</ul>
+<p>A new positional-only parameter can’t be passed by keyword, so it is still
+allowed. In a method, removing the <code class="docutils literal notranslate"><span class="pre">/</span></code> also makes <code class="docutils literal notranslate"><span class="pre">self</span></code> passable by keyword,
+so <code class="docutils literal notranslate"><span class="pre">self</span></code> is named too.</p>
+</section>
+<section id="compat012">
+<h3>COMPAT012<a class="headerlink" href="#compat012" title="Link to this heading">#</a></h3>
+<p><strong>Overload without a compatible replacement</strong></p>
+<p>When overloads change, each recorded overload needs an identical or compatible
+current one. The check can’t tell which new overload replaced which, so it
+names each recorded overload left unmatched instead of giving one of the
+reasons above.</p>
+</section>
+</section>
 <section id="open-decisions">
 <h2>Open decisions<a class="headerlink" href="#open-decisions" title="Link to this heading">#</a></h2>
 <p>These are inconsistent in the current API but have no agreed convention yet.
@@ -2092,6 +2441,13 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration-and-data-boundaries">Configuration and data boundaries</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-kernels-and-backend-architecture">Native kernels and backend architecture</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#where-code-belongs">Where code belongs</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#backend-architecture-arch1arch6">Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-kernel-rules-ker1ker8">Native kernel rules (<code class="docutils literal notranslate"><span class="pre">KER1</span></code>–<code class="docutils literal notranslate"><span class="pre">KER8</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-a-native-change">Checking a native change</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inconsistencies-with-pytorch">Inconsistencies with PyTorch</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ind-and-inds-for-indices"><code class="docutils literal notranslate"><span class="pre">ind</span></code> and <code class="docutils literal notranslate"><span class="pre">inds</span></code> for indices</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#n-and-max-n-for-counts"><code class="docutils literal notranslate"><span class="pre">n_*</span></code> and <code class="docutils literal notranslate"><span class="pre">max_n_*</span></code> for counts</a></li>
@@ -2101,6 +2457,21 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#versioning">Versioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#enforcement-without-exceptions">Enforcement without exceptions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#signature-compatibility">Signature compatibility</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat001">COMPAT001</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat002">COMPAT002</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat003">COMPAT003</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat004">COMPAT004</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat005">COMPAT005</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat006">COMPAT006</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat007">COMPAT007</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat008">COMPAT008</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat009">COMPAT009</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat010">COMPAT010</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat011">COMPAT011</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#compat012">COMPAT012</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#open-decisions">Open decisions</a></li>
 </ul>
   </nav></div>

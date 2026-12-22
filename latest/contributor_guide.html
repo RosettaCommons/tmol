@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" current active">
   <a class="nav-link dropdown-item nav-internal" href="#" aria-current="page">
     Contributing
@@ -318,6 +332,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -480,13 +508,11 @@
 <p>Set up an editable installation using <a class="reference internal" href="user_guide/development.html"><span class="doc">Development</span></a>.</p>
 <section id="documentation">
 <h2>Documentation<a class="headerlink" href="#documentation" title="Link to this heading">#</a></h2>
-<p>Sphinx builds the Markdown/RST guides and the notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code>.
-Execute the notebooks before building HTML:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--index-url<span class="w"> </span>https://download.pytorch.org/whl/cpu<span class="w"> </span><span class="s2">"torch&gt;=2.14"</span>
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"scikit-build-core&gt;=0.10"</span><span class="w"> </span><span class="s2">"pybind11&gt;=2.12"</span><span class="w"> </span>ninja<span class="w"> </span>packaging<span class="w"> </span><span class="s2">"cmake&gt;=3.24,&lt;4"</span>
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[docs]"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-Ccmake.define.TMOL_ENABLE_CUDA<span class="o">=</span>OFF
-python<span class="w"> </span>.github/scripts/smoke_tutorial_notebooks.py<span class="w"> </span>--write
+<p>For documentation, use <code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">&quot;.[dev,docs]&quot;</span></code> in the
+<a class="reference internal" href="user_guide/development.html#local-setup"><span class="std std-ref">local setup</span></a> command that installs
+the matching core wheel. Execute the notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code> before
+building the HTML:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>.github/scripts/smoke_tutorial_notebooks.py<span class="w"> </span>--write
 make<span class="w"> </span>-C<span class="w"> </span>docs<span class="w"> </span>html
 </pre></div>
 </div>
@@ -555,7 +581,13 @@ compare before showing the table or plot.</p></li>
 <section id="code-style">
 <h2>Code style<a class="headerlink" href="#code-style" title="Link to this heading">#</a></h2>
 <p>Follow the <a class="reference internal" href="style_guide.html"><span class="doc">style guide</span></a>. Pre-commit enforces its
-formatting and checked API rules.</p>
+formatting and checked API rules. For native changes, use the
+<a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel layout and review checklist</span></a>.</p>
+<p>Pre-commit also checks that existing public signatures stay compatible. A
+change that could break an existing call needs a migration entry: a row of the
+release’s migration table, which the check writes for you to complete. See
+<a class="reference internal" href="style_guide.html#signature-compatibility"><span class="std std-ref">Signature compatibility</span></a> in the style
+guide.</p>
 </section>
 <section id="pull-requests">
 <h2>Pull requests<a class="headerlink" href="#pull-requests" title="Link to this heading">#</a></h2>

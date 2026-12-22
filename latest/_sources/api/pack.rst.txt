@@ -11,4 +11,5 @@ rotamer construction, and :class:`tmol.pack.SetPackerTask` are exported by
 .. automodule:: tmol.pack
    :members:
    :imported-members:
+   :inherited-members:
    :show-inheritance:

@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../contributor_guide.html">
     Contributing
@@ -323,6 +337,20 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
   </a>
@@ -435,6 +463,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="packing.html">Packing</a></li>
 <li class="toctree-l2"><a class="reference internal" href="prepared_opth.html">Reusing OptH preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tensor_energy.html">Fixed-topology energy batches</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
@@ -596,6 +625,36 @@ and surrounding coordinates when no internal-coordinate frame is available.
 Supplied coordinates remain unchanged. This reconstructs the selected chemical
 type; it does not add hydrogens to a different graph or infer protonation.
 An unanchored component remains unresolved and normal missing-atom checks apply.</p>
+<section id="unrecognized-residues">
+<h3>Unrecognized residues<a class="headerlink" href="#unrecognized-residues" title="Link to this heading">#</a></h3>
+<p>PyTorch and JAX use the same policy for files, atom arrays and canonical forms.
+<code class="docutils literal notranslate"><span class="pre">io.prepare_atom37_pose_builder()</span></code> checks the topology once, when you create
+the builder. Water (<code class="docutils literal notranslate"><span class="pre">HOH</span></code>, <code class="docutils literal notranslate"><span class="pre">WAT</span></code>, <code class="docutils literal notranslate"><span class="pre">DOD</span></code>) is omitted silently. For other residue
+codes absent from the active <code class="docutils literal notranslate"><span class="pre">CanonicalOrdering</span></code>, choose a policy by keyword:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;drop&quot;</span></code> (default): omit unrecognized residues, emit a
+<code class="docutils literal notranslate"><span class="pre">UserWarning</span></code> listing every omitted residue code and location
+(<code class="docutils literal notranslate"><span class="pre">&lt;name&gt;</span> <span class="pre">(&lt;chain&gt;:&lt;res_id&gt;&lt;ins_code&gt;)</span></code>), and log <code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">3lc</span> <span class="pre">&lt;NAME&gt;</span> <span class="pre">(omitted</span> <span class="pre">...)</span></code>. Raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if no supported residues remain or if
+dropping a residue would leave a dangling covalent partner. A gap in a
+sequential polymer backbone is allowed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">unknown_residues=&quot;raise&quot;</span></code>: raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> naming every unrecognized
+residue and location instead of omitting them.</p></li>
+</ul>
+<p>To retain ligands, pass <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> to <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file()</span></code> or
+<code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array()</span></code>, or supply parameters via <code class="docutils literal notranslate"><span class="pre">ligand_params_files=</span></code>
+or <code class="docutils literal notranslate"><span class="pre">param_db=</span></code>. Reuse the resulting <code class="docutils literal notranslate"><span class="pre">context</span></code> with the Atom37 builder and
+<code class="docutils literal notranslate"><span class="pre">context.canonical_ordering</span></code> with the canonical readers.</p>
+</section>
+<section id="explicit-polymer-gaps">
+<h3>Explicit polymer gaps<a class="headerlink" href="#explicit-polymer-gaps" title="Link to this heading">#</a></h3>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">res_not_connected</span></code> to <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file</span></code> or
+<code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array</span></code> to override the inferred gap flags. Use a
+boolean array on the pose device with shape <code class="docutils literal notranslate"><span class="pre">[poses,</span> <span class="pre">residues,</span> <span class="pre">2]</span></code>. The last
+axis selects the lower and upper polymer connections. For a gap between
+residues <code class="docutils literal notranslate"><span class="pre">i</span></code> and <code class="docutils literal notranslate"><span class="pre">i</span> <span class="pre">+</span> <span class="pre">1</span></code> in a forward chain, set <code class="docutils literal notranslate"><span class="pre">mask[p,</span> <span class="pre">i,</span> <span class="pre">1]</span></code> and
+<code class="docutils literal notranslate"><span class="pre">mask[p,</span> <span class="pre">i</span> <span class="pre">+</span> <span class="pre">1,</span> <span class="pre">0]</span></code> to true for pose <code class="docutils literal notranslate"><span class="pre">p</span></code>. Other bonds, such as side-chain
+crosslinks, stay intact.</p>
+</section>
 <section id="reuse-prepared-ligand-parameters">
 <h3>Reuse prepared ligand parameters<a class="headerlink" href="#reuse-prepared-ligand-parameters" title="Link to this heading">#</a></h3>
 <p>Pass <code class="docutils literal notranslate"><span class="pre">ligand_params_output=&quot;prepared.tmol&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> to
@@ -783,6 +842,8 @@ ligand bond, noncanonical residue, or preparation decision.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-six-functions">The six functions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#read-a-structure">Read a structure</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#unrecognized-residues">Unrecognized residues</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#explicit-polymer-gaps">Explicit polymer gaps</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reuse-prepared-ligand-parameters">Reuse prepared ligand parameters</a></li>
 </ul>
 </li>

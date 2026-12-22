@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
-  <a class="nav-link nav-internal" href="terminology.html">
-    Glossary
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
   </a>
 </li>
 
 
 <li class="nav-item ">
-  <a class="nav-link nav-internal" href="examples_index.html">
-    Tutorials
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
   </a>
 </li>
 
 
-<li class="nav-item current active">
-  <a class="nav-link nav-internal" href="#" aria-current="page">
-    API reference
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="terminology.html">
+    Glossary
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" current active">
+  <a class="nav-link dropdown-item nav-internal" href="#" aria-current="page">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
@@ -318,6 +332,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -511,6 +539,7 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 <li class="toctree-l1"><a class="reference internal" href="api/database.html">Parameter Database</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/database.html#tmol.database.scoring.CartBondedDatabase"><code class="docutils literal notranslate"><span class="pre">CartBondedDatabase</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/database.html#tmol.database.scoring.GenBondedDatabase"><code class="docutils literal notranslate"><span class="pre">GenBondedDatabase</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/database.html#tmol.database.scoring.HBondDatabase"><code class="docutils literal notranslate"><span class="pre">HBondDatabase</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/database.html#tmol.database.scoring.NaTorsionDatabase"><code class="docutils literal notranslate"><span class="pre">NaTorsionDatabase</span></code></a></li>
 </ul>
 </li>
@@ -528,6 +557,7 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 </li>
 <li class="toctree-l1"><a class="reference internal" href="api/io.html">Input and Output</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.MethylBranch"><code class="docutils literal notranslate"><span class="pre">MethylBranch</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.PoseBuildContext"><code class="docutils literal notranslate"><span class="pre">PoseBuildContext</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.PreparedMethylBranchIndices"><code class="docutils literal notranslate"><span class="pre">PreparedMethylBranchIndices</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.build_methyl_branch_plan"><code class="docutils literal notranslate"><span class="pre">build_methyl_branch_plan()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.normalize_methyl_branches"><code class="docutils literal notranslate"><span class="pre">normalize_methyl_branches()</span></code></a></li>
@@ -608,6 +638,7 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.select_poses"><code class="docutils literal notranslate"><span class="pre">select_poses()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.residue_label"><code class="docutils literal notranslate"><span class="pre">residue_label()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.select_blocks"><code class="docutils literal notranslate"><span class="pre">select_blocks()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.select_blocks_from_pose_stack"><code class="docutils literal notranslate"><span class="pre">select_blocks_from_pose_stack()</span></code></a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="api/relax.html">Relax</a><ul>
@@ -615,7 +646,10 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 <li class="toctree-l2"><a class="reference internal" href="api/relax.html#tmol.relax.fast_relax"><code class="docutils literal notranslate"><span class="pre">fast_relax()</span></code></a></li>
 </ul>
 </li>
-<li class="toctree-l1"><a class="reference internal" href="api/score.html">Scoring</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api/score.html">Scoring</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api/score.html#precompiled-tensor-energy-plans-stores">Precompiled Tensor Energy Plans &amp; Stores</a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="api/analysis.html">Analysis Operations</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/analysis.html#tmol.ops.block_energies"><code class="docutils literal notranslate"><span class="pre">block_energies()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/analysis.html#tmol.ops.build_coord_mask_for_mask_and_interacting_atoms"><code class="docutils literal notranslate"><span class="pre">build_coord_mask_for_mask_and_interacting_atoms()</span></code></a></li>

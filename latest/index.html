@@ -169,22 +169,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -196,6 +196,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
@@ -324,6 +338,20 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="terminology.html">
     Glossary
   </a>
@@ -433,12 +461,12 @@
   <section id="tmol-documentation">
 <h1>TMol documentation<a class="headerlink" href="#tmol-documentation" title="Link to this heading">#</a></h1>
 <div class="tmol-lead docutils container">
-<p>TMol provides all-atom scoring, packing, and minimization in
-PyTorch. Run batched calculations on CPU or CUDA and differentiate scores
-with respect to atom coordinates. On Apple silicon, CPU runs move their
-heaviest work onto the GPU automatically.</p>
+<p>TMol provides all-atom scoring, packing, and minimization in PyTorch and JAX.
+Run batches on CPU or CUDA and differentiate scores with respect to atom
+coordinates. On Apple silicon, PyTorch can offload work to Metal.</p>
 </div>
-<p>Start with <a class="reference internal" href="quickstart.html"><span class="doc">Quickstart</span></a> to load, score, repack, and relax a protein.
+<p>Start with the <a class="reference internal" href="quickstart.html"><span class="doc">PyTorch quickstart</span></a> or the <a class="reference internal" href="jax.html"><span class="doc">JAX guide</span></a>
+to load, score, and relax a protein.
 Explore the <a class="reference internal" href="terminology.html"><span class="doc">Glossary</span></a> for visual explanations, or try the
 <a class="reference internal" href="playground.html"><span class="doc">score playground</span></a> without installing anything.
 The tutorials contain runnable notebooks for more detailed workflows.</p>
@@ -446,6 +474,8 @@ The tutorials contain runnable notebooks for more detailed workflows.</p>
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
 <li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="jax.html">JAX frontend</a></li>
+<li class="toctree-l1"><a class="reference internal" href="shared_core.html">Shared core</a></li>
 <li class="toctree-l1"><a class="reference internal" href="terminology.html">Glossary</a></li>
 <li class="toctree-l1"><a class="reference internal" href="examples_index.html">Tutorials</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api_reference.html">API reference</a></li>

@@ -167,22 +167,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -194,6 +194,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
@@ -313,6 +327,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -486,20 +514,18 @@
     <span class="n">repeat_docking_dofs</span><span class="p">,</span>
     <span class="n">LigandVariantDOFs</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._datatypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span><span class="p">,</span> <span class="n">NodeType</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span><span class="p">,</span> <span class="n">MinimizerMap</span><span class="p">,</span> <span class="n">NodeType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_forward_only_op</span><span class="p">,</span>
     <span class="n">_forward_with_ht_op</span><span class="p">,</span>
     <span class="n">_inverse_kin</span><span class="p">,</span>
     <span class="n">_kin_deriv_op</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._move_map</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinimizerMap</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackKinematicsModule</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._minimizers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_kinforest_network</span><span class="p">,</span> <span class="n">_run_min</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">repeat_pose_stack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._inter_block_bondsep</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore</span><span class="w"> </span><span class="kn">import</span> <span class="n">GridScorer</span><span class="p">,</span> <span class="n">GridSet</span><span class="p">,</span> <span class="n">build_grid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">_setup_scoring_parameters</span>
@@ -662,7 +688,7 @@
         <span class="c1"># Every bound form the search can reach, built before anything is</span>
         <span class="c1"># rendered: detection then only picks among these block types, so</span>
         <span class="c1"># no scoring module is rebuilt and no captured graph is invalidated.</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._metal_detection</span><span class="w"> </span><span class="kn">import</span> <span class="n">_with_donor_patches</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="n">_with_donor_patches</span>
 
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">complete</span> <span class="o">=</span> <span class="n">_with_donor_patches</span><span class="p">(</span>
@@ -1253,13 +1279,13 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_forward_only</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">masked_dofs</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set_masked_dofs</span><span class="p">(</span><span class="n">masked_dofs</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_forward_only_op</span><span class="p">(</span>
+        <span class="k">return</span> <span class="n">_forward_with_ht_op</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">nodes_f</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">scans_f</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">gens_f</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">energy_and_gradient</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">masked_dofs</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
@@ -1444,21 +1470,6 @@
     <span class="k">for</span> <span class="n">b</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">buffers</span><span class="p">,</span> <span class="n">values</span><span class="p">):</span>
         <span class="n">b</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">buffers</span>
-
-
-<span class="n">_HBOND_POSE_TABLES</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="s2">"ligand_donor_atoms"</span><span class="p">,</span>
-    <span class="s2">"ligand_donor_types"</span><span class="p">,</span>
-    <span class="s2">"ligand_acceptor_atoms"</span><span class="p">,</span>
-    <span class="s2">"ligand_acceptor_types"</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="n">_LK_BALL_POSE_TABLES</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="s2">"ligand_polar_atoms"</span><span class="p">,</span>
-    <span class="s2">"ligand_water_kinds"</span><span class="p">,</span>
-    <span class="s2">"ligand_water_atoms"</span><span class="p">,</span>
-    <span class="s2">"ligand_water_params"</span><span class="p">,</span>
-    <span class="s2">"ligand_water_is_ring"</span><span class="p">,</span>
-<span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_kinematic_layout</span><span class="p">(</span><span class="n">objective</span><span class="p">:</span> <span class="n">_LightweightGridObjective</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
@@ -2222,15 +2233,15 @@
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">set_lk_ball_pose_variants</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span> <span class="n">block_types</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">scorer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
-            <span class="c1"># Pushed here, not only on fetch: a replayed graph fetches nothing.</span>
+            <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">variant_sites</span><span class="p">:</span>
+                <span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">_set_variant_tables</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">())</span>
+            <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="o">.</span><span class="n">variant_waters</span><span class="p">:</span>
+                <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="o">.</span><span class="n">_set_pose_tables</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">(),</span> <span class="n">scorer</span><span class="o">.</span><span class="n">_grid_slot_of</span>
+                <span class="p">)</span>
+            <span class="c1"># set_pose_atom_state refreshes grid polar types from the new water rows.</span>
             <span class="n">scorer</span><span class="o">.</span><span class="n">set_pose_atom_state</span><span class="p">(</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span><span class="p">)</span>
-            <span class="n">scorer</span><span class="o">.</span><span class="n">set_intra_topology</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)))</span>
-            <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">set_hbond_pose_variants</span><span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">block_types</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">set_lk_ball_pose_variants</span><span class="p">(</span>
-                    <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">_grid_slot_of</span>
-                <span class="p">)</span></div>
+            <span class="n">scorer</span><span class="o">.</span><span class="n">set_intra_topology</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)))</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_intra_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
@@ -2551,12 +2562,9 @@
                 <span class="o">*</span><span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">_lk_tables</span> <span class="ow">or</span> <span class="p">()),</span>
                 <span class="o">*</span><span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">or</span> <span class="p">()),</span>
             <span class="p">]</span>
-            <span class="k">for</span> <span class="n">data</span><span class="p">,</span> <span class="n">names</span> <span class="ow">in</span> <span class="p">(</span>
-                <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">_HBOND_POSE_TABLES</span><span class="p">),</span>
-                <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span> <span class="n">_LK_BALL_POSE_TABLES</span><span class="p">),</span>
-            <span class="p">):</span>
+            <span class="k">for</span> <span class="n">data</span> <span class="ow">in</span> <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">):</span>
                 <span class="k">if</span> <span class="n">data</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="n">tables</span> <span class="o">+=</span> <span class="p">[</span><span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">]</span>
+                    <span class="n">tables</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">())</span>
         <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="kc">None</span> <span class="k">if</span> <span class="n">t</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">t</span><span class="o">.</span><span class="n">data_ptr</span><span class="p">()</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tables</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_minimizer_for</span><span class="p">(</span>

@@ -167,22 +167,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -194,6 +194,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../../../../contributor_guide.html">
     Contributing
@@ -313,6 +327,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../../quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -455,295 +483,22 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.score.constraint._utility</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">attrs</span>
+<span></span><span class="sd">"""PyTorch bindings for the shared restraint builders."""</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">AnnotationKey</span><span class="p">,</span>
-    <span class="n">_cached_annotation</span><span class="p">,</span>
-    <span class="n">_store_annotation</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintEnergyTerm</span>
+
+<span class="n">constrain_all_ca</span> <span class="o">=</span> <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">constrain_all_ca</span>
+<span class="n">constrain_closest_interchain_ca_pair</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">constrain_closest_interchain_ca_pair</span>
 <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">constrain_closest_interchain_ca_pair</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">chain_a</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">chain_b</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">std_dev</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Restrain the closest CA-CA pair between two chains to its current distance.</span>
-
-<span class="sd">    For each pose independently, finds the residue of ``chain_a`` and the</span>
-<span class="sd">    residue of ``chain_b`` whose CA atoms are closest together, and adds a</span>
-<span class="sd">    harmonic distance constraint restraining that pair to its current</span>
-<span class="sd">    distance -- a common way to hold a protein-protein interface together</span>
-<span class="sd">    while the rest of a structure is sampled or minimized.</span>
-
-<span class="sd">    Raises ValueError for any pose where either chain has no residue with a</span>
-<span class="sd">    CA atom.</span>
-<span class="sd">    """</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_chain_mask</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._constraint_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint._constraint_energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintEnergyTerm</span>
-
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-
-    <span class="n">chain_mask_a</span> <span class="o">=</span> <span class="n">get_chain_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_a</span><span class="p">)</span>
-    <span class="n">chain_mask_b</span> <span class="o">=</span> <span class="n">get_chain_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_b</span><span class="p">)</span>
-
-    <span class="n">cnstr_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">cnstr_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-    <span class="p">)</span>
-
-    <span class="k">for</span> <span class="n">pose_ind</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">):</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">blocks_with_ca</span><span class="p">(</span><span class="n">chain_mask</span><span class="p">):</span>
-            <span class="k">return</span> <span class="p">[</span>
-                <span class="n">block</span>
-                <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">chain_mask</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">])</span><span class="o">.</span><span class="n">flatten</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-                <span class="k">if</span> <span class="s2">"CA"</span> <span class="ow">in</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block</span><span class="p">)</span><span class="o">.</span><span class="n">atom_to_idx</span>
-            <span class="p">]</span>
-
-        <span class="n">blocks_a</span> <span class="o">=</span> <span class="n">blocks_with_ca</span><span class="p">(</span><span class="n">chain_mask_a</span><span class="p">)</span>
-        <span class="n">blocks_b</span> <span class="o">=</span> <span class="n">blocks_with_ca</span><span class="p">(</span><span class="n">chain_mask_b</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">blocks_a</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">blocks_b</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"pose </span><span class="si">{</span><span class="n">pose_ind</span><span class="si">}</span><span class="s2">: chain </span><span class="si">{</span><span class="n">chain_a</span><span class="si">!r}</span><span class="s2"> or </span><span class="si">{</span><span class="n">chain_b</span><span class="si">!r}</span><span class="s2"> has no "</span>
-                <span class="s2">"residue with a CA atom"</span>
-            <span class="p">)</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">ca_coord</span><span class="p">(</span><span class="n">block</span><span class="p">):</span>
-            <span class="n">block_type</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block</span><span class="p">)</span>
-            <span class="n">offset</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block</span><span class="p">])</span>
-            <span class="k">return</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">offset</span> <span class="o">+</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="s2">"CA"</span><span class="p">]]</span>
-
-        <span class="n">ca_coords_a</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">ca_coord</span><span class="p">(</span><span class="n">block</span><span class="p">)</span> <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">blocks_a</span><span class="p">])</span>
-        <span class="n">ca_coords_b</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">ca_coord</span><span class="p">(</span><span class="n">block</span><span class="p">)</span> <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">blocks_b</span><span class="p">])</span>
-        <span class="n">pairwise_distance</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cdist</span><span class="p">(</span><span class="n">ca_coords_a</span><span class="p">,</span> <span class="n">ca_coords_b</span><span class="p">)</span>
-        <span class="n">closest</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">argmin</span><span class="p">(</span><span class="n">pairwise_distance</span><span class="p">))</span>
-        <span class="n">closest_a</span> <span class="o">=</span> <span class="n">blocks_a</span><span class="p">[</span><span class="n">closest</span> <span class="o">//</span> <span class="nb">len</span><span class="p">(</span><span class="n">blocks_b</span><span class="p">)]</span>
-        <span class="n">closest_b</span> <span class="o">=</span> <span class="n">blocks_b</span><span class="p">[</span><span class="n">closest</span> <span class="o">%</span> <span class="nb">len</span><span class="p">(</span><span class="n">blocks_b</span><span class="p">)]</span>
-
-        <span class="n">type_a</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">closest_a</span><span class="p">)</span>
-        <span class="n">type_b</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">closest_b</span><span class="p">)</span>
-        <span class="n">cnstr_atoms</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">closest_a</span><span class="p">,</span> <span class="n">type_a</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="s2">"CA"</span><span class="p">]]</span>
-        <span class="p">)</span>
-        <span class="n">cnstr_atoms</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">closest_b</span><span class="p">,</span> <span class="n">type_b</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="s2">"CA"</span><span class="p">]]</span>
-        <span class="p">)</span>
-        <span class="n">cnstr_params</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">pairwise_distance</span><span class="o">.</span><span class="n">min</span><span class="p">())</span>
-        <span class="n">cnstr_params</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">std_dev</span>
-
-    <span class="k">if</span> <span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">ConstraintSet</span><span class="o">.</span><span class="n">create_empty</span><span class="p">(</span>
-            <span class="n">n_poses</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">add_constraints</span><span class="p">(</span>
-        <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">harmonic</span><span class="p">,</span> <span class="n">cnstr_atoms</span><span class="p">,</span> <span class="n">cnstr_params</span>
-    <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">constraint_set</span><span class="o">=</span><span class="n">constraint_set</span><span class="p">)</span>
-
-
-<div class="viewcode-block" id="constrain_all_ca">
-<a class="viewcode-back" href="../../../../api/score_terms.html#tmol.score.constrain_all_ca">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">constrain_all_ca</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Add coordinate constraints at every available protein CA atom."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._constraint_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint._constraint_energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintEnergyTerm</span>
-
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span>
-
-    <span class="n">cnstr_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">cnstr_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">5</span><span class="p">),</span> <span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-
-    <span class="k">for</span> <span class="n">pose_ind</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">):</span>
-        <span class="k">for</span> <span class="n">block_ind</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">):</span>
-            <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">is_real_block</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">):</span>
-                <span class="n">block_type</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type</span><span class="p">(</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">)</span>
-                <span class="k">if</span> <span class="s2">"CA"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">:</span>
-                    <span class="k">continue</span>
-
-                <span class="n">ca_ind</span> <span class="o">=</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="s2">"CA"</span><span class="p">]</span>
-                <span class="n">ca_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-                    <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">5</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-                <span class="p">)</span>
-                <span class="n">ca_params</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">:</span><span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">][</span>
-                    <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span> <span class="o">+</span> <span class="n">ca_ind</span>
-                <span class="p">]</span>
-
-                <span class="n">cnstr_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
-                    <span class="p">[</span>
-                        <span class="n">cnstr_atoms</span><span class="p">,</span>
-                        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-                            <span class="p">[[[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">,</span> <span class="n">ca_ind</span><span class="p">]]],</span>
-                            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-                            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-                        <span class="p">),</span>
-                    <span class="p">]</span>
-                <span class="p">)</span>
-                <span class="n">cnstr_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">([</span><span class="n">cnstr_params</span><span class="p">,</span> <span class="n">ca_params</span><span class="p">])</span>
-    <span class="n">cnstr_params</span><span class="p">[:,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.5</span>  <span class="c1"># Set standard deviation to 0.5A to match R3 FastRelax</span>
-    <span class="k">if</span> <span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">ConstraintSet</span><span class="o">.</span><span class="n">create_empty</span><span class="p">(</span>
-            <span class="n">n_poses</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">add_constraints</span><span class="p">(</span>
-        <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">harmonic_coordinate</span><span class="p">,</span> <span class="n">cnstr_atoms</span><span class="p">,</span> <span class="n">cnstr_params</span>
-    <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="n">constraint_set</span><span class="o">=</span><span class="n">constraint_set</span><span class="p">,</span>
-    <span class="p">)</span></div>
-
-
-
-<span class="nd">@attrs</span><span class="o">.</span><span class="n">define</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">MCAtomIndices</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Padded main-chain atom indices for every packed block type."""</span>
-
-    <span class="n">max_n_mainchain_atoms</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">n_mainchain_atoms</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span>
-    <span class="n">mainchain_atoms</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">is_real_mainchain_atom</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_mainchain_atom_indices</span><span class="p">(</span>
-    <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MCAtomIndices</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Get the list of mainchain atoms for each block type and annotate their indices."""</span>
-    <span class="n">key</span> <span class="o">=</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span><span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">,))</span>
-    <span class="n">cached</span> <span class="o">=</span> <span class="n">_cached_annotation</span><span class="p">(</span>
-        <span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"_mainchain_atom_indices_annotation"</span><span class="p">,</span> <span class="n">key</span>
-    <span class="p">)</span>
-    <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">cached</span>
-    <span class="n">mainchain_atom_indices</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">block_type</span> <span class="ow">in</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">:</span>
-        <span class="n">mainchain_atom_indices</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-            <span class="p">[</span>
-                <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">atom_name</span><span class="p">]</span>
-                <span class="k">for</span> <span class="n">atom_name</span> <span class="ow">in</span> <span class="n">block_type</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">mainchain_atoms</span>
-            <span class="p">]</span>
-        <span class="p">)</span>
-    <span class="n">n_mainchain_atoms</span> <span class="o">=</span> <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">mc_at_inds</span><span class="p">)</span> <span class="k">for</span> <span class="n">mc_at_inds</span> <span class="ow">in</span> <span class="n">mainchain_atom_indices</span><span class="p">]</span>
-
-    <span class="n">max_n_mainchain_atoms</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">n_mainchain_atoms</span><span class="p">)</span>
-    <span class="n">mainchain_atom_indices_padded</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">max_n_mainchain_atoms</span><span class="p">),</span>
-        <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span>
-    <span class="p">)</span>
-    <span class="n">is_real_mainchain_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">max_n_mainchain_atoms</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span>
-    <span class="p">)</span>
-    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">mc_at_inds</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">mainchain_atom_indices</span><span class="p">):</span>
-        <span class="n">mainchain_atom_indices_padded</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">mc_at_inds</span><span class="p">)]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="n">mc_at_inds</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">is_real_mainchain_atom</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">mc_at_inds</span><span class="p">)]</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="n">mainchain_atom_indices_padded</span> <span class="o">=</span> <span class="n">mainchain_atom_indices_padded</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
-        <span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">is_real_mainchain_atom</span> <span class="o">=</span> <span class="n">is_real_mainchain_atom</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">n_mainchain_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-        <span class="n">n_mainchain_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">mcatominds</span> <span class="o">=</span> <span class="n">MCAtomIndices</span><span class="p">(</span>
-        <span class="n">max_n_mainchain_atoms</span><span class="o">=</span><span class="n">max_n_mainchain_atoms</span><span class="p">,</span>
-        <span class="n">n_mainchain_atoms</span><span class="o">=</span><span class="n">n_mainchain_atoms</span><span class="p">,</span>
-        <span class="n">mainchain_atoms</span><span class="o">=</span><span class="n">mainchain_atom_indices_padded</span><span class="p">,</span>
-        <span class="n">is_real_mainchain_atom</span><span class="o">=</span><span class="n">is_real_mainchain_atom</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="nb">setattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"mainchain_atom_indices"</span><span class="p">,</span> <span class="n">mcatominds</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_store_annotation</span><span class="p">(</span>
-        <span class="n">packed_block_types</span><span class="p">,</span>
-        <span class="s2">"_mainchain_atom_indices_annotation"</span><span class="p">,</span>
-        <span class="n">key</span><span class="p">,</span>
-        <span class="n">mcatominds</span><span class="p">,</span>
-        <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="s2">"mainchain_atom_indices"</span><span class="p">,),</span>
-    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="create_mainchain_coordinate_constraints">
 <a class="viewcode-back" href="../../../../api/score_terms.html#tmol.score.create_mainchain_coordinate_constraints">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">create_mainchain_coordinate_constraints</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Add coordinate constraints for every declared polymer main-chain atom."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._constraint_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintSet</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.constraint._constraint_energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintEnergyTerm</span>
-
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-    <span class="n">_annotate_mainchain_atom_indices</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-    <span class="n">mc_at_inds</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">mainchain_atom_indices</span>
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span>
-
-    <span class="n">is_real_bt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-    <span class="n">real_bt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">is_real_bt</span><span class="p">]</span>
-    <span class="c1"># n_mainchain_ats_for_bt = pbt.mainchain_atom_indices.n_mainchain_atoms[real_bt]</span>
-    <span class="n">block_ind_for_mc_atom</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">mc_at_inds</span><span class="o">.</span><span class="n">max_n_mainchain_atoms</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">block_ind_for_mc_atom_for_real_block</span> <span class="o">=</span> <span class="n">block_ind_for_mc_atom</span><span class="p">[</span><span class="n">is_real_bt</span><span class="p">]</span>
-    <span class="n">pose_ind_for_mc_atom</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">mc_at_inds</span><span class="o">.</span><span class="n">max_n_mainchain_atoms</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">pose_ind_for_mc_atom_for_real_block</span> <span class="o">=</span> <span class="n">pose_ind_for_mc_atom</span><span class="p">[</span><span class="n">is_real_bt</span><span class="p">]</span>
-    <span class="n">is_real_mainchain_at</span> <span class="o">=</span> <span class="n">mc_at_inds</span><span class="o">.</span><span class="n">is_real_mainchain_atom</span><span class="p">[</span><span class="n">real_bt</span><span class="p">]</span>
-    <span class="n">atom_ind_for_mc_atom</span> <span class="o">=</span> <span class="n">mc_at_inds</span><span class="o">.</span><span class="n">mainchain_atoms</span><span class="p">[</span><span class="n">real_bt</span><span class="p">]</span>
-
-    <span class="n">block_for_real_mc_at</span> <span class="o">=</span> <span class="n">block_ind_for_mc_atom_for_real_block</span><span class="p">[</span><span class="n">is_real_mainchain_at</span><span class="p">]</span>
-    <span class="n">pose_ind_for_real_mc_at</span> <span class="o">=</span> <span class="n">pose_ind_for_mc_atom_for_real_block</span><span class="p">[</span><span class="n">is_real_mainchain_at</span><span class="p">]</span>
-    <span class="n">local_atom_ind_for_real_mc_at</span> <span class="o">=</span> <span class="n">atom_ind_for_mc_atom</span><span class="p">[</span><span class="n">is_real_mainchain_at</span><span class="p">]</span>
-
-    <span class="n">n_mc_ats</span> <span class="o">=</span> <span class="n">block_for_real_mc_at</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-
-    <span class="n">atom_offset_for_real_mc_at</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[</span>
-        <span class="n">pose_ind_for_real_mc_at</span><span class="p">,</span> <span class="n">block_for_real_mc_at</span>
-    <span class="p">]</span>
-    <span class="n">atom_ind_for_real_mc_at</span> <span class="o">=</span> <span class="n">local_atom_ind_for_real_mc_at</span> <span class="o">+</span> <span class="n">atom_offset_for_real_mc_at</span>
-
-    <span class="c1"># cnstr_atoms = torch.full((n_mc_ats, 1, 3), 0, dtype=torch.int32, device=pose_stack.device)</span>
-    <span class="n">cnstr_params</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">n_mc_ats</span><span class="p">,</span> <span class="mi">5</span><span class="p">),</span> <span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span>
-
-    <span class="n">cnstr_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
-        <span class="p">[</span><span class="n">pose_ind_for_real_mc_at</span><span class="p">,</span> <span class="n">block_for_real_mc_at</span><span class="p">,</span> <span class="n">local_atom_ind_for_real_mc_at</span><span class="p">],</span>
-        <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span>
-    <span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">cnstr_params</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:</span><span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span>
-        <span class="n">pose_ind_for_real_mc_at</span><span class="p">,</span> <span class="n">atom_ind_for_real_mc_at</span>
-    <span class="p">]</span>
-    <span class="c1"># Set standard deviation to 0.5A to match R3 FastRelax</span>
-    <span class="n">cnstr_params</span><span class="p">[:,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.5</span>
-
-    <span class="k">if</span> <span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">ConstraintSet</span><span class="o">.</span><span class="n">create_empty</span><span class="p">(</span>
-            <span class="n">n_poses</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-    <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">add_constraints</span><span class="p">(</span>
-        <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">harmonic_coordinate</span><span class="p">,</span> <span class="n">cnstr_atoms</span><span class="p">,</span> <span class="n">cnstr_params</span>
-    <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="n">constraint_set</span><span class="o">=</span><span class="n">constraint_set</span><span class="p">,</span>
-    <span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">ConstraintEnergyTerm</span><span class="o">.</span><span class="n">_add_coordinate_constraints</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span></div>
 
 </pre></div>
 
