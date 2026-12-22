@@ -7,9 +7,12 @@ scoring parameters built by the ligand preparation pipeline.
 import logging
 import math
 from dataclasses import dataclass, replace
-from itertools import chain
+from itertools import chain, combinations
 from typing import Optional
 
+import numpy as np
+
+from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.chemical.patching import PatchedChemicalDatabase
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import (
@@ -32,150 +35,62 @@ GENERATED_LENGTH_K = 300.0
 GENERATED_ANGLE_K = 80.0
 
 
-def _build_cartbonded_params(  # noqa: C901
+def _build_cartbonded_params(
     residue_type: RawResidueType,
-    coords: Optional[dict[str, "tuple[float, float, float]"]] = None,
+    coords: dict[str, np.ndarray] | None = None,
+    *,
+    covalent_radii: dict[str, float] | None = None,
 ) -> CartRes:
-    """Build a CartRes from a ligand's bond topology and Cartesian geometry.
+    """Derive equilibrium lengths and angles from a ligand reference.
 
-    Extracts:
-    - Bond lengths from every bond (K=300 kcal/mol/A^2)
-    - Bond angles from every bonded triplet (K=80 kcal/mol/rad^2)
-
-    When ``coords`` is supplied (mapping atom_name -> (x, y, z)), distances
-    and angles are computed from real Cartesian positions, capturing
-    ring-closure bonds that the icoor tree omits. Otherwise we fall back to
-    icoor-derived geometry, which only covers tree edges.
-
-    Does NOT generate proper torsions (Rosetta CartBonded sets K=0 for
-    non-protein proper torsions). Does NOT generate improper torsions
-    either — the gen_bonded scoring term covers sp2 planarity, and Frank's
-    reference .tmol files leave ``improper_parameters`` empty.
+    Without a supplied conformer, reconstruct it from internal coordinates.
+    In both cases measure the full bond graph, including ring closures.
+    Covalent radii enable checks on bonds and angles in prepared ligands.
+    Generic bonded scoring handles planarity, so both torsion tables stay empty.
     """
-    import numpy as np
+    xyz = full_ideal_coords(residue_type) if coords is None else coords
 
-    atom_names = {a.name for a in residue_type.atoms}
-    icoor_by_name = {ic.name: ic for ic in residue_type.icoors}
+    def _invalid_reference(measurement):
+        raise ValueError(
+            f"{residue_type.name}: implausible reference {measurement}. "
+            "Check the bond table and supply a trusted reference conformer. "
+            'For MOL2 inputs, geometry="optimize" relaxes the reference '
+            "independently of charge selection."
+        )
 
-    np_coords = (
-        {k: np.asarray(v, dtype=float) for k, v in coords.items()}
-        if coords is not None
-        else None
-    )
-
-    def _dist_from_coords(a: str, b: str) -> Optional[float]:
-        """Measure distance between two atoms from coordinate annotations.
-
-        Args:
-            a: First atom name.
-            b: Second atom name.
-
-        Returns:
-            Distance in angstroms, or ``None`` if either atom is unavailable.
-        """
-        if np_coords is None or a not in np_coords or b not in np_coords:
-            return None
-        return float(np.linalg.norm(np_coords[a] - np_coords[b]))
-
-    def _angle_from_coords(a: str, b: str, c: str) -> Optional[float]:
-        """Measure the angle ``a-b-c`` from coordinate annotations.
-
-        Args:
-            a: First atom name.
-            b: Vertex atom name.
-            c: Third atom name.
-
-        Returns:
-            Angle in degrees, or ``None`` when coordinates are unavailable.
-        """
-        if np_coords is None or any(x not in np_coords for x in (a, b, c)):
-            return None
-        v1 = np_coords[a] - np_coords[b]
-        v2 = np_coords[c] - np_coords[b]
-        n1 = float(np.linalg.norm(v1))
-        n2 = float(np.linalg.norm(v2))
-        if n1 < 1e-9 or n2 < 1e-9:
-            return None
-        cos = float(np.dot(v1, v2) / (n1 * n2))
-        cos = max(-1.0, min(1.0, cos))
-        return math.acos(cos)
-
-    atom_neighbors: dict[str, list[str]] = {}
-    for a, b, _order, *_ in residue_type.bonds:
-        atom_neighbors.setdefault(a, []).append(b)
-        atom_neighbors.setdefault(b, []).append(a)
-
+    # Keep bond order for reproducible parameter files. Each length is also
+    # the norm of one arm of every angle around either endpoint.
+    neighbors: dict[str, dict[str, float]] = {}
     lengths = []
-    seen_lengths: set[tuple[str, str]] = set()
-    if np_coords is not None:
-        # Iterate every bond so ring-closure bonds are included.
-        for a, b, _order, *_ in residue_type.bonds:
-            if a not in atom_names or b not in atom_names:
-                continue
-            key = (min(a, b), max(a, b))
-            if key in seen_lengths:
-                continue
-            seen_lengths.add(key)
-            d = _dist_from_coords(a, b)
-            if d is None or d <= 0:
-                continue
-            lengths.append(LengthGroup(atm1=a, atm2=b, x0=d, K=GENERATED_LENGTH_K))
-    else:
-        # Fallback: icoor tree edges only (legacy behavior).
-        for ic in residue_type.icoors:
-            if ic.name == ic.parent:
-                continue
-            if ic.d > 0 and ic.name in atom_names and ic.parent in atom_names:
-                lengths.append(
-                    LengthGroup(
-                        atm1=ic.name, atm2=ic.parent, x0=ic.d, K=GENERATED_LENGTH_K
-                    )
-                )
+    for a, b, *_ in residue_type.bonds:
+        if b in neighbors.get(a, ()):
+            continue
+        distance = float(np.linalg.norm(xyz[a] - xyz[b]))
+        if covalent_radii is None:
+            valid = 0 < distance < math.inf
+        else:
+            # A broad envelope allows multiple bonds and strained rings.
+            scale = covalent_radii[a] + covalent_radii[b]
+            valid = 0.5 * scale <= distance <= 1.5 * scale
+        if not valid:
+            _invalid_reference(f"bond {a}-{b} ({distance:.3f} Å)")
+        lengths.append(LengthGroup(atm1=a, atm2=b, x0=distance, K=GENERATED_LENGTH_K))
+        neighbors.setdefault(a, {})[b] = distance
+        neighbors.setdefault(b, {})[a] = distance
 
     angles = []
-    seen_angles: set[tuple[str, str, str]] = set()
-    for center, neighbors in atom_neighbors.items():
-        for i in range(len(neighbors)):
-            for j in range(i + 1, len(neighbors)):
-                a1, a3 = neighbors[i], neighbors[j]
-                key = (min(a1, a3), center, max(a1, a3))
-                if key in seen_angles:
-                    continue
-                seen_angles.add(key)
-
-                angle_rad: Optional[float] = None
-                if np_coords is not None:
-                    angle_rad = _angle_from_coords(a1, center, a3)
-                if angle_rad is None:
-                    ic1 = icoor_by_name.get(a1)
-                    ic3 = icoor_by_name.get(a3)
-                    if (
-                        ic1 is not None
-                        and ic3 is not None
-                        and ic1.parent == center
-                        and ic3.parent == center
-                        and ic1.theta > 0
-                        and ic3.theta > 0
-                    ):
-                        delta = abs(ic1.phi - ic3.phi)
-                        if delta > math.pi:
-                            delta = (2.0 * math.pi) - delta
-                        angle_rad = delta
-                    else:
-                        ic_center = icoor_by_name.get(center)
-                        if ic_center and ic_center.theta > 0:
-                            angle_rad = math.pi - ic_center.theta
-
-                if angle_rad is not None and angle_rad > 0:
-                    angles.append(
-                        AngleGroup(
-                            atm1=a1,
-                            atm2=center,
-                            atm3=a3,
-                            x0=angle_rad,
-                            K=GENERATED_ANGLE_K,
-                        )
-                    )
+    for center, adjacent in neighbors.items():
+        for (a, left), (b, right) in combinations(adjacent.items(), 2):
+            dot = float(np.dot(xyz[a] - xyz[center], xyz[b] - xyz[center]))
+            angle = math.acos(max(-1.0, min(1.0, dot / (left * right))))
+            # Allow three-membered rings and genuinely linear centers.
+            if angle == 0 or (covalent_radii is not None and angle < math.radians(40)):
+                _invalid_reference(
+                    f"angle {a}-{center}-{b} ({math.degrees(angle):.1f}°)"
+                )
+            angles.append(
+                AngleGroup(atm1=a, atm2=center, atm3=b, x0=angle, K=GENERATED_ANGLE_K)
+            )
 
     return CartRes(
         length_parameters=tuple(lengths),

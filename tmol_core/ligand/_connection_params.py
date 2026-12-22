@@ -361,7 +361,7 @@ def _model_records(
         consumer(model, mol, props, heavy_map, candidates, mappings, adjacency)
     ideals = None
     if parameter_source == "generator-ideals":
-        bonds, angles, _ = _mmff_bonds_angles(mol, props)
+        bonds, angles = _mmff_bonds_angles(mol, props)
         ideals = (
             {tuple(sorted((i, j))): value for i, j, value in bonds},
             {(min(i, k), j, max(i, k)): value for i, j, k, value in angles},

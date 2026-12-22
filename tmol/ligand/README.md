@@ -1,7 +1,7 @@
 # Ligand Preparation Pipeline
 
 Turns a non-standard (non-polymer) residue into a fully parameterized tmol
-residue type — protonated 3D coordinates, MMFF94 partial charges,
+residue type — protonated 3D coordinates, partial charges,
 Rosetta-compatible atom types, and cartbonded parameters — and injects it into
 a `ParameterDatabase` so the ligand can be scored and minimized like any other
 residue.
@@ -19,20 +19,18 @@ from tmol.ligand import (
     prepare_ligand_from_smiles,
 )
 
-# 1) MOL2 — richest input. With an authoritative charge model (MMFF94), atom
-#    names, coordinates, bond orders, and partial charges are read verbatim; no
-#    SMILES or 3D-generation step in mode="auto" (the default).
-#    mode="keep" requires prepared input; mode="regenerate" always applies pH.
-#    A mol2 with an unsupported or invalid charge model
-#    (e.g. GASTEIGER) instead falls back to the derived-SMILES path below.
+# 1) MOL2 — mode="auto" preserves prepared protonation and charges when valid.
+#    mode="keep" requires prepared input. mode="regenerate" always applies pH.
+#    geometry="optimize" relaxes the reference by default. Use geometry="keep"
+#    to derive bonded parameters from trusted input coordinates.
 param_db, co = prepare_ligand_from_mol2("ligand.mol2")
 
 # 2) CIF — the bond table drives a derived SMILES, which runs through the full
-#    prep pipeline (protonation, 3D conformer, MMFF94 charges).
+#    prep pipeline (protonation, 3D conformer, MMFF94 or EEM charges).
 param_db, co = prepare_ligand_from_cif("ligand.cif")
 
 # 3) SMILES — no input geometry. Dimorphite-DL protonates at the target pH and
-#    a 3D conformer + MMFF94 charges are generated.
+#    a 3D conformer and charges are generated.
 param_db, co = prepare_ligand_from_smiles("c1ccccc1C(=O)O", res_name="L_1")
 ```
 
@@ -319,12 +317,13 @@ All three input modes converge on a single typing/build/inject core.
 
 ```mermaid
 flowchart TD
-    M2["MOL2 file"] -->|authoritative MMFF94 charges:\nnames, coords, bonds, charges verbatim| CORE
-    M2 -->|non-authoritative charges:\nSMILES from bond table| SM
+    M2["MOL2 file"] -->|preserve prepared protonation and charges| REF
+    M2 -->|regenerate chemistry from bond table| SM
     CIF["CIF file"] -->|SMILES from bond table| SM
     SMI["SMILES string"] --> SM
 
-    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 charges (RDKit)"] --> CORE
+    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 or EEM charges"] --> REF
+    REF["Reference geometry: optimized conformer\nor input coordinates for MOL2 geometry=keep"] --> CORE
 
     subgraph CORE [Typing / build / inject]
         T["assign Rosetta atom types (RDKit)"] --> B["build RawResidueType"]
@@ -383,7 +382,7 @@ it into the pose. Failure modes, in order of likelihood:
 | `_fragmentation.py` | Fragment annotations, fragment block types/connections, pose mapping |
 | `_conformer_generation.py` | 3D coordinates via distance geometry |
 | `_generated_geometry.py` | Corrections to known systematic errors in generated conformers |
-| `_rdkit_backend.py` | SMILES→mol2 (conformer, MMFF94 charges, Tripos types) |
+| `_rdkit_backend.py` | SMILES→mol2 (conformer, MMFF94 or EEM charges, Tripos types) |
 | `_mol2_reader.py` | mol2 reader: atoms, bonds, Kekule structure and formal charges |
 | `_mol3d.py` | Generated partial charges by atom index |
 | `_rdkit_mol.py` | AtomArray → RDKit `Mol` |

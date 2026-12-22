@@ -5,12 +5,15 @@ import numpy as np
 import pytest
 from atomworks.experimental.protonation.geometry import build_coordinates
 
+from tests.data import data_path
 from tmol_core.chemical.icoor_tree import (
     _build_atom_tree,
     _find_root_atom,
     _icoor_geometry_from_coords,
     _signed_dihedral_angle,
 )
+from tmol_core.ligand import load_params_file
+from tmol_core.ligand._registry import _build_cartbonded_params
 
 
 @pytest.mark.parametrize("res_name", ["HEM", "TRP", "ARG", "ATP", "PRO", "TYR"])
@@ -65,3 +68,22 @@ def test_signed_dihedral_angle_is_the_negated_iupac_dihedral():
     assert _signed_dihedral_angle(*(p * [1, 1, -1] for p in square)) == pytest.approx(
         -np.pi / 2
     )
+
+
+@pytest.mark.parametrize("target", ["ace", "pr", "trypsin"])
+def test_internal_coordinates_recover_all_reference_bonds_and_angles(target):
+    """Rebuilding an absent table must include ring closures and branched angles."""
+    path = data_path("protein_ligand_test", f"{target}.xtal-lig.mmff94.tmol")
+    prep = load_params_file(path)[0]
+    rebuilt = _build_cartbonded_params(prep.residue_type)
+
+    def targets(params):
+        return {
+            **{frozenset((p.atm1, p.atm2)): p.x0 for p in params.length_parameters},
+            **{
+                (p.atm2, frozenset((p.atm1, p.atm3))): p.x0
+                for p in params.angle_parameters
+            },
+        }
+
+    assert targets(rebuilt) == pytest.approx(targets(prep.cartbonded_params), abs=1e-5)

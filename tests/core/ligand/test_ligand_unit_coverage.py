@@ -425,6 +425,7 @@ class TestDetectHelpers:
         with pytest.raises(ValueError, match="could not compute partial charges"):
             backend._partial_charges(backend._smiles_to_mol("C"), "C")
 
+    @pytest.mark.parametrize("geometry", ["optimize", "keep"])
     @pytest.mark.parametrize(
         "mode, prepared_input, expected",
         [
@@ -436,7 +437,7 @@ class TestDetectHelpers:
         ],
     )
     def test_mol2_preparation_mode_dispatch(
-        self, monkeypatch, mode, prepared_input, expected
+        self, monkeypatch, mode, prepared_input, expected, geometry
     ) -> None:
         from types import SimpleNamespace
 
@@ -451,18 +452,21 @@ class TestDetectHelpers:
             preparation, "_without_oxyacid_overprotonation", lambda _info: _info
         )
 
-        def keep(_info, *, name_source):
+        def keep(_info, *, name_source, geometry):
             assert name_source is _info
-            return "kept"
+            return "kept", geometry
 
         monkeypatch.setattr(preparation, "prepare_single_ligand", keep)
         monkeypatch.setattr(
             preparation,
             "_prepare_ligand_via_smiles",
-            lambda _info, **_k: "regenerated",
+            lambda _info, *, geometry, **_k: ("regenerated", geometry),
         )
 
-        assert preparation._prepare_mol2("lig.mol2", mode=mode) == expected
+        assert preparation._prepare_mol2("lig.mol2", mode=mode, geometry=geometry) == (
+            expected,
+            geometry,
+        )
 
     def test_normalize_radical_oxygens(self) -> None:
         from tmol_core.ligand._detect import _normalize_radical_oxygens_in_smiles

@@ -207,6 +207,31 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     )
 
 
+@pytest.mark.parametrize(
+    "steps,fixed,expected",
+    [(1, False, "0/2"), (1, True, "unchecked"), (0, False, "unchecked")],
+)
+def test_cart_min_reports_final_mobile_gradient(
+    api, backend, six_residues, capsys, steps, fixed, expected
+):
+    mask = np.zeros(six_residues.coords.shape[:2], dtype=bool)
+    mask[:, 0] = True
+    sfxn = api.beta2016_score_function(device=backend.device)
+    result = api.run_cart_min(
+        six_residues,
+        sfxn,
+        coord_mask=backend.array(mask),
+        optimizer_kwargs={"max_iter": steps, "gradtol": 0.0, "fixed_iterations": fixed},
+        verbose=True,
+    )
+    output = capsys.readouterr().out
+    assert "gradtol=0.0" in output and f"converged={expected}" in output
+    reported = float(output.split("max_grad=")[-1].split()[0])
+    score = sfxn.render_whole_pose_scoring_module(result)
+    _, grad = backend.scorer_value_and_grad(score, result.coords)
+    assert reported == pytest.approx(np.abs(grad[mask]).max(), rel=1e-4, abs=1e-4)
+
+
 @pytest.mark.parametrize("relpath", ("pdb/1ubq.pdb", "pdb/cyclic_peptide_1jbl.pdb"))
 def test_kinematic_minimization_and_fast_relax(backend, relpath):
     """Verify run_kin_min and fast_relax on linear and cyclic poses."""
