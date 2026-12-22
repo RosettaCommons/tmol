@@ -249,6 +249,36 @@ def test_trainable_term_tables_stay_on_host(offload, default_database, repacking
         assert any(p is table for p in scorer.term_modules[0].term_parameters)
 
 
+@torch.no_grad()
+def test_fused_rotamer_pages_bind_the_storage_base(
+    offload, default_database, repacking_case, monkeypatch
+):
+    stack, _, rotamers = repacking_case
+    score = beta2016_score_function(device=CPU, param_db=default_database)
+    gpu = score.render_rotamer_scoring_module(stack, rotamers).gpu
+    fused, weights, _ = next(t for t in gpu._execution_terms(True) if t[2])
+    coords = rotamers.coords.to("mps")
+    dispatch = next(iter(fused.iter_packing_dispatches(coords)))[:, :16]
+    assert dispatch.shape[1] == 16
+
+    def evaluate(page):
+        monkeypatch.setattr(fused, "iter_packing_dispatches", lambda _: (page,))
+        ((indices, scores),) = fused.iter_packing_entries(
+            coords, weights, topology_only=False
+        )
+        torch.testing.assert_close(indices, page)
+        assert indices.storage_offset() == 0
+        return indices, scores
+
+    indices, expected = evaluate(dispatch)
+    assert indices.data_ptr() == dispatch.data_ptr()
+    for start in (7, 8):  # Unaligned and aligned offsets, respectively.
+        page = dispatch[:, start:]
+        assert page.storage_offset() == start
+        _, scores = evaluate(page)
+        torch.testing.assert_close(scores, expected[start:])
+
+
 @pytest.mark.parametrize("radius_scale", [1.0, 1.07])
 def test_rotamer_pair_energies_match_host(
     offload, default_database, repacking_case, radius_scale
