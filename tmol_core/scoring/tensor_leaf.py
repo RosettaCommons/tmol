@@ -198,6 +198,13 @@ def _hydrogen_frames_numpy(
                 valid,
             )
         )
+    # Match native completion. Only override H with two or more resolved neighbors.
+    keep = sum(valid.sum(axis=1) for _, valid in neighbors) >= 2
+    if not keep.any():
+        return ()
+    if not keep.all():
+        p, a, t, start = p[keep], a[keep], t[keep], start[keep]
+        neighbors = [(idx[keep], valid[keep]) for idx, valid in neighbors]
     return (
         p.astype(np.int64),
         (start + a).astype(np.int64),

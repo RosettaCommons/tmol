@@ -35,6 +35,27 @@ def test_a_structure_survives_the_internal_coordinate_round_trip(res_name):
     np.testing.assert_allclose(rebuilt, atoms.coord, atol=1e-4)
 
 
+@pytest.mark.parametrize("bend", [0.0, 1e-5, -1e-5])
+def test_linear_reference_preserves_small_bends_and_next_bond(bend):
+    from tmol_core.chemical.ideal_coords import _build_coords_from_icoors
+
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [2, bend, 0], [2, 1, 0]], np.float32)
+    order, parent, grandparents = _build_atom_tree(
+        4, [(0, 1), (1, 2), (2, 3)], [True] * 4, 0
+    )
+    geometry = _icoor_geometry_from_coords(xyz, order, parent, grandparents)
+    assert geometry[2, 1] == pytest.approx(abs(bend), abs=1e-10)
+
+    ancestors = np.array([(parent[i], *grandparents[i]) for i in order])
+    rebuilt = _build_coords_from_icoors(ancestors, geometry[:, ::-1])
+
+    # A straight reference sets no preferred plane for the fourth atom.
+    def distances(points):
+        return np.linalg.norm(points[:, None] - points, axis=-1)
+
+    np.testing.assert_allclose(distances(rebuilt), distances(xyz), atol=3e-7)
+
+
 def test_signed_dihedral_angle_is_the_negated_iupac_dihedral():
     square = [
         np.array(p, dtype=float) for p in ([1, 0, 0], [0, 0, 0], [0, 1, 0], [0, 1, 1])

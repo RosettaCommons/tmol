@@ -51,4 +51,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   using namespace pybind11::literals;
 
   bind<double>(m);
+  auto single = m.def_submodule("single");
+  bind<float>(single);
 }

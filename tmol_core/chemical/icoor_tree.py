@@ -10,8 +10,11 @@ import numpy as np
 def _vertex_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
     """The angle at vertex ``b``, in radians."""
     ba, bc = a - b, c - b
-    cos_angle = np.dot(ba, bc) / (np.linalg.norm(ba) * np.linalg.norm(bc) + 1e-12)
-    return float(np.arccos(np.clip(cos_angle, -1.0, 1.0)))
+    dot = np.dot(ba, bc)
+    cross = np.linalg.norm(np.cross(ba, bc))
+    # Keep the right-angle placeholder for coincident atoms without biasing
+    # linear bonds or losing bends whose cosine rounds to -1 in float32.
+    return math.pi / 2 if dot == cross == 0 else math.atan2(cross, dot)
 
 
 def _signed_dihedral_angle(
@@ -32,8 +35,8 @@ def _icoor_geometry_from_coords(
     parent: dict[int, int],
     grandparents: dict[int, tuple[int, int]],
 ) -> np.ndarray:
-    """``(d, theta, phi)`` per atom of ``order``, measured from ``coords``; the root is
-    zeros and the next two atoms take ``theta = pi``, ``phi = 0``."""
+    """Measure ``(d, theta, phi)`` in tree order. The root is zero, the second
+    atom has ``theta = pi``, and dihedrals start at the fourth atom."""
     geometry = np.zeros((len(order), 3))
     for position, index in enumerate(order):
         atom, par = coords[index], coords[parent[index]]
