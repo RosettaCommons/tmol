@@ -43,6 +43,9 @@ def _unstructure_residue(rt: RawResidueType) -> dict[str, Any]:
     """
     d = cattr.unstructure(rt)
 
+    if rt.properties.protonation.method is None:
+        del d["properties"]["protonation"]["method"]
+
     # Drop empty optional collections that Frank's references omit.
     for f in _OMIT_IF_EMPTY_FIELDS:
         if f in d and not d[f]:

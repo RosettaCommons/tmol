@@ -46,3 +46,33 @@ def assert_same_energy(actual, expected):
         equal_nan=False,
         strict=True,
     )
+
+
+def pose_with_renamed_ligand_carbon(api, device):
+    """Prepare LG1 with an atom name that does not identify its element."""
+    import biotite.structure as struc
+    from biotite.structure.io.pdbx import get_structure
+    from tests.data import data_path
+    from atomworks.io.utils.io_utils import read_any
+
+    cif_path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
+    bt_struct = get_structure(
+        read_any(cif_path), model=1, include_bonds=True, extra_fields=["partial_charge"]
+    )
+    if isinstance(bt_struct, struc.AtomArrayStack):
+        bt_struct = bt_struct[0]
+
+    carbon = np.flatnonzero((bt_struct.res_name == "LG1") & (bt_struct.element == "C"))[
+        0
+    ]
+    assert "QZ" not in bt_struct.atom_name
+    bt_struct.atom_name[carbon] = "QZ"
+
+    return api.pose_stack_from_atom_array(
+        bt_struct,
+        device=device,
+        prepare_ligands=True,
+        param_db=api.ParameterDatabase.get_default(),
+        return_context=True,
+        optimize_hydrogens=False,
+    )

@@ -239,7 +239,7 @@ class _SparseScore(NamedTuple):
             return self.target, (coords.size * coords.dtype.itemsize, 0)
         return self.target, None
 
-    def eager(self, coords, indices, waters):
+    def eager(self, coords, indices, waters=None):
         operands = (coords, *cast_float_params(self.parameters, coords.dtype), indices)
         if self.uses_waters and waters is not None:
             # Streaming pages can share the waters generated for all conformers.
@@ -650,15 +650,11 @@ def _cached_diag(poses, diag_cache):
     return indices
 
 
-def _eval_entry_raw_eager(
-    coords, evaluate, state, cand=None, diag_cache=None, lk_waters=None
-):
-    if evaluate is _residue_values:
-        return _residue_values(coords, state)
+def _eval_entry_raw_eager(coords, evaluate, state, cand=None, diag_cache=None):
     if evaluate is sparse_bonded_scores:
         state, cand = state
     if isinstance(state, _SparseScore):
-        return state.eager(coords, cand, lk_waters), cand
+        return state.eager(coords, cand), cand
     if evaluate is sparse_dunbrack_scores:
         params, poses, precise = state
         indices = _cached_diag(poses, diag_cache)
@@ -749,6 +745,7 @@ def _weighted_entries(x, entries, candidates, diag_cache):
             all_indices.append(ids)
         else:
             all_values[index] = entry.combine(vals, all_values[index])
+        del vals  # Release the raw channels before allocating the next term.
     if not all_values:
         return _empty_entries(x)
     if len(all_values) == 1:
@@ -996,6 +993,7 @@ class RotamerScorer:
                     coords, entry.evaluate, entry.state, diag_cache=self._diag_cache
                 )
                 values = entry.combine(raw_vals)
+                del raw_vals
             else:
                 evaluate, arrays = self._packing_executions[idx_e]
                 values, indices = evaluate(coords, arrays, (None,))
@@ -1069,22 +1067,18 @@ class RotamerScorer:
                     elif self.sum_terms and self.apply_weights:
                         total = None
                         for _, entry in group:
-                            raw_vals, _ = _eval_entry_raw_eager(
-                                coords,
-                                entry.evaluate,
-                                entry.state,
-                                page,
-                                lk_waters=lk_waters,
+                            total = entry.combine(
+                                entry.state.eager(coords, page, lk_waters), total
                             )
-                            total = entry.combine(raw_vals, total)
                         yield total, page
                         del total
                     elif self.sum_terms and len(group) > 1:
                         total = None
                         for idx_e, _ in group:
                             evaluate, arrays = self._packing_executions[idx_e]
-                            vals, _ = evaluate(coords, arrays, (page,))
+                            vals = evaluate(coords, arrays, (page,))[0]
                             total = vals if total is None else total + vals
+                            del vals
                         yield total, page
                         del total
                     else:

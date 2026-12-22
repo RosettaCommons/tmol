@@ -159,6 +159,7 @@ def _build_residue_type(  # noqa: C901
     generate_heavy_chi_samples: bool = False,
     original_single_bonds: frozenset[frozenset[str]] | None = None,
     frame_excluded_atoms: frozenset[str] = frozenset(),
+    protonation: ProtonationProperties | None = None,
 ) -> RawResidueType:
     """Build a complete RawResidueType from a Chem.Mol.
 
@@ -317,11 +318,7 @@ def _build_residue_type(  # noqa: C901
         ),
         chemical_modifications=(),
         connectivity=(),
-        protonation=ProtonationProperties(
-            protonated_atoms=(),
-            protonation_state="neutral",
-            pH=7,
-        ),
+        protonation=protonation or ProtonationProperties((), "neutral", 7),
         virtual=(),
     )
 

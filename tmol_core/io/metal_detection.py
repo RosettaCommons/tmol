@@ -1169,6 +1169,19 @@ def validate_required_donors(assignments, required):
         )
 
 
+def metal_site_geometries(pbt, block_types):
+    """Map occupied metal blocks to their geometry in pose and block order."""
+    types = pbt.active_block_types
+    has_site = numpy.asarray([bool(bt.metal_sites) for bt in types], dtype=bool)
+    if not has_site.any():
+        return {}
+    poses, blocks = numpy.nonzero((block_types >= 0) & has_site[block_types])
+    return {
+        (int(p), int(b)): types[block_types[p, b]].metal_sites[0].geometry
+        for p, b in zip(poses, blocks)
+    }
+
+
 def plan_metal_redetection(
     pose_stack,
     co,
@@ -1181,32 +1194,23 @@ def plan_metal_redetection(
     """Host metal-coordination redetection shared by Torch and JAX frontends.
 
     Returns ``None`` when no metals are present or coordination is unchanged,
-    otherwise ``(geometries, rows, cf_coords)`` with updated site rows and
+    otherwise ``(co, sites, rows, cf_coords)`` with the ordering, updated site rows and
     canonical coordinates (site virtuals cleared to NaN on re-coordinated metals).
     """
     from tmol_core.io.canonical import (
         _create_bt_to_canonical_atom_mapping,
         declared_metal_connections,
     )
-    from tmol_core.runtime import to_numpy
+    from tmol_core.runtime import backend_for_pose, to_numpy
 
     pbt = pose_stack.packed_block_types
-    geometry_of = {
-        i: bt.metal_sites[0].geometry
-        for i, bt in enumerate(pbt.active_block_types)
-        if bt.metal_sites
-    }
-    if not geometry_of:
-        return None
     bti = to_numpy(pose_stack.block_type_ind, numpy.int64)
-    present_metals = [
-        (int(p), int(b))
-        for p, b in zip(*numpy.nonzero(numpy.isin(bti, list(geometry_of))))
-    ]
-    if not present_metals:
+    geometries = metal_site_geometries(pbt, bti)
+    if not geometries:
         return None
-
-    geometries = {pm: geometry_of[int(bti[pm])] for pm in present_metals}
+    if co is None:
+        ordering = backend_for_pose(pose_stack).canonical_ordering_cls()
+        co = ordering.from_chemdb(pbt.chem_db)
     n_poses, max_n_res = pose_stack.n_poses, pose_stack.max_n_blocks
     bt_classes, can_map = _create_bt_to_canonical_atom_mapping(co, pbt)
     is_real = bti >= 0
@@ -1230,7 +1234,7 @@ def plan_metal_redetection(
     irc = to_numpy(pose_stack.inter_residue_connections, numpy.int64)
     held = [
         row
-        for p, m in present_metals
+        for p, m in geometries
         for row in declared_metal_connections(
             co, pbt.active_block_types, bti, irc, p, m
         )
@@ -1281,4 +1285,5 @@ def plan_metal_redetection(
             for vname in site.site_virts:
                 if vname in idx_map:
                     cf_coords[p, m, idx_map[vname]] = numpy.nan
-    return geometries, rows, cf_coords
+    sites = [(p, m, GEOMETRY_NAMES.index(name)) for (p, m), name in geometries.items()]
+    return co, sites, rows, cf_coords

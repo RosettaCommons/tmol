@@ -35,7 +35,8 @@ struct GridBuildDispatch {
       TView<Real, 1, D> receptor_charges,
       TView<Real, 3, D> receptor_waters,  // [n, 4, 3]; read only for lk_ball
       TView<Int, 1, D> probe_types,
-      TView<Real, 2, D> type_params,  // [type, 10] raw ljlk parameters
+      TView<tmol::score::ljlk::potentials::LJLKTypeParams<Real>, 1, D>
+          type_params,
       tmol::score::ljlk::potentials::LJGlobalParams<Real> lj_global,
       tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global,
       GridBuildLKWeights<Real> lk_weights,

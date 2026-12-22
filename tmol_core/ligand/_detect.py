@@ -22,6 +22,7 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import RWMol
 
+from tmol_core.chemical import ProtonationProperties
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.ligand._input_repair import (
     _fit_missing_coordinates,
@@ -85,6 +86,7 @@ class NonStandardResidueInfo:
             (Dimorphite-DL). False preserves the explicit hydrogens from the
             input (mol2); paired with ``partial_charges`` on the mol2 /
             SMILES-via-mol2 path.
+        protonation: Requested pH and method for a SMILES-derived molecule.
         original_single_bonds: Optional set of ``frozenset({name_a, name_b})``
             pairs that the source mol2 records as literal single (order ``'1'``)
             bonds, keyed by disambiguated atom name. ``_build_chi_topology`` uses
@@ -102,6 +104,7 @@ class NonStandardResidueInfo:
     covalently_linked: bool = attr.ib(default=False, kw_only=True)
     partial_charges: Optional[dict[str, float]] = attr.ib(default=None, kw_only=True)
     protonate: bool = attr.ib(default=True, kw_only=True)
+    protonation: Optional[ProtonationProperties] = attr.ib(default=None, kw_only=True)
     original_single_bonds: Optional[frozenset[frozenset[str]]] = attr.ib(
         default=None, kw_only=True
     )
@@ -389,6 +392,9 @@ def _mol2_single_bond_ids(mol2_text: str) -> frozenset[frozenset[int]]:
     )
 
 
+_MOL2_CHARGE_TOLERANCE = 1e-3
+
+
 def _charge_model_is_authoritative(model: str) -> bool:
     """Recognized prepared charges; unknown and population-analysis models regenerate."""
     return model.upper().removesuffix("_CHARGES") in {
@@ -531,7 +537,7 @@ def _nonstandard_residue_info_from_sdf(
         # PoseBusters 6T88: Kekule bonds state the tautomer a heavy-atom file implies
         mol.SetProp(_SOURCE_KEKULE_PROP, "1")
     return _nonstandard_residue_info_from_mol2_mol(
-        mol, "", res_name, source=str(sdf_path)
+        mol, None, res_name, source=str(sdf_path)
     )
 
 
@@ -624,7 +630,7 @@ def _nonstandard_residue_info_from_mol2_block(
         total = sum(
             atom.GetDoubleProp("_TriposPartialCharge") for atom in mol.GetAtoms()
         )
-        if np.isfinite(total) and abs(total - round(total)) <= 1e-3:
+        if np.isfinite(total) and abs(total - round(total)) <= _MOL2_CHARGE_TOLERANCE:
             prepared_net = round(total)
             # A metal's whole-number partial charge is its formal charge.
             for atom in mol.GetAtoms():
@@ -634,7 +640,7 @@ def _nonstandard_residue_info_from_mol2_block(
                     and atom.GetSymbol().upper() in METAL_ELEMENTS
                     and np.isfinite(q)
                     and round(q) != 0
-                    and abs(q - round(q)) <= 1e-3
+                    and abs(q - round(q)) <= _MOL2_CHARGE_TOLERANCE
                 ):
                     atom.SetFormalCharge(round(q))
                     declared_charges[atom.GetIdx()] = round(q)
@@ -661,7 +667,7 @@ def _nonstandard_residue_info_from_mol2_block(
         )
     return _nonstandard_residue_info_from_mol2_mol(
         mol,
-        charge_model,
+        prepared_net,
         res_name,
         source="<mol2 block>",
         single_bond_ids=_mol2_single_bond_ids(mol2_block),
@@ -670,7 +676,7 @@ def _nonstandard_residue_info_from_mol2_block(
 
 def _nonstandard_residue_info_from_mol2_mol(
     mol: Chem.Mol,
-    charge_model: str,
+    prepared_net: int | None,
     res_name: str | None,
     *,
     source: str,
@@ -678,10 +684,9 @@ def _nonstandard_residue_info_from_mol2_mol(
 ) -> NonStandardResidueInfo:
     """Build ``NonStandardResidueInfo`` from an already-parsed mol2 RDKit mol.
 
-    Shared core of the file and in-memory-block mol2 entry points. ``charge_model``
-    is the TRIPOS ``charge_type`` (already parsed from the source) used to decide
-    whether the per-atom charges are authoritative; ``source`` labels the input in
-    error messages. ``single_bond_ids`` is the set of 1-based atom-row pairs
+    ``prepared_net`` is the rounded sum of complete, trusted partial charges,
+    or None when charges must be generated. ``source`` labels the input in error
+    messages. ``single_bond_ids`` is the set of 1-based atom-row pairs
     the source records as literal single bonds (see :func:`_mol2_single_bond_ids`);
     these are mapped to disambiguated atom names and stored as
     ``original_single_bonds`` so the CHI classifier can honor the mol2 bond order.
@@ -700,7 +705,6 @@ def _nonstandard_residue_info_from_mol2_mol(
     coords = np.zeros((n_atoms, 3), dtype=np.float64)
     aromatic_flags = np.zeros(n_atoms, dtype=bool)
     source_subtypes: list[str] = []
-    has_full_partial_charges = True
     partial_charges: dict[str, float] = {}
 
     for i, atom in enumerate(mol.GetAtoms()):
@@ -717,8 +721,6 @@ def _nonstandard_residue_info_from_mol2_mol(
         aromatic_flags[i] = subtype == "ar" or atom.GetIsAromatic()
         if atom.HasProp("_TriposPartialCharge"):
             partial_charges[name] = float(atom.GetProp("_TriposPartialCharge"))
-        else:
-            has_full_partial_charges = False
 
     atom_array = struc.AtomArray(n_atoms)
     atom_array.coord = coords
@@ -767,11 +769,10 @@ def _nonstandard_residue_info_from_mol2_mol(
         atom.GetNumImplicitHs() or atom.GetNumRadicalElectrons()
         for atom in complete.GetAtoms()
     )
-    use_input_charges = (
-        has_full_partial_charges
-        and not missing_hydrogens
-        and _charge_model_is_authoritative(charge_model)
-        and np.isfinite(list(partial_charges.values())).all()
+    # Some prepared charge models intentionally neutralize charged species.
+    use_input_charges = not missing_hydrogens and prepared_net in (
+        0,
+        Chem.GetFormalCharge(mol),
     )
     authoritative_q = partial_charges if use_input_charges else None
 
@@ -890,6 +891,12 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     return attr.evolve(
         info,
         source_atom_order=source_order,
+        protonation=ProtonationProperties(
+            protonated_atoms=(),
+            protonation_state="neutral",
+            pH=float(ph),
+            method="dimorphite" if protonate else "input",
+        ),
         # The mol2 text rounds charges to four decimals. Keep the computed
         # values so rounding error cannot accumulate over larger ligands.
         partial_charges=dict(zip(info.atom_array.atom_name, generated.partial_charges)),

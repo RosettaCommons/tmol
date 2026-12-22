@@ -10,9 +10,9 @@ from tmol_core.runtime import to_numpy
 def direction(backend):
     with backend.double_precision():
         if backend.framework == "torch":
-            from tmol.optimization._lbfgs_armijo import _lbfgs_two_loop_impl
+            from tmol.optimization._lbfgs_armijo import _lbfgs_two_loop
 
-            yield _lbfgs_two_loop_impl
+            yield _lbfgs_two_loop
         else:
             from tmol_jax.optimization.armijo import compact_direction_core
 

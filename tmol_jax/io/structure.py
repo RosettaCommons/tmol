@@ -591,14 +591,13 @@ def redetect_metal_coordination(
 ):
     """Redeclare metal coordination sites on a JAX ``PoseStack`` from its coordinates."""
     import jax.numpy as jnp
-    from tmol_core.io.metal_detection import GEOMETRY_NAMES, plan_metal_redetection
+    from tmol_core.io.metal_detection import plan_metal_redetection
     from .pose_stack_construction import pose_stack_from_canonical_form
 
     pbt = pose_stack.packed_block_types
-    co = canonical_ordering or CanonicalOrdering.from_chemdb(pbt.chem_db)
     plan = plan_metal_redetection(
         pose_stack,
-        co,
+        canonical_ordering,
         protonated_donors=protonated_donors,
         tolerance=tolerance,
         only_donor_blocks=only_donor_blocks,
@@ -606,25 +605,15 @@ def redetect_metal_coordination(
     )
     if plan is None:
         return pose_stack
-    geometries, rows, cf_coords = plan
+    co, sites, rows, cf_coords = plan
     orig_dtype = pose_stack.coords.dtype
     atom_arr = atom_array_from_pose_stack(pose_stack, canonical_ordering=co)
     cf = canonical_form_from_biotite(atom_arr, canonical_ordering=co)
     cf.update(
         canonical_ordering=co,
         coords=cf_coords,
-        metal_sites=np.asarray(
-            [
-                [p, m, GEOMETRY_NAMES.index(name)]
-                for (p, m), name in sorted(geometries.items())
-            ],
-            dtype=np.int64,
-        ),
-        metal_coordination=(
-            np.asarray(rows, dtype=np.int64)
-            if rows
-            else np.empty((0, 5), dtype=np.int64)
-        ),
+        metal_sites=np.asarray(sites, dtype=np.int64),
+        metal_coordination=np.asarray(rows, dtype=np.int64).reshape(-1, 5),
         find_additional_metal_coordination=False,
     )
     rebuilt = pose_stack_from_canonical_form(cf, pbt)

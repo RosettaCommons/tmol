@@ -4,10 +4,9 @@ import numpy as np
 import pytest
 import torch
 
-from tmol import atom_array_from_file, pose_stack_from_atom_array
+from tmol import atom_array_from_file
 from tmol.io import build_context_from_atom_array
 from tests.data import data_path
-from tests.scientific.execution import score_and_minimize
 
 DATA = data_path("atomworks_regressions")
 
@@ -24,18 +23,6 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
     context = build_context_from_atom_array(
         array, device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
-    pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, optimize_hydrogens=False
-    )
-    types = pose.packed_block_types.active_block_types
-    block = next(
-        i for i, t in enumerate(pose.block_type_ind[0]) if types[int(t)].name == "J3Z"
-    )
-    residue = types[int(pose.block_type_ind[0, block])]
-    observed = np.isfinite(ligand.coord).all(axis=-1)
-    indices = [residue.atom_to_idx[name] for name in ligand.atom_name[observed]]
-    score_and_minimize(pose, context)
-
     # The tensor constructor must route gradients through the carbon and then
     # its dependent hydrogens, including passes that initially leave them NaN.
     canonical = canonical_form_from_biotite(
@@ -43,6 +30,18 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
     )
     args = list(canonical)
     source = canonical.coords.clone().requires_grad_()
+
+    def rebuild(coords):
+        args[2] = coords
+        return _pose_stack_from_canonical_form(
+            context.canonical_ordering, context.packed_block_types, *args
+        )
+
+    rebuilt = rebuild(source)
+    assert torch.isfinite(rebuilt.coords[rebuilt.real_atoms]).all()
+    residue = rebuilt.block_type(0, 0)
+    observed = np.isfinite(ligand.coord).all(axis=-1)
+    indices = [residue.atom_to_idx[name] for name in ligand.atom_name[observed]]
     carbon = residue.atom_to_idx["C6"]
     hydrogen_types = {
         t.name
@@ -56,16 +55,6 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
     ]
     assert len(targets) == 4
 
-    def rebuild(coords):
-        args[2] = coords
-        return _pose_stack_from_canonical_form(
-            context.canonical_ordering, context.packed_block_types, *args
-        )
-
-    rebuilt = rebuild(source)
-    assert torch.isfinite(rebuilt.coords[rebuilt.real_atoms]).all()
-    # Public order-invariance, chirality, and minimization assertions live in
-    # tests/scientific/io/test_atomworks_modified_components.py.
     torch.testing.assert_close(
         rebuilt.coords[0, indices],
         torch.as_tensor(ligand.coord[observed], device=torch_device),

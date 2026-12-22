@@ -65,14 +65,20 @@ def copy_sources(source, destination, *include):
             shutil.copyfile(path, target)
 
 
+def file_hashes(sources, suffixes=None):
+    return {
+        str(path.relative_to(sources)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(sources.rglob("*"))
+        if path.is_file()
+        and path.name != "source.json"
+        and (suffixes is None or path.suffix in suffixes)
+    }
+
+
 def stamp_package(root, stage, package, revision, *, sources):
     """Hash package contents for pure builds and staged inputs for native builds."""
     record = source_identity(root, revision)
-    record["sha256"] = {
-        str(path.relative_to(sources)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(sources.rglob("*"))
-        if path.is_file() and path.name != "source.json"
-    }
+    record["sha256"] = file_hashes(sources)
     (stage / package / "source.json").write_text(json.dumps(record, indent=2) + "\n")
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     (stage / "VERSION").write_text(project["version"] + "\n")
@@ -302,10 +308,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "target",
-        choices=("core", "jax", "jax-python", "jax-native", "export"),
+        choices=("core", "jax", "jax-python", "jax-native", "export", "check-export"),
         help=(
             "jax builds all three packages. Use jax-python or jax-native "
-            "for a split build, or export for development tables."
+            "for a split build. Use export to write development tables or "
+            "check-export to compare them with this checkout."
         ),
     )
     parser.add_argument("--outdir", type=Path, default=Path("dist"))
@@ -331,6 +338,20 @@ def main():
     source = ROOT / "tmol/database/default"
     if args.target == "export":
         export_parameters(source, args.outdir.resolve())
+        return
+
+    if args.target == "check-export":
+        with tempfile.TemporaryDirectory() as temp:
+            export_parameters(source, Path(temp))
+            expected = file_hashes(Path(temp))
+        actual = file_hashes(args.outdir, {".yaml", ".sfxn", ".npz"})
+        changed = sorted(
+            k
+            for k in expected.keys() | actual.keys()
+            if expected.get(k) != actual.get(k)
+        )
+        if changed:
+            parser.error("JAX tables differ from this checkout: " + ", ".join(changed))
         return
 
     def core_data(directory):

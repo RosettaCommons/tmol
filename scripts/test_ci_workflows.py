@@ -48,6 +48,36 @@ def test_only_master_and_same_repository_previews_can_publish_docs():
     assert "workflow_dispatch" not in deploy
 
 
+def test_cleanup_rechecks_missed_and_reopened_previews(tmp_path):
+    jobs = workflow("docs.yml")["jobs"]
+    cleanup = jobs["cleanup-preview"]
+    assert cleanup["concurrency"] == jobs["deploy"]["concurrency"]
+    step = next(s for s in cleanup["steps"] if s.get("name") == "Stage closed previews")
+    for name in (
+        "latest",
+        "wheels",
+        "previews/pr-1",
+        "previews/pr-2",
+        "previews/pr-3-old",
+    ):
+        (tmp_path / name).mkdir(parents=True)
+    stubs = """
+    GITHUB_REPOSITORY=org/repo
+    gh() {
+      case "$2" in
+        repos/org/repo/pulls/1) echo closed ;;
+        repos/org/repo/pulls/2) echo open ;;
+        *) exit 1 ;;
+      esac
+    }
+    git() { echo "$@"; }
+    """
+    commands = subprocess.check_output(
+        ["bash", "-eu", "-c", stubs + step["run"]], cwd=tmp_path, text=True
+    )
+    assert commands.splitlines() == ["rm -rq -- previews/pr-1"]
+
+
 def test_pr_wheel_checks_do_not_request_gpu_but_releases_require_it():
     smoke = workflow("wheel-smoke.yml")
     assert smoke["jobs"]["test-gpu"]["if"] == (

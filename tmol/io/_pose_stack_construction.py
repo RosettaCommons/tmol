@@ -6,7 +6,7 @@ import attr
 import numpy
 import torch
 
-from tmol_core.chemical import GEOMETRY_NAMES, _site_connections, _site_metal
+from tmol_core.chemical import _site_connections, _site_metal
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
 from tmol.io.details._canonical_details import (
     _assign_block_types,
@@ -30,7 +30,11 @@ from tmol_core.io.canonical_selection import (
     resolve_canonical_variants_host,
     validate_canonical_coordinate_shape,
 )
-from tmol_core.io.metal_detection import declared_metal_sites, plan_metal_redetection
+from tmol_core.io.metal_detection import (
+    declared_metal_sites,
+    metal_site_geometries,
+    plan_metal_redetection,
+)
 from tmol_core.io.metal_geometry import _unit
 
 
@@ -436,17 +440,6 @@ def _remove_metal_coordination(
     return _rebuild(canonical_ordering, pose_stack, cf, kept)
 
 
-def _holds_a_metal(pose_stack: PoseStack) -> bool:
-    pbt = pose_stack.packed_block_types
-    with_sites = torch.tensor(
-        [bool(bt.metal_sites) for bt in pbt.active_block_types],
-        dtype=torch.bool,
-        device=pose_stack.device,
-    )
-    present = pose_stack.block_type_ind64
-    return bool(with_sites[present[present >= 0]].any()) if with_sites.any() else False
-
-
 def redetect_metal_coordination(
     pose_stack: PoseStack,
     *,
@@ -464,14 +457,9 @@ def redetect_metal_coordination(
     fill open sites. Use a boolean ``[pose, block]`` mask in
     ``protonated_donors`` to allow donors that still carry a hydrogen.
     """
-    if not _holds_a_metal(pose_stack):
-        return pose_stack
-    co = canonical_ordering or CanonicalOrdering.from_chemdb(
-        pose_stack.packed_block_types.chem_db
-    )
     plan = plan_metal_redetection(
         pose_stack,
-        co,
+        canonical_ordering,
         protonated_donors=protonated_donors,
         tolerance=tolerance,
         only_donor_blocks=only_donor_blocks,
@@ -479,7 +467,7 @@ def redetect_metal_coordination(
     )
     if plan is None:
         return pose_stack
-    geometries, rows, cf_coords = plan
+    co, sites, rows, cf_coords = plan
     dtype = pose_stack.coords.dtype
     if dtype != torch.float32:
         pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
@@ -489,14 +477,7 @@ def redetect_metal_coordination(
         coords=torch.from_numpy(cf_coords).to(
             device=cf.coords.device, dtype=cf.coords.dtype
         ),
-        metal_sites=torch.tensor(
-            [
-                [pose, metal, GEOMETRY_NAMES.index(name)]
-                for (pose, metal), name in sorted(geometries.items())
-            ],
-            dtype=torch.int64,
-            device=cf.coords.device,
-        ),
+        metal_sites=torch.tensor(sites, dtype=torch.int64, device=cf.coords.device),
     )
     out = _rebuild(co, pose_stack, cf, rows)
     return (
@@ -509,7 +490,9 @@ def _without_metal_coordination(
     blocks,
     canonical_ordering: Optional[CanonicalOrdering] = None,
 ) -> PoseStack:
-    if not _holds_a_metal(pose_stack):
+    if not metal_site_geometries(
+        pose_stack.packed_block_types, pose_stack.block_type_ind.cpu().numpy()
+    ):
         return pose_stack
     if canonical_ordering is None:
         canonical_ordering = CanonicalOrdering.from_chemdb(

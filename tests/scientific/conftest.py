@@ -2,6 +2,7 @@
 
 from functools import cache, partial
 import os
+import sys
 
 import pytest
 
@@ -12,6 +13,16 @@ def pytest_configure(config):
         os.environ.setdefault("JAX_NUM_CPU_DEVICES", "2")
     config.addinivalue_line("markers", "cross_backend: compare Torch and JAX together")
     config.addinivalue_line("markers", "jax_only: exercise a JAX-specific API")
+
+
+def pytest_runtest_teardown(item, nextitem):
+    # Compiled JAX executables can exhaust Linux's memory map limit in a full run.
+    if (
+        nextitem is not None
+        and item.path.parent != nextitem.path.parent
+        and "jax" in sys.modules
+    ):
+        sys.modules["jax"].clear_caches()
 
 
 def pytest_generate_tests(metafunc):

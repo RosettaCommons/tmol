@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 import attr
 import pytest
 import torch
@@ -18,74 +17,9 @@ from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 CUDA_AVAILABLE = torch.cuda.is_available()
 
 
-def _oracle_column_zyx_rotation(euler):
-    alpha, beta, gamma = torch.unbind(euler, dim=-1)
-    zeros = torch.zeros_like(alpha)
-    ones = torch.ones_like(alpha)
-    rx = torch.stack(
-        (
-            ones,
-            zeros,
-            zeros,
-            zeros,
-            torch.cos(alpha),
-            -torch.sin(alpha),
-            zeros,
-            torch.sin(alpha),
-            torch.cos(alpha),
-        ),
-        dim=-1,
-    ).reshape(euler.shape[:-1] + (3, 3))
-    ry = torch.stack(
-        (
-            torch.cos(beta),
-            zeros,
-            torch.sin(beta),
-            zeros,
-            ones,
-            zeros,
-            -torch.sin(beta),
-            zeros,
-            torch.cos(beta),
-        ),
-        dim=-1,
-    ).reshape(euler.shape[:-1] + (3, 3))
-    rz = torch.stack(
-        (
-            torch.cos(gamma),
-            -torch.sin(gamma),
-            zeros,
-            torch.sin(gamma),
-            torch.cos(gamma),
-            zeros,
-            zeros,
-            zeros,
-            ones,
-        ),
-        dim=-1,
-    ).reshape(euler.shape[:-1] + (3, 3))
-    return rz @ ry @ rx
-
-
-def _oracle_quaternion_rotation(quaternion):
-    w, x, y, z = torch.unbind(quaternion, dim=-1)
-    return torch.stack(
-        (
-            1 - 2 * (y * y + z * z),
-            2 * (x * y - z * w),
-            2 * (x * z + y * w),
-            2 * (x * y + z * w),
-            1 - 2 * (x * x + z * z),
-            2 * (y * z - x * w),
-            2 * (x * z - y * w),
-            2 * (y * z + x * w),
-            1 - 2 * (x * x + y * y),
-        ),
-        dim=-1,
-    ).reshape(quaternion.shape[:-1] + (3, 3))
-
-
 def test_rotation_mutation_matches_rosetta_quaternion_oracle():
+    from scipy.spatial.transform import Rotation
+
     dtype = torch.float64
     parents = torch.tensor([[0.0, 0.0, 0.0], [0.23, -0.31, 0.47]], dtype=dtype)
     axes = torch.tensor([[0.0, 0.0, 1.0], [1.0, 1.0, 0.0]], dtype=dtype)
@@ -97,13 +31,9 @@ def test_rotation_mutation_matches_rosetta_quaternion_oracle():
 
     # LigandConformer.cc:775-779 uses q=(cos(a), sin(a)*axis), then
     # Qnew=Qperturb*Qparent. Thus its physical perturbation angle is 2*a.
-    perturbation_quaternion = torch.cat(
-        (torch.cos(angles)[:, None], torch.sin(angles)[:, None] * axes),
-        dim=1,
-    )
-    expected = _oracle_quaternion_rotation(
-        perturbation_quaternion
-    ) @ _oracle_column_zyx_rotation(parents)
+    perturbation = Rotation.from_rotvec((2 * angles[:, None] * axes).numpy())
+    parent = Rotation.from_euler("xyz", parents.numpy())
+    expected = torch.from_numpy((perturbation * parent).as_matrix())
     torch.testing.assert_close(actual, expected, rtol=0.0, atol=1.0e-9)
 
 

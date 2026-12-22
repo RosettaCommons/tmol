@@ -54,6 +54,16 @@ def test_set_named_torsions_batch_roundtrip(api, pose_stack):
         assert measured["psi"] == pytest.approx(psi, abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    "blocks, targets", [([2, 2], [-61.0, -61.0]), ([2, -3], [-61.0, -72.0])]
+)
+def test_set_named_torsions_rejects_overlapping_targets(
+    api, pose_stack, blocks, targets
+):
+    with pytest.raises(ValueError, match="duplicate torsion"):
+        api.kinematics.set_named_torsions(pose_stack, [0, 0], blocks, "phi", targets)
+
+
 def test_set_named_torsions_radians(api, pose_stack):
     target = numpy.radians(-71.0)
     moved = api.kinematics.set_named_torsions(

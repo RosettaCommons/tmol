@@ -260,6 +260,45 @@ def test_kinematic_minimization_and_fast_relax(backend, relpath):
         assert float(scorer(pose.coords).sum()) == pytest.approx(e0, abs=1e-3)
 
 
+def test_stalled_armijo_segments_do_not_converge_with_their_neighbors(backend):
+    # The first two minima round to 32 in float32. Adding a constant must
+    # not turn a rejected step into convergence. The third starts at rest.
+    x = backend.array([32, 32, 32, 33], np.float32)
+    curvature = backend.array([1e8, 1e8, 1e8, 1], np.float32)
+    slope = backend.array([50, 50, 0, 0], np.float32)
+    offset = backend.array([-2000, 0, -2000, 0], np.float32)
+
+    def energy(position):
+        y = position - 32
+        return curvature * y**2 + slope * y + offset
+
+    if backend.framework == "torch":
+        from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+        opt = LBFGS_Armijo([x.requires_grad_()], segment_ids=backend.array(range(4)))
+
+        def closure():
+            opt.zero_grad()
+            loss = energy(x)
+            loss.sum().backward()
+            return loss
+
+        opt.step(closure)
+        state = opt.state[x]
+    else:
+        from tmol_jax.optimization import armijo_minimize
+
+        state = armijo_minimize(energy, x, segment_ids=np.arange(4))
+        x = state["x"]
+    np.testing.assert_array_equal(to_numpy(x), [32, 32, 32, 32])
+    np.testing.assert_array_equal(
+        to_numpy(state["converged"]), [False, False, True, True]
+    )
+    np.testing.assert_array_equal(
+        to_numpy(state["stalled"]), [True, True, False, False]
+    )
+
+
 def _check_armijo_settings(backend, **settings):
     x = backend.array([1], dtype=np.float32)
     if backend.framework == "torch":

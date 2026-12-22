@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tests.data import data_path, load_structure
-from tests.scientific.io import assert_finite_score
+from tests.scientific.io import assert_finite_score, pose_with_renamed_ligand_carbon
 from tests.scientific.io.hydrogens import his68_as_his_d, hydrogen_mask
 from tests.scientific.pose import block_type_names, real_coords
 from tmol_core.io import atom_array_from_file
@@ -567,29 +567,7 @@ def test_disulfide_input_authority_through_scoring(source, build_pose, backend):
 
 def test_ligand_proton_chi_samples_build_finite_coords(api, device):
     """Ligand proton-chi samples build finite coords and round-trip renamed elements."""
-    from atomworks.io.utils.io_utils import read_any
-
-    cif_path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
-    bt_struct = struc.io.pdbx.get_structure(
-        read_any(cif_path), model=1, include_bonds=True, extra_fields=["partial_charge"]
-    )
-    if isinstance(bt_struct, struc.AtomArrayStack):
-        bt_struct = bt_struct[0]
-
-    carbon = np.flatnonzero((bt_struct.res_name == "LG1") & (bt_struct.element == "C"))[
-        0
-    ]
-    assert "QZ" not in bt_struct.atom_name
-    bt_struct.atom_name[carbon] = "QZ"
-
-    pose_stack, context = api.pose_stack_from_atom_array(
-        bt_struct,
-        device=device,
-        prepare_ligands=True,
-        param_db=api.ParameterDatabase.get_default(),
-        return_context=True,
-        optimize_hydrogens=False,
-    )
+    pose_stack, context = pose_with_renamed_ligand_carbon(api, device)
     assert np.isfinite(real_coords(pose_stack)).all()
     lg1 = next(
         rt for rt in context.parameter_database.chemical.residues if rt.name == "LG1"

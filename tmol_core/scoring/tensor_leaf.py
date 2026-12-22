@@ -172,12 +172,9 @@ def _hydrogen_frames_numpy(
     t = bt[p, b]
     start = offsets[p, b].astype(np.int64)
     slots = np.arange(h_ann.neigh.shape[-1], dtype=np.int64)
-    neighbors: list[tuple[np.ndarray, np.ndarray]] = [
-        (
-            start[:, None] + np.maximum(h_ann.neigh[t, a], 0),
-            slots < h_ann.n_neigh[t, a, None],
-        )
-    ]
+    count = h_ann.n_neigh[t, a]
+    indices = start[:, None] + np.maximum(h_ann.neigh[t, a], 0)
+    valid = slots < count[:, None]
     if conns.shape[2]:
         pc = np.maximum(h_ann.par_conn[t, a], 0)
         rc = conns[p[:, None], b[:, None], pc].astype(np.int64)
@@ -185,32 +182,31 @@ def _hydrogen_frames_numpy(
         atom = host_pbt.conn_atom[
             bt[p[:, None], np.maximum(blk, 0)], np.maximum(port, 0)
         ].astype(np.int64)
-        valid = (
+        # The three heavy-neighbor slots include bonds across residues.
+        row, conn = np.nonzero(
             (slots < h_ann.n_par_conn[t, a, None])
             & (blk >= 0)
             & (port >= 0)
             & (atom >= 0)
         )
-        neighbors.append(
-            (
-                offsets[p[:, None], np.maximum(blk, 0)].astype(np.int64)
-                + np.maximum(atom, 0),
-                valid,
-            )
-        )
+        col = count[row] + conn
+        indices[row, col] = offsets[p[row], blk[row, conn]] + atom[row, conn]
+        valid[row, col] = True
+
     # Match native completion. Only override H with two or more resolved neighbors.
-    keep = sum(valid.sum(axis=1) for _, valid in neighbors) >= 2
+    keep = valid.sum(axis=1) >= 2
     if not keep.any():
         return ()
     if not keep.all():
         p, a, t, start = p[keep], a[keep], t[keep], start[keep]
-        neighbors = [(idx[keep], valid[keep]) for idx, valid in neighbors]
+        indices, valid = indices[keep], valid[keep]
     return (
         p.astype(np.int64),
         (start + a).astype(np.int64),
         (start + h_ann.parent[t, a]).astype(np.int64),
         h_ann.dist[t, a, None].astype(np.float32),
-        tuple(neighbors),
+        indices,
+        valid,
     )
 
 
@@ -227,7 +223,7 @@ def place_context_frames(coords, frames, xp, *, in_place=True):
 
 def hydrogen_positions(coords, frames, xp, *, sqrt=None):
     """Place lone hydrogens opposite their parents' bonded neighbors."""
-    pose, target, parent_idx, distance, neighbors = frames
+    pose, target, parent_idx, distance, indices, valid = frames
     parent = coords[pose, parent_idx]
 
     # Match the XYZ reduction order across backends. Even one ULP in the norm
@@ -238,14 +234,11 @@ def hydrogen_positions(coords, frames, xp, *, sqrt=None):
         squares = v * v
         return sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
 
-    def directions(indices, valid):
-        vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = xp.where(valid[..., None], vec, 1.0)
-        return xp.where(valid[..., None], vec / norm(vec), 0.0).sum(1)
-
-    acc = directions(*neighbors[0])
-    if len(neighbors) == 2:
-        acc = acc + directions(*neighbors[1])
+    vec = coords[pose[:, None], indices] - parent[:, None]
+    vec = xp.where(valid[..., None], vec, 1.0)
+    unit = xp.where(valid[..., None], vec / norm(vec), 0.0)
+    # A parallel reduction can change the order between CUDA compilations.
+    acc = unit[:, 0] + unit[:, 1] + unit[:, 2]
     return pose, target, parent - distance * acc / norm(acc)
 
 

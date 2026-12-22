@@ -27,12 +27,13 @@ from tmol.tests.ligand.complexes import ligand_scoring_inputs, load_target_pose
         ((1, 2), "dims must contain 3"),
         ((1 << 32, 1 << 32, 1), "overflows"),
         ((1 << 20, 1 << 12, 1), "32-bit work indices"),
+        ((1, 1, 1), "receptor_waters"),
     ],
 )
-def test_native_grid_checks_dimensions_before_allocation(dims, message):
+def test_native_grid_checks_shapes_before_allocation(dims, message):
     from tmol.score.gridscore.potentials.compiled import build_grid as native_grid
 
-    # These invalid dimensions must fail before reading any scoring tables.
+    # These invalid inputs must fail before reading any scoring tables.
     empty = torch.empty(0)
     with pytest.raises((RuntimeError, OverflowError), match=message):
         native_grid(
@@ -44,7 +45,7 @@ def test_native_grid_checks_dimensions_before_allocation(dims, message):
             *([empty] * 9),
             torch.tensor(dims, dtype=torch.int64),
             0.5,
-            False,
+            True,
         )
 
 
@@ -403,7 +404,15 @@ def test_grids_built_on_cuda_match_cpu():
     kwargs = dict(ligand_name3=LIGAND_RES_NAME, build_lk_ball=True, voxel_spacing=0.5)
     cpu = build_grid(pose_stack, probe_names, param_db, **kwargs)
     cuda = build_grid(pose_stack, probe_names, param_db, device="cuda", **kwargs)
-    for name in ("fa_atr", "fa_rep", "fa_sol", "fa_elec", "lk_ball", "lk_bridge"):
+    for name in (
+        "fa_atr",
+        "fa_rep",
+        "fa_sol",
+        "fa_elec",
+        "lk_ball",
+        "lk_ball_water",
+        "lk_bridge",
+    ):
         torch.testing.assert_close(
             getattr(cuda, name).cpu(), getattr(cpu, name), rtol=1e-10, atol=1e-10
         )

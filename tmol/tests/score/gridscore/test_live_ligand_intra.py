@@ -6,9 +6,10 @@ import attrs
 import pytest
 import torch
 
+from tmol import ScoreFunction, ScoreType, extended_pose_stack_from_sequences
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore.live_ligand_intra import (
-    _movable_block_pair_energy,
+    LiveLigandIntraData,
     build_live_ligand_intra_data,
     score_ligand_intra,
     score_ligand_intra_with_gradients,
@@ -39,16 +40,19 @@ _CART_INTRA_TERMS = (
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
-def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
+@pytest.mark.parametrize("flexible", [False, True])
+def test_intra_cuda_graph_replays_values_and_gradients(flexible):
     reference, param_db = load_target_pose("cdk2")
     ligand_block = find_ligand_block(reference)
     data = build_live_ligand_intra_data(
         reference,
         ligand_block,
         param_db,
-        sidechain_blocks=_flexible_sidechains(reference, ligand_block),
+        sidechain_blocks=(
+            _flexible_sidechains(reference, ligand_block) if flexible else ()
+        ),
     ).to("cuda", torch.float32)
-    assert data.context_block_indices
+    assert bool(data.context_block_indices) == flexible
     coords = data.ligand_pose_stack.coords.repeat(2, 1, 1)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -68,6 +72,40 @@ def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
         assert torch.isfinite(energy).all() and torch.isfinite(gradient).all()
         torch.testing.assert_close(energy, expected[0])
         torch.testing.assert_close(gradient, expected[1])
+
+
+def test_clearing_intra_topology_restores_cached_batches(
+    torch_device, default_database
+):
+    reference, variant = [
+        extended_pose_stack_from_sequences(seq, device=torch_device)
+        for seq in ("LAA", "IAA")
+    ]
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.fa_elec, 1)
+    data = LiveLigandIntraData(reference, score, default_database, False)
+
+    def evaluate(n):
+        return score_ligand_intra_with_gradients(data, reference.coords.repeat(n, 1, 1))
+
+    before = evaluate(1)
+    data.set_pose_topology(
+        variant.block_type_ind64, variant.inter_residue_connections64
+    )
+    changed = evaluate(1)
+    assert not torch.allclose(changed[0], before[0])
+    data.set_pose_topology(
+        torch.cat((reference.block_type_ind64, variant.block_type_ind64)), None
+    )
+    with pytest.raises(ValueError, match="does not divide"):
+        evaluate(1)
+    expected = tuple(torch.cat(pair) for pair in zip(before, changed))
+    torch.testing.assert_close(evaluate(2), expected)
+    data.set_pose_topology(None, None)
+    for n in (1, 2):
+        torch.testing.assert_close(
+            evaluate(n), (before[0].expand(n), before[1].expand(n, -1, -1))
+        )
 
 
 def _perturbed_ligand_coords(pose_stack, ligand_block: int) -> torch.Tensor:
@@ -191,11 +229,20 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         coords.shape, generator=generator, dtype=coords.dtype
     ) * moving[None, :, None].to(coords.dtype)
 
+    population = repeat_pose_stack(pose, coords.shape[0])
+    mask = torch.ones_like(population.block_type_ind, dtype=torch.bool)
+    mask[:, list(context)] = False
+    pairs = data.score_function.render_block_pair_scoring_module(
+        population, movable_blocks=mask
+    )
+    rep = data.score_function.all_score_types().index(ScoreType.fa_ljrep)
     for scale in (1.0, 0.1, 0.02, 0.0, 1.0):
         data.set_rep_scale(scale)
         with torch.enable_grad():
             leaf = coords.detach().requires_grad_(True)
-            expected = _movable_block_pair_energy(data, leaf)
+            pairs.weights[rep] = configured[rep] * scale
+            matrix = pairs(leaf)
+            expected = matrix[:, mask[0, :, None] | mask[0, None, :]].sum(dim=1)
             (expected_grad,) = torch.autograd.grad(expected.sum(), leaf)
         energies, grad = score_ligand_intra_with_gradients(data, coords)
         torch.testing.assert_close(energies, expected.detach(), atol=1e-6, rtol=1e-8)

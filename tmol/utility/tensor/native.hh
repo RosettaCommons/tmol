@@ -91,6 +91,7 @@ struct Tensor {
   }
   IntList sizes() const { return sizes_; }
   IntList strides() const { return strides_; }
+  int64_t storage_offset() const { return value->storage_offset(); }
   Device device() const { return device_; }
   ScalarType scalar_type() const { return dtype_; }
   bool requires_grad() const { return needs_grad; }

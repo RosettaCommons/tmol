@@ -98,7 +98,15 @@ TPack<int32_t, 2, D> resolve_rot_dispatch(
     TORCH_CHECK(
         shared_disp.device() == rot_coords.device(),
         "shared rotamer dispatch indices must be on the coordinate device");
-    if (shared_disp.size(0) == 3) return TPack<int32_t, 2, D>(shared_disp);
+    if (shared_disp.size(0) == 3) {
+      if constexpr (D == Device::MPS) {
+        // Metal binds the allocation itself. Even an aligned offset into a
+        // dispatch page is not an MTLBuffer.
+        if (shared_disp.storage_offset() != 0)
+          return tmol::native::realigned_copy(shared_disp);
+      }
+      return shared_disp;
+    }
   }
   auto [rot_sph, blk_sph] = compute_rot_and_block_spheres<D, Real>(
       mgr, rot_coords, a[0], a[3], a[6], a[9], a[10], n_atoms_t);

@@ -13,10 +13,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
+import numpy as np
 import torch
 
-from tmol_core.scoring.elec import elec_global_columns
-from tmol_core.scoring.ljlk import LJLK_GRID_TYPE_FIELDS, ljlk_global_columns
+from tmol_core.scoring.elec import elec_global_columns, native_elec_global_parameters
+from tmol_core.scoring.ljlk import (
+    LJLK_GRID_TYPE_FIELDS,
+    ljlk_global_columns,
+    ljlk_type_columns,
+)
 
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
@@ -409,8 +414,7 @@ def probe_atom_types_from_name3(
     """Return the sorted unique chemical atom types in matching ligand blocks."""
     names = set()
     pbt = pose_stack.packed_block_types
-    for block_type_index_tensor in pose_stack.block_type_ind.reshape(-1):
-        block_type_index = int(block_type_index_tensor)
+    for block_type_index in pose_stack.block_type_ind.reshape(-1).tolist():
         if block_type_index < 0:
             continue
         block_type = pbt.active_block_types[block_type_index]
@@ -436,18 +440,13 @@ def _setup_scoring_parameters(
 def _pack_parameter_tensors(
     ljlk_term: LJLKEnergyTerm, elec_term: ElecEnergyTerm
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    ljlk_type_params = torch.stack(
-        [getattr(ljlk_term.type_params, name) for name in LJLK_GRID_TYPE_FIELDS], dim=1
-    ).to(dtype=torch.float64)
-    ljlk_global_params = torch.stack(
-        ljlk_global_columns(ljlk_term.global_params), dim=1
-    ).to(dtype=torch.float64)
-    elec_global_params = torch.stack(
-        elec_global_columns(elec_term.global_params), dim=0
-    ).to(dtype=torch.float64)
-    return tuple(
-        tensor.contiguous()
-        for tensor in (ljlk_type_params, ljlk_global_params, elec_global_params)
+    return (
+        torch.stack(
+            [getattr(ljlk_term.type_params, name) for name in LJLK_GRID_TYPE_FIELDS],
+            dim=1,
+        ).double(),
+        torch.stack(ljlk_global_columns(ljlk_term.global_params), dim=1).double(),
+        torch.stack(elec_global_columns(elec_term.global_params)).double(),
     )
 
 
@@ -538,6 +537,7 @@ def compute_receptor_grids(
 ) -> list[torch.Tensor]:
     """Receptor-vs-probe grids on ``device``: ``[fa_atr, fa_rep, fa_sol, fa_elec]``
     plus ``[lk_ball, lk_ball_water, lk_bridge]`` when ``lk_ball_weights`` is given.
+    LK-Ball requires four water slots per receptor atom, padded with NaNs.
 
     ``fa_rep`` is transformed, typed grids are ``[probe, x, y, z]``. Inputs are
     CPU tensors (float64 coordinates and charges, int64 types); a CSR cell list
@@ -546,14 +546,21 @@ def compute_receptor_grids(
     from .potentials.compiled import build_grid as build_grid_op
 
     device = torch.device(device)
-    max_dis = float(max(ljlk_global_params[0, 0], elec_global_params[4]))
+    # Derive each type's coefficients once, in the precision used by the grids.
+    fields = dict(zip(LJLK_GRID_TYPE_FIELDS, ljlk_type_params.unbind(1), strict=True))
+    fields["is_hydrogen"] = torch.zeros_like(fields["lj_radius"])  # unused by grids
+    ljlk_type_params = torch.stack(ljlk_type_columns(fields, torch.sqrt), dim=1)
+    elec_global_params = torch.from_numpy(
+        native_elec_global_parameters(elec_global_params.cpu(), dtype=np.float64)
+    )
+    max_dis = float(max(ljlk_global_params[0, 0], elec_global_params[0, 4]))
     cell_origin, cell_dims = cell_grid(receptor_coords, max_dis)
     cell_offsets, cell_indices = build_cell_list(
         receptor_coords, cell_origin, cell_dims, max_dis
     )
     build_lk_ball = lk_ball_weights is not None
-    if receptor_waters is None:
-        receptor_waters = torch.zeros((1, 4, 3), dtype=torch.float64)
+    if not build_lk_ball or receptor_waters is None:
+        receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
     if lk_ball_weights is None:
         lk_ball_weights = torch.zeros(4, dtype=torch.float64)
     on = lambda t: t.contiguous().to(device)  # noqa: E731
@@ -568,7 +575,7 @@ def compute_receptor_grids(
         on(probe_types),
         on(ljlk_type_params),
         host(ljlk_global_params),
-        host(elec_global_params),
+        elec_global_params,
         host(lk_ball_weights),
         on(cell_offsets),
         on(cell_indices),
@@ -627,7 +634,7 @@ def build_grid(
         [type_rows[name] for name in atom_type_names], dtype=torch.int64
     )
 
-    receptor_waters = None
+    reference_waters = lk_ball_weights = None
     if build_lk_ball:
         lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
         lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
@@ -636,8 +643,13 @@ def build_grid(
             lk_ball_term,
             water_distance=GRID_LK_BALL_WATER_DISTANCE,
         )
-    else:
-        reference_waters = None
+        if score_function is None:
+            score_function = beta2016_score_function(
+                device=torch.device("cpu"), param_db=param_db
+            )
+        lk_ball_weights = torch.stack(
+            [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
+        ).to(dtype=torch.float64, device="cpu")
     (
         ligand_coords,
         receptor_coords,
@@ -655,15 +667,6 @@ def build_grid(
         ljlk_term, elec_term
     )
 
-    lk_ball_weights = None
-    if build_lk_ball:
-        if score_function is None:
-            score_function = beta2016_score_function(
-                device=torch.device("cpu"), param_db=param_db
-            )
-        lk_ball_weights = torch.stack(
-            [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
-        ).to(dtype=torch.float64, device="cpu")
     device = resolve_device(device)
     fa_atr, fa_rep, fa_sol, fa_elec, *lk = compute_receptor_grids(
         receptor_coords,
