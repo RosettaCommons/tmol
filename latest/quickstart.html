@@ -539,7 +539,7 @@ For an interactive introduction, try the <a class="reference internal" href="pla
 <section id="install-and-load-a-protein">
 <h2>Install and load a protein<a class="headerlink" href="#install-and-load-a-protein" title="Link to this heading">#</a></h2>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>tmol<span class="w"> </span>--only-binary<span class="o">=</span>tmol
-curl<span class="w"> </span>-L<span class="w"> </span>https://files.rcsb.org/download/1UBQ.pdb<span class="w"> </span>-o<span class="w"> </span>1ubq.pdb
+curl<span class="w"> </span>-fL<span class="w"> </span>https://files.rcsb.org/download/1UBQ.pdb<span class="w"> </span>-o<span class="w"> </span>1ubq.pdb
 </pre></div>
 </div>
 <p>This installs CPU-only TMol. For CUDA, follow <a class="reference internal" href="installation.html"><span class="doc">Installation</span></a> and use
@@ -650,15 +650,20 @@ See the <a class="reference internal" href="tutorial/01_tmol_tutorial.html#1.-Ba
 </section>
 <section id="load-a-proteinligand-complex">
 <h2>Load a protein–ligand complex<a class="headerlink" href="#load-a-proteinligand-complex" title="Link to this heading">#</a></h2>
-<p>Use mmCIF to retain ligand bond information, and score with the extended
-parameter database returned during preparation:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">atom_array_from_file</span><span class="p">,</span> <span class="n">pose_stack_from_atom_array</span>
+<p>Use mmCIF to retain ligand bond information. This example downloads 3PTB.
+Score with the extended parameter database returned during preparation.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">io</span><span class="w"> </span><span class="kn">import</span> <span class="n">StringIO</span>
 
-<span class="n">structure</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="s2">"complex.cif"</span><span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">atom_array_from_file</span><span class="p">,</span> <span class="n">pose_stack_from_atom_array</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_cif</span>
+
+<span class="n">structure</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="n">StringIO</span><span class="p">(</span><span class="n">fetch_cif</span><span class="p">(</span><span class="s2">"3PTB"</span><span class="p">)))</span>
 <span class="n">complex_pose</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
     <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">ligand_seed</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">packer_seed</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
     <span class="n">param_db</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>

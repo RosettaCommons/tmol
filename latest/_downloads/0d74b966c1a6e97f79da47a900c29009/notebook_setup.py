@@ -1,15 +1,14 @@
 """Shared setup for the interactive TMol tutorial notebooks.
 
-Every tutorial opens with the same cell::
+In a local checkout, start the interactive tutorial with::
 
     from notebook_setup import *  # noqa: F401,F403
 
     device, param_db = setup()
 
-Importing this module on Google Colab installs the released TMol wheel (matched
-to the runtime's PyTorch) and downloads the example data. Everywhere else it is a
-cheap import: the names the tutorials use are resolved lazily, so a tutorial
-never needs its own import block for the common TMol API.
+On Colab, call ``setup_colab()`` before the star import. It installs the
+released wheel matching PyTorch and fetches the requested example data.
+Importing the module alone does not install packages or download fixtures.
 
 ``setup()`` picks the device, seeds PyTorch and returns the default parameter
 database. ``data_path()`` locates the checked-in example structures, both in a
@@ -21,7 +20,6 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
-import tempfile
 import warnings
 from importlib import import_module
 from pathlib import Path
@@ -86,26 +84,6 @@ _REPO_DATA_DIR = "tmol/tests/data"
 _colab_ready = False
 
 
-def _pip_install(requirements: list[str], torch_version: str) -> None:
-    """Install packages without allowing pip to replace the active PyTorch."""
-    with tempfile.TemporaryDirectory(prefix="tmol-colab-") as temp_dir:
-        constraint = Path(temp_dir) / "constraints.txt"
-        constraint.write_text(f"torch=={torch_version}\n", encoding="utf-8")
-        subprocess.check_call(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--quiet",
-                "--only-binary=:all:",
-                "--constraint",
-                str(constraint),
-                *requirements,
-            ]
-        )
-
-
 def _download(relative_path: str, destination: Path) -> None:
     """Fetch one repository file unless a non-empty copy is already present."""
     if destination.exists() and destination.stat().st_size > 0:
@@ -134,7 +112,7 @@ def setup_colab(fixtures: list[str] | None = None) -> None:
     global _colab_ready
     if sys.version_info < (3, 12):
         raise RuntimeError(
-            "TMol 1.1 requires Python 3.12 or newer; choose a current Colab runtime."
+            "TMol requires Python 3.12 or newer. Choose a current Colab runtime."
         )
     import torch
     from packaging.version import Version
@@ -156,13 +134,20 @@ def setup_colab(fixtures: list[str] | None = None) -> None:
         )
 
     if not _colab_ready:
-        runtime_packages = [
-            "itables>=2.0",
-            "py3Dmol>=2.4,<3",
-        ]
-        _pip_install(
-            [f"tmol[cu{cuda_major}]=={TMOL_RELEASE}", *runtime_packages],
-            torch.__version__,
+        # Pin the running Torch build so pip cannot swap out Colab's CUDA runtime.
+        subprocess.check_call(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                "--only-binary=:all:",
+                f"torch=={torch.__version__}",
+                f"tmol[cu{cuda_major}]=={TMOL_RELEASE}",
+                "itables>=2.0",
+                "py3Dmol>=2.4,<3",
+            ]
         )
         _colab_ready = True
 
@@ -170,22 +155,9 @@ def setup_colab(fixtures: list[str] | None = None) -> None:
         _download(relative_path, Path(relative_path))
 
     print(
-        f"Colab GPU environment ready: {torch.cuda.get_device_name(0)}; "
-        f"PyTorch {torch.__version__}."
+        f"TMol {TMOL_RELEASE} ready on {torch.cuda.get_device_name(0)} "
+        f"(PyTorch {torch.__version__})."
     )
-
-
-def _in_colab() -> bool:
-    try:
-        import google.colab  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-# Colab must have TMol installed before any name below is resolved.
-if _in_colab():
-    setup_colab()
 
 
 def data_path(*parts: str) -> Path:
@@ -194,43 +166,28 @@ def data_path(*parts: str) -> Path:
     This is under ``tmol/tests/data``. The installed wheel does not ship that
     directory, so on Colab it is the copy ``setup_colab`` downloaded.
     """
-    if _in_colab():
-        root = Path(_REPO_DATA_DIR)
-    else:
-        for base in (Path.cwd(), Path(__file__).resolve().parent):
-            root = next(
-                (
-                    parent / _REPO_DATA_DIR
-                    for parent in (base, *base.parents)
-                    if (parent / _REPO_DATA_DIR).is_dir()
-                ),
-                None,
-            )
-            if root is not None:
-                break
-        else:
-            raise FileNotFoundError(
-                f"Could not find {_REPO_DATA_DIR}; run from a TMol checkout."
-            )
-    path = root.joinpath(*parts)
-    if not path.exists():
-        raise FileNotFoundError(f"Tutorial data file not found: {path}")
-    return path
+    relative = Path(_REPO_DATA_DIR).joinpath(*parts)
+    for base in (Path.cwd(), Path(__file__).resolve().parent):
+        for parent in (base, *base.parents):
+            path = parent / relative
+            if path.exists():
+                return path
+    raise FileNotFoundError(f"Could not find {relative}")
 
 
 def setup(seed: int = SEED):
     """Choose the device, seed PyTorch and load the default parameter database.
 
     Returns:
-        ``(device, param_db)``: CUDA when available, otherwise CPU, and
+        ``(device, param_db)``: CUDA when both TMol and PyTorch support it, otherwise CPU, and
         ``ParameterDatabase.get_default()``.
     """
     import torch
 
-    from tmol import ParameterDatabase
+    from tmol import ParameterDatabase, has_cuda
 
     torch.manual_seed(seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if has_cuda() and torch.cuda.is_available() else "cpu")
     return device, ParameterDatabase.get_default()
 
 

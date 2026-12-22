@@ -508,7 +508,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 2</p>
+<p>Version: 3</p>
 <p>See <a class="reference internal" href="#native-kernels-and-backend-architecture"><span class="std std-ref">native kernels and backend architecture</span></a>
 for C++, CUDA, Metal and adapter changes.</p>
 <p>The code rules apply to all project-owned Python code and notebook cells,
@@ -927,7 +927,7 @@ function without such inputs uses PyTorch’s default
 <span class="k">def</span><span class="w"> </span><span class="nf">inverseKin</span><span class="p">(</span><span class="n">kinforest</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
 
 <span class="c1"># Do</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
 <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"input.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">inverseKin</span><span class="p">(</span><span class="n">kinforest</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
@@ -939,9 +939,10 @@ function without such inputs uses PyTorch’s default
 <code class="docutils literal notranslate"><span class="pre">tensor.to(device)</span></code>;</p></li>
 <li><p>a function whose only parameter is one of these names.</p></li>
 </ul>
-<p>Functions that build something for a device are not exempt:
-<code class="docutils literal notranslate"><span class="pre">beta2016_score_function(*,</span> <span class="pre">param_db=None,</span> <span class="pre">device=None)</span></code> takes <code class="docutils literal notranslate"><span class="pre">device</span></code> by
-keyword like any other.</p>
+<p>When updating older code, pass <code class="docutils literal notranslate"><span class="pre">device</span></code> by keyword even if the old call still
+runs. In <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file(&quot;input.pdb&quot;,</span> <span class="pre">device)</span></code>, Python binds the second
+argument to <code class="docutils literal notranslate"><span class="pre">file_format</span></code>. In <code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device)</span></code>, it binds the
+first argument to <code class="docutils literal notranslate"><span class="pre">param_db</span></code>. Use <code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device=device)</span></code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p><strong>TODO:</strong></p>

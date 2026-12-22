@@ -1112,7 +1112,7 @@ later leaves the palette and its tables intact.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="tmol.PackedBlockTypes.to">
 <span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><span class="pre">Self</span></a></span></span><a class="reference internal" href="../_modules/tmol_core/pose/packed_block_types.html#PackedBlockTypes.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#tmol.PackedBlockTypes.to" title="Link to this definition">#</a></dt>
-<dd><p>This PackedBlockTypes on <code class="docutils literal notranslate"><span class="pre">device</span></code>, repacked if not there already.</p>
+<dd><p>Move the packed arrays without rebuilding the palette or its index.</p>
 </dd></dl>
 
 </dd></dl>
@@ -1234,12 +1234,6 @@ restrict all blocks. If a masked block loses its last choice, raise
 <dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">ParameterDatabase</span></code></p>
 <p>Immutable parameter context with Torch scoring-table storage.</p>
 <dl class="py method">
-<dt class="sig sig-object py" id="tmol.ParameterDatabase.get_default">
-<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_default</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#tmol.ParameterDatabase" title="tmol.database.ParameterDatabase"><span class="pre">ParameterDatabase</span></a></span></span><a class="reference internal" href="../_modules/tmol/database.html#ParameterDatabase.get_default"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#tmol.ParameterDatabase.get_default" title="Link to this definition">#</a></dt>
-<dd><p>Return the process-global cached parameter database (read-only).</p>
-</dd></dl>
-
-<dl class="py method">
 <dt class="sig sig-object py" id="tmol.ParameterDatabase.create_stable_subset">
 <span class="sig-name descname"><span class="pre">create_stable_subset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">desired_names</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">desired_variants</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">ParameterDatabase</span></span></span><a class="reference internal" href="../_modules/tmol_core/database/context.html#ParameterDatabase.create_stable_subset"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#tmol.ParameterDatabase.create_stable_subset" title="Link to this definition">#</a></dt>
 <dd><p>Create a ParameterDatabase representing a subset of the
@@ -1254,6 +1248,12 @@ new RRTs over time and not losing the RRTs that it starts with).</p>
 <dt class="sig sig-object py" id="tmol.ParameterDatabase.from_file">
 <span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">from_file</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">ParameterDatabase</span></span></span><a class="reference internal" href="../_modules/tmol_core/database/context.html#ParameterDatabase.from_file"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#tmol.ParameterDatabase.from_file" title="Link to this definition">#</a></dt>
 <dd><p>Load chemical and scoring parameters rooted at <code class="docutils literal notranslate"><span class="pre">path</span></code>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="tmol.ParameterDatabase.get_default">
+<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_default</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">ParameterDatabase</span></span></span><a class="reference internal" href="../_modules/tmol_core/database/context.html#ParameterDatabase.get_default"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#tmol.ParameterDatabase.get_default" title="Link to this definition">#</a></dt>
+<dd><p>Load one read-only database per frontend, even on concurrent first use.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -1556,6 +1556,12 @@ Call <code class="docutils literal notranslate"><span class="pre">coalesce()</sp
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="tmol.ScoreFunction.clone">
+<span class="sig-name descname"><span class="pre">clone</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><span class="pre">Self</span></a></span></span><a class="headerlink" href="#tmol.ScoreFunction.clone" title="Link to this definition">#</a></dt>
+<dd><p>Copy the score configuration while sharing immutable prepared data.</p>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="tmol.ScoreFunction.get_weight">
 <span class="sig-name descname"><span class="pre">get_weight</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">score_type</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/enum.html#enum.Enum" title="(in Python v3.15)"><span class="pre">Enum</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.SupportsFloat" title="(in Python v3.15)"><span class="pre">SupportsFloat</span></a></span></span><a class="headerlink" href="#tmol.ScoreFunction.get_weight" title="Link to this definition">#</a></dt>
 <dd><p>Return the current weight for one score channel.</p>
@@ -1751,9 +1757,8 @@ repulsive weight for both packing and minimization. A dictionary can set
 replaces that setup. Use <code class="docutils literal notranslate"><span class="pre">seed</span></code> for reproducible packing and <code class="docutils literal notranslate"><span class="pre">minimizer</span></code>
 to choose Cartesian or kinematic moves. Set <code class="docutils literal notranslate"><span class="pre">release_between_stages=False</span></code>
 to retain minimizer state between stages when memory permits.</p>
-<p>Relaxation temporarily changes the score weights. For concurrent calls,
-create a separate score function for each call by passing its parameter
-database explicitly to <code class="docutils literal notranslate"><span class="pre">beta2016_score_function</span></code>.</p>
+<p>Packing and minimization use a private copy of the score configuration.
+The supplied score function keeps its original weights throughout.</p>
 </dd></dl>
 
 <dl class="py function">
@@ -2208,9 +2213,9 @@ as thicker sticks and spheres. The return value remains a real
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase</span></code></a><ul class="nav section-nav flex-column">
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase.get_default"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase.get_default()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase.create_stable_subset"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase.create_stable_subset()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase.from_file"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase.from_file()</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase.get_default"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase.get_default()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ParameterDatabase.with_symmetric_gly"><code class="docutils literal notranslate"><span class="pre">ParameterDatabase.with_symmetric_gly()</span></code></a></li>
 </ul>
 </li>
@@ -2261,6 +2266,7 @@ as thicker sticks and spheres. The return value remains a real
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.from_sfxn_file"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.from_sfxn_file()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.all_score_types"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.all_score_types()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.all_terms"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.all_terms()</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.clone"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.clone()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.get_weight"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.get_weight()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.multi_body_terms"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.multi_body_terms()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#tmol.ScoreFunction.one_body_terms"><code class="docutils literal notranslate"><span class="pre">ScoreFunction.one_body_terms()</span></code></a></li>

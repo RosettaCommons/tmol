@@ -512,22 +512,15 @@
 <span class="w">    </span><span class="sd">"""Immutable parameter context with Torch scoring-table storage."""</span>
 
     <span class="n">_backend</span> <span class="o">=</span> <span class="s2">"torch"</span>
-    <span class="n">__default</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">_load_scoring</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">ScoringDatabase</span><span class="o">.</span><span class="n">from_file</span><span class="p">)</span>
     <span class="n">_with_mirrored_libraries</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_with_mirrored_libraries</span><span class="p">)</span>
 
-<div class="viewcode-block" id="ParameterDatabase.get_default">
-<a class="viewcode-back" href="../../api/top_level.html#tmol.ParameterDatabase.get_default">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_default</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ParameterDatabase"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return the process-global cached parameter database (read-only)."""</span>
-        <span class="k">if</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"_ParameterDatabase__default"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">cls</span><span class="o">.</span><span class="n">__default</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_from_file_with_chemical</span><span class="p">(</span>
-                <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="vm">__file__</span><span class="p">),</span> <span class="s2">"default"</span><span class="p">),</span>
-                <span class="n">default_patched_chemical_database</span><span class="p">(),</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">__default</span></div>
-</div>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_load_default</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_from_file_with_chemical</span><span class="p">(</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="vm">__file__</span><span class="p">),</span> <span class="s2">"default"</span><span class="p">),</span>
+            <span class="n">default_patched_chemical_database</span><span class="p">(),</span>
+        <span class="p">)</span></div>
 
 
 

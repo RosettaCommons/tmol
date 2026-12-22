@@ -1,20 +1,23 @@
 Tutorials
 =========
 
-A single notebook walks through TMol: loading structures, scoring and
-optimization, metals and nucleic acids, ligands and NCAAs, selections,
-constraints, and advanced kinematics and topics. Each section works through
-its operations with code, results, and structure viewers side by side, and
-can be run independently once the shared Setup cell at the top has run.
-Sections marked **TODO** are still being written.
+Choose a notebook
+-----------------
 
-Setup starts folded. Expand it when you need the details; the modeling steps and
-their results stay visible.
+- **TMol How-To Guide** covers loading structures, scoring, packing,
+  minimization, ligands, selections and constraints.
+  `Open the guide in Colab <https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/tutorial/01_tmol_tutorial.ipynb>`_.
+- **Model inputs** shows how to score predicted coordinates and pass gradients
+  back to your model. See :doc:`model_inputs` or
+  `open the model example in Colab <https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb>`_.
 
-In Colab, select a GPU under **Runtime → Change runtime type**, then **Run all**.
-The shared ``notebook_setup`` module installs a tested TMol release with
-operators matching Colab's PyTorch CUDA major and downloads the example data.
-For local notebooks and supported environments, follow :doc:`installation`.
+In Colab, choose **Runtime → Change runtime type → GPU**, then **Run all**.
+The setup cell installs a published TMol wheel matching the runtime's PyTorch
+CUDA version and downloads example data. Some examples also fetch live
+structures from the Protein Data Bank.
+
+For local execution, follow :doc:`installation` and open the notebooks
+in a source checkout so the example files are available.
 
 .. nbgallery::
 

@@ -1279,32 +1279,6 @@
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_finalize_reference_pose</span><span class="p">(</span>
-    <span class="n">reference_pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">backend</span><span class="p">:</span> <span class="n">ScoringBackend</span><span class="p">,</span>
-    <span class="o">*</span><span class="p">,</span>
-    <span class="n">refine</span><span class="p">:</span> <span class="n">RefineProtocol</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">top_pose_metric</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"score"</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DockingFinalization</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""The reference complex itself, refined and scored as a docked candidate is."""</span>
-    <span class="k">if</span> <span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"finalization requires one reference pose"</span><span class="p">)</span>
-    <span class="n">genes</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">_finalize_promoted</span><span class="p">(</span>
-        <span class="n">reference_pose_stack</span><span class="p">,</span>
-        <span class="n">backend</span><span class="p">,</span>
-        <span class="n">_default_refine</span><span class="p">(</span><span class="n">backend</span><span class="p">)</span> <span class="k">if</span> <span class="n">refine</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">refine</span><span class="p">,</span>
-        <span class="n">top_pose_metric</span><span class="p">,</span>
-        <span class="n">reference_pose_stack</span><span class="p">,</span>
-        <span class="n">genes</span><span class="p">,</span>
-        <span class="n">search_layout</span><span class="p">(</span><span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">backend</span><span class="p">),</span>
-    <span class="p">)</span>
-
-
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
     <span class="s2">"DockingFinalization"</span><span class="p">,</span>
     <span class="s2">"count_non_proton_ligand_chis"</span><span class="p">,</span>

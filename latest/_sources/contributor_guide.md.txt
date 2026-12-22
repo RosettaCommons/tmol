@@ -6,8 +6,9 @@ Set up an editable installation using {doc}`Development </user_guide/development
 
 For documentation, use `-e ".[dev,docs]"` in the
 [local setup](user_guide/development.md#local-setup) command that installs
-the matching core wheel. Execute the notebooks in `docs/tutorial/` before
-building the HTML:
+the matching core wheel. Sphinx imports TMol for the API reference, so the
+native CPU extension must be available. A GPU is optional. Execute the
+notebooks in `docs/tutorial/` before building the HTML.
 
 ```bash
 python .github/scripts/smoke_tutorial_notebooks.py --write
@@ -29,8 +30,9 @@ Put it in `docs/tutorial/` as `NN_name.ipynb` and add it to the gallery in
 `docs/examples_index.rst`. CI finds notebooks by that pattern, so nothing else
 needs registering. A tutorial must:
 
-- start with the shared setup cell (copy it from an existing notebook):
-  `from notebook_setup import *` then `device, param_db = setup()`.
+- copy the shared setup cell from an existing notebook. On Colab, call
+  `setup_colab()` before `from notebook_setup import *` so the wheel is
+  installed before TMol is imported. Then call `device, param_db = setup()`.
   [`notebook_setup.py`](tutorial/notebook_setup.py) installs TMol on Colab and
   provides the common TMol names, `data_path()` for the checked-in example
   structures, and the device and seed. Add new example files to its `FIXTURES`

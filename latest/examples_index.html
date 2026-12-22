@@ -504,18 +504,22 @@
                   
   <section id="tutorials">
 <h1>Tutorials<a class="headerlink" href="#tutorials" title="Link to this heading">#</a></h1>
-<p>A single notebook walks through TMol: loading structures, scoring and
-optimization, metals and nucleic acids, ligands and NCAAs, selections,
-constraints, and advanced kinematics and topics. Each section works through
-its operations with code, results, and structure viewers side by side, and
-can be run independently once the shared Setup cell at the top has run.
-Sections marked <strong>TODO</strong> are still being written.</p>
-<p>Setup starts folded. Expand it when you need the details; the modeling steps and
-their results stay visible.</p>
-<p>In Colab, select a GPU under <strong>Runtime → Change runtime type</strong>, then <strong>Run all</strong>.
-The shared <code class="docutils literal notranslate"><span class="pre">notebook_setup</span></code> module installs a tested TMol release with
-operators matching Colab’s PyTorch CUDA major and downloads the example data.
-For local notebooks and supported environments, follow <a class="reference internal" href="installation.html"><span class="doc">Installation</span></a>.</p>
+<section id="choose-a-notebook">
+<h2>Choose a notebook<a class="headerlink" href="#choose-a-notebook" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p><strong>TMol How-To Guide</strong> covers loading structures, scoring, packing,
+minimization, ligands, selections and constraints.
+<a class="reference external" href="https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/tutorial/01_tmol_tutorial.ipynb">Open the guide in Colab</a>.</p></li>
+<li><p><strong>Model inputs</strong> shows how to score predicted coordinates and pass gradients
+back to your model. See <a class="reference internal" href="model_inputs.html"><span class="doc">Model coordinate inputs</span></a> or
+<a class="reference external" href="https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb">open the model example in Colab</a>.</p></li>
+</ul>
+<p>In Colab, choose <strong>Runtime → Change runtime type → GPU</strong>, then <strong>Run all</strong>.
+The setup cell installs a published TMol wheel matching the runtime’s PyTorch
+CUDA version and downloads example data. Some examples also fetch live
+structures from the Protein Data Bank.</p>
+<p>For local execution, follow <a class="reference internal" href="installation.html"><span class="doc">Installation</span></a> and open the notebooks
+in a source checkout so the example files are available.</p>
 <div class="toctree-wrapper compound">
 <div class="nbsphinx-gallery">
 <a class="reference internal" href="tutorial/01_tmol_tutorial.html">
@@ -524,6 +528,7 @@ For local notebooks and supported environments, follow <a class="reference inter
 </a>
 </div>
 </div>
+</section>
 </section>
 
 
@@ -638,6 +643,18 @@ For local notebooks and supported environments, follow <a class="reference inter
                 <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
                 <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
 
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-notebook">Choose a notebook</a></li>
+</ul>
+  </nav></div>
 
   <div class="sidebar-secondary-item">
 

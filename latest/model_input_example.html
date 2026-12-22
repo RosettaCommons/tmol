@@ -545,34 +545,30 @@
                   
   <section id="Build-your-own-model-input-interface">
 <h1>Build your own model input interface<a class="headerlink" href="#Build-your-own-model-input-interface" title="Link to this heading">#</a></h1>
-<p><a class="reference external" href="https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb">Open in Colab</a></p>
+<p><a class="reference external" href="https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb"><img alt="Open In Colab" src="https://colab.research.google.com/assets/colab-badge.svg" /></a></p>
 <p>Map OpenFold-style atom14 and RoseTTAFold2 prediction tensors to TMol, score them, and differentiate back to the original coordinates. The adapter functions below are editable application code using TMol’s canonical construction and scoring APIs.</p>
-<p>Run cells in order. In Colab, select a GPU runtime; the shared setup installs published wheels matching PyTorch’s CUDA major and downloads example predictions. No compilation is needed. Locally, follow the <a class="reference internal" href="installation.html"><span class="doc">installation guide</span></a>, then run from a source checkout for the fixtures. CPU and CUDA are supported. Set <code class="docutils literal notranslate"><span class="pre">TMOL_EXAMPLE_SOURCE</span></code> to another fixture checkout or <code class="docutils literal notranslate"><span class="pre">TMOL_EXAMPLE_DEVICE</span></code> to select a device explicitly.</p>
+<p>In Colab, choose <strong>Runtime → Change runtime type → GPU</strong>, then <strong>Run all</strong>. The first run installs TMol and downloads the example predictions.</p>
+<p>For local use, follow the <a class="reference internal" href="installation.html"><span class="doc">installation guide</span></a> and open the notebook from the checkout root or <code class="docutils literal notranslate"><span class="pre">docs/</span></code>. Set <code class="docutils literal notranslate"><span class="pre">TMOL_EXAMPLE_SOURCE</span></code> to use another fixture checkout or <code class="docutils literal notranslate"><span class="pre">TMOL_EXAMPLE_DEVICE</span></code> to select a device.</p>
 <div class="nbinput nblast docutils container">
 <div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span>[ ]:
 </pre></div>
 </div>
-<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1">#@title Set up TMol { display-mode: "form" }</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
-<span class="k">try</span><span class="p">:</span>
-    <span class="kn">import</span><span class="w"> </span><span class="nn">google.colab</span>  <span class="c1"># noqa: F401</span>
-<span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-    <span class="n">IN_COLAB</span> <span class="o">=</span> <span class="kc">False</span>
-<span class="k">else</span><span class="p">:</span>
-    <span class="n">IN_COLAB</span> <span class="o">=</span> <span class="kc">True</span>
+<span class="k">if</span> <span class="s2">"google.colab"</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">modules</span><span class="p">:</span>
+    <span class="k">if</span> <span class="s2">"notebook_setup"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">modules</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">urllib.request</span><span class="w"> </span><span class="kn">import</span> <span class="n">urlretrieve</span>
 
-<span class="k">if</span> <span class="n">IN_COLAB</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">urllib.request</span><span class="w"> </span><span class="kn">import</span> <span class="n">urlretrieve</span>
+        <span class="n">urlretrieve</span><span class="p">(</span>
+            <span class="s2">"https://raw.githubusercontent.com/RosettaCommons/tmol/master/docs/tutorial/notebook_setup.py"</span><span class="p">,</span>
+            <span class="s2">"notebook_setup.py"</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">notebook_setup</span><span class="w"> </span><span class="kn">import</span> <span class="n">setup_colab</span>
 
-    <span class="n">urlretrieve</span><span class="p">(</span>
-        <span class="s2">"https://raw.githubusercontent.com/RosettaCommons/tmol/"</span>
-        <span class="s2">"master/docs/tutorial/notebook_setup.py"</span><span class="p">,</span>
-        <span class="s2">"notebook_setup.py"</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="kn">import</span><span class="w"> </span><span class="nn">notebook_setup</span>
-
-    <span class="n">notebook_setup</span><span class="o">.</span><span class="n">setup_colab</span><span class="p">(</span>
+    <span class="n">setup_colab</span><span class="p">(</span>
         <span class="p">[</span>
             <span class="s2">"tmol/tests/data/openfold/openfold_ubq_and_sumo.pt"</span><span class="p">,</span>
             <span class="s2">"tmol/tests/data/rosettafold2/ubiquitin.pt"</span><span class="p">,</span>
@@ -580,7 +576,9 @@
         <span class="p">]</span>
     <span class="p">)</span>
 
-<span class="n">repo</span> <span class="o">=</span> <span class="n">Path</span><span class="p">((</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"TMOL_EXAMPLE_SOURCE"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_SOURCE"</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="k">else</span> <span class="s2">"."</span><span class="p">))</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+<span class="n">repo</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"TMOL_EXAMPLE_SOURCE"</span><span class="p">,</span> <span class="s2">"."</span><span class="p">))</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+<span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_SOURCE"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="ow">and</span> <span class="n">repo</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"docs"</span><span class="p">:</span>
+    <span class="n">repo</span> <span class="o">=</span> <span class="n">repo</span><span class="o">.</span><span class="n">parent</span>
 <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"OMP_NUM_THREADS"</span><span class="p">,</span> <span class="s2">"2"</span><span class="p">)</span>
 <br/></pre></div>
 </div>
@@ -616,9 +614,8 @@
         <span class="n">_default_packed_block_types</span><span class="p">,</span>
     <span class="p">)</span>
 
-<span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span>
-    <span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"TMOL_EXAMPLE_DEVICE"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_DEVICE"</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="k">else</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span><span class="p">)</span>
-<span class="p">)</span>
+<span class="n">default_device</span> <span class="o">=</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span>
+<span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"TMOL_EXAMPLE_DEVICE"</span><span class="p">,</span> <span class="n">default_device</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"PyTorch:"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">__version__</span><span class="p">,</span> <span class="s2">"device:"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
 
 

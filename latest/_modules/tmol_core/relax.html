@@ -676,29 +676,25 @@
         <span class="n">packer_palette</span> <span class="o">=</span> <span class="n">PackerPalette</span><span class="p">()</span>
 
     <span class="n">ps</span> <span class="o">=</span> <span class="n">pose_stack</span>
+    <span class="c1"># Ramps can change both weights and active terms. Keep acceptance and</span>
+    <span class="c1"># concurrent callers on the original objective throughout.</span>
+    <span class="n">stage_sfxn</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
     <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
-                <span class="n">ps</span> <span class="o">=</span> <span class="n">relax_pack_min_step</span><span class="p">(</span>
-                    <span class="n">execution</span><span class="o">=</span><span class="n">execution</span><span class="p">,</span>
-                    <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
-                    <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
-                    <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
-                    <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                    <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                    <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
-                    <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
-                    <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
-                    <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
-                    <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
-                    <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
-                <span class="p">)</span>
-        <span class="k">finally</span><span class="p">:</span>
-            <span class="c1"># Acceptance must use the original objective, even after a ramp.</span>
-            <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_start</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">use_constraints</span><span class="p">:</span>
-                <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span><span class="p">)</span>
-
+        <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
+            <span class="n">ps</span> <span class="o">=</span> <span class="n">relax_pack_min_step</span><span class="p">(</span>
+                <span class="n">execution</span><span class="o">=</span><span class="n">execution</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
+                <span class="n">sfxn</span><span class="o">=</span><span class="n">stage_sfxn</span><span class="p">,</span>
+                <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
+                <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
+                <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
+                <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
+                <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
+                <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
+                <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
+            <span class="p">)</span>
         <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
         <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">ps</span>

@@ -547,9 +547,8 @@ repulsive weight for both packing and minimization. A dictionary can set
 replaces that setup. Use <code class="docutils literal notranslate"><span class="pre">seed</span></code> for reproducible packing and <code class="docutils literal notranslate"><span class="pre">minimizer</span></code>
 to choose Cartesian or kinematic moves. Set <code class="docutils literal notranslate"><span class="pre">release_between_stages=False</span></code>
 to retain minimizer state between stages when memory permits.</p>
-<p>Relaxation temporarily changes the score weights. For concurrent calls,
-create a separate score function for each call by passing its parameter
-database explicitly to <code class="docutils literal notranslate"><span class="pre">beta2016_score_function</span></code>.</p>
+<p>Packing and minimization use a private copy of the score configuration.
+The supplied score function keeps its original weights throughout.</p>
 </dd></dl>
 
 </section>

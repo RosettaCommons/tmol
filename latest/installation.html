@@ -542,10 +542,12 @@ CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
 <a class="reference internal" href="#cuda-driver-errors"><span class="std std-ref">driver compatibility</span></a>.</p></li>
 </ul>
 <p>For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.</p>
-<p>Pip selects the wheel for your Python version and platform. Wheel installation
-needs no compiler or local CUDA toolkit (<code class="docutils literal notranslate"><span class="pre">nvcc</span></code>). Add <code class="docutils literal notranslate"><span class="pre">--only-binary=:all:</span></code> to
-an install command if you want it to fail rather than build any dependency
-from source when a compatible wheel is unavailable.</p>
+<p>TMol wheels include compiled kernels and need no local CUDA toolkit (<code class="docutils literal notranslate"><span class="pre">nvcc</span></code>).
+A dependency such as BioTraj can still need a C compiler if it has no wheel
+for your platform and Python version. To check before installing, run
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--dry-run</span> <span class="pre">--only-binary=:all:</span> <span class="pre">tmol</span></code> in a fresh
+environment. If pip reports a missing BioTraj wheel, use a Python version
+with a compatible wheel or install a C compiler and allow source builds.</p>
 </section>
 <section id="cpu-only-pytorch">
 <h2>CPU-only PyTorch<a class="headerlink" href="#cpu-only-pytorch" title="Link to this heading">#</a></h2>
@@ -687,6 +689,19 @@ An older driver can expose the GPU to PyTorch but fail when TMol launches a
 kernel, for example with <code class="docutils literal notranslate"><span class="pre">device</span> <span class="pre">kernel</span> <span class="pre">image</span> <span class="pre">is</span> <span class="pre">invalid</span></code>. Update the driver
 or use a compatible system. Compatibility-library recovery on older drivers
 has not been verified.</p>
+</section>
+<section id="cuda-subprocess-aborts-after-backward">
+<h3>CUDA subprocess aborts after backward<a class="headerlink" href="#cuda-subprocess-aborts-after-backward" title="Link to this heading">#</a></h3>
+<p>If a short-lived Python process computes a valid CUDA gradient and then
+aborts during interpreter shutdown, see <a class="reference external" href="https://github.com/RosettaCommons/tmol/issues/756">issue #756</a>.
+A PyTorch autograd worker can still be releasing tensors as Python exits.
+In the child process, run the backward pass on the calling thread with
+<a class="reference external" href="https://docs.pytorch.org/docs/main/generated/torch.autograd.grad_mode.set_multithreading_enabled.html">PyTorch’s multithreading context</a>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">set_multithreading_enabled</span><span class="p">(</span><span class="kc">False</span><span class="p">):</span>
+    <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+</pre></div>
+</div>
+<p>This leaves the tensors on CUDA. Keep checking the child’s exit status.</p>
 </section>
 <section id="linux-arm64-dependency-metadata">
 <h3>Linux ARM64 dependency metadata<a class="headerlink" href="#linux-arm64-dependency-metadata" title="Link to this heading">#</a></h3>
@@ -850,6 +865,7 @@ not repair an installed wheel.</p>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-driver-errors">CUDA driver errors</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-subprocess-aborts-after-backward">CUDA subprocess aborts after backward</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#linux-arm64-dependency-metadata">Linux ARM64 dependency metadata</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#c-runtime-errors">C++ runtime errors</a></li>
 </ul>

@@ -510,8 +510,9 @@
 <h2>Documentation<a class="headerlink" href="#documentation" title="Link to this heading">#</a></h2>
 <p>For documentation, use <code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">&quot;.[dev,docs]&quot;</span></code> in the
 <a class="reference internal" href="user_guide/development.html#local-setup"><span class="std std-ref">local setup</span></a> command that installs
-the matching core wheel. Execute the notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code> before
-building the HTML:</p>
+the matching core wheel. Sphinx imports TMol for the API reference, so the
+native CPU extension must be available. A GPU is optional. Execute the
+notebooks in <code class="docutils literal notranslate"><span class="pre">docs/tutorial/</span></code> before building the HTML.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>.github/scripts/smoke_tutorial_notebooks.py<span class="w"> </span>--write
 make<span class="w"> </span>-C<span class="w"> </span>docs<span class="w"> </span>html
 </pre></div>
@@ -529,8 +530,9 @@ CI checks that published tutorial notebooks contain only authored content.</p>
 <code class="docutils literal notranslate"><span class="pre">docs/examples_index.rst</span></code>. CI finds notebooks by that pattern, so nothing else
 needs registering. A tutorial must:</p>
 <ul class="simple">
-<li><p>start with the shared setup cell (copy it from an existing notebook):
-<code class="docutils literal notranslate"><span class="pre">from</span> <span class="pre">notebook_setup</span> <span class="pre">import</span> <span class="pre">*</span></code> then <code class="docutils literal notranslate"><span class="pre">device,</span> <span class="pre">param_db</span> <span class="pre">=</span> <span class="pre">setup()</span></code>.
+<li><p>copy the shared setup cell from an existing notebook. On Colab, call
+<code class="docutils literal notranslate"><span class="pre">setup_colab()</span></code> before <code class="docutils literal notranslate"><span class="pre">from</span> <span class="pre">notebook_setup</span> <span class="pre">import</span> <span class="pre">*</span></code> so the wheel is
+installed before TMol is imported. Then call <code class="docutils literal notranslate"><span class="pre">device,</span> <span class="pre">param_db</span> <span class="pre">=</span> <span class="pre">setup()</span></code>.
 <a class="reference download internal" download="" href="_downloads/0d74b966c1a6e97f79da47a900c29009/notebook_setup.py"><span class="xref download myst"><code class="docutils literal notranslate"><span class="pre">notebook_setup.py</span></code></span></a> installs TMol on Colab and
 provides the common TMol names, <code class="docutils literal notranslate"><span class="pre">data_path()</span></code> for the checked-in example
 structures, and the device and seed. Add new example files to its <code class="docutils literal notranslate"><span class="pre">FIXTURES</span></code>

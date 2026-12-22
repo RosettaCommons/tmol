@@ -709,15 +709,15 @@
 <div class="viewcode-block" id="PackedBlockTypes.to">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes.to">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">Device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""This PackedBlockTypes on ``device``, repacked if not there already."""</span>
-        <span class="n">dev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="w">        </span><span class="sd">"""Move the packed arrays without rebuilding the palette or its index."""</span>
+        <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
+        <span class="n">dev</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">dev</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
             <span class="k">return</span> <span class="bp">self</span>
-        <span class="k">return</span> <span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">restype_set</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_restype_context</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
+        <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span>
+            <span class="o">**</span><span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">b</span><span class="o">.</span><span class="n">to_device</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="n">dev</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_ARRAY_FIELDS</span><span class="p">},</span>
         <span class="p">)</span></div>
 
 

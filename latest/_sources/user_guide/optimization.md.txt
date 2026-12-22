@@ -145,11 +145,11 @@ from tmol import fast_relax
 relaxed_pose_stack = fast_relax(pose_stack, sfxn)
 ```
 
-FastRelax temporarily changes the weights in `sfxn`. In PyTorch, calling
-`beta2016_score_function(device=device)` twice returns the same object.
-For overlapping calls, give each its own score function by passing
-`param_db=ParameterDatabase.get_default()` or the pose's
-`context.parameter_database`.
+FastRelax uses a private copy of the score configuration for packing and
+minimization. Each call starts its ramp from the supplied weights and uses
+the original objective to accept poses. Overlapping calls can share
+`sfxn` without seeing each other’s weight changes. To edit weights yourself,
+use `sfxn.clone()` to make an independent configuration.
 
 The `minimizer` argument chooses the minimization mode and carries its
 settings. `CartesianRelaxMinimizer` minimizes atom coordinates, optionally

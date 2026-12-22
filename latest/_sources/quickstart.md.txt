@@ -8,7 +8,7 @@ For an interactive introduction, try the {doc}`score playground <playground>`.
 
 ```bash
 python -m pip install tmol --only-binary=tmol
-curl -L https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
+curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
 ```
 
 This installs CPU-only TMol. For CUDA, follow {doc}`installation` and use
@@ -130,17 +130,22 @@ See the {ref}`how-to guide </tutorial/01_tmol_tutorial.ipynb#1.-basics>` for tim
 
 ## Load a protein–ligand complex
 
-Use mmCIF to retain ligand bond information, and score with the extended
-parameter database returned during preparation:
+Use mmCIF to retain ligand bond information. This example downloads 3PTB.
+Score with the extended parameter database returned during preparation.
 
 ```python
-from tmol import atom_array_from_file, pose_stack_from_atom_array
+from io import StringIO
 
-structure = atom_array_from_file("complex.cif")
+from tmol import atom_array_from_file, pose_stack_from_atom_array
+from tmol.io import fetch_cif
+
+structure = atom_array_from_file(StringIO(fetch_cif("3PTB")))
 complex_pose, context = pose_stack_from_atom_array(
     structure,
     device=device,
     prepare_ligands=True,
+    ligand_seed=0,
+    packer_seed=0,
     param_db=ParameterDatabase.get_default(),
     return_context=True,
 )
