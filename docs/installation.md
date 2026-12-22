@@ -203,6 +203,21 @@ kernel, for example with `device kernel image is invalid`. Update the driver
 or use a compatible system. Compatibility-library recovery on older drivers
 has not been verified.
 
+### CUDA subprocess aborts after backward
+
+If a short-lived Python process computes a valid CUDA gradient and then
+aborts during interpreter shutdown, see [issue #756](https://github.com/RosettaCommons/tmol/issues/756).
+A PyTorch autograd worker can still be releasing tensors as Python exits.
+In the child process, run the backward pass on the calling thread with
+[PyTorch’s multithreading context](https://docs.pytorch.org/docs/main/generated/torch.autograd.grad_mode.set_multithreading_enabled.html).
+
+```python
+with torch.autograd.set_multithreading_enabled(False):
+    loss.backward()
+```
+
+This leaves the tensors on CUDA. Keep checking the child’s exit status.
+
 ### Linux ARM64 dependency metadata
 
 Some PyTorch builds pin NVIDIA cuSPARSELt wheels whose internal platform tag
