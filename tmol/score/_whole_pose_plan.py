@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from copy import copy
 
 import torch
 
@@ -57,7 +58,8 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
 
 def _bonded_payload(module, key, ports):
     start = 1 + NATIVE_SCORES[key].connection_index
-    params = module.term_parameters[start : module._movable_blocks_slot]
+    tables = getattr(module, "_plan_parameters", module.term_parameters)
+    params = tables[start : module._movable_blocks_slot]
     table = _pad_dim1(_i32(params[0]), ports, -1)
     arrays = [_f_or_i32(t) for t in params[1:]]
     if PLAN_BONDED_BITS[key] == PLAN_GENBONDED:
@@ -122,10 +124,31 @@ class WholePosePlan:
         self._tail_f64: tuple[torch.Tensor, ...] | None = None
         self._extra_terms, self._device = extra_terms, device
         self.precise_gradient = False
+        self._reset_caches()
+
+    def _reset_caches(self):
         self._vg_graphs: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
         )
+
+    def _fork(self):
+        """Reuse the fixed operands, including any expanded float64 tables."""
+        plan = copy(self)
+        plan._reset_caches()
+        return plan
+
+    def _binding_tensors(self, weights, dtype):
+        """Prepare all retained operands before the store checks its cache limit."""
+        yield self._slot_src
+        yield self._slot_mask
+        yield self._plan_weights(weights, dtype)
+        yield from self._head_f32
+        yield from self._tail_f32
+        if dtype == torch.float64:
+            head, tail = self._tensors_for_dtype(dtype)
+            yield from head
+            yield from tail
 
     def _validate_inputs(self, coords, weights, frozen_offset) -> None:
         for label, t in (
@@ -276,6 +299,15 @@ class WholePosePlan:
             entries.append((name, m, n_st))
 
         by_key, extra_terms = split_plan_terms(entries)
+        if "hbond" in by_key:
+            m, r = by_key["hbond"]
+            tp = m.term_parameters
+            # Older archive records may lack precomputed base indices. Their
+            # regular term kernel derives indices from the current coordinates.
+            if len(tp) < 23 or tp[22] is None:
+                del by_key["hbond"]
+                extra_terms.append((m, r, r + m.n_score_types))
+
         term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
             by_key, lambda k: by_key[k][0].block_neighbor_cutoff
         )

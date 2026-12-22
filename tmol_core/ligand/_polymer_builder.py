@@ -20,6 +20,7 @@ from tmol_core.chemical import (
     Torsion,
     UnresolvedAtom,
 )
+from tmol_core.chemical.bond_orders import _bond_type_name
 from tmol_core.chemical.icoor_tree import _icoor_geometry_from_coords
 from tmol_core.ligand._polymer_profile import PolymerProfile
 
@@ -59,7 +60,7 @@ def _turnable_bonds(bonds, adj, hydrogens) -> frozenset:
     turnable = set()
     for bond in bonds:
         a, b = bond[0], bond[1]
-        order = bond[2] if len(bond) > 2 else "SINGLE"
+        order = _bond_type_name(bond)
         in_ring = bool(bond[3]) if len(bond) > 3 else False
         if a in hydrogens or b in hydrogens or order != "SINGLE" or in_ring:
             continue
@@ -711,7 +712,7 @@ def _borrowed_chi(
             continue
         adjacency[first].add(second)
         adjacency[second].add(first)
-        order = bond[2] if len(bond) > 2 else "SINGLE"
+        order = _bond_type_name(bond)
         if order != "SINGLE" and first in heavy and second in heavy:
             rigid.add(frozenset((first, second)))
 

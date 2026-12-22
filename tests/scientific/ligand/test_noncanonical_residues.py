@@ -28,6 +28,7 @@ from tmol_core.ligand._preparation import (
 from tmol_core.ligand._polymer_profile import _alpha_profile
 from tmol_core.ligand._registry import _rebuild_canonical_ordering
 from tests.data import data_path
+from tests.scientific.execution import assert_fd
 
 from tests.core.ligand._components import UNDEFINED_CODE, first_residue, ncaa_structure
 
@@ -213,6 +214,63 @@ def test_a_residue_seen_only_at_a_terminus_needs_no_ccd_entry(
         r.name for r in prepared.chemical.residues if r.base_name == UNDEFINED_CODE
     }
     assert {f"{UNDEFINED_CODE}:nterm", f"{UNDEFINED_CODE}:cterm"} <= variants
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_amide_hydrogen_uses_resolved_neighbors(api, backend, device, gap):
+    structure = ncaa_structure("phosphopeptide_5ema")
+    if gap:
+        # Keep the polymer type but break the peptide bond before SEP.
+        structure.coord[structure.res_id < 4] += 15
+    pose = api.pose_stack_from_atom_array(
+        structure,
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=1234,
+        optimize_hydrogens=False,
+    )
+    block = pose.block_type(0, 3)
+    assert block.name == "SEP"
+    prev = int(pose.inter_residue_connections[0, 3, block.down_connection_ind, 0])
+    assert prev == (-1 if gap else 2)
+    start = int(pose.block_coord_offset[0, 3])
+    ca, n, h = [start + block.atom_to_idx[name] for name in ("CA", "N", "H")]
+    xyz = backend.numpy(pose.coords)[0]
+    u, v = xyz[ca] - xyz[n], xyz[h] - xyz[n]
+    angle = np.degrees(np.arctan2(np.linalg.norm(np.cross(u, v)), u @ v))
+    assert 105 < angle < 130
+    if not gap:
+        # With both neighbors present, H still bisects the exterior angle.
+        c = (
+            int(pose.block_coord_offset[0, prev])
+            + pose.block_type(0, prev).atom_to_idx["C"]
+        )
+        w = xyz[c] - xyz[n]
+        bisector = u / np.linalg.norm(u) + w / np.linalg.norm(w)
+        np.testing.assert_allclose(
+            v / np.linalg.norm(v), -bisector / np.linalg.norm(bisector), atol=2e-5
+        )
+
+    if backend.requested_device == "mps":
+        return  # Tensor replay supports CPU and CUDA.
+    builder = api.score.render_leaf_atom_module(pose)
+    heavy = pose.coords[0, builder.source_heavy_to_packed]
+    result, grad = backend.scorer_value_and_grad(lambda x: builder(x)[0, h], heavy)
+    np.testing.assert_allclose(result, xyz[h], atol=2e-5)
+    np.testing.assert_allclose(grad.sum(axis=0), 1, atol=2e-5)
+    # A rigid translation cannot distinguish a carried leaf from a fixed
+    # offset on N. Move N and CA independently to check the frame derivative.
+    assert_fd(
+        lambda x: builder(x)[0, h].sum(),
+        heavy,
+        grad,
+        mask=np.isin(backend.numpy(builder.source_heavy_to_packed), [n, ca])[:, None],
+        device=device,
+        seed=17,
+        step=0.005,
+        rtol=0.005,
+        atol=0.002,
+    )
 
 
 def test_preparation_is_reproducible_under_a_fixed_seed(default_database, api) -> None:

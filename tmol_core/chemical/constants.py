@@ -17,6 +17,8 @@
 
 MAX_SIG_BOND_SEPARATION = 6
 
+CONJUGATION_PREFIX = "conj_"
+
 # MAX_PATHS_FROM_CONNECTION:
 #
 # The maximum number of paths coming from a particular block type's connection.

@@ -196,10 +196,6 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
         j_icoor_ind = bt.icoors_index[atname]
         j_icoor = bt.icoors[j_icoor_ind]
 
-        # ok, let's turn p, gp, and ggp into uaids
-        # if ggp is a leaf, then we need to recurse backwards through the ggps
-        # and accumulate the phi offsets
-
         p_uaid = _uaid_for_at(bt, j_icoor.parent)
         gp_uaid = _uaid_for_at(bt, j_icoor.grand_parent)
 
@@ -207,33 +203,17 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
         theta = numpy.pi - j_icoor.theta
         d = j_icoor.d
 
-        if _icoor_at_is_h(bt, atom_is_hydrogen, j_icoor.great_grand_parent):
-            # use phi offsets from the non-leaf ggp* ancestor of the ggp
-            # as the default strategy for building coords for hydrogen atoms
-            # Note that this algorithm only works if we do not have two atoms
-            # that are each other's ggps / aren't their own ggps, which can
-            # and will happen if, e.g., the residue has only three atoms total.
-            # that is why we handle that case
-            seen = numpy.zeros(bt.n_icoors, dtype=bool)
-            seen[j_icoor_ind] = True
-            while _icoor_at_is_leaf(bt, j_icoor.great_grand_parent):
-                ggp_ind = bt.icoors_index[j_icoor.great_grand_parent]
-                if seen[ggp_ind]:
-                    # cycle detected — can happen for small-molecule ligands
-                    # where all atoms are leaves; break and use accumulated phi
-                    break
-                else:
-                    seen[ggp_ind] = True
-                j_icoor = bt.icoors[ggp_ind]
-                phi += j_icoor.phi
-        else:
-            # if the ggp is not a hydrogen, even if it's a leaf atom, then try
-            # and build the coordinate for this atom based on its position first
-            # before falling back on the non-leaf ggp* ancestor. This "general"
-            # code is specifically for building the OXT atom on a cterm residue
-            # when the O atom is provided; the phi should be 180 off O and not
-            # 260 off N (and some unknown offset of O).
-            pass
+        # Compose sibling hydrogen dihedrals only up to the first heavy
+        # reference. Even a leaf oxygen can define the methyl frame. Following
+        # it farther can repeat the grandparent and lose the plane entirely.
+        seen = {j_icoor_ind}
+        while _icoor_at_is_h(bt, atom_is_hydrogen, j_icoor.great_grand_parent):
+            ggp_ind = bt.icoors_index[j_icoor.great_grand_parent]
+            if ggp_ind in seen:
+                break
+            seen.add(ggp_ind)
+            j_icoor = bt.icoors[ggp_ind]
+            phi += j_icoor.phi
         ggp_uaid = _uaid_for_at(bt, j_icoor.great_grand_parent)
 
         # A one-heavy-atom polymer cap (e.g. NH2) has no local third

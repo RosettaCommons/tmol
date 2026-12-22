@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from functools import lru_cache
+from itertools import batched, groupby
 
 import jax
 import numpy as np
@@ -385,6 +386,10 @@ def dlpack_scatter_rows(src, dst_idx, out_rows: int, *, src_offset: int = 0):
     return _index_rows(1, (src, dst_idx), out_rows, src_offset)
 
 
-def dlpack_all_finite(src) -> bool:
-    """Zero-compile finiteness check on a 2D float32/float64 array."""
-    return bool(int(np.asarray(_index_rows(2, (src,)))[0]))
+def dlpack_all_finite(src, *others) -> bool:
+    """Check up to 32 same-dtype operands per native call (the DLPack limit)."""
+    return all(
+        np.asarray(_index_rows(2, group))[0]
+        for _, arrays in groupby((src, *others), key=lambda x: x.dtype)
+        for group in batched(arrays, 32)
+    )

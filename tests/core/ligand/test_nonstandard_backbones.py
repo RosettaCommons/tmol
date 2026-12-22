@@ -21,6 +21,33 @@ def _heavy_only(atom_array):
     return atom_array[~numpy.isin(atom_array.element, ("H", "D"))]
 
 
+def test_numeric_bond_orders_preserve_rotatable_and_rigid_bonds():
+    import attr
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import _bond_type
+    from tmol_core.ligand._polymer_builder import _adjacency, _turnable_bonds
+    from tmol_core.ligand._rotamer_reference import _graph_from_residue_type
+
+    chem = default_patched_chemical_database()
+    types = {a.name: a for a in chem.atom_types}
+
+    def mobility(residue):
+        graph = _graph_from_residue_type(residue, types)
+        hydrogens = {n for n, element in graph.element.items() if element == "H"}
+        bonds = residue.bonds
+        return graph.rigid, _turnable_bonds(bonds, _adjacency(bonds), hydrogens)
+
+    for residue in chem.residues:
+        if not residue.properties.polymer.mainchain_atoms:
+            continue
+        numeric = tuple(
+            (a, b, int(_bond_type(order)), *flags)
+            for a, b, order, *flags in residue.bonds
+        )
+        converted = attr.evolve(residue, bonds=numeric)
+        assert mobility(converted) == mobility(residue), residue.name
+
+
 def test_every_class_is_reachable() -> None:
     """The fixtures come from the CCD, so they must actually be defined there."""
     for code in BACKBONE_CLASSES:
@@ -270,6 +297,44 @@ def test_declared_geometry_requires_observed_placement_anchors() -> None:
     unresolved._custom_ccd_registry = {code: template}
     unresolved.coord[:] = numpy.nan
     assert _with_resolved_coordinates(unresolved, code) is None
+
+
+def test_missing_atom_needs_its_attachment_in_the_template():
+    from tmol_core.ligand._detect import _with_resolved_coordinates
+
+    template = _heavy_only(info.residue("LYS"))
+    partial = template.copy()
+    partial._custom_ccd_registry = {"XQZ": template}
+    partial.res_name[:] = "XQZ"
+    partial.coord[partial.atom_name == "NZ"] = numpy.nan
+    template.coord[template.atom_name == "CE"] = numpy.nan
+    # More distant atoms cannot establish the length of the CE-NZ bond.
+    assert _with_resolved_coordinates(partial, "XQZ") is None
+
+
+@pytest.mark.parametrize("code, missing", [("LYS", ["NZ"]), ("ARG", ["NH1", "NH2"])])
+def test_missing_sidechain_atoms_follow_the_local_conformer(code, missing):
+    from tmol_core.ligand._detect import _with_resolved_coordinates
+
+    template = _heavy_only(info.residue(code))
+    partial = template[::-1].copy()
+    partial._custom_ccd_registry = {"XQZ": template}
+    partial.res_name[:] = "XQZ"
+
+    # Rotate the side chain 180 degrees around CA-CB.
+    xyz = dict(zip(partial.atom_name, partial.coord))
+    axis = xyz["CB"] - xyz["CA"]
+    axis /= numpy.linalg.norm(axis)
+    side = ~numpy.isin(partial.atom_name, ["N", "CA", "C", "O", "OXT"])
+    delta = partial.coord[side] - xyz["CA"]
+    partial.coord[side] = xyz["CA"] + 2 * numpy.outer(delta @ axis, axis) - delta
+    expected = partial.coord.copy()
+    mask = numpy.isin(partial.atom_name, missing)
+    partial.coord[mask] = numpy.nan
+
+    result = _with_resolved_coordinates(partial, "XQZ")
+    numpy.testing.assert_allclose(result.coord, expected, atol=1e-5)
+    assert numpy.isnan(partial.coord[mask]).all()
 
 
 def test_a_dictionary_entry_for_a_different_molecule_is_not_used(caplog) -> None:

@@ -13,6 +13,7 @@ from tmol_core.scoring.na_torsion import (
     BACKBONE_TORSIONS,
     CHI,
     N_BASE_PER_POLYMER,
+    N_PUCKER,
     SUGAR_TORSIONS,
     SYN_MEAN,
     SYN_RANGE,
@@ -22,8 +23,9 @@ from tmol_core.scoring.na_torsion import (
 _RAD = pi / 180.0
 ALPHA, BETA, GAMMA, _, EPSILON, ZETA = map(TORSION_IND.__getitem__, BACKBONE_TORSIONS)
 _SUGAR_SLOTS = tuple(TORSION_IND[name] for name in SUGAR_TORSIONS)
-# Map the five endo and five exo rotations to Rosetta pucker slots.
-_PUCKER_ORDER = tuple(np.argsort((9, 0, 6, 2, 8, 4, 5, 1, 7, 3)).tolist())
+# Slots alternate endo/exo starting at C1'-endo. Each rotation leaves
+# its fifth atom at the apex, so rotation 1 corresponds to C1'.
+_PUCKER_ORDER = tuple((slot % 2, (slot + 1) % 5) for slot in range(N_PUCKER))
 
 
 def _wrap_degrees(delta):
@@ -85,7 +87,7 @@ def pucker_weights(ring: Array, temperature: Array | float) -> Array:
     endo = sigmoid(-2.0 * side / temperature)
     weights = (rotation * endo, rotation * (1.0 - endo))
     # Static slices avoid copying a permutation index to the device per call.
-    return ops.stack([weights[i // 5][..., i % 5] for i in _PUCKER_ORDER], axis=-1)
+    return ops.stack([weights[face][..., rot] for face, rot in _PUCKER_ORDER], axis=-1)
 
 
 def na_torsion_subterms(
@@ -163,7 +165,12 @@ def na_torsion_subterms(
 
     chi = tors[..., CHI]
     low, high = SYN_RANGE
-    syn = ops.sigmoid((chi - low) / 5.0) * ops.sigmoid((high - chi) / 5.0)
+    # Wrap opposite the center so the two sigmoid tails meet at equal weight.
+    offset = _wrap_degrees(chi - (low + high) / 2)
+    half_width = (high - low) / 2
+    syn = ops.sigmoid((half_width + offset) / 5.0) * ops.sigmoid(
+        (half_width - offset) / 5.0
+    )
     dev = _wrap_degrees(chi[..., None] - ops.cast(chi_means, coords.dtype)[safe_base])
     syn_dev = _wrap_degrees(chi - SYN_MEAN)[..., None]
     chi_sq = (1.0 - syn[..., None]) * dev**2 + syn[..., None] * syn_dev**2

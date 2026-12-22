@@ -41,12 +41,16 @@ def _is_text(source) -> bool:
     return isinstance(source, str) and "\n" in source
 
 
-def _format_from_extension(path) -> Optional[str]:
-    """The format a path's extension names, ignoring a compression suffix."""
+def _uncompressed_path(path) -> Path:
     path = Path(path)
     if path.suffix.lower() in _COMPRESSION_EXTENSIONS:
-        path = path.with_suffix("")
-    return _FORMAT_FOR_EXTENSION.get(path.suffix.lower())
+        return path.with_suffix("")
+    return path
+
+
+def _format_from_extension(path) -> Optional[str]:
+    """The format a path's extension names, ignoring a compression suffix."""
+    return _FORMAT_FOR_EXTENSION.get(_uncompressed_path(path).suffix.lower())
 
 
 def _format_from_contents(text: str) -> Optional[str]:

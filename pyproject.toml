@@ -55,6 +55,7 @@ dependencies = [
     "atomworks>=3.1.2",
     # Structure and ligand chemistry
     "rdkit>=2024.3.5",
+    "zstandard>=0.23.0",
 ]
 
 [project.optional-dependencies]

@@ -17,12 +17,14 @@ from atomworks.constants import METAL_ELEMENTS
 from atomworks.experimental.protonation.dimorphite import protonate_at_ph
 import attr
 import biotite.structure as struc
+import networkx as nx
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem import RWMol
 
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.ligand._input_repair import (
+    _fit_missing_coordinates,
     _infer_oxyacid_bonds,
     _misplaced_hydrogens,
     _normalize_radical_oxygens,
@@ -1099,26 +1101,29 @@ def _with_resolved_coordinates(atom_array, res_name: str):
     try:
         with custom_ccd_residues({res_name: template} if template is not None else {}):
             component = atom_array_from_ccd_code(res_name, ccd_mirror_path=None)
-        indices = {str(name): i for i, name in enumerate(component.atom_name)}
-        ideal = np.full_like(atom_array.coord, np.nan)
-        matched = np.array([str(name) in indices for name in atom_array.atom_name])
-        ideal[matched] = component.coord[
-            [indices[str(name)] for name in atom_array.atom_name[matched]]
-        ]
     except (ValueError, KeyError):
         return None
-    if not np.isfinite(ideal[unresolved]).all():
-        return None
-    anchors = ~unresolved & np.isfinite(ideal).all(axis=1)
-    if np.count_nonzero(anchors) < 3:
-        return None
-    try:
-        transform = struc.superimpose(atom_array.coord[anchors], ideal[anchors])
-        ideal = transform.apply(ideal)
-    except ValueError:
+
+    ideal = {
+        name: xyz
+        for name, xyz in zip(component.atom_name, component.coord)
+        if np.isfinite(xyz).all()
+    }
+    names = atom_array.atom_name
+    observed = dict(zip(names[~unresolved], atom_array.coord[~unresolved]))
+    graph = nx.Graph()
+    graph.add_nodes_from(names)
+    topology = component if component.bonds is not None else atom_array
+    if topology.bonds is not None:
+        for i, j, _ in topology.bonds.as_array():
+            a, b = topology.atom_name[i], topology.atom_name[j]
+            if a in graph and b in graph:
+                graph.add_edge(a, b)
+    placed = _fit_missing_coordinates(graph, set(names[unresolved]), ideal, observed)
+    if placed is None:
         return None
     filled = atom_array.copy()
-    filled.coord[unresolved] = ideal[unresolved]
+    filled.coord[unresolved] = [placed[n] for n in names[unresolved]]
     return filled
 
 

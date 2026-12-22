@@ -15,7 +15,7 @@ from .hydrogens import (
 
 
 @pytest.mark.parametrize("smiles", ["[H]N=O", "[H]C#N", "O"])
-def test_declared_small_component_hydrogens(backend, device, smiles):
+def test_declared_small_component_hydrogens(backend, api, device, smiles):
     pose = small_component(smiles, device)
     missing = pose.packed_block_types.atom_is_hydrogen[None] != 0
     block = backend.xp.where(missing[..., None], float("nan"), pose.coords[:, None])
@@ -31,6 +31,10 @@ def test_declared_small_component_hydrogens(backend, device, smiles):
     pose = pose.replace(coords=backend.xp.full_like(pose.coords, 1234.0))
     moved = build_small_component(pose, shifted, missing)
     backend.assert_close(moved, completed + displacement, rtol=1e-5, atol=2e-5)
+    if backend.requested_device != "mps":
+        builder = api.score.render_leaf_atom_module(pose)
+        rebuilt = builder(shifted[:, 0][observed])
+        backend.assert_close(rebuilt, moved, rtol=1e-5, atol=2e-5)
 
 
 def test_observed_water_hydrogen_is_preserved(backend, device):

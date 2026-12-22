@@ -26,7 +26,15 @@ def _frame_from_coords(
     ht = _eye4()
     z = _normalize(p3 - p2)
     v21 = _normalize(p1 - p2)
-    y = _normalize(v21 - numpy.dot(z, v21) * z)
+    y = v21 - numpy.dot(z, v21) * z
+    if numpy.dot(y, y) <= numpy.finfo(y.dtype).eps:
+        # Near a straight bond the projection loses precision. At exact
+        # collinearity the plane is free, so pick the least aligned axis.
+        normal = numpy.cross(p1 - p2, p3 - p2)
+        if not normal.any():
+            normal = numpy.eye(3, dtype=z.dtype)[numpy.argmin(numpy.abs(z))]
+        y = numpy.cross(z, normal)
+    y = _normalize(y)
     x = _normalize(numpy.cross(y, z))
 
     ht[0:3, 0] = x
@@ -138,7 +146,8 @@ def _build_ideal_coords(
     return _build_coords_from_icoors(restype.icoors_ancestors, restype.icoors_geom)
 
 
-def full_ideal_coords(restype) -> dict[str, numpy.ndarray]:
+def full_ideal_coords(restype, *, dtype=numpy.float64) -> dict[str, numpy.ndarray]:
+    """Reconstruct atom and connection coordinates in internal-coordinate order."""
     icoor_index = {icoor.name: i for i, icoor in enumerate(restype.icoors)}
     ancestors = numpy.empty((len(restype.icoors), 3), dtype=numpy.int32)
     geom = numpy.empty((len(restype.icoors), 3), dtype=numpy.float64)
@@ -149,8 +158,5 @@ def full_ideal_coords(restype) -> dict[str, numpy.ndarray]:
             icoor_index[icoor.great_grand_parent],
         )
         geom[i] = (icoor.phi, icoor.theta, icoor.d)
-    coords = _build_coords_from_icoors(ancestors, geom)
-    return {
-        icoor.name: coords[i].astype(numpy.float64)
-        for i, icoor in enumerate(restype.icoors)
-    }
+    coords = _build_coords_from_icoors(ancestors, geom).astype(dtype, copy=False)
+    return {ic.name: coords[i] for i, ic in enumerate(restype.icoors)}

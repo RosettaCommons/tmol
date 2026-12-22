@@ -1,0 +1,107 @@
+"""Torch fixed-topology leaf, hydrogen, and metal-virtual coordinate placement."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import torch
+from tmol._load_ext import _load_bridge
+from tmol.io.details._canonical_details import _translated
+
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.scoring.tensor_leaf import (
+    metal_displacements_numpy,
+    hydrogen_positions,
+    place_context_frames,
+    prepare_tensor_leaf_plan_numpy,
+)
+
+
+def _hydrogen_sqrt(squared: torch.Tensor) -> torch.Tensor:
+    # Some x86 vector kernels round float32 sqrt differently from XLA.
+    # Promote only the CPU square root, keeping the XYZ sum in its input dtype.
+    if squared.device.type == "cpu" and squared.dtype == torch.float32:
+        return squared.double().sqrt().float()
+    return squared.sqrt()
+
+
+def _move_tensor_state(value: Any, device: torch.device) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device)
+    if isinstance(value, np.ndarray):
+        return torch.from_numpy(np.ascontiguousarray(value)).to(device)
+    if type(value) in (tuple, list):
+        return type(value)(_move_tensor_state(item, device) for item in value)
+    if type(value) is dict:
+        return {k: _move_tensor_state(v, device) for k, v in value.items()}
+    if type(value) in (int, float, bool, str, type(None)):
+        return value
+    raise ValueError(f"Unexpected tensor state value: {type(value).__name__}")
+
+
+@dataclass(frozen=True)
+class _TensorLeafPlan:
+    source: torch.Tensor
+    leaf_args: tuple[torch.Tensor, ...]
+    terminal_frames: tuple[Any, ...]
+    hydrogen_frames: tuple[Any, ...]
+    metal_frames: tuple[Any, ...] = ()
+    post_leaf_steps: tuple[Any, ...] = ()
+
+    @staticmethod
+    @torch.no_grad()
+    def prepare(
+        pose: PoseStack, source: torch.Tensor | None
+    ) -> tuple[dict[str, Any], np.ndarray]:
+        if isinstance(source, torch.Tensor) and source.device != pose.device:
+            raise ValueError("Heavy-atom mapping must be on the pose device")
+
+        def run_probe(
+            coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]
+        ) -> np.ndarray:
+            c_t = torch.from_numpy(coords_np).to(pose.device)
+            a_t = tuple(
+                torch.from_numpy(np.ascontiguousarray(x)).to(pose.device)
+                for x in args_np
+            )
+            return _load_bridge().leaf_atoms(c_t, a_t).detach().cpu().numpy()
+
+        return prepare_tensor_leaf_plan_numpy(pose, source, run_leaf_probe=run_probe)
+
+    def __call__(
+        self, heavy: torch.Tensor, *, _check_finite: bool = True
+    ) -> torch.Tensor:
+        if (
+            heavy.shape != (self.source.numel(), 3)
+            or heavy.dtype != torch.float32
+            or heavy.device != self.source.device
+        ):
+            raise ValueError("Heavy coordinates differ from the prepared layout")
+        coords = heavy.new_full((*self.leaf_args[1].shape, 3), float("nan"))
+        coords[0, self.source] = heavy
+        place_context_frames(coords, self.terminal_frames, torch)
+        built = _load_bridge().leaf_atoms(coords, self.leaf_args)
+        for kind, payload in self.post_leaf_steps:
+            if kind == "icoor":
+                built = _load_bridge().leaf_atoms(
+                    built, [*payload, *self.leaf_args[2:]]
+                )
+            else:
+                place_context_frames(built, payload, torch)
+        if self.hydrogen_frames:
+            pose, target, xyz = hydrogen_positions(
+                built, self.hydrogen_frames, torch, sqrt=_hydrogen_sqrt
+            )
+            built[pose, target] = xyz
+        if self.metal_frames:
+            anchors, centers, targets, sites = self.metal_frames
+            xyz = built[0, anchors].detach().cpu().numpy()
+            disp = metal_displacements_numpy(xyz, sites)
+            built[0, targets] = _translated(
+                built[0, centers], disp, disp.dtype == np.float64
+            )
+        if _check_finite and not bool(torch.isfinite(built).all()):
+            raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
+        return built

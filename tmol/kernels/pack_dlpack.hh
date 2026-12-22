@@ -339,34 +339,12 @@ void execute_dlpack_anneal(
           && max_rotamers >= 0 && max_rotamers <= INT32_MAX
           && n_trajectories >= 4 && n_trajectories <= INT32_MAX,
       "anneal expects 13 inputs and valid positive parameters");
-  const uint64_t* cuda_seeds = nullptr;
-  uint64_t cpu_seed = 0;
-  if constexpr (D == Device::CUDA) {
-#ifdef __CUDACC__
-    check(
-        in_span[12].data != nullptr
-            && in_span[12].size_bytes() >= 3 * sizeof(uint64_t)
-            && reinterpret_cast<uintptr_t>(in_span[12].data) % alignof(uint64_t)
-                   == 0,
-        "anneal CUDA requires aligned 24-byte phase seeds");
-    cuda_seeds = reinterpret_cast<const uint64_t*>(in_span[12].data);
-#else
-    throw std::runtime_error("CUDA execute_dlpack_anneal called without CUDA");
-#endif
-  } else {
-    check(
-        in_span[12].data != nullptr
-            && in_span[12].size_bytes() >= sizeof(uint64_t),
-        "anneal CPU requires 8-byte seed buffer");
-    std::memcpy(&cpu_seed, in_span[12].data, sizeof(cpu_seed));
-  }
   auto [scores, assign] = run_anneal_core<D, OwnedPack>(
       max_rotamers,
       chunk_size,
       n_trajectories,
       Views<D>{in_span},
-      cuda_seeds,
-      cpu_seed,
+      in_span[12],
       threads,
       detail::ThreadExecutor{threads});
   detail::sync_dlpack_cuda();
@@ -627,27 +605,30 @@ void index_rows_typed(
     int64_t param1) {
   check(op == 0 || op == 1 || op == 2, "invalid index_rows op");
   Views<D> in{in_span};
-  auto src = in.template v<Real, 2>(0, {-1, -1});
-  int64_t cols = src.size(1);
   ContextManager mgr;
   LAUNCH_BOX_128;
   if (op == 2) {
-    // all_finite check: src [N, cols] -> int32[1] (1 if all finite else 0)
-    int64_t total_f = score::common::checked_dispatch_product(
-        src.size(0), cols, "all_finite");
+    // All ragged inputs share one flag and one synchronization.
     auto flag = OwnedPack<int32_t, 1, D>::full({1}, 1);
     auto fv = flag.view;
-    const Real* ptr = src.data();
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, int(total_f), [=] TMOL_DEVICE_FUNC(int k) {
-          Real v = ptr[k];
-          if (!(v == v) || v - v != Real(0))
-            KernelOps<D>::store_idempotent(fv[0], 0);
-        });
+    for (size_t i = 0; i < in.size(); ++i) {
+      auto src = in.template v<Real, 2>(i, {-1, -1});
+      int n = score::common::checked_dispatch_product(
+          src.size(0), src.size(1), "all_finite");
+      const Real* ptr = src.data();
+      KernelOps<D>::template forall_independent<launch_t>(
+          mgr, n, [=] TMOL_DEVICE_FUNC(int k) {
+            Real v = ptr[k];
+            if (!(v == v) || v - v != Real(0))
+              KernelOps<D>::store_idempotent(fv[0], 0);
+          });
+    }
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(flag).release_dlpack();
     return;
   }
+  auto src = in.template v<Real, 2>(0, {-1, -1});
+  int64_t cols = src.size(1);
   auto idx = in.template v<int32_t, 1>(1, {-1});
   int64_t n = idx.size(0);
   int64_t total_elems =

@@ -637,3 +637,28 @@ def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates(
     for a, b in zip(actual, expected, strict=True):
         assert a.device == xyz.device
         backend.assert_close(be.to_device(a, "cpu"), b)
+
+
+def test_methyl_branch_validates_indices_and_sign(api):
+    for bad in (
+        ("VAL", (0, 1, 2), 1),
+        ("VAL", (0, 1, 2, 3, 4), 1),
+        ("VAL", (0, 0, 1, 2), 1),
+        ("VAL", (-1, 1, 2, 3), 1),
+        ("VAL", [0, 1, 2, 3], 1),
+        ("VAL", (True, 1, 2, 3), 1),
+        ("VAL", (0, 1, 2, 3), 0),
+        ("VAL", (0, 1, 2, 3), 2),
+        ("VAL", (0, 1, 2, 3), True),
+        ("VAL", (0, 1, 2, 3), 1.0),
+    ):
+        with pytest.raises(ValueError):
+            api.io.MethylBranch(*bad)
+
+
+def test_build_methyl_branch_plan_requires_native_bonds(branch):
+    native, pose = branch
+    bondless = native.copy()
+    bondless.bonds = None
+    with pytest.raises(ValueError, match="Native topology must include bonds"):
+        build_methyl_branch_plan(bondless, pose)

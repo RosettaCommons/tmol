@@ -30,6 +30,12 @@ version as the build environment.
 python -m pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
 ```
 
+After switching branches, rebuild all three wheels from the same checkout.
+If the version is unchanged, pip can keep the old builds. In an environment
+that already has the dependencies, add `--force-reinstall --no-deps` after
+`pip install` above, run `python -m pip check`, then restart Python.
+Use exact filenames if `dist/jax` contains multiple versions.
+
 `tmol-core` and `tmol-jax` contain Python code and data. Scoring needs the
 compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
 command and install the matching JAX CUDA extra, such as `jax[cuda13]`.
@@ -171,6 +177,29 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
   `ScoreFunction` / `beta2016_score_function`.
 - `extended_pose_stack_from_sequences`, `mutate_residue`, `mutate_to_sequence`,
   and `pack_rotamers` share their task and topology policies with PyTorch.
+
+## Shared PyTorch + JAX precompiled energy stores
+
+Open the store from the [PyTorch example](workflows/tensor_energy.md#score-a-batch)
+directly in Torch-free JAX. Use eager `jax.value_and_grad` on a scalar loss.
+Enable x64 for float64 scoring. Store calls do not support `jax.jit`.
+
+```python
+import jax
+from tmol_jax import extended_pose_stack_from_sequences
+from tmol_jax.score import EnergyTensorStore
+
+with jax.enable_x64(), EnergyTensorStore("store", device="cpu") as store:
+    pose = extended_pose_stack_from_sequences("ASL", device=store.device)
+    coords = store["example"].heavy_coords(pose)[None]
+    loss, grads = jax.value_and_grad(
+        lambda x: store.score_batch(["example"], x, seed=42).mean()
+    )(coords)
+```
+
+To prepare the store in JAX instead, call
+`EnergyTensorStore.from_poses("store", {"example": pose})` before opening it.
+Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 
 ## Validation and known limits
 

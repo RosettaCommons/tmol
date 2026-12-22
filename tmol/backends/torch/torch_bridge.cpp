@@ -146,13 +146,15 @@ class ExactRotamerScoreAutograd
           rot_coords.requires_grad(),
           topology_only);
     });
+    if (topology_only) {
+      // Keep the empty score, indices and any per-entry identities.
+      res.erase(res.begin() + 1);
+      ctx->mark_non_differentiable(res);
+      return res;
+    }
     Tensor score = std::move(res[0]);
     Tensor dscore = std::move(res[1]);
     Tensor disp = std::move(res[2]);
-    if (topology_only) {
-      ctx->mark_non_differentiable({score, disp});
-      return {score, disp};
-    }
     if (output_block_pair) {
       auto saved = pack_saved({rot_coords}, args, {disp});
       saved.insert(saved.end(), res.begin() + 3, res.end());
@@ -788,7 +790,13 @@ std::vector<Tensor> pack_anneal_op(
     int64_t chunk_size,
     int64_t n_hitemp_traj,
     std::vector<Tensor> args) {
-  check_pack_inputs(args, 12, chunk_size);
+  // Tensor plans supply their own seeds instead of advancing the global RNG.
+  bool const seeded = args.size() == 13;
+  check_pack_inputs(args, seeded ? 13 : 12, chunk_size);
+  if (seeded)
+    TORCH_CHECK(
+        args[12].device().is_cpu() || args[12].is_cuda(),
+        "explicit annealer seeds require CPU or CUDA");
   TORCH_CHECK(
       max_n_rots_per_pose >= 0 && max_n_rots_per_pose <= INT32_MAX,
       "annealer rotamer count exceeds int32");

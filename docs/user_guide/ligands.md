@@ -48,6 +48,18 @@ run, replace `ligand_params_output` with `ligand_params_files=["modified.tmol"]`
 to reuse the saved parameters. Reuse the context across structures that share
 the same components; see [Reuse a prepared context](#reuse-a-prepared-context).
 
+For a covalent attachment, the `gen_torsions` term scores torsions with three atoms
+in the residue and one in its partner when a generic parameter matches
+and no backbone, Dunbrack, or nucleic acid torsion already scores that
+rotation. For example, in glycosylated Asn the CG–ND2 bond has amide
+resonance. Preparation uses the aromatic bond class for torsion lookup,
+so the potential favors a planar amide.
+
+Older `.tmol` files can store this bond as `SINGLE`. TMol warns when it
+recognizes an affected attachment and preserves the stored parameters.
+To update them, prepare the original structure again without passing the
+old file in `params_files`, then save the new parameters.
+
 A prepared polymer residue records which backbone it was recognized as in
 `properties.polymer.backbone_type`: `alpha_aa`, `nonstandard_aa`, `dna`, `rna`,
 or `nonstandard_na`. That value selects the terminus patches and the torsion

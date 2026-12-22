@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-ABI_VERSION = 11
+ABI_VERSION = 12
 
 
 def library_path(platform="cpu") -> Path | None:

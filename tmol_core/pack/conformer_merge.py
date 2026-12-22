@@ -7,7 +7,7 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.pack.correlation import correlation_indices
-from tmol_core.runtime import Array
+from tmol_core.runtime import Array, to_numpy
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ def conformer_destinations(offsets, choices, source_rows):
 
 def prepare_conformer_merge(samples):
     """Merge count and index columns on the host without copying payloads."""
-    samples = [(np.asarray(c), np.asarray(i)) for c, i, *_ in samples]
+    samples = [(to_numpy(c), to_numpy(i)) for c, i, *_ in samples]
     if not samples:
         raise ValueError("At least one conformer sampler is required")
     if any(

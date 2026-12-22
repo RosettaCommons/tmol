@@ -9,13 +9,6 @@ from .fragment_interactions import (
 from .score_function import ScoreFunction
 from .score_types import ScoreType
 
-__getattr__, __dir__ = _lazy_exports(
-    globals(),
-    dict.fromkeys(
-        ("constrain_all_ca", "constrain_closest_interchain_ca_pair"), ".constraint"
-    ),
-)
-
 
 def beta2016_score_function(param_db=None, *, device=None):
     """Load every shared beta2016 weight using the supplied parameter context."""
@@ -27,6 +20,14 @@ def beta2016_score_function(param_db=None, *, device=None):
 
 
 __all__ = [
+    "TensorModule",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
+    "BoundEnergyTensors",
+    "EnergyTensorPlan",
+    "EnergyTensorStore",
+    "ScoringTensorParameters",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",
     "calculate_fragment_interactions",
@@ -36,3 +37,21 @@ __all__ = [
     "EnergyTerm",
     "beta2016_score_function",
 ]
+
+_LAZY_ATTRS = dict.fromkeys(
+    (
+        "BoundEnergyTensors",
+        "TensorModule",
+        "render_leaf_atom_module",
+        "render_opt_h_module",
+        "render_scoring_module",
+        "EnergyTensorPlan",
+        "EnergyTensorStore",
+        "ScoringTensorParameters",
+    ),
+    ".tensor_energy",
+) | dict.fromkeys(
+    ("constrain_all_ca", "constrain_closest_interchain_ca_pair"), ".constraint"
+)
+
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

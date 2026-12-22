@@ -376,7 +376,8 @@ void run_cuda_annealer(
     uint64_t const* seeds,
     CudaAnnealerWorkspace ws,
     TView<float, 2, Device::CUDA> scores_fullquench,
-    TView<int32_t, 3, Device::CUDA> rotamer_assignments_final) {
+    TView<int32_t, 3, Device::CUDA> rotamer_assignments_final,
+    bool independent_pose_seeds) {
   using S = FunnelSchedule;
   using Phase = AnnealPhase;
   int const n_poses = ig.pose_n_res_.size(0),
@@ -443,8 +444,10 @@ void run_cuda_annealer(
     auto order =
         (full ? ws.fullquench_order : ws.quench_lite_order)[pose][traj];
 
-    uint64_t const seed = seeds[int(phase)];
-    int const sequence = tid - lane;
+    // A per-pose seed reproduces the standalone trajectory numbering.
+    uint64_t const seed =
+        seeds[int(phase) + (independent_pose_seeds ? 3 * pose : 0)];
+    int const sequence = independent_pose_seeds ? traj * 32 : tid - lane;
     curandStatePhilox4_32_10_t state;
     int source = 0;
     if constexpr (high)

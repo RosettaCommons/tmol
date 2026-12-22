@@ -432,10 +432,13 @@ class _RenderedTerms:
     """Own the score weights and track edits to rendered term parameters."""
 
     @_reusable_setup
-    def _init_terms(self, weights, term_modules):
+    def _init_weights(self, weights):
         self._weights = torch.nn.Parameter(
             weights.detach().clone(), requires_grad=False
         )
+
+    def _init_terms(self, weights, term_modules):
+        self._init_weights(weights)
         self.term_modules = tuple(term_modules)
         self._score_parameters = _parameter_versions(
             p.constraint_params if isinstance(p, ConstraintSet) else p
@@ -664,6 +667,7 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         *,
         include_frozen_energy: bool = True,
+        _allow_mps_offload: bool = True,
     ) -> "WholePoseScoringModule":
         """Render a callable that repeatedly scores one fixed pose topology.
 
@@ -683,7 +687,7 @@ class ScoreFunction(ScoreTermLifecycle):
         pose_stack = self._prepare_pose(pose_stack)
         plan = (
             None
-            if cuda_graph
+            if cuda_graph or not _allow_mps_offload
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
@@ -694,12 +698,20 @@ class ScoreFunction(ScoreTermLifecycle):
         scoring_module = _whole_pose_module(
             self.weights_tensor(), modules, pose_stack, mask, include_frozen_energy
         )
+        if mask is None and pose_stack.device.type in ("cpu", "cuda"):
+            spatial = scoring_module._shared_neighbor_term_indices
+            scoring_module._rendered_topology = _RenderedTopology(
+                pose_stack, distances=("near_blocks", "bondsep") if spatial else ()
+            )
         if plan is not None and not scoring_module._has_trainable_term_parameters:
-            return _offload_whole_pose(plan, terms, scoring_module)
-        if cuda_graph:
+            scoring_module = _offload_whole_pose(plan, terms, scoring_module)
+        elif cuda_graph:
             scoring_module.enable_cuda_graphs(
                 pose_stack.coords, mode="both" if cuda_graph is True else cuda_graph
             )
+        if mask is None and self._param_db is not None:
+            # OptH can reuse this context at export without extending its lifetime.
+            scoring_module._param_db_ref = weakref.ref(self._param_db)
         return scoring_module
 
     @_reusable_setup
@@ -758,6 +770,8 @@ class ScoreFunction(ScoreTermLifecycle):
         self,
         pose_stack: PoseStack,
         rotamer_set: RotamerSet,
+        *,
+        _allow_mps_offload: bool = True,
     ) -> "RotamerScoringModule":
         """Render a weighted scorer for the candidate conformers in ``rotamer_set``.
 
@@ -765,8 +779,12 @@ class ScoreFunction(ScoreTermLifecycle):
         Call ``coalesce()`` before reading its indices or values.
         """
         pose_stack = self._prepare_pose(pose_stack)
-        plan = self._mps_offload_plan(
-            pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+        plan = (
+            self._mps_offload_plan(
+                pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+            )
+            if _allow_mps_offload
+            else None
         )
         terms = self.all_terms()
         modules = self._render_terms(
@@ -1100,9 +1118,7 @@ class _WholePoseValueAndGrad:
         if plan is None:
             return None
         if use_graph is None:
-            use_graph = "autograd" in self._cuda_graphs or getattr(
-                self, "_use_plan_cuda_graph", False
-            )
+            use_graph = "autograd" in self._cuda_graphs or self._use_plan_cuda_graph
         return plan.value_and_grad(
             coords,
             self.weights,
@@ -1202,7 +1218,6 @@ class WholePoseScoringModule(
         self._native_whole_pose_plan_op = getattr(_native, "_whole_pose_plan", None)
         self._whole_pose_plan = None
         self._whole_pose_plan_checked = False
-        self._cuda_graphs = {}
         self._capture_score_terms = (
             sum(_can_capture_score_term(t) for t in self._execution_modules) >= 2
         )
@@ -1231,8 +1246,15 @@ class WholePoseScoringModule(
             + len(self._execution_modules)
             - len(self._cpu_sharded_term_indices),
         )
-        self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
         self._init_shared_block_neighbors()
+        self._reset_cuda_state()
+
+    def _reset_cuda_state(self):
+        self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
+        self._cuda_graphs = {}
+        self._use_plan_cuda_graph = False
+        self._cuda_forward_graph_uses_fused_execution = False
+        self._cuda_forward_graph_uses_weighted_fusion = False
 
     def _score_with_gradients(self, coords):
         flat = coords.flatten(0, -2)
@@ -1317,6 +1339,10 @@ class WholePoseScoringModule(
             or self._requires_eager_terms()
         ):
             return None
+        return self._prepare_whole_pose_plan()
+
+    def _prepare_whole_pose_plan(self):
+        """Build the fixed operands independently of the current call's hooks."""
         if not self._whole_pose_plan_checked:
             from tmol.score._whole_pose_plan import WholePosePlan
 

@@ -95,12 +95,16 @@ def test_explicit_frontends_survive_switches():
     torch = tmol.get_backend("torch")
     jax = tmol.get_backend("jax")
     torch_db = torch.ParameterDatabase
-    with tmol.use_backend("jax"):
+    torch_store = torch.score.EnergyTensorStore
+    with tmol.use_backend("jax") as frontend:
         scoped = copy_context()
         assert torch.ParameterDatabase is torch_db
         assert tmol.ParameterDatabase is jax.ParameterDatabase
+        assert torch.score.EnergyTensorStore is torch_store
+        assert frontend.score.EnergyTensorStore is not torch_store
     assert tmol.ParameterDatabase is torch_db
     assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
+    assert scoped.run(tmol.get_backend) is jax
 
     for other, frontend in (("torch", jax), ("jax", torch)):
         db = frontend.ParameterDatabase.get_default()
@@ -258,7 +262,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             x64 = jax.config.x64_enabled
             sys.path.insert(0, sys.argv[1])
             import tmol_jax
-            from tmol_jax.score import ScoreFunction
+            from tmol_jax.score import ScoreFunction, EnergyTensorStore
             device = jax.devices("cpu")[0]
             plan = (tmol_jax.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
             indices = tmol_jax.io.prepare_methyl_branch_indices(
@@ -276,9 +280,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
 @pytest.mark.parametrize("failure", ("missing", "abi"))
 @pytest.mark.jax_only
 def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
-    lib = SimpleNamespace(
-        tmol_jax_native_abi_version=lambda: native_runtime.ABI_VERSION + 1
-    )
+    lib = SimpleNamespace()
     plugin = SimpleNamespace(library_path=lambda _: "/unused/plugin.so")
     native_runtime.libraries.cache_clear()
     monkeypatch.setattr(
@@ -299,8 +301,11 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
             with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
                 native_runtime.register("test_missing_native")
         else:
-            with pytest.raises(RuntimeError, match="ABI mismatch"):
-                native_runtime.libraries()
+            # Older ABI 9 builds accept only one input for the finiteness check.
+            for version in (9, native_runtime.ABI_VERSION + 1):
+                lib.tmol_jax_native_abi_version = lambda v=version: v
+                with pytest.raises(RuntimeError, match=f"ABI mismatch.*got {version}"):
+                    native_runtime.libraries()
     finally:
         native_runtime.libraries.cache_clear()
 
@@ -345,9 +350,13 @@ def test_eager_row_and_channel_operations(backend):
             dl.dlpack_scatter_rows(src, invalid, 3)
     empty = dl.dlpack_gather_rows(src, array([], np.int32))
     assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
-    assert dl.dlpack_all_finite(src)
-    for value in (np.inf, -np.inf, np.nan):
-        assert not dl.dlpack_all_finite(array([[0, value]]))
+    with backend.module.enable_x64():
+        mixed = (src, empty) * 17 + (array([[1]], np.float64), src)
+        assert dl.dlpack_all_finite(*mixed)
+        for value in (np.inf, -np.inf, np.nan):
+            bad = array([[0, value]])
+            assert not dl.dlpack_all_finite(bad, src)
+            assert not dl.dlpack_all_finite(*mixed, bad)
     weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
     np.testing.assert_array_equal(weighted, [-3, -2])
     result = dl.dlpack_combine_channels(src, [1], [1], weighted)

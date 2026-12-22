@@ -14,6 +14,7 @@ import attr
 import cattr
 import numpy
 
+from tmol_core.chemical.bond_orders import _bond_type_name
 from tmol_core.chemical.restypes import RefinedResidueType
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
@@ -552,7 +553,7 @@ def _graph_from_residue_type(residue_type, atom_type_index, coords=None):
     for bond in residue_type.bonds:
         adjacency[bond[0]].add(bond[1])
         adjacency[bond[1]].add(bond[0])
-        order = bond[2] if len(bond) > 2 else "SINGLE"
+        order = _bond_type_name(bond)
         if order != "SINGLE" and bond[0] in heavy and bond[1] in heavy:
             rigid.add(frozenset((bond[0], bond[1])))
     planar = _planar_atoms(adjacency, coords or {})

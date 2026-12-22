@@ -60,9 +60,11 @@ the in-memory coordinates before PDB rounding.
 ## JAX packing adapter builds
 
 Record the native adapter's source revision alongside the JAX frontend version.
-Rebuild `tmol-jax-native` with the frontend. ABI 11 uses the same table order
-for LJ/LK and electrostatics as Torch. It keeps the mobility mask for
-sparse block-pair scoring and retains eager packing, paging and support for
+[Rebuild `tmol-jax-native` with the frontend](../jax.md#install). ABI 12
+uses the same LJ/LK and electrostatics table order as Torch and
+supports selected hydrogen coordinates, batched finiteness checks and
+per-pose seeds for CUDA annealing. It retains the mobility mask for
+sparse block-pair scoring, eager packing, paging and support for
 double-precision accumulation buffers larger than 2 GiB in FastRelax.
 
 ## Compare revisions

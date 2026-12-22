@@ -2,7 +2,6 @@
 
 from functools import partial
 import logging
-import math
 
 import attrs
 import jax
@@ -18,7 +17,7 @@ from tmol_core.io.canonical_selection import (
     resolve_canonical_variants_host,
     select_and_wire_canonical_host,
 )
-from tmol_core.io.context import build_missing_by_context
+from tmol_core.io.context import build_missing_by_context, context_frame_xyz
 from tmol_core.io.metal_detection import declared_metal_sites, metal_virtual_placements
 from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE,
@@ -424,37 +423,11 @@ def _plan(build):
 
 def _apply_plan(coords, plan, xp, *, in_place):
     pose, start, known, nodes, steps = plan
-    dtype = coords.dtype
-    eps = xp.asarray(1e-24, dtype)
-
-    def norm(v):
-        return v / xp.sqrt(xp.maximum(xp.sum(v * v), eps))
-
     local = {a: coords[pose, start + a] for a in known}
     for node, idx in nodes:
         local[node] = coords[pose, idx]
-    eye = xp.eye(3, dtype=dtype)
-
-    def resolve(ref):
-        if not isinstance(ref, tuple):
-            return local[ref]
-        kind, origin, through = ref
-        point = local[origin]
-        if kind == "perp" and through is not None:
-            axis = norm(local[through] - point)
-            return point + xp.cross(axis, eye[xp.argmin(xp.abs(axis))])
-        return point + eye[0 if kind == "perp" else 1]
-
     for atom, refs, dist, theta, phi in steps:
-        a, b, c = map(resolve, refs)
-        bc = norm(c - b)
-        n = norm(xp.cross(b - a, bc))
-        m = xp.cross(n, bc)
-        pt = c + xp.asarray(dist, dtype) * (
-            xp.asarray(-math.cos(theta), dtype) * bc
-            + xp.asarray(math.sin(theta) * math.cos(phi), dtype) * m
-            + xp.asarray(math.sin(theta) * math.sin(phi), dtype) * n
-        )
+        pt = context_frame_xyz(local, refs, dist, theta, phi, xp)
         local[atom] = pt
         if in_place:
             coords[pose, start + atom] = pt

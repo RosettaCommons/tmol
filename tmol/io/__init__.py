@@ -1,5 +1,6 @@
 """Structure conversion between external formats and TMol poses."""
 
+from tmol_core.io.build_context import PoseBuildContext
 from ._extern import fetch_cif  # noqa: F401
 from tmol_core.io.methyl_branches import (
     METHYL_NAMING_PROTOCOL,
@@ -24,6 +25,7 @@ from ._pose_stack_from_biotite import (  # noqa: F401
 __all__ = [
     "METHYL_NAMING_PROTOCOL",
     "MethylBranch",
+    "PoseBuildContext",
     "PreparedMethylBranchIndices",
     "build_methyl_branch_plan",
     "normalize_methyl_branches",

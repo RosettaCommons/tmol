@@ -121,13 +121,12 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             if atom1 < atom3
         ]
         torsions = proper_torsions(bondmap)
+        # Use atom order so separate writers produce identical parameter tables.
         improper = [
-            (atom1, atom2, block_type.atom_to_idx[root], atom4)
-            for root in self.improper_roots
-            if root in block_type.atom_to_idx
-            for atom1, atom2, atom4 in permutations(
-                bondmap.get(block_type.atom_to_idx[root], ()), 3
-            )
+            (atom1, atom2, center, atom4)
+            for name, center in block_type.atom_to_idx.items()
+            if name in self.improper_roots
+            for atom1, atom2, atom4 in permutations(bondmap.get(center, ()), 3)
         ]
         return (lengths, angles, torsions, improper)
 

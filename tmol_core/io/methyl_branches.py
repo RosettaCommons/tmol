@@ -36,6 +36,29 @@ class MethylBranch:
     packed_indices: tuple[int, int, int, int]
     desired_sign: int
 
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.packed_indices, tuple)
+            or len(self.packed_indices) != 4
+            or any(
+                isinstance(i, bool)
+                or not isinstance(i, (int, np.integer))
+                or int(i) < 0
+                for i in self.packed_indices
+            )
+            or len({int(i) for i in self.packed_indices}) != 4
+        ):
+            raise ValueError(
+                "MethylBranch.packed_indices must be a 4-tuple of distinct "
+                "non-negative integers"
+            )
+        if (
+            isinstance(self.desired_sign, bool)
+            or not isinstance(self.desired_sign, (int, np.integer))
+            or int(self.desired_sign) not in (-1, 1)
+        ):
+            raise ValueError("MethylBranch.desired_sign must be -1 or 1")
+
 
 def normalized_methyl_volume_np(defining: np.ndarray) -> np.ndarray:
     """Normalized signed volume of (center, inward, branch1, branch2) in float64."""
@@ -47,17 +70,26 @@ def _normalized_methyl_volume(x: Array) -> Array:
     vectors = x[..., 1:, :] - x[..., :1, :]
     host = isinstance(x, np.ndarray)
     be = np if host else backend_for_array(x)
-    if not bool(be.isfinite(vectors).all()):
-        raise ValueError(
-            "Cannot canonically name a methyl branch with nonfinite coordinates"
-        )
     lengths = np.linalg.norm(vectors, axis=-1) if host else be.vector_norm(vectors)
-    if bool((lengths < _MIN_BOND_LENGTH_A).any()):
+    finite = be.isfinite(vectors).all()
+    distinct = (lengths >= _MIN_BOND_LENGTH_A).all()
+    # Check all branches in one device synchronization on the normal path.
+    unit = vectors / be.where(lengths > 0, lengths, 1.0)[..., None]
+    volume = (be.cross(unit[..., 0, :], unit[..., 1, :]) * unit[..., 2, :]).sum(-1)
+    resolved = host or (abs(volume) > _ORIENTATION_ROUNDOFF_BOUND).all()
+    if not bool(finite & distinct & resolved):
+        if not bool(finite):
+            raise ValueError(
+                "Cannot canonically name a methyl branch with nonfinite coordinates"
+            )
+        if not bool(distinct):
+            raise ValueError(
+                "Cannot canonically name a methyl branch with coincident atoms"
+            )
         raise ValueError(
-            "Cannot canonically name a methyl branch with coincident atoms"
+            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
         )
-    unit = vectors / lengths[..., None]
-    return (be.cross(unit[..., 0, :], unit[..., 1, :]) * unit[..., 2, :]).sum(-1)
+    return volume
 
 
 def annotate_methyl_source_equivalence(structure):
@@ -236,6 +268,8 @@ def build_methyl_branch_plan(  # noqa: C901
     types_arr = to_numpy(raw_types)
     if types_arr.ndim != 2 or types_arr.shape[0] != 1:
         raise ValueError("MethylBranch plan requires a single packed pose")
+    if native.bonds is None:
+        raise ValueError("Native topology must include bonds for branch qualification")
     adjacency, edge_order = _graph_from_biotite(native)
     native_cats = native.get_annotation_categories()
     native_has_ins = "ins_code" in native_cats
@@ -451,6 +485,20 @@ def _packed_indices(mapping):
     return packed
 
 
+def _branch_rows(packed, plan):
+    lookup = {p: i for i, p in enumerate(packed)}
+    try:
+        row_values = [[lookup[p] for p in item.packed_indices] for item in plan]
+    except KeyError as error:
+        raise ValueError(
+            "MethylBranch naming requires all four heavy atoms to be retained"
+        ) from error
+    branch_rows = [row[i] for row in row_values for i in (2, 3)]
+    if len(set(branch_rows)) != len(branch_rows):
+        raise ValueError("Overlapping branch canonicalization plans")
+    return row_values
+
+
 def prepare_methyl_branch_indices(
     source_heavy_to_packed: Array,
     plan: tuple[MethylBranch, ...],
@@ -464,16 +512,7 @@ def prepare_methyl_branch_indices(
     )
     packed = _packed_indices(source_heavy_to_packed)
     plan = tuple(plan)
-    lookup = {p: i for i, p in enumerate(packed)}
-    try:
-        row_values = [[lookup[p] for p in item.packed_indices] for item in plan]
-    except KeyError as error:
-        raise ValueError(
-            "MethylBranch naming requires all four heavy atoms to be retained"
-        ) from error
-    branch_rows = [row[i] for row in row_values for i in (2, 3)]
-    if len(set(branch_rows)) != len(branch_rows):
-        raise ValueError("Overlapping branch canonicalization plans")
+    row_values = _branch_rows(packed, plan)
     if device is None:
         device = be.device_of(source_heavy_to_packed)
     rows = be.from_numpy(row_values, dtype=be.idx_dtype, device=device)
@@ -562,16 +601,17 @@ def normalize_methyl_branches(
     rows = prepared.rows
     if rows.device != device or prepared.desired_sign.device != device:
         raise ValueError("Prepared branch indices must be on the coordinate device")
-    # Resolve orientation in FP64, then gather from the original live coordinates.
+    return _relabel(heavy, rows, prepared.desired_sign, permutation)
+
+
+def _relabel(heavy, rows, signs, permutation):
+    """Resolve orientation in FP64, then gather from the original live coordinates."""
+    be = backend_for_array(heavy)
     with be.double_precision():
         volume = _normalized_methyl_volume(
             be.cast(be.detach(heavy[rows]), be.dtype("float64"))
         )
-        if bool((abs(volume) <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-            raise ValueError(
-                "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-            )
-        swap = volume * prepared.desired_sign < 0
+        swap = volume * signs < 0
     branches = rows[:, 2:]
     reversed_rows = be.stack((rows[:, 3], rows[:, 2]), axis=1)
     permutation = be.scatter_set(

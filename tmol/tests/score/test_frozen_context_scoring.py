@@ -46,6 +46,12 @@ def test_inference_weights_can_change(pose, default_database, monkeypatch, offlo
     (grad,) = torch.autograd.grad(scorer(coords, sum_terms=False).sum(), coords)
     torch.testing.assert_close(grad, torch.zeros_like(coords))
 
+    # Shared setup from the inference call must remain usable by autograd.
+    twin = sfxn.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.detach().clone().requires_grad_(True)
+    (gradient,) = torch.autograd.grad(twin(coords).sum(), coords)
+    assert gradient.isfinite().all() and gradient.abs().sum() > 0
+
 
 @pytest.mark.parametrize("kinematic", [False, True])
 def test_masked_network_reuse_checks_frozen_coordinates(

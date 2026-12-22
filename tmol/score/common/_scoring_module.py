@@ -42,6 +42,7 @@ class _PoseInputs(NamedTuple):
 
 class _RotamerInputs(NamedTuple):
     common: tuple
+    dispatch: tuple = ()
 
 
 def _parameter_versions(tensors):
@@ -146,13 +147,14 @@ class TermScoringModule(torch.nn.Module):
         ]
         self.term_score_poses = term_score_poses
 
-    def _build_static_tails(self, block_pair_scoring: bool) -> None:
+    def _build_static_tails(self, block_pair_scoring: bool, dispatch=()) -> None:
         # Pre-build the non-coordinate argument list used by every forward.
         # Float64 scoring is mainly used by gradcheck, so defer those copies
         # until a float64 input actually arrives.
         self._static_tail_f32 = (
             *self.common_parameters,
             *self.term_parameters,
+            *dispatch,
             block_pair_scoring,
         )
         self._static_tail_f64 = None
@@ -349,7 +351,7 @@ class TermRotamerScoringModule(TermScoringModule):
             "_empty_dispatch_indices",
             torch.empty((0, 0), dtype=torch.int32, device=common[0].device),
         )
-        self._build_static_tails(True)
+        self._build_static_tails(True, rotamer_set.dispatch if prepared else ())
 
     def forward(self, coords, shared_dispatch_indices=None):
         """Return (scores, indices) without creating any sparse tensor.

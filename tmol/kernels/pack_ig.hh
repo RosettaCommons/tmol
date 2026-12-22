@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include <tmol/kernels/ops.hh>
+#include <tmol/kernels/tensor_ref.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_bounds.hh>
 #include <tmol/pack/compiled/interaction_graph_retention.hh>
@@ -824,8 +826,7 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     int64_t chunk_size,
     int64_t n_trajectories,
     Inputs const& in,
-    const uint64_t* cuda_seeds,
-    uint64_t cpu_seed,
+    TensorRef const& seeds,
     int64_t cpu_threads,
     ParallelFor&& parallel_for) {
   using namespace pack::compiled;
@@ -851,7 +852,14 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
     (void)rots;
-    (void)cpu_seed;
+    constexpr size_t phases = 3 * sizeof(uint64_t);
+    size_t const bytes = seeds.size_bytes();
+    bool const per_pose = poses > 1 && bytes == size_t(poses) * phases;
+    check(
+        seeds.data && (per_pose || bytes == phases)
+            && reinterpret_cast<uintptr_t>(seeds.data) % alignof(uint64_t) == 0,
+        "anneal CUDA requires three aligned phase seeds, shared or per pose");
+    auto cuda_seeds = static_cast<uint64_t const*>(seeds.data);
     (void)cpu_threads;
     (void)parallel_for;
     AnnealerTrajectoryCounts counts{int(n_trajectories)};
@@ -886,15 +894,16 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
         e1b,
         e2b};
     detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
+    auto run = [&](auto width) {
+      run_cuda_annealer<decltype(width)::value>(
+          ctx, graph, cuda_seeds, ws, scores.view, assign.view, per_pose);
+    };
     if (chunk_size == 16)
-      run_cuda_annealer<16>(
-          ctx, graph, cuda_seeds, ws, scores.view, assign.view);
+      run(std::integral_constant<int, 16>{});
     else if (chunk_size == 32)
-      run_cuda_annealer<32>(
-          ctx, graph, cuda_seeds, ws, scores.view, assign.view);
+      run(std::integral_constant<int, 32>{});
     else
-      run_cuda_annealer<0>(
-          ctx, graph, cuda_seeds, ws, scores.view, assign.view);
+      run(std::integral_constant<int, 0>{});
     return {std::move(scores), std::move(assign)};
 #else
     throw std::runtime_error(
@@ -903,7 +912,11 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
   } else {
 #ifndef __CUDACC__
     (void)max_rotamers;
-    (void)cuda_seeds;
+    uint64_t cpu_seed;
+    check(
+        seeds.data && seeds.size_bytes() == sizeof(cpu_seed),
+        "anneal CPU requires an 8-byte seed");
+    std::memcpy(&cpu_seed, seeds.data, sizeof(cpu_seed));
     AnnealerTrajectoryCounts counts(int(n_trajectories), true);
     bool const cpu_funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
     int final_n = cpu_funnel ? counts.final : 1;
