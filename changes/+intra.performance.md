@@ -1,1 +1,1 @@
-Live ligand scoring reuses weights across batches and computes energies and gradients together when the native scorer supports every active term.
+Live ligand scoring reuses weights across batches and evaluates energies and gradients together when every term supports it. Receptor grids reuse the same atom-type parameters as whole-pose scoring and avoid computing desolvation twice when LK-Ball is enabled.

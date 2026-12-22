@@ -153,7 +153,8 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
     TView<Real, 1, D> receptor_charges,
     TView<Real, 3, D> receptor_waters,
     TView<Int, 1, D> probe_types,
-    TView<tmol::score::ljlk::potentials::LJLKTypeParams<Real>, 1, D> type_params,
+    TView<tmol::score::ljlk::potentials::LJLKTypeParams<Real>, 1, D>
+        type_params,
     tmol::score::ljlk::potentials::LJGlobalParams<Real> lj_global,
     tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global,
     GridBuildLKWeights<Real> lk_weights,
