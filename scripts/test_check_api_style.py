@@ -556,7 +556,7 @@ def test_aliased_exports_and_augmented_all_are_checked(repo):
             [
                 "from tmol._impl import _implementation as good",
                 "from tmol._impl import other as ff",
-                '__all__ = ["good"]',
+                '__all__ = [*sorted(registry.values()), "good"]',
                 '__all__ += ["ff"]',
             ]
         ),

@@ -207,12 +207,15 @@ def _resolve_relative(package: str, level: int, module: str | None) -> str:
     return ".".join(parts + ([module] if module else []))
 
 
-def _string_list(node: ast.AST) -> list[str] | None:
-    if isinstance(node, (ast.List, ast.Tuple)) and all(
-        isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
-    ):
-        return [e.value for e in node.elts]
-    return None
+def _string_list(node: ast.AST) -> list[str]:
+    """Keep literal exports even when a registry supplies other names."""
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    return [
+        e.value
+        for e in node.elts
+        if isinstance(e, ast.Constant) and isinstance(e.value, str)
+    ]
 
 
 def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]]:
@@ -224,14 +227,14 @@ def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
-            exported = _string_list(node.value) or []
+            exported = _string_list(node.value)
         elif (
             isinstance(node, ast.AugAssign)
             and isinstance(node.target, ast.Name)
             and node.target.id == "__all__"
             and isinstance(node.op, ast.Add)
         ):
-            exported += _string_list(node.value) or []
+            exported += _string_list(node.value)
         elif isinstance(node, ast.ImportFrom):
             module = (
                 _resolve_relative(package, node.level, node.module)
