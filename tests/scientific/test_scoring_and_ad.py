@@ -60,6 +60,11 @@ def test_stock_term_contract(backend):
     assert terms.keys() == channels.TERM_CLASSES.keys()
     if backend.framework == "torch":
         assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
+        for name in ("ljlk", "elec", "hbond", "lk_ball", "cartbonded", "genbonded"):
+            term = terms[name]
+            assert term.get_atom_unique_id_name("ALA", "CA") == "UNIQUE_ID:ALA:CA"
+            assert term.get_atom_wildcard_id_name("CA") == "WILDCARD_ID:CA"
+            assert term.get_atom_cross_id_name("CA") == "CROSS_ID:CA"
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
         assert term._is_stock

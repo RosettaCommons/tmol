@@ -32,6 +32,7 @@ from tmol.score._bond_dependent_term import BondDependentTerm
 from tmol.score._chemical_database import AtomTypeParamResolver
 from tmol._load_ext import _load_bridge
 from tmol.score._energy_term import EnergyTerm, _ScoreKernels
+from tmol_core.scoring.atom_ids import AtomNames
 from tmol_core.scoring.channels import bind_score_terms
 from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
@@ -126,7 +127,7 @@ def _direct_pair_args(args, prepare):
     return _float64_parameters(args) if args[0].dtype == torch.float64 else args
 
 
-class _PairEnergyTerm(BondDependentTerm):
+class _PairEnergyTerm(BondDependentTerm, AtomNames):
     _rotamer_dispatch_key = "sphere_overlap"
     _shared_rotamer_dispatch = True
 

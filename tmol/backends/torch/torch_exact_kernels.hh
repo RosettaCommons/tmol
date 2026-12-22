@@ -115,11 +115,10 @@ struct DunbrackBuffer {
   Tensor storage;
   Work work;
 
-  DunbrackBuffer(int64_t rots, int64_t dihedrals, bool deriv, bool zero)
+  DunbrackBuffer(int64_t rots, int64_t dihedrals, bool deriv)
       : storage(
-            make_buf<uint8_t, 1, D>(
-                {int64_t(Work(rots, dihedrals, deriv).storage.size_bytes())},
-                zero)
+            TPack<uint8_t, 1, D>::empty(
+                {int64_t(Work(rots, dihedrals, deriv).storage.size_bytes())})
                 .tensor),
         work(rots, dihedrals, deriv, storage.data_ptr()) {}
 };
@@ -256,7 +255,7 @@ auto exact_pose_typed(
   auto dunbrack = [&]() {
     using namespace score::dunbrack::potentials;
     detail::DunbrackBuffer<D, Real> scratch(
-        n_rots, a.at(32).size(1), accum_derivs, D == Device::CPU);
+        n_rots, a.at(32).size(1), accum_derivs);
     auto views = std::tuple_cat(
         detail::dunbrack_views<D, Real>(a),
         std::make_tuple(tv<I, 2, D>(a.at(43))));
@@ -464,8 +463,7 @@ auto exact_rotamer_typed(
     TPack<I, 2, D> disp;
     if constexpr (!Backward) disp = TPack<I, 2, D>::zeros({3, V.view.size(1)});
     auto dV = make_buf<Vec<GradReal, 3>, 2, D>({3, acc ? n_atoms : 0}, acc);
-    detail::DunbrackBuffer<D, Real> scratch(
-        n_rots, a.at(32).size(1), acc, Backward);
+    detail::DunbrackBuffer<D, Real> scratch(n_rots, a.at(32).size(1), acc);
     std::apply(
         [&](auto&&... p) {
           score::dunbrack::potentials::

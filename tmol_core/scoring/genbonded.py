@@ -9,6 +9,7 @@ from itertools import permutations
 from typing import Any, List
 import numpy
 
+from tmol_core.scoring.atom_ids import AtomNames
 from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import MAX_PATHS_FROM_CONNECTION
@@ -76,7 +77,7 @@ def _impropers(neighbors):
     ]
 
 
-class GenBondedPreparation(PalettePreparation):
+class GenBondedPreparation(AtomNames, PalettePreparation):
     """Preparation scoped to one chemical and generic-bonded database pair."""
 
     # Without a gradient request, evaluate values only.
