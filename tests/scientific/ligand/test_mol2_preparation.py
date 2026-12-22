@@ -391,7 +391,7 @@ def test_geometry_is_independent_of_charge_selection(api, tmp_path, mode):
     "fixture, a, b",
     [("comt_2", "C6", "O3"), ("ampc_1", "C4", "S2"), ("cdk2_2", "C3", "C4")],
 )
-def test_stretched_bond_does_not_distort_reference_lengths(fixture, a, b):
+def test_default_geometry_relaxes_stretched_bonds(fixture, a, b):
     from rdkit.Chem import rdMolTransforms
     from tmol_core.ligand._preparation import prepare_single_ligand
 
@@ -399,7 +399,7 @@ def test_stretched_bond_does_not_distort_reference_lengths(fixture, a, b):
     source = _nonstandard_residue_info_from_mol2_block(path.read_text(), res_name="LIG")
 
     def lengths():
-        prep = prepare_single_ligand(source, name_source=source, geometry="optimize")
+        prep = prepare_single_ligand(source, name_source=source)
         assert prep.partial_charges == source.partial_charges
         return {
             frozenset((p.atm1, p.atm2)): p.x0
@@ -416,6 +416,14 @@ def test_stretched_bond_does_not_distort_reference_lengths(fixture, a, b):
     initial = source.atom_array.coord.copy()
     assert lengths() == pytest.approx(reference, abs=0.1)
     np.testing.assert_array_equal(source.atom_array.coord, initial)
+
+
+def test_prepare_single_ligand_rejects_none_geometry(api, tmp_path):
+    source = api.ligand.nonstandard_residue_info_from_mol2(
+        _amide_mol2(tmp_path, cn=1.35), res_name="LIG"
+    )
+    with pytest.raises(ValueError, match='geometry.*"optimize" or "keep".*None'):
+        api.ligand.prepare_single_ligand(source, geometry=None)
 
 
 @pytest.mark.parametrize("option", ["mode", "geometry"])

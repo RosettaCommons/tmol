@@ -422,7 +422,7 @@ def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
     *,
-    geometry: str | None = None,
+    geometry: str = "optimize",
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
@@ -453,10 +453,9 @@ def prepare_single_ligand(
             adopt (mapped to the prepared heavy atoms via the atom-order map). On
             the unified CIF path this is the original CIF ligand. Defaults to
             ``ligand_info``.
-        geometry: By default the supplied conformer is already optimized and
-            only generated-geometry corrections apply. Use ``"optimize"`` to
-            relax a copy first, or ``"keep"`` to use the coordinates from
-            ``name_source`` (by default ``ligand_info``) directly.
+        geometry: ``"optimize"`` (default) relaxes a copy of the ``ligand_info``
+            conformer and applies local geometry corrections. ``"keep"`` uses
+            coordinates from ``name_source`` (by default ``ligand_info``).
         assign_ring_chis: Include single bonds in non-aromatic rings as chi angles.
         generate_heavy_chi_samples: Generate samples for heavy-atom chi angles.
         input_hydrogen_names: Reuse hydrogen names from ``name_source`` when
@@ -466,8 +465,7 @@ def prepare_single_ligand(
         ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
             charges (there is no charge-generation fallback).
     """
-    if geometry is not None:
-        _validate_geometry(geometry)
+    _validate_geometry(geometry)
     if ligand_info.protonate or not ligand_info.partial_charges:
         raise ValueError(
             f"{ligand_info.res_name}: prepare_single_ligand requires a ligand that "
@@ -499,8 +497,7 @@ def prepare_single_ligand(
     if geometry == "optimize":
         from tmol_core.ligand._rdkit_backend import _forcefield_minimize
 
-        # A supplied conformer can be far from equilibrium. Allow RDKit's
-        # full default budget here, keeping the short cleanup for new embeds.
+        # Allow RDKit's full default budget for conformers far from equilibrium.
         # MMFF typing can change aromaticity. Transfer only the positions.
         relaxed = Chem.Mol(protonated)
         _forcefield_minimize(relaxed, steps=200)
@@ -508,7 +505,6 @@ def prepare_single_ligand(
         if not np.isfinite(positions).all():
             raise ValueError(f"{ligand_info.res_name}: nonfinite optimized coordinates")
         protonated.GetConformer().SetPositions(positions)
-    if geometry != "keep":
         for applied in _correct_generated_geometry(protonated):
             logger.info("%s: %s", ligand_info.res_name, applied)
 
@@ -1033,7 +1029,7 @@ def _prepare_ligand_via_smiles(
             random, which makes the measured bonded parameters differ between
             runs of the same input.
         input_hydrogen_names: See :func:`prepare_single_ligand`.
-        geometry: Use the optimized SMILES conformer or keep the input geometry.
+        geometry: Relax the generated conformer or keep the input geometry.
 
     Returns:
         The :class:`LigandPreparation`.
@@ -1070,8 +1066,7 @@ def _prepare_ligand_via_smiles(
         prep = prepare_single_ligand(
             smiles_info,
             name_source=ligand_info,
-            # The generated conformer has already been optimized.
-            geometry=None if geometry == "optimize" else geometry,
+            geometry=geometry,
             assign_ring_chis=assign_ring_chis,
             generate_heavy_chi_samples=generate_heavy_chi_samples,
             input_hydrogen_names=input_hydrogen_names,
@@ -2539,8 +2534,8 @@ def prepare_ligand_from_smiles(
 
     By default, Dimorphite-DL protonates the SMILES at ``ph``. TMol generates
     a 3D MOL2 with MMFF94 partial charges, falling back to EEM with a warning.
-    Preparation preserves the generated atom names, coordinates, charges and
-    bond orders.
+    Preparation relaxes a copy of the generated conformer for the bonded
+    reference and preserves the generated atom names, charges and bond orders.
 
     Args:
         protonate: When ``True`` (default) Dimorphite protonates ``smiles``

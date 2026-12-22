@@ -98,9 +98,9 @@ A MOL2 charge-model label alone does not establish the intended protonation pH.
 `geometry` independently selects the reference for equilibrium bond lengths,
 angles and internal coordinates.
 
-- `geometry="optimize"` (default) relaxes a copy of a prepared conformer with
-  MMFF94 or UFF. When TMol generates charges, it reuses the optimized conformer
-  from that step. This avoids treating a stretched bond as its own target.
+- `geometry="optimize"` (default) relaxes a copy of the supplied or generated
+  conformer with MMFF94 or UFF. This avoids treating a stretched bond as its
+  own target.
 - `geometry="keep"` uses the supplied coordinates. Choose this for a trusted
   reference. If protonation changes which hydrogens are present, TMol rebuilds
   them on the input heavy atoms.
