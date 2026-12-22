@@ -105,8 +105,9 @@ def _snapshot(repo: Path) -> list[str]:
 
 
 def _entries(repo: Path) -> dict[str, dict]:
-    keys = check_api_signatures._entry_files(repo)
-    return {key: check_api_signatures._read_entry(repo, key) for key in keys}
+    return {
+        key: entry for key, (_, entry) in check_api_signatures._entries(repo).items()
+    }
 
 
 def _fill_entries(repo: Path) -> None:
@@ -878,9 +879,8 @@ def test_base_mode_requires_entries_for_committed_breaks(git_repo, capsys):
     assert not (git_repo / "changes").exists()  # base mode writes nothing
 
     main(["--root", str(git_repo)])  # no break left in the working tree
-    _accept_entry = check_api_signatures._write_entry
-    _accept_entry(
-        git_repo,
+    check_api_signatures._write_entry(
+        git_repo / "changes/+tmol.Thing.inherited.breaking.md",
         "tmol.Thing.inherited",
         {
             "cases": ["COMPAT007"],
@@ -900,10 +900,13 @@ def _commit(repo: Path, message: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def test_base_mode_accepts_an_entry_refreshed_by_a_compatible_edit(git_repo):
+@pytest.mark.parametrize("on_base", [False, True])
+def test_base_mode_accepts_an_entry_refreshed_by_a_compatible_edit(git_repo, on_base):
     base = _git(git_repo, "rev-parse", "HEAD")
     _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
     _accept_breaks(git_repo)
+    if on_base:
+        base = _commit(git_repo, "break in an earlier pull request")
     _edit(
         git_repo,
         "def inherited(self, n: float)",
@@ -963,29 +966,32 @@ def test_base_mode_accepts_a_revert_of_a_break_on_base(git_repo):
     assert main(["--root", str(git_repo), "--base", base]) == 0
 
 
-def test_base_mode_finds_renamed_entries(git_repo, capsys):
+@pytest.mark.parametrize("suffix", ["", ".1"])
+def test_base_mode_finds_renamed_entries(git_repo, capsys, suffix):
     base = _git(git_repo, "rev-parse", "HEAD")
     _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
     _accept_breaks(git_repo)
     entry = git_repo / "changes/+tmol.Thing.inherited.breaking.md"
-    entry.rename(git_repo / "changes/720.breaking.md")
+    named = f"changes/720.breaking{suffix}.md"
+    entry.rename(git_repo / named)
     pull_request = _commit(git_repo, "a break, its entry named for the PR")
     assert main(["--root", str(git_repo), "--base", base]) == 0
 
     # A later pull request restores the signature and deletes the entry.
     _edit(git_repo, "def inherited(self, n: float)", "def inherited(self, n: int)")
     main(["--root", str(git_repo)])
-    assert not (git_repo / "changes/720.breaking.md").exists()
+    assert not (git_repo / named).exists()
     reverted = _commit(git_repo, "revert it")
     assert main(["--root", str(git_repo), "--base", pull_request]) == 0
 
     # An entry under any name is stale when its signature has no break.
-    old_entry = _git(git_repo, "show", f"{pull_request}:changes/720.breaking.md")
-    (git_repo / "changes/722.breaking.md").write_text(old_entry + "\n")
+    old_entry = _git(git_repo, "show", f"{pull_request}:{named}")
+    stale = f"changes/722.breaking{suffix}.md"
+    (git_repo / stale).write_text(old_entry + "\n")
     _commit(git_repo, "an entry for no break")
     capsys.readouterr()
     assert main(["--root", str(git_repo), "--base", reverted]) == 1
-    assert "  tmol.Thing.inherited: changes/722.breaking.md" in capsys.readouterr().out
+    assert f"  tmol.Thing.inherited: {stale}" in capsys.readouterr().out
 
 
 def test_base_mode_without_a_snapshot_at_base_passes(git_repo):

@@ -61,12 +61,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_api_style import (  # noqa: E402
-    EXCLUDED_DIRS,
     REPO_ROOT,
     _class_members,
-    _find_definition,
+    _exported_definitions,
     _generated_constructor,
-    _package_exports,
     _parse_source,
 )
 
@@ -75,6 +73,7 @@ SNAPSHOT = Path("scripts") / "api_signatures.txt"
 # "breaking", one row of the release's migration table, after an HTML comment
 # with the signature data this script compares.
 ENTRIES = Path("changes")
+BREAKING_FRAGMENT = re.compile(r"\.breaking(?:\.\d+)?\.md\Z")
 ENTRY_DATA = re.compile(r"<!-- tmol-api (.*?) -->")
 OLD_CALL = "TODO: an existing call"
 NEW_CALL = "TODO: its replacement"
@@ -192,20 +191,11 @@ def _public_paths(root: Path):
     Each is yielded under every package that exports it and, if no part of its
     module's path is private, under that module too.
     """
-    for init_file in sorted(root.glob("tmol/**/__init__.py")):
-        rel = init_file.relative_to(root)
-        if EXCLUDED_DIRS & set(rel.parts):
-            continue
-        package = ".".join(rel.parts[:-1])
-        for name, (module, original) in _package_exports(init_file, package).items():
-            found = _find_definition(root, module, original)
-            if found is None:
-                continue
-            path, node = found
-            yield f"{package}.{name}", path, node
-            defining = _defining_module(root, path)
-            if defining is not None:
-                yield f"{defining}.{node.name}", path, node
+    for package, name, path, node in _exported_definitions(root):
+        yield f"{package}.{name}", path, node
+        defining = _defining_module(root, path)
+        if defining is not None:
+            yield f"{defining}.{node.name}", path, node
 
 
 def key_of(line: str) -> str:
@@ -226,10 +216,12 @@ def read_snapshot(root: Path) -> list[str]:
     path = root / SNAPSHOT
     if not path.is_file():
         return []
+    return _snapshot_lines(path.read_text())
+
+
+def _snapshot_lines(text: str) -> list[str]:
     return [
-        line
-        for line in path.read_text().splitlines()
-        if line.strip() and not line.startswith("#")
+        line for line in text.splitlines() if line.strip() and not line.startswith("#")
     ]
 
 
@@ -444,20 +436,19 @@ def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
     return reasons
 
 
-def compare(recorded: list[str], current: list[str]):
-    """(breaking, extended, removed, added) between snapshot and source.
-
-    ``breaking`` maps each broken key to the reasons it breaks; the others
-    are lists of keys.
-    """
-    old, new = _group(recorded), _group(current)
-    differing = sorted(k for k in old.keys() & new.keys() if old[k] != new[k])
-    reasons = {k: _group_reasons(old[k], new[k]) for k in differing}
-    breaking = {k: r for k, r in reasons.items() if r}
-    extended = [k for k in differing if k not in breaking]
-    removed = sorted(old.keys() - new.keys())
-    added = sorted(new.keys() - old.keys())
-    return breaking, extended, removed, added
+def compare(old, new):
+    """Return breaking changes (including removals), extensions and additions."""
+    breaks, extended = {}, []
+    for key in sorted(old):
+        after = new.get(key, [])
+        if old[key] == after:
+            continue
+        reasons = _reasons_since(old[key], after)
+        if reasons:
+            breaks[key] = (old[key], after, reasons)
+        else:
+            extended.append(key)
+    return breaks, extended, sorted(new.keys() - old.keys())
 
 
 def _show(
@@ -499,37 +490,35 @@ def _case_anchors() -> dict[str, str]:
     }
 
 
-def _entry_files(root: Path) -> dict[str, Path]:
-    """{signature: path} of every entry in ENTRIES, whatever its file name.
-
-    An entry is found by the signature in its tmol-api comment, so it still
-    matches after the release process renames it ``<number>.breaking.md``
-    after its pull request. Breaking fragments without the comment, for
-    breaks this check can't see, are not entries.
-    """
-    found: dict[str, Path] = {}
-    folder = root / ENTRIES
-    if not folder.is_dir():
-        return found
-    for path in sorted(folder.glob("*.breaking.md")):
-        name = path.relative_to(root).as_posix()
-        key = _parse_entry(path.read_text(), name).get("signature")
+def _entries(root: Path, base: str | None = None) -> dict[str, tuple[Path, dict]]:
+    """Index migration entries by signature, independent of towncrier renames."""
+    if base is None:
+        paths = (path.relative_to(root) for path in (root / ENTRIES).glob("*.md"))
+    else:
+        names = subprocess.check_output(
+            ["git", "ls-tree", "-z", "--name-only", base, f"{ENTRIES}/"],
+            cwd=root,
+            text=True,
+        )
+        paths = (Path(name) for name in names.split("\0") if name)
+    found = {}
+    for path in sorted(paths):
+        if not BREAKING_FRAGMENT.search(path.name):
+            continue
+        text = (
+            (root / path).read_text() if base is None else _git_show(root, base, path)
+        )
+        entry = _parse_entry(text or "", f"{base}:{path}" if base else str(path))
+        key = entry.get("signature")
         if key is None:
             continue
         if key in found:
-            first = found[key].relative_to(root).as_posix()
             raise EntryError(
-                f"{first} and {name} are both migration entries for {key}; "
+                f"{found[key][0]} and {path} are both migration entries for {key}; "
                 "delete one"
             )
-        found[key] = path
+        found[key] = path, entry
     return found
-
-
-def _entry_path(root: Path, key: str) -> Path:
-    """The entry for ``key``, or where the hook writes a new one."""
-    # "+" marks a towncrier fragment that names no pull request.
-    return _entry_files(root).get(key, root / ENTRIES / f"+{key}.breaking.md")
 
 
 def _cells(row: str) -> list[str] | None:
@@ -542,13 +531,6 @@ def _cells(row: str) -> list[str] | None:
 
 class EntryError(Exception):
     """An entry the hook can't read; the message names its file."""
-
-
-def _read_entry(root: Path, key: str) -> dict | None:
-    path = _entry_files(root).get(key)
-    if path is None:
-        return None
-    return _parse_entry(path.read_text(), path.relative_to(root).as_posix())
 
 
 def _parse_entry(text: str, name: str) -> dict:
@@ -596,8 +578,7 @@ def _change(key: str, reasons: list[str]) -> str:
     return f"`{key}`: " + "; ".join(parts)
 
 
-def _write_entry(root: Path, key: str, entry: dict) -> None:
-    path = _entry_path(root, key)
+def _write_entry(path: Path, key: str, entry: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {
         "signature": key,
@@ -647,7 +628,7 @@ def _reasons_since(before: list[str], after: list[str]) -> list[str]:
     return _group_reasons(before, after) if after else [REMOVED]
 
 
-def _reconcile_entries(root: Path, old, new, breaking):
+def _reconcile_entries(root: Path, entries, old, new, breaking):
     """Keep entries in step with signatures that changed again.
 
     An entry describes a break from the signature it first recorded, its
@@ -663,21 +644,20 @@ def _reconcile_entries(root: Path, old, new, breaking):
     re-added signatures as breaks: {key: (before, after, reasons)}.
     """
     dropped, refreshed, readded = [], [], {}
-    for key in sorted(old.keys() | new.keys()):
+    for key, (path, entry) in sorted(entries.items()):
         before_now, now = old.get(key, []), new.get(key, [])
-        entry = _read_entry(root, key) if before_now != now else None
-        if entry is None or "before" not in entry:
+        if before_now == now or "before" not in entry:
             continue
         reasons = _reasons_since(entry["before"], now)
         if not reasons:
-            _entry_path(root, key).unlink()
+            (root / path).unlink()
             dropped.append(key)
         elif not before_now:
             if entry.get("after") != now:
                 readded[key] = (entry["before"], now, reasons)
         elif key not in breaking and entry.get("after") == before_now:
             _write_entry(
-                root,
+                root / path,
                 key,
                 {
                     **entry,
@@ -690,25 +670,14 @@ def _reconcile_entries(root: Path, old, new, breaking):
     return dropped, refreshed, readded
 
 
-def _breaks(recorded: list[str], current: list[str]):
-    """{key: (before, after, reasons)} for each break between two snapshots."""
-    breaking, _, removed, _ = compare(recorded, current)
-    old, new = _group(recorded), _group(current)
-    found = {key: (old[key], new[key], reasons) for key, reasons in breaking.items()}
-    for key in removed:
-        found[key] = (old[key], [], [REMOVED])
-    return dict(sorted(found.items()))
-
-
-def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
+def _check_entries(root: Path, entries, breaks, *, write_templates: bool) -> list[str]:
     """Paths of entries still to fill in; writes or refreshes templates if asked."""
     pending = []
     for key, (before, after, reasons) in breaks.items():
-        entry = _read_entry(root, key)
+        path, entry = entries.get(key, (ENTRIES / f"+{key}.breaking.md", None))
         problem = _entry_problem(entry, after)
         if problem is None:
             continue
-        path = _entry_path(root, key).relative_to(root)
         if not pending:
             print()
         print(f"  {key} {problem}: {path}")
@@ -722,7 +691,7 @@ def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
             first = entry.get("before", before) if entry else before
             reasons = _reasons_since(first, after) if entry else reasons
             _write_entry(
-                root,
+                root / path,
                 key,
                 {
                     "cases": _cases(reasons),
@@ -746,33 +715,15 @@ def _git_show(root: Path, ref: str, path: Path) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def _base_entries(root: Path, base: str) -> dict[str, tuple[str, str]]:
-    """{signature: (name, text)} of the entries at ``base``."""
-    names = subprocess.run(
-        ["git", "ls-tree", "--name-only", base, f"{ENTRIES.as_posix()}/"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
-    found = {}
-    for name in names:
-        if not name.endswith(".breaking.md"):
-            continue
-        text = _git_show(root, base, Path(name))
-        key = _parse_entry(text or "", f"{base}:{name}").get("signature")
-        if key is not None:
-            found[key] = (f"{base}:{name}", text)
-    return found
-
-
-def _changed_entries(root: Path, base: str) -> dict[str, str]:
-    """{key: path} of entries added or changed since ``base``."""
-    names = subprocess.run(
+def _changed_paths(root: Path, base: str) -> set[Path]:
+    """Paths added or changed since ``base``."""
+    names = subprocess.check_output(
         # Without --no-renames, git pairs a deleted entry with a similar new
         # one and reports a rename, which the filter would skip.
         [
             "git",
             "diff",
+            "-z",
             "--name-only",
             "--no-renames",
             "--diff-filter=AM",
@@ -781,17 +732,9 @@ def _changed_entries(root: Path, base: str) -> dict[str, str]:
             str(ENTRIES),
         ],
         cwd=root,
-        check=True,
-        capture_output=True,
         text=True,
-    ).stdout.split()
-    found = {}
-    for name in names:
-        if name.endswith(".breaking.md"):
-            key = _parse_entry((root / name).read_text(), name).get("signature")
-            if key is not None:
-                found[key] = name
-    return found
+    )
+    return {Path(name) for name in names.split("\0") if name}
 
 
 def _check_base(root: Path, base: str) -> int:
@@ -801,24 +744,30 @@ def _check_base(root: Path, base: str) -> int:
     if shown is None:
         print(f"{SNAPSHOT} does not exist at {base}; nothing to compare.")
         return 0
-    recorded = [
-        line for line in shown.splitlines() if line.strip() and not line.startswith("#")
-    ]
-    breaks = _breaks(recorded, read_snapshot(root))
-    # A break that restores the signature an entry at base was written for
-    # reverts that break; deleting the entry is the whole migration.
-    at_base = _base_entries(root, base)
-    for key, (_, after, _) in list(breaks.items()):
-        if key not in at_base or _read_entry(root, key) is not None:
+    old, new = _group(_snapshot_lines(shown)), _group(read_snapshot(root))
+    breaks, _, _ = compare(old, new)
+    entries = _entries(root)
+    # For a pending migration, compare against the last release. A later
+    # compatible edit refreshes the entry and a full revert deletes it.
+    for key, (_, entry) in _entries(root, base).items():
+        if old.get(key) == new.get(key) or "before" not in entry:
             continue
-        entry = _parse_entry(at_base[key][1], at_base[key][0])
-        if "before" in entry and not _reasons_since(entry["before"], after):
-            del breaks[key]
-    stale = {k: p for k, p in _changed_entries(root, base).items() if k not in breaks}
+        after = new.get(key, [])
+        reasons = _reasons_since(entry["before"], after)
+        if reasons:
+            breaks[key] = (entry["before"], after, reasons)
+        elif key not in entries:
+            breaks.pop(key, None)
+    changed = _changed_paths(root, base)
+    stale = {
+        key: path
+        for key, (path, _) in entries.items()
+        if key not in breaks and path in changed
+    }
     failed = False
     if breaks:
         print(f"Breaking changes to public signatures since {base}:", end="")
-        pending = _check_entries(root, breaks, write_templates=False)
+        pending = _check_entries(root, entries, breaks, write_templates=False)
         if pending:
             print(
                 f"\n{len(pending)} break(s) since {base} lack a complete migration "
@@ -869,11 +818,10 @@ def main(argv: list[str] | None = None) -> int:
 def _check_working_tree(root: Path, *, update: bool) -> int:
     """The pre-commit check: compare the source with SNAPSHOT."""
     current = collect_signatures(root)
-    recorded = read_snapshot(root)
-    breaks = _breaks(recorded, current)
-    _, extended, _, added = compare(recorded, current)
-    old, new = _group(recorded), _group(current)
-    dropped, refreshed, readded = _reconcile_entries(root, old, new, breaks)
+    old, new = _group(read_snapshot(root)), _group(current)
+    breaks, extended, added = compare(old, new)
+    entries = _entries(root)
+    dropped, refreshed, readded = _reconcile_entries(root, entries, old, new, breaks)
     reverted = [key for key in dropped if key in breaks]
     for key in reverted:
         del breaks[key]
@@ -883,7 +831,7 @@ def _check_working_tree(root: Path, *, update: bool) -> int:
     for key, (before, after, reasons) in breaks.items():
         _show("changed" if after else "removed", key, before, after, reasons)
     if breaks:
-        pending = _check_entries(root, breaks, write_templates=True)
+        pending = _check_entries(root, entries, breaks, write_templates=True)
         if pending:
             print(
                 f"\n{len(pending)} breaking change(s) need a migration entry. "
@@ -898,7 +846,7 @@ def _check_working_tree(root: Path, *, update: bool) -> int:
     for key in dropped:
         print(f"deleted the migration entry of restored {key}")
     for key in refreshed:
-        path = _entry_path(root, key).relative_to(root)
+        path = entries[key][0]
         print(f"refreshed the migration entry of {key}: {path}")
     if update:
         write_snapshot(root, current)

@@ -46,10 +46,8 @@ jobs:
       - name: Enforce every checked API style rule
         run: python scripts/check_api_style.py
 
-      - name: Check that public signatures stay compatible with the snapshot
-        run: |
-          python -m pytest -o addopts= scripts/test_check_api_signatures.py
-          python scripts/check_api_signatures.py
+      - name: Test the public signature checker
+        run: python -m pytest -o addopts= scripts/test_check_api_signatures.py
 
       - name: Check that breaking signature changes have migration entries
         if: github.event_name == 'pull_request'
