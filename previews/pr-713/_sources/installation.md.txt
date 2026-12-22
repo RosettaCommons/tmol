@@ -1,7 +1,10 @@
 # Installation
 
-Install TMol from PyPI in a virtual environment. Choose CPU support or a CUDA
-backend matching your PyTorch installation:
+For JAX alone or alongside PyTorch, follow the [JAX source build guide](jax.md#install).
+Both frontends use the same version of `tmol-core`.
+
+For PyTorch, choose the wheel for your device and install it in a virtual
+environment:
 
 | Use | Install |
 | --- | --- |
@@ -20,7 +23,7 @@ packages.
 ## Requirements
 
 - Python 3.12–3.14 and PyTorch 2.11 or newer.
-- AtomWorks 3.1 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.
+- AtomWorks 3.1.2 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.
 - Linux `x86_64` or `aarch64` with glibc 2.28 or newer, or Apple Silicon with
   macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
   Windows users can use Linux through WSL2.
@@ -28,8 +31,7 @@ packages.
   CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
   [driver compatibility](#cuda-driver-errors).
 
-TMol 1.0 requires Python 3.12+ for AtomWorks 3.1. TMol 0.3.0
-remains available for Python 3.11 with AtomWorks 3.0 and Biotite 1.6.
+For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.
 
 Pip selects the wheel for your Python version and platform. Wheel installation
 needs no compiler or local CUDA toolkit (`nvcc`). Add `--only-binary=:all:` to
@@ -80,13 +82,18 @@ print("TMol CUDA operators:", tmol.has_cuda())
 print("GPU available:", torch.cuda.is_available())
 ```
 
-For CPU execution, use `torch.device("cpu")`. On Apple silicon this is also
-the device to use: poses stay on the CPU, and the most expensive operations --
-the pairwise score terms, the packer's interaction graph, and simulated
-annealing -- run on the GPU automatically, with their inputs copied over as
-needed. Set `TMOL_MPS_OFFLOAD=0` to keep everything on the CPU. Do not place
-poses on `torch.device("mps")`. For GPU execution with CUDA, both CUDA
-checks must be true. Applications that require a GPU should fail explicitly:
+Use `torch.device("cpu")` for CPU execution, including on Apple silicon.
+TMol automatically runs selected pair energies, the packer's interaction
+graph and simulated annealing on Metal when available. Poses, coordinates
+and returned scores stay on the CPU.
+
+Float64 coordinates, gradients with respect to score weights and gradients
+through sparse rotamer scores use the CPU scorer. If you also need hooks
+or edits on a rendered Metal term, set `TMOL_MPS_OFFLOAD=0` before rendering
+and apply them to the CPU term. See {doc}`Scoring </user_guide/scoring>`.
+
+For GPU execution with CUDA, both CUDA checks must be true. Applications
+that require a GPU should fail explicitly:
 
 ```python
 if not (tmol.has_cuda() and torch.cuda.is_available()):
@@ -143,11 +150,15 @@ fixtures automatically.
 
 Source builds require PyTorch 2.14+ **build headers**, a C++17 compiler, CMake,
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
-From a repository checkout, build the CPU package with:
+A direct Git URL installs only the root project and asks the package index
+for its dependencies. For unreleased changes, build the matching `tmol-core`
+wheel from the checkout and pass it to pip alongside the root project. If
+`dist/core` contains several versions, use the new wheel's exact filename.
 
 ```bash
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e .
+python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e .
 ```
 
 Build optional GPU operators with a CUDA toolkit of the requested major and
@@ -162,6 +173,19 @@ python -m pip install --no-build-isolation ./packages/cu12
 The toolkit minor need not match PyTorch's CUDA minor. See
 {doc}`Development <user_guide/development>` for compiler requirements,
 test extensions, JIT compilation, and build flags.
+
+### Refresh the core wheel
+
+`-e .` makes `tmol` editable. Outside the checkout, Python loads `tmol-core`
+from its installed wheel. After you edit `tmol_core/` or switch branches,
+pip can keep an older build with the same version. To replace just that
+wheel in an existing environment, run these commands from the checkout:
+
+```bash
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --force-reinstall --no-deps dist/core/tmol_core-*.whl
+python -m pip check
+```
 
 <span id="linux-runtime-notes"></span>
 
@@ -203,12 +227,3 @@ or a recent container image. A source build against your system libraries is
 another option; follow the build instructions above. JIT development also needs
 a source checkout and build tools; setting an environment variable alone does
 not repair an installed wheel.
-
-## Known structure-input limitation
-
-With AtomWorks 3.1.0, legacy LCC nucleotide inputs using mixed phosphate atom
-names can fail coordinate completion. A changed dictionary leaving-oxygen
-designation can also affect linked LCC chemistry. These upstream fixes are
-pending; the corresponding regression is tracked as an expected failure.
-For affected structures, supply validated component parameters through
-`params_files` rather than renaming or deleting atoms to force preparation.

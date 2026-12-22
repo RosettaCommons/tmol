@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
@@ -318,6 +332,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -472,8 +500,10 @@
                   
   <section id="installation">
 <h1>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h1>
-<p>Install TMol from PyPI in a virtual environment. Choose CPU support or a CUDA
-backend matching your PyTorch installation:</p>
+<p>For JAX alone or alongside PyTorch, follow the <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX source build guide</span></a>.
+Both frontends use the same version of <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>.</p>
+<p>For PyTorch, choose the wheel for your device and install it in a virtual
+environment:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Use</p></th>
@@ -503,7 +533,7 @@ packages.</p>
 <h2>Requirements<a class="headerlink" href="#requirements" title="Link to this heading">#</a></h2>
 <ul class="simple">
 <li><p>Python 3.12–3.14 and PyTorch 2.11 or newer.</p></li>
-<li><p>AtomWorks 3.1 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.</p></li>
+<li><p>AtomWorks 3.1.2 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.</p></li>
 <li><p>Linux <code class="docutils literal notranslate"><span class="pre">x86_64</span></code> or <code class="docutils literal notranslate"><span class="pre">aarch64</span></code> with glibc 2.28 or newer, or Apple Silicon with
 macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
 Windows users can use Linux through WSL2.</p></li>
@@ -511,8 +541,7 @@ Windows users can use Linux through WSL2.</p></li>
 CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
 <a class="reference internal" href="#cuda-driver-errors"><span class="std std-ref">driver compatibility</span></a>.</p></li>
 </ul>
-<p>TMol 1.0 requires Python 3.12+ for AtomWorks 3.1. TMol 0.3.0
-remains available for Python 3.11 with AtomWorks 3.0 and Biotite 1.6.</p>
+<p>For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.</p>
 <p>Pip selects the wheel for your Python version and platform. Wheel installation
 needs no compiler or local CUDA toolkit (<code class="docutils literal notranslate"><span class="pre">nvcc</span></code>). Add <code class="docutils literal notranslate"><span class="pre">--only-binary=:all:</span></code> to
 an install command if you want it to fail rather than build any dependency
@@ -556,13 +585,16 @@ select the TMol backend. TMol selects operators using PyTorch’s CUDA major.</p
 <span class="nb">print</span><span class="p">(</span><span class="s2">"GPU available:"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">())</span>
 </pre></div>
 </div>
-<p>For CPU execution, use <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;cpu&quot;)</span></code>. On Apple silicon this is also
-the device to use: poses stay on the CPU, and the most expensive operations –
-the pairwise score terms, the packer’s interaction graph, and simulated
-annealing – run on the GPU automatically, with their inputs copied over as
-needed. Set <code class="docutils literal notranslate"><span class="pre">TMOL_MPS_OFFLOAD=0</span></code> to keep everything on the CPU. Do not place
-poses on <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;mps&quot;)</span></code>. For GPU execution with CUDA, both CUDA
-checks must be true. Applications that require a GPU should fail explicitly:</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;cpu&quot;)</span></code> for CPU execution, including on Apple silicon.
+TMol automatically runs selected pair energies, the packer’s interaction
+graph and simulated annealing on Metal when available. Poses, coordinates
+and returned scores stay on the CPU.</p>
+<p>Float64 coordinates, gradients with respect to score weights and gradients
+through sparse rotamer scores use the CPU scorer. If you also need hooks
+or edits on a rendered Metal term, set <code class="docutils literal notranslate"><span class="pre">TMOL_MPS_OFFLOAD=0</span></code> before rendering
+and apply them to the CPU term. See <a class="reference internal" href="user_guide/scoring.html"><span class="doc">Scoring</span></a>.</p>
+<p>For GPU execution with CUDA, both CUDA checks must be true. Applications
+that require a GPU should fail explicitly:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()):</span>
     <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"Install matching TMol/PyTorch CUDA packages and check GPU access"</span><span class="p">)</span>
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">)</span>
@@ -611,9 +643,13 @@ fixtures automatically.</p>
 <h2>Build from source<a class="headerlink" href="#build-from-source" title="Link to this heading">#</a></h2>
 <p>Source builds require PyTorch 2.14+ <strong>build headers</strong>, a C++17 compiler, CMake,
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
-From a repository checkout, build the CPU package with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"torch&gt;=2.14"</span><span class="w"> </span><span class="s2">"scikit-build-core&gt;=0.10"</span><span class="w"> </span><span class="s2">"cmake&gt;=3.24,&lt;4"</span><span class="w"> </span><span class="s2">"pybind11&gt;=2.12"</span><span class="w"> </span>ninja<span class="w"> </span>packaging
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>-e<span class="w"> </span>.
+A direct Git URL installs only the root project and asks the package index
+for its dependencies. For unreleased changes, build the matching <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>
+wheel from the checkout and pass it to pip alongside the root project. If
+<code class="docutils literal notranslate"><span class="pre">dist/core</span></code> contains several versions, use the new wheel’s exact filename.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"torch&gt;=2.14"</span><span class="w"> </span><span class="s2">"scikit-build-core&gt;=0.10"</span><span class="w"> </span><span class="s2">"cmake&gt;=3.24,&lt;4"</span><span class="w"> </span><span class="s2">"pybind11&gt;=2.12"</span><span class="w"> </span>ninja<span class="w"> </span>packaging<span class="w"> </span>build
+python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>core<span class="w"> </span>--outdir<span class="w"> </span>dist/core
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>dist/core/tmol_core-*.whl<span class="w"> </span>-e<span class="w"> </span>.
 </pre></div>
 </div>
 <p>Build optional GPU operators with a CUDA toolkit of the requested major and
@@ -626,7 +662,19 @@ python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </sp
 <p>The toolkit minor need not match PyTorch’s CUDA minor. See
 <a class="reference internal" href="user_guide/development.html"><span class="doc">Development</span></a> for compiler requirements,
 test extensions, JIT compilation, and build flags.</p>
+<section id="refresh-the-core-wheel">
+<h3>Refresh the core wheel<a class="headerlink" href="#refresh-the-core-wheel" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">.</span></code> makes <code class="docutils literal notranslate"><span class="pre">tmol</span></code> editable. Outside the checkout, Python loads <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code>
+from its installed wheel. After you edit <code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code> or switch branches,
+pip can keep an older build with the same version. To replace just that
+wheel in an existing environment, run these commands from the checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>core<span class="w"> </span>--outdir<span class="w"> </span>dist/core
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--force-reinstall<span class="w"> </span>--no-deps<span class="w"> </span>dist/core/tmol_core-*.whl
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>check
+</pre></div>
+</div>
 <p><span id="linux-runtime-notes"></span></p>
+</section>
 </section>
 <section id="troubleshooting">
 <h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading">#</a></h2>
@@ -665,15 +713,6 @@ another option; follow the build instructions above. JIT development also needs
 a source checkout and build tools; setting an environment variable alone does
 not repair an installed wheel.</p>
 </section>
-</section>
-<section id="known-structure-input-limitation">
-<h2>Known structure-input limitation<a class="headerlink" href="#known-structure-input-limitation" title="Link to this heading">#</a></h2>
-<p>With AtomWorks 3.1.0, legacy LCC nucleotide inputs using mixed phosphate atom
-names can fail coordinate completion. A changed dictionary leaving-oxygen
-designation can also affect linked LCC chemistry. These upstream fixes are
-pending; the corresponding regression is tracked as an expected failure.
-For affected structures, supply validated component parameters through
-<code class="docutils literal notranslate"><span class="pre">params_files</span></code> rather than renaming or deleting atoms to force preparation.</p>
 </section>
 </section>
 
@@ -805,14 +844,16 @@ For affected structures, supply validated component parameters through
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#upgrade-or-change-backends">Upgrade or change backends</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#use-tmol-in-another-package">Use TMol in another package</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#google-colab-and-notebooks">Google Colab and notebooks</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#build-from-source">Build from source</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#build-from-source">Build from source</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#refresh-the-core-wheel">Refresh the core wheel</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-driver-errors">CUDA driver errors</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#linux-arm64-dependency-metadata">Linux ARM64 dependency metadata</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#c-runtime-errors">C++ runtime errors</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-structure-input-limitation">Known structure-input limitation</a></li>
 </ul>
   </nav></div>
 

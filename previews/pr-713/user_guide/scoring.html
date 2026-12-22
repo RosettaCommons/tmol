@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../contributor_guide.html">
     Contributing
@@ -323,6 +337,20 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
   </a>
@@ -435,6 +463,7 @@
 <li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/packing.html">Packing</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/prepared_opth.html">Reusing OptH preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../workflows/tensor_energy.html">Fixed-topology energy batches</a></li>
 <li class="toctree-l2"><a class="reference internal" href="optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ligands.html">Ligand Preparation</a></li>
@@ -531,12 +560,28 @@
 </pre></div>
 </div>
 <p>Reuse the scorer while coordinates change. Render a new one after changing
-block types, connectivity, or batch layout. To calculate coordinate gradients:</p>
+block types, connectivity, atom offsets or batch layout. Scorers accept
+dense or sparse bond distances and copy NumPy topology arrays at render time.
+Set score options and edit parameters before rendering. Rendering again
+applies the new settings while existing scorers keep their original pair
+parameters. Each scorer has its own weights. To change them in place, use
+<code class="docutils literal notranslate"><span class="pre">scorer.weights.copy_(new_weights)</span></code> under <code class="docutils literal notranslate"><span class="pre">torch.no_grad()</span></code>. Assigning a
+tensor created in <code class="docutils literal notranslate"><span class="pre">torch.inference_mode()</span></code> copies it so the scorer can
+track further edits and compute coordinate gradients.</p>
+<p>If you plan to differentiate later, create the pose outside
+<code class="docutils literal notranslate"><span class="pre">torch.inference_mode()</span></code>. You can render and evaluate the scorer under
+inference mode, then use fresh coordinates with gradients enabled:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">score</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
 <span class="n">score</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
+<p>For gradients with respect to the rendered weights, call
+<code class="docutils literal notranslate"><span class="pre">scorer.weights.requires_grad_(True)</span></code> before scoring. On Apple silicon,
+TMol uses the original CPU scorer for these gradients, for float64 input
+and for differentiable rotamer scoring. If you attach a hook or edit a
+parameter on a Metal term, those CPU calls raise an error. Set
+<code class="docutils literal notranslate"><span class="pre">TMOL_MPS_OFFLOAD=0</span></code> before rendering to use the same CPU term throughout.</p>
 <section id="cpu-batch-throughput">
 <h2>CPU batch throughput<a class="headerlink" href="#cpu-batch-throughput" title="Link to this heading">#</a></h2>
 <p>Whole-pose CPU scoring follows PyTorch’s process-wide intra-op thread budget.

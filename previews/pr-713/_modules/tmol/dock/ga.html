@@ -167,22 +167,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -194,6 +194,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
@@ -313,6 +327,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -504,12 +532,12 @@
     <span class="n">ScoringBackend</span><span class="p">,</span>
     <span class="n">variant_docking_dofs</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._metal_coordination</span><span class="w"> </span><span class="kn">import</span> <span class="n">redetect_metal_coordination</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._move_map</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinimizerMap</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_construction</span><span class="w"> </span><span class="kn">import</span> <span class="n">redetect_metal_coordination</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinimizerMap</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackKinematicsModule</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack_builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackBuilder</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">_is_metal_cluster</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackBuilder</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">_is_metal_cluster</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._metal_context</span><span class="w"> </span><span class="kn">import</span> <span class="n">_max_metal_donor_distance</span><span class="p">,</span> <span class="n">released_ligand</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">metal_blocks</span><span class="p">,</span> <span class="n">repeat_pose_stack</span><span class="p">,</span> <span class="n">replace_poses</span><span class="p">,</span> <span class="n">select_poses</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore._movable</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>

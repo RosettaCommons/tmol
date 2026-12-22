@@ -167,22 +167,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -194,6 +194,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
@@ -313,6 +327,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -452,605 +480,46 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.pose._packed_block_types</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
+<span></span><span class="sd">"""Torch-default binding of unified :class:`PackedBlockTypes`."""</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">ClassVar</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">attrs</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical._constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">MAX_PATHS_FROM_CONNECTION</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="n">ResidueTypeSet</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._patched_chemdb</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
-
-<span class="c1"># The per-block connection capacity of the ljlk, elec, hbond and lk_ball</span>
-<span class="c1"># kernels' shared-memory tiles (MAX_N_CONN in their .hh files).</span>
-<span class="n">MAX_N_CONN</span> <span class="o">=</span> <span class="mi">12</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+    <span class="n">MAX_N_CONN</span><span class="p">,</span>
+    <span class="n">PackedBlockTypes</span> <span class="k">as</span> <span class="n">_CorePackedBlockTypes</span><span class="p">,</span>
+    <span class="n">_annotate_packed_block_types_w_conjugation_conns</span><span class="p">,</span>
+    <span class="n">_annotate_packed_block_types_w_dslf_conn_inds</span><span class="p">,</span>
+    <span class="n">_annotate_packed_block_types_w_kinematic_conns</span><span class="p">,</span>
+<span class="p">)</span>
 
 
 <div class="viewcode-block" id="PackedBlockTypes">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes">[docs]</a>
-<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">PackedBlockTypes</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""A class to aggregate the properties for a collection of residue types.</span>
+<span class="nd">@attrs</span><span class="o">.</span><span class="n">define</span><span class="p">(</span><span class="n">slots</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">PackedBlockTypes</span><span class="p">(</span><span class="n">_CorePackedBlockTypes</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Ordered residue types and their atom, bond and torsion tables on one device.</span>
 
-<span class="sd">    The PackedBlockTypes object holds an ordered set of residue types</span>
-<span class="sd">    (specifically, RefinedResidueTypes); once constructed, this order will not</span>
-<span class="sd">    change, so residue types may be referred to by index within this object.</span>
-
-<span class="sd">    Score terms cache derived tensors on this object to share annotation work</span>
-<span class="sd">    across poses with the same ordered residue types. Topology annotations can</span>
-<span class="sd">    be reused for the object's lifetime. Parameter-dependent annotations must</span>
-<span class="sd">    also identify their chemical/scoring sources, settings and tensor device;</span>
-<span class="sd">    the presence of an attribute alone does not establish a valid cache hit.</span>
-<span class="sd">    Keep historical configurations bounded, and let rendered scoring modules</span>
-<span class="sd">    capture their requested annotation tensors instead of reading whichever</span>
-<span class="sd">    configuration happens to be stored here during a later forward call.</span>
-
-<span class="sd">    Annotation process:</span>
-<span class="sd">    There are three steps to the annotation process. 1) Terms</span>
-<span class="sd">    annotate individual block types, 2) terms aggregate (concattenate)</span>
-<span class="sd">    annotations of the individual block types for the packed_block_type,</span>
-<span class="sd">    and 3) terms retrieve their annotations. 1) Typically, score terms will</span>
-<span class="sd">    create one annotation for each of the RefinedResidueType objects that the</span>
-<span class="sd">    PackedBlockTypes object holds in their method named "setup_block_type,"</span>
-<span class="sd">    and cache these annotations on each RefinedResiduetype. The idiom we use</span>
-<span class="sd">    is for these residue-type annotations to be held in numpy arrays (on the</span>
-<span class="sd">    CPU). 2) The terms will then aggregate the annotations for each of the</span>
-<span class="sd">    individual residue types into a single torch Tensor, one tensor for each</span>
-<span class="sd">    property (or property group) the term needs, in their method named</span>
-<span class="sd">    "setup_packed_block_types"; the idiom is for these annotations to be moved</span>
-<span class="sd">    to the PackedBlockType's device in this step. 3) Finally, each term will</span>
-<span class="sd">    retrieve the cached annotations from the PackedBlockType in their</span>
-<span class="sd">    "render_whole_pose_scoring_module" method.</span>
+<span class="sd">    A pose's block type indices refer to entries in ``active_block_types``.</span>
+<span class="sd">    Use ``from_restype_list`` to pack a new palette. It preserves the input</span>
+<span class="sd">    order and requires unique residue type names. Changing the original list</span>
+<span class="sd">    later leaves the palette and its tables intact.</span>
 <span class="sd">    """</span>
 
-    <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span>
-    <span class="n">restype_set</span><span class="p">:</span> <span class="n">ResidueTypeSet</span>
-    <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">]</span>
-    <span class="n">restype_index</span><span class="p">:</span> <span class="n">pandas</span><span class="o">.</span><span class="n">Index</span>
-
-    <span class="n">max_n_atoms</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">n_atoms</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>  <span class="c1"># dim: n_types</span>
-    <span class="n">atom_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">uint8</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types x max_n_atoms</span>
-    <span class="n">atom_is_hydrogen</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types x max_n_atoms</span>
-
-    <span class="n">atom_downstream_of_conn</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
-
-    <span class="n">atom_paths_from_conn</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="n">MAX_PATHS_FROM_CONNECTION</span><span class="p">,</span> <span class="mi">3</span><span class="p">]</span>
-
-    <span class="n">max_n_torsions</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">n_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>  <span class="c1"># dim: n_types x max_n_tors</span>
-    <span class="n">torsion_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">uint8</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types, max_n_tors</span>
-    <span class="c1"># unresolved atom ids for all named torsions in the block types</span>
-    <span class="n">torsion_uaids</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">3</span><span class="p">]</span>
-    <span class="n">is_torsion_mc</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types, max_n_tors</span>
-    <span class="n">n_mc_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>  <span class="c1"># dim: n_types</span>
-    <span class="n">mc_torsion_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">uint8</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types, max_n_mc_tors</span>
-    <span class="n">mc_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">n_sc_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>  <span class="c1"># dim: n_types</span>
-    <span class="n">sc_torsion_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">uint8</span><span class="p">][:,</span> <span class="p">:]</span>  <span class="c1"># dim: n_types, max_n_sc_tors</span>
-    <span class="n">sc_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">which_mcsc_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
-
-    <span class="n">max_n_bonds</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">n_bonds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-    <span class="n">bond_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="c1"># the symmetric / redundant list of bonds</span>
-    <span class="c1"># indexed by n_types x max_n_bonds x 2</span>
-    <span class="c1"># where the last dimension is</span>
-    <span class="c1"># 0: atom1-ind</span>
-    <span class="c1"># 1: atom2-ind</span>
-    <span class="n">bond_indices</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">2</span><span class="p">]</span>
-
-    <span class="n">max_n_conn</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">n_conn</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-    <span class="n">conn_is_real</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">conn_atom</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:]</span>
-
-    <span class="n">down_conn_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-    <span class="n">up_conn_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-    <span class="n">polymeric_conn_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="mi">2</span><span class="p">]</span>
-
-    <span class="n">default_jump_connection_atom_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:]</span>
-
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">__attrs_post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">(</span>
-            <span class="p">(</span><span class="s2">"device"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"n_atoms"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
-        <span class="p">)</span>
-
-<div class="viewcode-block" id="PackedBlockTypes.to">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes.to">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PackedBlockTypes"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""This PackedBlockTypes on ``device``, repacked if it is not there already.</span>
-
-<span class="sd">        Repacking drops score-term annotations; terms re-attach their own on</span>
-<span class="sd">        first use.</span>
-<span class="sd">        """</span>
-        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span>
-        <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">restype_set</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span></div>
-
-
-    <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">n_types</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
-
-<div class="viewcode-block" id="PackedBlockTypes.from_restype_list">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes.from_restype_list">[docs]</a>
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_restype_list</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
-        <span class="n">restype_set</span><span class="p">:</span> <span class="n">ResidueTypeSet</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PackedBlockTypes"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Pack residue-type metadata onto a concrete torch device.</span>
-
-<span class="sd">        Args:</span>
-<span class="sd">            chem_db: Chemical database shared by the residue types.</span>
-<span class="sd">            restype_set: Source residue-type collection.</span>
-<span class="sd">            active_block_types: Ordered residue types to pack.</span>
-<span class="sd">            device: Target device. An unindexed CUDA device resolves to the</span>
-<span class="sd">                current CUDA device.</span>
-
-<span class="sd">        Returns:</span>
-<span class="sd">            Packed residue-type tensors and their concrete device metadata.</span>
-
-<span class="sd">        Raises:</span>
-<span class="sd">            ValueError: If a residue type has more than ``MAX_N_CONN`` connections.</span>
-<span class="sd">        """</span>
-        <span class="n">overfull</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">bt</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span><span class="si">}</span><span class="s2">)"</span>
-            <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span>
-            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">MAX_N_CONN</span>
-        <span class="p">]</span>
-        <span class="k">if</span> <span class="n">overfull</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Residue types exceed the </span><span class="si">{</span><span class="n">MAX_N_CONN</span><span class="si">}</span><span class="s2"> connections the scoring "</span>
-                <span class="sa">f</span><span class="s2">"kernels hold per block: </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">overfull</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">max_n_atoms</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">count_max_n_atoms</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">)</span>
-        <span class="n">n_atoms</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">count_n_atoms</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">atom_is_real</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">determine_real_atoms</span><span class="p">(</span><span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">atom_is_hydrogen</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">determine_h_atoms</span><span class="p">(</span>
-            <span class="n">chem_db</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">restype_index</span> <span class="o">=</span> <span class="n">pandas</span><span class="o">.</span><span class="n">Index</span><span class="p">([</span><span class="n">restype</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">restype</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">])</span>
-        <span class="n">atom_downstream_of_conn</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_atom_downstream_of_conn</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">atom_paths_from_conn</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_atom_paths_from_conn</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">n_torsions</span><span class="p">,</span> <span class="n">torsion_is_real</span><span class="p">,</span> <span class="n">torsion_uaids</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_torsion_uaids</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">is_torsion_mc</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_is_torsion_mcs</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">n_mc_torsions</span><span class="p">,</span> <span class="n">mc_torsion_is_real</span><span class="p">,</span> <span class="n">mc_torsions</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_mc_torsion_inds</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">n_sc_torsions</span><span class="p">,</span> <span class="n">sc_torsion_is_real</span><span class="p">,</span> <span class="n">sc_torsions</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_sc_torsion_inds</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">which_mcsc_torsions</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_mcsc_torsion_inds</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">n_bonds</span><span class="p">,</span> <span class="n">bond_is_real</span><span class="p">,</span> <span class="n">bond_indices</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_bond_indices</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">n_conn</span><span class="p">,</span> <span class="n">conn_is_real</span><span class="p">,</span> <span class="n">conn_atom</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_conn_indices</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">down_conn_inds</span><span class="p">,</span> <span class="n">up_conn_inds</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_polymeric_connections</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">def_jumpconn_inds</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">join_default_jump_connection_atom_inds</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-
-        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
-            <span class="n">chem_db</span><span class="o">=</span><span class="n">chem_db</span><span class="p">,</span>
-            <span class="n">restype_set</span><span class="o">=</span><span class="n">restype_set</span><span class="p">,</span>
-            <span class="n">active_block_types</span><span class="o">=</span><span class="n">active_block_types</span><span class="p">,</span>
-            <span class="n">restype_index</span><span class="o">=</span><span class="n">restype_index</span><span class="p">,</span>
-            <span class="n">max_n_atoms</span><span class="o">=</span><span class="n">max_n_atoms</span><span class="p">,</span>
-            <span class="n">n_atoms</span><span class="o">=</span><span class="n">n_atoms</span><span class="p">,</span>
-            <span class="n">atom_is_real</span><span class="o">=</span><span class="n">atom_is_real</span><span class="p">,</span>
-            <span class="n">atom_is_hydrogen</span><span class="o">=</span><span class="n">atom_is_hydrogen</span><span class="p">,</span>
-            <span class="n">atom_downstream_of_conn</span><span class="o">=</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
-            <span class="n">atom_paths_from_conn</span><span class="o">=</span><span class="n">atom_paths_from_conn</span><span class="p">,</span>
-            <span class="n">max_n_torsions</span><span class="o">=</span><span class="n">torsion_is_real</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-            <span class="n">n_torsions</span><span class="o">=</span><span class="n">n_torsions</span><span class="p">,</span>
-            <span class="n">torsion_is_real</span><span class="o">=</span><span class="n">torsion_is_real</span><span class="p">,</span>
-            <span class="n">torsion_uaids</span><span class="o">=</span><span class="n">torsion_uaids</span><span class="p">,</span>
-            <span class="n">is_torsion_mc</span><span class="o">=</span><span class="n">is_torsion_mc</span><span class="p">,</span>
-            <span class="n">n_mc_torsions</span><span class="o">=</span><span class="n">n_mc_torsions</span><span class="p">,</span>
-            <span class="n">mc_torsion_is_real</span><span class="o">=</span><span class="n">mc_torsion_is_real</span><span class="p">,</span>
-            <span class="n">mc_torsions</span><span class="o">=</span><span class="n">mc_torsions</span><span class="p">,</span>
-            <span class="n">n_sc_torsions</span><span class="o">=</span><span class="n">n_sc_torsions</span><span class="p">,</span>
-            <span class="n">sc_torsion_is_real</span><span class="o">=</span><span class="n">sc_torsion_is_real</span><span class="p">,</span>
-            <span class="n">sc_torsions</span><span class="o">=</span><span class="n">sc_torsions</span><span class="p">,</span>
-            <span class="n">which_mcsc_torsions</span><span class="o">=</span><span class="n">which_mcsc_torsions</span><span class="p">,</span>
-            <span class="n">max_n_bonds</span><span class="o">=</span><span class="n">bond_is_real</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-            <span class="n">n_bonds</span><span class="o">=</span><span class="n">n_bonds</span><span class="p">,</span>
-            <span class="n">bond_is_real</span><span class="o">=</span><span class="n">bond_is_real</span><span class="p">,</span>
-            <span class="n">bond_indices</span><span class="o">=</span><span class="n">bond_indices</span><span class="p">,</span>
-            <span class="n">max_n_conn</span><span class="o">=</span><span class="n">conn_is_real</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-            <span class="n">n_conn</span><span class="o">=</span><span class="n">n_conn</span><span class="p">,</span>
-            <span class="n">conn_is_real</span><span class="o">=</span><span class="n">conn_is_real</span><span class="p">,</span>
-            <span class="n">conn_atom</span><span class="o">=</span><span class="n">conn_atom</span><span class="p">,</span>
-            <span class="n">down_conn_inds</span><span class="o">=</span><span class="n">down_conn_inds</span><span class="p">,</span>
-            <span class="n">up_conn_inds</span><span class="o">=</span><span class="n">up_conn_inds</span><span class="p">,</span>
-            <span class="n">polymeric_conn_inds</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
-                <span class="p">[</span><span class="n">down_conn_inds</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">up_conn_inds</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
-            <span class="p">),</span>
-            <span class="n">default_jump_connection_atom_inds</span><span class="o">=</span><span class="n">def_jumpconn_inds</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span></div>
-
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">count_max_n_atoms</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">max</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">restype</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span> <span class="k">for</span> <span class="n">restype</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">count_n_atoms</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">restype</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span> <span class="k">for</span> <span class="n">restype</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">],</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">determine_real_atoms</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">max_n_atoms</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-        <span class="n">n_atoms</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"n_atoms"</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">))</span>
-        <span class="n">n_types</span> <span class="o">=</span> <span class="n">n_atoms</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span>
-            <span class="mi">0</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">n_types</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">n_atoms</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">determine_h_atoms</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
-        <span class="n">max_n_atoms</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-        <span class="n">n_atoms</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:],</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"n_atoms"</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">))</span>
-        <span class="n">atype_element</span> <span class="o">=</span> <span class="p">{</span><span class="n">atype</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">atype</span><span class="o">.</span><span class="n">element</span> <span class="k">for</span> <span class="n">atype</span> <span class="ow">in</span> <span class="n">chem_db</span><span class="o">.</span><span class="n">atom_types</span><span class="p">}</span>
-        <span class="n">atom_is_hydrogen</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">atype_element</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"H"</span><span class="p">)</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">bt</span><span class="o">.</span><span class="n">atoms</span><span class="p">]</span>
-            <span class="o">+</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">max_n_atoms</span> <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">atoms</span><span class="p">))</span>
-            <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span>
-        <span class="p">]</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">atom_is_hydrogen</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_atom_downstream_of_conn</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">n_restypes</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">)</span>
-        <span class="n">max_n_conn</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">)</span>
-        <span class="n">max_n_atoms</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">)</span>
-        <span class="n">atom_downstream_of_conn</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">n_restypes</span><span class="p">,</span> <span class="n">max_n_conn</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">rt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">):</span>
-            <span class="n">rt_adoc</span> <span class="o">=</span> <span class="n">rt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span>
-            <span class="n">atom_downstream_of_conn</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="p">:</span> <span class="n">rt_adoc</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="p">:</span> <span class="n">rt_adoc</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]]</span> <span class="o">=</span> <span class="n">rt_adoc</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">atom_downstream_of_conn</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_atom_paths_from_conn</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">n_restypes</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">)</span>
-        <span class="n">max_n_conn</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">)</span>
-
-        <span class="n">atom_paths_from_conn</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-            <span class="p">(</span>
-                <span class="n">n_restypes</span><span class="p">,</span>
-                <span class="n">max_n_conn</span><span class="p">,</span>
-                <span class="n">MAX_PATHS_FROM_CONNECTION</span><span class="p">,</span>
-                <span class="mi">3</span><span class="p">,</span>
-            <span class="p">),</span>
-            <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">bt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">):</span>
-            <span class="n">paths</span> <span class="o">=</span> <span class="n">bt</span><span class="o">.</span><span class="n">atom_paths_from_conn</span>
-            <span class="n">atom_paths_from_conn</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)]</span> <span class="o">=</span> <span class="n">paths</span>
-
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">atom_paths_from_conn</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">))</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_join_block_type_attribute</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">,</span>
-        <span class="n">attribute_name</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">,</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-        <span class="nb">sentinel</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span>
-    <span class="p">):</span>
-        <span class="n">arrays</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">numpy</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="n">attribute_name</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span>
-        <span class="p">]</span>
-        <span class="n">n_elements</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">for</span> <span class="n">array</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
-        <span class="p">)</span>
-        <span class="n">joined</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-            <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">arrays</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">n_elements</span><span class="o">.</span><span class="n">max</span><span class="p">()),</span> <span class="o">*</span><span class="n">arrays</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]),</span>
-            <span class="nb">sentinel</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">arrays</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">array</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">arrays</span><span class="p">):</span>
-            <span class="n">joined</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="p">:</span> <span class="n">array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span> <span class="o">=</span> <span class="n">array</span>
-
-        <span class="n">real</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">joined</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]</span> <span class="o">&lt;</span> <span class="n">n_elements</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span>
-        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">array</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">))</span>
-            <span class="k">for</span> <span class="n">array</span> <span class="ow">in</span> <span class="p">(</span><span class="n">n_elements</span><span class="p">,</span> <span class="n">real</span><span class="p">,</span> <span class="n">joined</span><span class="p">)</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_torsion_uaids</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="c1"># unresolved atom ids are three integers:</span>
-        <span class="c1">#  1st integer: an atom index, -1 if the atom is unresolved</span>
-        <span class="c1">#  2nd integer: the connection index for this block that the unresolved atom</span>
-        <span class="c1">#               is on ther other side of, -1 if</span>
-        <span class="c1">#  3rd integer: the number of chemical bonds into the other block that the</span>
-        <span class="c1">#               unresolved atom is found.</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"ordered_torsions"</span><span class="p">,</span> <span class="n">device</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_is_torsion_mcs</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span>
-            <span class="s2">"is_torsion_mc"</span><span class="p">,</span>
-            <span class="n">device</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="nb">sentinel</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
-        <span class="p">)[</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_mc_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"mc_torsions"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_sc_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span><span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"sc_torsions"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_mcsc_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="c1"># only return the joined tensor of mcsc indices, index 2 of the tuple</span>
-        <span class="c1"># returned by join_tensors_and_report_real_entries</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"which_mcsc_torsion"</span><span class="p">,</span> <span class="n">device</span>
-        <span class="p">)[</span><span class="mi">2</span><span class="p">]</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_bond_indices</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"bond_indices"</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_conn_indices</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
-            <span class="n">active_block_types</span><span class="p">,</span>
-            <span class="s2">"ordered_connection_atoms"</span><span class="p">,</span>
-            <span class="n">device</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_polymeric_connections</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="n">down_conn_inds</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">down_connection_ind</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">],</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">up_conn_inds</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">up_connection_ind</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">],</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">down_conn_inds</span><span class="p">,</span> <span class="n">up_conn_inds</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_default_jump_connection_atom_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span>
-        <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">default_jump_connection_atom_index</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">active_block_types</span><span class="p">],</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">inds_for_restypes</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">res_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">]</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">restype_index</span><span class="o">.</span><span class="n">get_indexer</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">residue_type</span> <span class="ow">in</span> <span class="n">res_types</span><span class="p">]</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">cpu</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PackedBlockTypes"</span><span class="p">:</span>
-        <span class="k">def</span><span class="w"> </span><span class="nf">cpu_equiv</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">x</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span> <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="s2">"cpu"</span><span class="p">)</span> <span class="k">else</span> <span class="n">x</span>
-
-        <span class="n">new_inst</span> <span class="o">=</span> <span class="n">PackedBlockTypes</span><span class="p">(</span>
-            <span class="n">chem_db</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span>
-            <span class="n">restype_set</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">restype_set</span><span class="p">,</span>
-            <span class="n">active_block_types</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">),</span>
-            <span class="n">restype_index</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">restype_index</span><span class="p">),</span>
-            <span class="n">max_n_atoms</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">),</span>
-            <span class="n">n_atoms</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">),</span>
-            <span class="n">atom_is_real</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_is_real</span><span class="p">),</span>
-            <span class="n">atom_is_hydrogen</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_is_hydrogen</span><span class="p">),</span>
-            <span class="n">atom_downstream_of_conn</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
-            <span class="n">atom_paths_from_conn</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_paths_from_conn</span><span class="p">),</span>
-            <span class="n">max_n_torsions</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_n_torsions</span><span class="p">),</span>
-            <span class="n">n_torsions</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_torsions</span><span class="p">),</span>
-            <span class="n">torsion_is_real</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">torsion_is_real</span><span class="p">),</span>
-            <span class="n">torsion_uaids</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">torsion_uaids</span><span class="p">),</span>
-            <span class="n">max_n_bonds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_n_bonds</span><span class="p">),</span>
-            <span class="n">n_bonds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_bonds</span><span class="p">),</span>
-            <span class="n">bond_is_real</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">bond_is_real</span><span class="p">),</span>
-            <span class="n">bond_indices</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">bond_indices</span><span class="p">),</span>
-            <span class="n">max_n_conn</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conn_is_real</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span>
-            <span class="n">n_conn</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_conn</span><span class="p">),</span>
-            <span class="n">conn_is_real</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conn_is_real</span><span class="p">),</span>
-            <span class="n">conn_atom</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conn_atom</span><span class="p">),</span>
-            <span class="n">down_conn_inds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">down_conn_inds</span><span class="p">),</span>
-            <span class="n">up_conn_inds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">up_conn_inds</span><span class="p">),</span>
-            <span class="n">polymeric_conn_inds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">polymeric_conn_inds</span><span class="p">),</span>
-            <span class="n">default_jump_connection_atom_inds</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">default_jump_connection_atom_inds</span>
-            <span class="p">),</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">self_key</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">self_key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">new_inst</span><span class="o">.</span><span class="vm">__dict__</span><span class="p">:</span>
-                <span class="nb">setattr</span><span class="p">(</span><span class="n">new_inst</span><span class="p">,</span> <span class="n">self_key</span><span class="p">,</span> <span class="n">cpu_equiv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="p">[</span><span class="n">self_key</span><span class="p">]))</span>
-        <span class="k">return</span> <span class="n">new_inst</span></div>
+    <span class="n">_default_backend</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"torch"</span></div>
 
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types_w_dslf_conn_inds</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Annotate each block type with its disulfide connection index, or -1."""</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"canonical_dslf_conn_ind"</span><span class="p">):</span>
-        <span class="k">return</span>
-    <span class="n">canonical_dslf_conn_ind</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">bt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">):</span>
-        <span class="k">if</span> <span class="s2">"dslf"</span> <span class="ow">in</span> <span class="n">bt</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="p">:</span>
-            <span class="n">canonical_dslf_conn_ind</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">bt</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="p">[</span><span class="s2">"dslf"</span><span class="p">]</span>
-    <span class="n">canonical_dslf_conn_ind</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-        <span class="n">canonical_dslf_conn_ind</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="nb">setattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"canonical_dslf_conn_ind"</span><span class="p">,</span> <span class="n">canonical_dslf_conn_ind</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types_w_kinematic_conns</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Mark, per block type, which connections carry motion between blocks."""</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"kinematic_conn"</span><span class="p">):</span>
-        <span class="k">return</span>
-    <span class="n">kinematic_conn</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">bt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">):</span>
-        <span class="k">for</span> <span class="n">ind</span><span class="p">,</span> <span class="n">conn</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">):</span>
-            <span class="n">kinematic_conn</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">ind</span><span class="p">]</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">kinematic</span>
-    <span class="nb">setattr</span><span class="p">(</span>
-        <span class="n">pbt</span><span class="p">,</span>
-        <span class="s2">"kinematic_conn"</span><span class="p">,</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">kinematic_conn</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types_w_conjugation_conns</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Mark, per block type, which connections are conjugations.</span>
-
-<span class="sd">    A kinematic connection other than the polymer up or down joins a residue to</span>
-<span class="sd">    something other than its own chain: a glycan on a serine, a ligand on a</span>
-<span class="sd">    lysine. Read from the connections themselves, so a generated component and</span>
-<span class="sd">    a patched canonical residue are treated alike.</span>
-<span class="sd">    """</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"conjugation_conn"</span><span class="p">):</span>
-        <span class="k">return</span>
-    <span class="n">_annotate_packed_block_types_w_kinematic_conns</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-    <span class="n">kinematic</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">kinematic_conn</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-
-    <span class="n">conjugation_conn</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">bt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">):</span>
-        <span class="n">polymer</span> <span class="o">=</span> <span class="p">{</span><span class="n">bt</span><span class="o">.</span><span class="n">down_connection_ind</span><span class="p">,</span> <span class="n">bt</span><span class="o">.</span><span class="n">up_connection_ind</span><span class="p">}</span>
-        <span class="k">for</span> <span class="n">ind</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)):</span>
-            <span class="n">conjugation_conn</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">ind</span><span class="p">]</span> <span class="o">=</span> <span class="n">ind</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">polymer</span> <span class="ow">and</span> <span class="n">kinematic</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">ind</span><span class="p">]</span>
-    <span class="nb">setattr</span><span class="p">(</span>
-        <span class="n">pbt</span><span class="p">,</span>
-        <span class="s2">"conjugation_conn"</span><span class="p">,</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">conjugation_conn</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-    <span class="p">)</span>
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="s2">"MAX_N_CONN"</span><span class="p">,</span>
+    <span class="s2">"PackedBlockTypes"</span><span class="p">,</span>
+    <span class="s2">"_annotate_packed_block_types_w_conjugation_conns"</span><span class="p">,</span>
+    <span class="s2">"_annotate_packed_block_types_w_dslf_conn_inds"</span><span class="p">,</span>
+    <span class="s2">"_annotate_packed_block_types_w_kinematic_conns"</span><span class="p">,</span>
+<span class="p">]</span>
 </pre></div>
 
                 </article>

@@ -23,6 +23,10 @@ energies and runs the ordinary annealer. It does not cache hydrogen positions,
 energies, gradients, or a previous winning assignment. Score-function weights
 and annotations continue through the ordinary scoring path.
 
+Create the pose outside `torch.inference_mode()` so its topology tensors can
+track edits. You can then prepare and run the task under `torch.inference_mode()`.
+Dense and sparse bond separations both work.
+
 The pose must keep the original topology tensor objects and their values,
 packed block types, chemical database, bond separations, coordinate shape and
 device. Replacing coordinates is supported. Changing chemistry or batching

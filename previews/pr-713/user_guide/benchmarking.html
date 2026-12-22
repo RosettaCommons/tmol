@@ -57,7 +57,7 @@
     <link rel="icon" href="../_static/favicon.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="Tutorials" href="../examples_index.html" />
+    <link rel="next" title="JAX frontend" href="../jax.html" />
     <link rel="prev" title="Extending TMol" href="../workflows/extending_tmol.html" />
   
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -170,22 +170,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -197,6 +197,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../contributor_guide.html">
     Contributing
@@ -323,6 +337,20 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../terminology.html">
     Glossary
   </a>
@@ -435,6 +463,7 @@
 <li class="toctree-l2"><a class="reference internal" href="scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/packing.html">Packing</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/prepared_opth.html">Reusing OptH preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../workflows/tensor_energy.html">Fixed-topology energy batches</a></li>
 <li class="toctree-l2"><a class="reference internal" href="optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ligands.html">Ligand Preparation</a></li>
@@ -520,6 +549,52 @@ throughput, batch size, and memory use, see <a class="reference internal" href="
 </div>
 <p>The wrapper enables pytest benchmarks, prints a summary, and writes JSON results
 under <code class="docutils literal notranslate"><span class="pre">dev/benchmark/</span></code>.</p>
+</section>
+<section id="compare-torch-and-jax">
+<h2>Compare Torch and JAX<a class="headerlink" href="#compare-torch-and-jax" title="Link to this heading">#</a></h2>
+<p>From the checkout root, use each frontend’s Python environment on the same
+device. The first run saves a single pose’s coordinates, energy and gradient.
+The second scores those coordinates and checks every batch member against
+the saved results. The default input is <code class="docutils literal notranslate"><span class="pre">1ubq</span></code> with hydrogen optimization off.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>torch-cuda<span class="w"> </span>--save-reference<span class="w"> </span>/tmp/ubq.npz
+<span class="nv">JAX_ENABLE_X64</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>jax-cuda<span class="w"> </span>--reference<span class="w"> </span>/tmp/ubq.npz
+</pre></div>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code> (CPU with Metal offload), or <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code> for local
+measurements. Set <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> before launching Torch. Choose the input
+with <code class="docutils literal notranslate"><span class="pre">--pdb</span></code> and the batch sizes with <code class="docutils literal notranslate"><span class="pre">--batches</span> <span class="pre">1</span> <span class="pre">8</span> <span class="pre">32</span></code>.</p>
+<p>Each row reports median batch latency, interquartile range and poses per
+second over 50 synchronized calls after 10 warmups. Rendering and compilation
+are outside the timer. Torch CUDA graph replay has its own row. Torch reports
+the additional peak allocation of a warmed CUDA call. JAX reports the device
+allocator’s process peak including setup when available. These memory figures
+have different scopes.</p>
+</section>
+<section id="compare-fastrelax-outcomes">
+<h2>Compare FastRelax outcomes<a class="headerlink" href="#compare-fastrelax-outcomes" title="Link to this heading">#</a></h2>
+<p>Score the input and every relaxed structure with the same full weights.
+Different score functions can give different energy decreases even for
+identical coordinates.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>torch-cpu<span class="w"> </span>--pdb<span class="w"> </span>start.pdb<span class="w"> </span>--relaxed<span class="w"> </span>run1.pdb<span class="w"> </span>run2.pdb
+</pre></div>
+</div>
+<p>This reports the initial and final beta2016 energies for each run and the
+mean decrease (initial minus final). The command checks residue names,
+chain layout and inter-residue connections, including disulfides. It renders
+each structure separately so that repacked residue variants use the correct
+topology. It disables hydrogen optimization. Keep the input chemistry,
+hydrogens, protocol and seeds consistent. For precise comparisons, rescore
+the in-memory coordinates before PDB rounding.</p>
+</section>
+<section id="jax-packing-adapter-builds">
+<h2>JAX packing adapter builds<a class="headerlink" href="#jax-packing-adapter-builds" title="Link to this heading">#</a></h2>
+<p>Record the native adapter’s source revision alongside the JAX frontend version.
+<a class="reference internal" href="../jax.html#install"><span class="std std-ref">Rebuild <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> with the frontend</span></a>. ABI 12
+uses the same LJ/LK and electrostatics table order as Torch and
+supports selected hydrogen coordinates, batched finiteness checks and
+per-pose seeds for CUDA annealing. It retains the mobility mask for
+sparse block-pair scoring, eager packing, paging and support for
+double-precision accumulation buffers larger than 2 GiB in FastRelax.</p>
 </section>
 <section id="compare-revisions">
 <h2>Compare revisions<a class="headerlink" href="#compare-revisions" title="Link to this heading">#</a></h2>
@@ -678,11 +753,11 @@ is not launched from the development environment, pass its interpreter with
       </div>
     </a>
     <a class="right-next"
-       href="../examples_index.html"
+       href="../jax.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">Tutorials</p>
+        <p class="prev-next-title">JAX frontend</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
@@ -706,6 +781,9 @@ is not launched from the development environment, pass its interpreter with
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-benchmarks">Run benchmarks</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-torch-and-jax">Compare Torch and JAX</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-fastrelax-outcomes">Compare FastRelax outcomes</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#jax-packing-adapter-builds">JAX packing adapter builds</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-revisions">Compare revisions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#profiling">Profiling</a></li>
 </ul>

@@ -167,22 +167,22 @@
 
 
 <li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../terminology.html">
     Glossary
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../examples_index.html">
-    Tutorials
-  </a>
-</li>
-
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../api_reference.html">
-    API reference
   </a>
 </li>
 
@@ -194,6 +194,20 @@
                 </button>
                 <ul id="pst-nav-more-links" class="dropdown-menu">
                     
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
 <li class=" ">
   <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
@@ -313,6 +327,20 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../quickstart.html">
     Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
   </a>
 </li>
 
@@ -452,10 +480,12 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.numeric._dihedrals</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.geometry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+    <span class="n">numpy_coord_dihedrals</span> <span class="k">as</span> <span class="n">_numpy_coord_dihedrals</span><span class="p">,</span>
+<span class="p">)</span>  <span class="c1"># noqa: F401</span>
+
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 
@@ -463,40 +493,31 @@
 <span class="n">Angles</span> <span class="o">=</span> <span class="n">Tensor</span><span class="p">[</span><span class="nb">float</span><span class="p">][:]</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_numpy_coord_dihedrals</span><span class="p">(</span>
-    <span class="n">a</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">float</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span>
-    <span class="n">b</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">float</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span>
-    <span class="n">c</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">float</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span>
-    <span class="n">d</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">float</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NDArray</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">][</span><span class="o">...</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Return vectorized coordinate dihedrals for NumPy topology setup."""</span>
-    <span class="n">ba</span> <span class="o">=</span> <span class="n">a</span> <span class="o">-</span> <span class="n">b</span>
-    <span class="n">bc</span> <span class="o">=</span> <span class="n">c</span> <span class="o">-</span> <span class="n">b</span>
-    <span class="n">cd</span> <span class="o">=</span> <span class="n">d</span> <span class="o">-</span> <span class="n">c</span>
-    <span class="n">unit_bc</span> <span class="o">=</span> <span class="n">bc</span> <span class="o">/</span> <span class="n">numpy</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">bc</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">v</span> <span class="o">=</span> <span class="n">ba</span> <span class="o">-</span> <span class="n">numpy</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">ba</span> <span class="o">*</span> <span class="n">unit_bc</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="o">*</span> <span class="n">unit_bc</span>
-    <span class="n">w</span> <span class="o">=</span> <span class="n">cd</span> <span class="o">-</span> <span class="n">numpy</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">cd</span> <span class="o">*</span> <span class="n">unit_bc</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="o">*</span> <span class="n">unit_bc</span>
-    <span class="n">x</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">v</span> <span class="o">*</span> <span class="n">w</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">y</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">cross</span><span class="p">(</span><span class="n">unit_bc</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">*</span> <span class="n">w</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">arctan2</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-
-
 <div class="viewcode-block" id="coord_dihedrals">
 <a class="viewcode-back" href="../../../api/numeric.html#tmol.numeric.coord_dihedrals">[docs]</a>
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">coord_dihedrals</span><span class="p">(</span>
-    <span class="n">a</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">d</span><span class="p">:</span> <span class="n">Coord64Array</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Angles</span><span class="p">:</span>
+    <span class="n">a</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">b</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">c</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">d</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">output_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Dihedral angle in [-pi, pi] over the planes defined by {a, b, c} &amp; {b, c, d}.</span>
 
 <span class="sd">    Calculate dihedral angle from four coordinate locations, using the</span>
 <span class="sd">    "standard" torsion angle definition of two planes defined by the points</span>
 <span class="sd">    {a, b, c} and {b, c, d}. For a four-atom bond definition, this corrosponds</span>
-<span class="sd">    to rotation about the b-c bond.</span>
+<span class="sd">    to rotation about the b-c bond. ``output_dtype`` defaults to float32;</span>
+<span class="sd">    request float64 to retain the precision of the double-coordinate calculation.</span>
 <span class="sd">    """</span>
 
     <span class="c1"># Implementation derived from the "Praxeolitic" method, described at</span>
     <span class="c1"># https://stackoverflow.com/questions/20305272/dihedral-torsion-angle-from-four-points-in-cartesian-coordinates-in-python # noqa</span>
+
+    <span class="k">if</span> <span class="n">output_dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Dihedral output dtype must be float32 or float64"</span><span class="p">)</span>
 
     <span class="n">ba</span> <span class="o">=</span> <span class="n">a</span> <span class="o">-</span> <span class="n">b</span>
     <span class="n">bc</span> <span class="o">=</span> <span class="n">c</span> <span class="o">-</span> <span class="n">b</span>
@@ -516,7 +537,7 @@
     <span class="n">x</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">v</span> <span class="o">*</span> <span class="n">w</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
     <span class="n">y</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">cross</span><span class="p">(</span><span class="n">ubc</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">*</span> <span class="n">w</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">atan2</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">type</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">atan2</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">output_dtype</span><span class="p">)</span></div>
 
 </pre></div>
 

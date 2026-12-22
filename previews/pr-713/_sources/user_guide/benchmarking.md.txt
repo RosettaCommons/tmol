@@ -16,6 +16,57 @@ dev/bin/benchmark tmol/tests/score -k cuda-full-lk_ball
 The wrapper enables pytest benchmarks, prints a summary, and writes JSON results
 under `dev/benchmark/`.
 
+## Compare Torch and JAX
+
+From the checkout root, use each frontend's Python environment on the same
+device. The first run saves a single pose's coordinates, energy and gradient.
+The second scores those coordinates and checks every batch member against
+the saved results. The default input is `1ubq` with hydrogen optimization off.
+
+```bash
+python scripts/benchmark_scoring.py torch-cuda --save-reference /tmp/ubq.npz
+JAX_ENABLE_X64=true python scripts/benchmark_scoring.py jax-cuda --reference /tmp/ubq.npz
+```
+
+Use `torch-cpu`, `torch-mps` (CPU with Metal offload), or `jax-cpu` for local
+measurements. Set `OMP_NUM_THREADS` before launching Torch. Choose the input
+with `--pdb` and the batch sizes with `--batches 1 8 32`.
+
+Each row reports median batch latency, interquartile range and poses per
+second over 50 synchronized calls after 10 warmups. Rendering and compilation
+are outside the timer. Torch CUDA graph replay has its own row. Torch reports
+the additional peak allocation of a warmed CUDA call. JAX reports the device
+allocator's process peak including setup when available. These memory figures
+have different scopes.
+
+## Compare FastRelax outcomes
+
+Score the input and every relaxed structure with the same full weights.
+Different score functions can give different energy decreases even for
+identical coordinates.
+
+```bash
+python scripts/benchmark_scoring.py torch-cpu --pdb start.pdb --relaxed run1.pdb run2.pdb
+```
+
+This reports the initial and final beta2016 energies for each run and the
+mean decrease (initial minus final). The command checks residue names,
+chain layout and inter-residue connections, including disulfides. It renders
+each structure separately so that repacked residue variants use the correct
+topology. It disables hydrogen optimization. Keep the input chemistry,
+hydrogens, protocol and seeds consistent. For precise comparisons, rescore
+the in-memory coordinates before PDB rounding.
+
+## JAX packing adapter builds
+
+Record the native adapter's source revision alongside the JAX frontend version.
+[Rebuild `tmol-jax-native` with the frontend](../jax.md#install). ABI 12
+uses the same LJ/LK and electrostatics table order as Torch and
+supports selected hydrogen coordinates, batched finiteness checks and
+per-pose seeds for CUDA annealing. It retains the mobility mask for
+sparse block-pair scoring, eager packing, paging and support for
+double-precision accumulation buffers larger than 2 GiB in FastRelax.
+
 ## Compare revisions
 
 `dev/bin/compare_benchmark` compares benchmark results across revisions. Put
