@@ -46,6 +46,7 @@ def test_cuda_scoring_capture_replays_values_and_parameter_gradients(
     module = _ScoringExample(torch_device, dtype, trainable)
     sample = torch.zeros((3, 5), device=torch_device, dtype=dtype, requires_grad=True)
     capture = CapturedScoringGraph(module, sample)
+    replays = []
     for shift in (0, -2):
         coords = (
             torch.arange(15, device=torch_device, dtype=dtype).reshape(3, 5) + shift
@@ -55,17 +56,37 @@ def test_cuda_scoring_capture_replays_values_and_parameter_gradients(
         elif layout == "negative":
             coords = torch._neg_view(coords)
         coords = coords.detach().requires_grad_(True)
-        actual = capture(coords).clone()
+        actual = capture(coords)
         expected = coords.square() * module.weight + module.offset
-        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         inputs = (coords, module.weight) if trainable else (coords,)
         actual_grads = torch.autograd.grad(actual.sum(), inputs)
         expected_grads = torch.autograd.grad(expected.sum(), inputs)
-        for actual_grad, expected_grad in zip(actual_grads, expected_grads):
-            torch.testing.assert_close(actual_grad, expected_grad, atol=0, rtol=0)
+        replays.append(((actual, actual_grads), (expected, expected_grads)))
+
+    # The second backward must leave the first result and gradients intact.
+    for result, reference in replays:
+        torch.testing.assert_close(result, reference, atol=0, rtol=0)
     capture.eval()
     torch.testing.assert_close(
         capture(coords), coords * module.weight - module.offset, atol=0, rtol=0
+    )
+
+
+def test_cuda_scoring_replays_pending_backwards(torch_device):
+    module = _ScoringExample(torch_device, torch.float32)
+    x = torch.ones((3, 5), device=torch_device, requires_grad=True)
+    y = torch.full_like(x, 4, requires_grad=True)
+    capture = CapturedScoringGraph(module, torch.zeros_like(x, requires_grad=True))
+    a, b = capture(x), capture(y)
+    # Both backwards need their own coordinates and forward intermediates.
+    inputs = (x, y, module.weight)
+    actual = torch.autograd.grad((a + 2 * b).sum(), inputs, retain_graph=True)
+    expected = torch.autograd.grad((module(x) + 2 * module(y)).sum(), inputs)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(a, module(x))
+    torch.testing.assert_close(b, module(y))
+    torch.testing.assert_close(
+        torch.autograd.grad(b.sum(), y), (2 * y * module.weight,)
     )
 
 
@@ -96,7 +117,7 @@ def test_cuda_scoring_capture_lives_until_pending_backward_finishes(torch_device
         capture_ref = weakref.ref(capture)
         module_ref = weakref.ref(module)
         coords = torch.ones_like(sample, requires_grad=True)
-        output = capture(coords).clone()
+        output = capture(coords)
         weight = module.weight
         del capture, module, sample
         assert capture_ref() is not None
@@ -156,7 +177,7 @@ def test_cuda_scoring_capture_preserves_uncached_autocast(torch_device, dtype):
             (torch.arange(20, device=torch_device).reshape(4, 5) + shift) / 8
         ).requires_grad_(True)
         with torch.autocast("cuda", dtype=dtype, cache_enabled=False):
-            actual = capture(coords).clone()
+            actual = capture(coords)
             expected = torch.nn.functional.linear(coords, module.weight)
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         actual_grads = torch.autograd.grad(actual.sum(), (coords, module.weight))

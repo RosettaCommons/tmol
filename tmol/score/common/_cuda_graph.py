@@ -73,8 +73,7 @@ def replay_scoring_graph(graphs, scorer, coords):
         weights.requires_grad and not isinstance(weights, torch.nn.Parameter)
     ):
         return None
-    # Optimizers retain losses across calls, while replay reuses its output.
-    return graph(coords).clone()
+    return graph(coords)
 
 
 def _validate_graph_input(coords, sample):
@@ -122,12 +121,14 @@ class _ReplayScoringGraph(torch.autograd.Function):
     @staticmethod
     def forward(ctx, capture, coords, *parameters):
         ctx.capture = capture
+        ctx.save_for_backward(coords, *parameters)
+        # The capture has a single set of intermediates. A token identifies its
+        # owner without creating a reference cycle through the autograd context.
+        ctx.token = capture._pending = object()
         if capture._coords.data_ptr() != coords.data_ptr():
             capture._coords.copy_(coords)
         capture._forward_graph.replay()
-        # The stored capture output must never acquire this Function's context:
-        # that would create a new cycle through ctx.capture.
-        return capture._output.detach()
+        return capture._output.clone()
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -135,11 +136,19 @@ class _ReplayScoringGraph(torch.autograd.Function):
         capture = ctx.capture
         if capture._backward_graph is None:
             return (None,) * (2 + len(capture._parameters_for_capture))
+        # Access the saved tensors to check for in-place edits, including
+        # parameter updates. Only replay a displaced or retained forward.
+        coords = ctx.saved_tensors[0]
+        if capture._pending is not ctx.token:
+            capture._coords.copy_(coords)
+            capture._forward_graph.replay()
+        capture._pending = None
         if capture._grad_output.data_ptr() != grad_output.data_ptr():
             capture._grad_output.copy_(grad_output)
         capture._backward_graph.replay()
         return (None,) + tuple(
-            grad.detach() if grad is not None else None for grad in capture._grad_inputs
+            grad.clone() if needed and grad is not None else None
+            for grad, needed in zip(capture._grad_inputs, ctx.needs_input_grad[1:])
         )
 
 
