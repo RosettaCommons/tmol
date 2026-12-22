@@ -14,10 +14,12 @@ case "$device" in
     python -m venv "$work/env"
     set --
     builder=$py
+    workers=2
     jax_spec=${JAX_SPEC:-jax>=0.11.2}
-    export JAX_PLATFORMS=cpu
+    export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
     ;;
   cuda)
+    workers=0
     : "${GPU_ALLOC_SENTINEL:?}"
     # shellcheck source=/dev/null
     source .github/ci/gpu_env.sh
@@ -38,7 +40,7 @@ case "$device" in
 esac
 
 "$py" -m pip install --upgrade pip
-"$py" -m pip install coverage pytest 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
+"$py" -m pip install pytest pytest-cov pytest-xdist 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
 "$builder" -m pip install build 'setuptools>=77' wheel
 "$builder" scripts/build_packages.py jax-native --outdir "$native" "$@"
 "$builder" scripts/check_native_abi.py "$native"/tmol_jax_native-*.whl
@@ -61,8 +63,9 @@ export JAX_ENABLE_X64=true
 version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
 (
   cd "$destination"
-  COVERAGE_FILE="$work/.coverage" "$py" -I -m coverage run --source=tmol_core,tmol_jax \
-    -m pytest --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
+  COVERAGE_FILE="$work/.coverage" "$py" -I -m pytest -n "$workers" --dist=loadfile \
+    --cov=tmol_core --cov=tmol_jax --cov-report= \
+    --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
   "$py" -I "$root/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
     --device "$device" --expect-no-torch --manifest "$work/release.json"
