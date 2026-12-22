@@ -267,12 +267,10 @@ def _sparse_values(coords, state, indices):
     )
 
 
-def _prepare_pair(pose, rotamers, term, *, weights=None):
+def _prepare_pair(pose, rotamers, term, *, fused=(), weights=None):
     gpu = pose.device.platform == "gpu"
-    if weights is not None:
-        state = prepare_nonbonded(
-            pose, term.param_db, soft_repulsive=term.soft_repulsive, rotamers=rotamers
-        )
+    if fused:
+        state = prepare_nonbonded(pose, fused, rotamers=rotamers)
         return _SparseScore.fused(
             state.parameters, jnp.asarray(weights, pose.coords.dtype), state.reach, gpu
         )
@@ -747,8 +745,7 @@ class RotamerScorer:
                         "Block-pair and rotamer scoring require registered terms. "
                         f"Use whole-pose scoring for {type(term).__name__}."
                     )
-                key = term._term_key
-                if fused and key == "elec":
+                if fused and term is fused[1]:
                     continue
                 if term._native and term._native.pair_layout:
                     prepare, evaluate = _prepare_pair, _sparse_values
@@ -756,7 +753,8 @@ class RotamerScorer:
                     prepare, evaluate = _EXECUTION[term._execution_family]
                 provided = tuple(term.score_types_provided())
                 opts = {}
-                if fused and key == "ljlk":
+                if fused and term is fused[0]:
+                    opts["fused"] = fused
                     opts["weights"] = tuple(
                         score_function.get_weight(st) for st in _PAIR_TYPES
                     )

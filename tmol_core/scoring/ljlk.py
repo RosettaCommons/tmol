@@ -24,13 +24,6 @@ LJLK_NATIVE_TYPE_FIELDS = (*LJLK_GRID_TYPE_FIELDS, "is_hydrogen")
 LJ_HBOND_FIELDS = ("lj_hbond_dis", "lj_hbond_OH_donor_dis", "lj_hbond_hdis")
 
 
-class LJLKOptions:
-    soft_repulsive = False
-
-    def set_options(self, options: dict) -> None:
-        self.soft_repulsive = options.get("soft_rep", False)
-
-
 @dataclass
 class LJLKTypeData:
     names: tuple
@@ -130,9 +123,10 @@ def ljlk_global_columns(parameters, soft_repulsive=False):
     return parameter_columns(parameters, ("max_dis", sigma, *LJ_HBOND_FIELDS))
 
 
-class LJLKPreparation(LJLKOptions, AtomPairPreparation):
+class LJLKPreparation(AtomPairPreparation):
     """Lennard-Jones and isotropic solvation tables for every frontend."""
 
+    soft_repulsive = False
     operands = (
         "atom_types",
         "n_conn",
@@ -143,9 +137,11 @@ class LJLKPreparation(LJLKOptions, AtomPairPreparation):
         "globals",
     )
 
+    def set_options(self, options: dict) -> None:
+        self.soft_repulsive = options.get("soft_rep", False)
+
     def setup_native(self, database):
         super().setup_native(database)
-        self.rosetta_typed = frozenset(database.scoring.genbonded.rosetta_typed)
         names, flags = atom_type_parameters(database.chemical.atom_types)
         self._type_data = ljlk_type_parameters(names, database.scoring.ljlk)
         self._type_flags = flags
@@ -156,13 +152,13 @@ class LJLKPreparation(LJLKOptions, AtomPairPreparation):
         self._type_data.validate_block_type(block)
 
     def reach(self):
-        return float(self.database.scoring.ljlk.global_parameters.max_dis)
+        return float(self.param_db.scoring.ljlk.global_parameters.max_dis)
 
     def parameter_settings(self):
         return (self.soft_repulsive,)
 
     def parameter_sets(self):
-        record = self.database.scoring.ljlk.global_parameters
+        record = self.param_db.scoring.ljlk.global_parameters
         return {
             "type_params": self._type_data.fields(self._type_flags),
             "global_params": {
@@ -182,7 +178,7 @@ class LJLKPreparation(LJLKOptions, AtomPairPreparation):
             "paths": paths,
             "ligand_typed": generic,
             "_type_rows": palette_type_rows(
-                self.database.chemical.atom_types, pbt.chem_db.atom_types
+                self.param_db.chemical.atom_types, pbt.chem_db.atom_types
             ),
         }
 
@@ -190,7 +186,7 @@ class LJLKPreparation(LJLKOptions, AtomPairPreparation):
         rows = palette["_type_rows"]
         types = sets["type_params"]
         fields = {
-            name: xp.asarray(getattr(types, name)[rows], dtype=xp.float32)
+            name: xp.asarray(types[name][rows], dtype=xp.float32)
             for name in LJLK_NATIVE_TYPE_FIELDS
         }
         with np.errstate(invalid="ignore", divide="ignore"):

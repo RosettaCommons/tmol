@@ -765,6 +765,23 @@ def _fused_scorer(backend, score, pose):
     return scorer
 
 
+def test_fused_scoring_releases_database(
+    api, backend, device, short_pose, default_database
+):
+    import copy
+    import gc
+    import weakref
+
+    score = api.ScoreFunction(copy.copy(default_database), device=device)
+    owner = weakref.ref(score.param_db)
+    score.set_weight(api.ScoreType.fa_ljrep, 1.0)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    _fused_scorer(backend, score, short_pose)
+    del score
+    gc.collect()
+    assert owner() is None
+
+
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("batched", [False, True])
 def test_fused_pose_accumulation_stability(

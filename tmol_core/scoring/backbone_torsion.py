@@ -122,19 +122,18 @@ class BackboneTorsionPackedBlockTypesParams(NamedTuple, Generic[_Array]):
     bt_backbone_torsion_atoms: _Array
 
 
-class BackboneTorsionPreparation:
-    @classmethod
-    def from_database(cls, rama, omega):
-        return cls(
-            rama.rama_lookup,
-            omega.bbdep_omega_lookup,
-            [r.table_id for r in rama.rama_tables],
-            [r.table_id for r in omega.bbdep_omega_tables],
-        )
+class BackboneTorsionPreparation(PalettePreparation):
+    """Backbone torsion tables. Frontends supply fit_spline_coefficients."""
 
-    def __init__(self, rama_rows, omega_rows, rama_names, omega_names):
-        self.rama_lookup = table_lookup(rama_rows, rama_names)
-        self.omega_lookup = table_lookup(omega_rows, omega_names)
+    def setup_native(self, database):
+        db = database.scoring
+        BackboneTorsionPreparation.__init__(self, db.rama, db.omega_bbdep)
+
+    def __init__(self, rama, omega):
+        rama_names = [r.table_id for r in rama.rama_tables]
+        omega_names = [r.table_id for r in omega.bbdep_omega_tables]
+        self.rama_lookup = table_lookup(rama.rama_lookup, rama_names)
+        self.omega_lookup = table_lookup(omega.bbdep_omega_lookup, omega_names)
         self.n_rama_tables = len(rama_names)
         self.n_omega_tables = len(omega_names)
 
@@ -229,19 +228,12 @@ class BackboneTorsionPreparation:
             bt_backbone_torsion_atoms=bt_backbone_torsion_atoms,
         )
 
-
-class BackboneTorsionPalette(PalettePreparation):
-    """Backbone torsion tables; frontends supply fit_spline_coefficients."""
-
     def prepare_native(self, pbt):
         rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
-        prep = self._prepared(
-            "resolver", lambda: BackboneTorsionPreparation.from_database(rama, omega)
-        )
         host = self._prepared(
             "packed",
-            lambda: prep.prepare_packed(
-                [prep.prepare_block(bt) for bt in pbt.active_block_types]
+            lambda: self.prepare_packed(
+                [self.prepare_block(bt) for bt in pbt.active_block_types]
             ),
             *pbt.scoring_sources,
         )

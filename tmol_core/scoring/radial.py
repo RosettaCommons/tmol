@@ -5,10 +5,10 @@ from types import MappingProxyType
 import numpy as np
 
 from tmol_core.array import check_int32
-from tmol_core.scoring.channels import PalettePreparation
+from tmol_core.scoring.channels import ScoreTerm
 
 
-class AtomPairPreparation(PalettePreparation):
+class AtomPairPreparation(ScoreTerm):
     """Framework-free tables for one atom-pair score.
 
     A layout lists its native operands. A term supplies palette tables computed
@@ -23,7 +23,11 @@ class AtomPairPreparation(PalettePreparation):
     exports = MappingProxyType({})
 
     def setup_native(self, database):
-        self.database = database
+        self.rosetta_typed = frozenset(database.scoring.genbonded.rosetta_typed)
+
+    def parameter_settings(self) -> tuple:
+        """Options that affect the derived parameter tables."""
+        return ()
 
     def reach(self) -> float:
         raise NotImplementedError
@@ -41,9 +45,7 @@ class AtomPairPreparation(PalettePreparation):
 
     def tables(self, pbt, palette, derived):
         """All operands in kernel order; connection tables come from the palette."""
-        named = {"n_conn": pbt.n_conn, "conn_atoms": pbt.conn_atom}
-        named.update(palette)
-        named.update(derived)
+        named = dict(palette, n_conn=pbt.n_conn, conn_atoms=pbt.conn_atom, **derived)
         return tuple(named[name] for name in self.operands)
 
 

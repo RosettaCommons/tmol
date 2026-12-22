@@ -1,7 +1,6 @@
 """Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
 from operator import attrgetter
-from types import SimpleNamespace
 from typing import NamedTuple
 
 import jax
@@ -13,7 +12,7 @@ from tmol_core.chemical.bonds import pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
-from tmol_core.scoring.channels import FUSED_PAIR_TERMS, TERM_CLASSES, bind_score_terms
+from tmol_core.scoring.channels import bind_score_terms
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
     active_scoring_libraries,
@@ -178,24 +177,10 @@ def _radial_inputs(pose, rotamers):
     return (*indices, t.near_blocks, t.bondsep, t.n_atoms)
 
 
-# Fused scoring prepares each member's tables through one term per database.
-_FUSED_TERMS = WeakIdentityLRU(capacity=8)
-
-
-def _fused_terms(database):
-    def build():
-        return tuple(globals()[TERM_CLASSES[key]](database) for key in FUSED_PAIR_TERMS)
-
-    return _FUSED_TERMS.get_or_create(database, (), build)
-
-
-def prepare_nonbonded(pose, database, *, soft_repulsive=False, rotamers=None):
+def prepare_nonbonded(pose, terms, *, rotamers=None):
+    """Bind the score function's configured terms in native pair order."""
     topo = _radial_inputs(pose, rotamers)
-    members = []
-    for term in _fused_terms(database):
-        term.set_options({"soft_rep": soft_repulsive})
-        members.append(term._radial_tables(pose))
-    (ljlk, lj_reach), (elec, elec_reach) = members
+    (ljlk, lj_reach), (elec, elec_reach) = (t._radial_tables(pose) for t in terms)
     params = (*topo, *fused_radial_tables(ljlk, elec))
     precise = pose.coords.device.platform == "gpu"
     return PreciseTermState(params, precise, max(lj_reach, elec_reach))
@@ -287,22 +272,12 @@ class _PairEnergyTerm(_NativeEnergyTerm):
 class _AtomPairEnergyTerm(_PairEnergyTerm):
     """Serve a shared atom-pair preparation with device tables per palette."""
 
-    soft_repulsive = False
-
-    def __init__(self, param_db):
-        super().__init__(param_db)
-        self.setup_native(param_db)
-
     def _radial_tables(self, pose):
         pbt, device = pose.packed_block_types, pose.coords.device
 
         def prepare():
             palette = self.palette_tables(pbt)
-            sets = {
-                name: SimpleNamespace(**fields)
-                for name, fields in self.parameter_sets().items()
-            }
-            derived = self.parameter_tables(sets, palette, np)
+            derived = self.parameter_tables(self.parameter_sets(), palette, np)
             return jax.device_put(self.tables(pbt, palette, derived), device)
 
         chem = prepared_palette(
@@ -592,10 +567,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
     """Transfer shared host tables once per palette, database and device."""
 
     fit_spline_coefficients = staticmethod(fit_bspline_coefficients)
-
-    def __init__(self, param_db):
-        super().__init__(param_db)
-        self.setup_native(param_db)
 
     @classmethod
     def _dimensions(cls, parameters, coords):

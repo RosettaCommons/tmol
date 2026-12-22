@@ -329,18 +329,14 @@ class ElecPreparation(AtomPairPreparation):
         }
     )
 
-    def setup_native(self, database):
-        super().setup_native(database)
-        self.rosetta_typed = frozenset(database.scoring.genbonded.rosetta_typed)
-
     def reach(self):
-        return float(self.database.scoring.elec.global_parameters.elec_max_dis)
+        return float(self.param_db.scoring.elec.global_parameters.elec_max_dis)
 
     def palette_settings(self, pbt):
         return charge_override_settings(pbt.active_block_types)
 
     def parameter_sets(self):
-        record = self.database.scoring.elec.global_parameters
+        record = self.param_db.scoring.elec.global_parameters
         return {
             "global_params": {
                 name: np.asarray(value, dtype=np.float32)
@@ -350,7 +346,7 @@ class ElecPreparation(AtomPairPreparation):
 
     def block_charges(self, block):
         """Charges in atom order, from this database's chemistry and charge rows."""
-        chemical, elec = self.database.chemical, self.database.scoring.elec
+        chemical, elec = self.param_db.chemical, self.param_db.scoring.elec
 
         def build():
             table = partial_charge_table(elec)
@@ -361,7 +357,7 @@ class ElecPreparation(AtomPairPreparation):
 
     def palette_tables(self, pbt):
         types = pbt.active_block_types
-        reps = count_pair_table(self.database.scoring.elec)
+        reps = count_pair_table(self.param_db.scoring.elec)
         geometry = tuple(
             _block_geometry(
                 block, representative_mapping_for_block(block, reps), self.rosetta_typed
@@ -384,5 +380,5 @@ class ElecPreparation(AtomPairPreparation):
 
     def parameter_tables(self, sets, palette, xp):
         # Spline constants come from the double-precision database record.
-        record = self.database.scoring.elec.global_parameters
+        record = self.param_db.scoring.elec.global_parameters
         return {"globals": xp.asarray(native_elec_global_parameters(record))}

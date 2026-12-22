@@ -173,9 +173,9 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
         self._init_preparations(param_db)
-        self.setup_native(param_db)
-        self._parameter_names = tuple(self.parameter_sets())
-        for name, fields in self.parameter_sets().items():
+        parameters = self.parameter_sets()
+        self._parameter_names = tuple(parameters)
+        for name, fields in parameters.items():
             values = {k: torch.as_tensor(v, device=device) for k, v in fields.items()}
             setattr(self, name, SimpleNamespace(**values))
         self._max_dis = self.reach()
@@ -216,8 +216,8 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
             and not _parameters_changed(cached[2])
         ):
             return cached[3]
-        sets = {name: getattr(self, name) for name in self._parameter_names}
-        tensors = [t for ns in sets.values() for t in vars(ns).values()]
+        sets = {name: vars(getattr(self, name)) for name in self._parameter_names}
+        tensors = (t for fields in sets.values() for t in fields.values())
         with torch.device(self.device):
             tables = self.parameter_tables(sets, palette, torch)
         tables = {k: torch.as_tensor(v, device=self.device) for k, v in tables.items()}
@@ -746,7 +746,6 @@ class _PaletteEnergyTerm(EnergyTerm):
     ):
         self.device = resolve_device(device)
         self._init_preparations(param_db)
-        self.setup_native(param_db)
         name = self._native.pose_name or self._term_key
         self._annotation = f"_{name}_annotation"
         self._host = f"{name}_host"

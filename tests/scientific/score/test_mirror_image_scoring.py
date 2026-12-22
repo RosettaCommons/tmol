@@ -223,7 +223,7 @@ def test_mirror_image_per_term_gradients(
 @pytest.fixture
 def backbone(default_database):
     scoring = default_database.scoring
-    return BackboneTorsionPreparation.from_database(scoring.rama, scoring.omega_bbdep)
+    return BackboneTorsionPreparation(scoring.rama, scoring.omega_bbdep)
 
 
 @pytest.fixture

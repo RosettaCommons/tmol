@@ -122,7 +122,7 @@ _TERMS = {
         ("rama", "omega"),
         NativeScore(
             "backbone_torsion",
-            "backbone_torsion.BackboneTorsionPalette",
+            "backbone_torsion.BackboneTorsionPreparation",
             rotamer_name="backbone",
         ),
         public_order=(1, 0),
@@ -265,13 +265,12 @@ def bind_score_terms(namespace, palette, residue, atom_pair):
             continue
         if term.residue_value:
             bases = (preparation(term.residue_value), residue)
-        elif spec and spec.family == "atom_pair":
-            bases = (atom_pair, preparation(spec.preparation))
+        elif spec and spec.preparation:
+            frontend = atom_pair if spec.family == "atom_pair" else palette
+            bases = (frontend, preparation(spec.preparation))
         elif spec and spec.pair_layout:
             # Inherit the layout's chemistry and options, never its scoring target.
             bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
-        elif spec and spec.preparation:
-            bases = (palette, preparation(spec.preparation))
         else:
             continue
         namespace[name] = bind_score_term(
@@ -291,6 +290,8 @@ class ScoreTerm:
     def _init_preparations(self, param_db):
         self.param_db = param_db
         self._preparations = PreparationCache()
+        if self._native and self._native.preparation:
+            self.setup_native(param_db)
 
     @property
     def _is_stock(self):
@@ -349,22 +350,6 @@ class PalettePreparation(ScoreTerm):
     def prepare_native(self, pbt):
         """Return a tuple of bonded arrays or named connection arrays in kernel order."""
         raise NotImplementedError
-
-    def parameter_settings(self) -> tuple:
-        """Options that change parameter_tables, for frontend cache keys."""
-        return ()
-
-    def parameter_sets(self) -> dict:
-        """Named field arrays, in database order, that frontends expose as attributes."""
-        return {}
-
-    def parameter_tables(self, sets, palette, xp) -> dict:
-        """Named tables derived from the (possibly edited) parameter sets.
-
-        xp is numpy or torch; implementations use only asarray, sqrt, stack
-        and indexing.
-        """
-        return {}
 
     def native_inputs(self, tables, *, connection_atoms, downstream):
         return tuple(tables.values())
