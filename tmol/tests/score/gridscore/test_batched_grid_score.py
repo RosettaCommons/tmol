@@ -3,10 +3,19 @@ from __future__ import annotations
 import pytest
 import torch
 
+from tmol import ScoreType
 from tmol.score.gridscore import GridScorer, build_grid
 from tmol.score.gridscore.grid import probe_atom_types_from_name3
+from tmol.score.gridscore.live_ligand_intra import (
+    build_live_ligand_intra_data,
+    score_ligand_intra_with_gradients,
+)
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
-from tmol.tests.ligand.complexes import ligand_scoring_inputs, load_target_pose
+from tmol.tests.ligand.complexes import (
+    find_ligand_block,
+    ligand_scoring_inputs,
+    load_target_pose,
+)
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +28,10 @@ def cdk2_grid_and_ligand():
         param_db,
         ligand_name3=LIGAND_RES_NAME,
     )
-    return grids, ligand_scoring_inputs(pose_stack)
+    intra = build_live_ligand_intra_data(
+        pose_stack, find_ligand_block(pose_stack), param_db
+    )
+    return grids, ligand_scoring_inputs(pose_stack), intra
 
 
 @pytest.mark.parametrize(
@@ -32,7 +44,7 @@ def cdk2_grid_and_ligand():
 def test_batched_grid_score_matches_individual_cdk2_poses(
     cdk2_grid_and_ligand, torch_device, dtype, rtol, atol
 ):
-    cpu_grids, ligand_inputs = cdk2_grid_and_ligand
+    cpu_grids, ligand_inputs, _ = cdk2_grid_and_ligand
     base_coords, atom_types, base_charges = ligand_inputs
     grids = cpu_grids.to(torch_device, dtype=dtype)
     base_coords = base_coords.to(device=torch_device, dtype=dtype)
@@ -61,3 +73,32 @@ def test_batched_grid_score_matches_individual_cdk2_poses(
     assert actual.shape == (pose_coords.shape[0],)
     assert actual.dtype == dtype
     torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol)
+
+
+def test_single_block_intra_rep_scale(cdk2_grid_and_ligand, torch_device):
+    grids, (_, types, charges), intra = cdk2_grid_and_ligand
+    grid = GridScorer(
+        grids,
+        types,
+        charges,
+        device=torch_device,
+        dtype=torch.float64,
+        live_ligand_intra=intra,
+    )
+    data = grid.live_ligand_intra
+    pose = data.ligand_pose_stack
+    scorer = data.score_function.render_whole_pose_scoring_module(pose)
+    rep = data.score_function.all_score_types().index(ScoreType.fa_ljrep)
+    configured = data.score_function.weights_tensor().clone()
+    for scale in (0.1, 0.0, 1.0):
+        grid.set_rep_scale(scale)
+        coords = pose.coords.detach().requires_grad_(True)
+        terms = scorer(coords, sum_terms=False)
+        expected = terms.sum(dim=0) + (scale - 1) * terms[rep]
+        (gradient,) = torch.autograd.grad(expected.sum(), coords)
+        actual = score_ligand_intra_with_gradients(data, coords)
+        torch.testing.assert_close(actual, (expected, gradient))
+        torch.testing.assert_close(
+            grid.block_pair_energies(coords), expected[:, None, None]
+        )
+        torch.testing.assert_close(data.score_function.weights_tensor(), configured)

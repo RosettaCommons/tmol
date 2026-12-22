@@ -30,8 +30,7 @@ from .live_hbond import LiveHBondData, score_ligand_hbond_with_gradients
 from .live_ligand_intra import (
     LiveLigandIntraData,
     _evaluate_ligand_intra,
-    _pair_weights as _intra_pair_weights,
-    _scorer_for as _intra_scorer_for,
+    _intra_scorer,
 )
 from .live_lk_ball import LiveLKBallData, score_ligand_lk_ball_with_gradients
 from .potentials.compiled import (
@@ -613,13 +612,9 @@ class GridScorer:
         packed = coords
         if self._intra_packing is not None:
             packed = self._packed_intra_coords(coords)[0]
-        module = _intra_scorer_for(data, packed.shape[0])
         with torch.no_grad():
-            unweighted = module(
-                packed.contiguous(), sum_terms=False, apply_weights=False
-            )
-        weights = _intra_pair_weights(data, packed)
-        return (weights[:, None, None, None] * unweighted).sum(dim=0)
+            scorer, _ = _intra_scorer(data, packed.shape[0], block_pairs=True)
+            return scorer(packed.contiguous())
 
     def _live_terms(self, coords: torch.Tensor, need_gradient=True) -> list:
         """Weighted (energy, gradient) of each live term, in a fixed order."""

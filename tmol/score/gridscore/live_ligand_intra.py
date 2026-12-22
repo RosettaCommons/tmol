@@ -10,8 +10,7 @@ import torch
 from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
-from tmol.score import beta2016_score_function
-from tmol.score import ScoreFunction
+from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
 from ._common import validate_ligand_coords
@@ -96,22 +95,16 @@ class LiveLigandIntraData:
     include_cart_bonded: bool
     context_block_indices: tuple[int, ...] = ()
     _context_indices: torch.Tensor = field(init=False, compare=False, repr=False)
-    _rep_scale: torch.Tensor = field(init=False, compare=False, repr=False)
-    _scorer_cache: dict[object, object] = field(
-        default_factory=dict, compare=False, repr=False
-    )
-    _weight_cache: dict[tuple, tuple] = field(
-        default_factory=dict, compare=False, repr=False
-    )
-    #: Every stack a rendered module reads, by batch size; its block types and
-    #: connections are written in place when detection moves the ligand's bonds.
-    _rendered_stacks: dict[int, list] = field(
+    _weights: torch.Tensor = field(init=False, compare=False, repr=False)
+    # Keep the stack whose topology each cached module reads.
+    _scorer_cache: dict[tuple[int, bool], tuple] = field(
         default_factory=dict, compare=False, repr=False
     )
     #: Per-pose ligand topology to apply to each of those, or None for one
     #: molecule; set by the backend after each detection.
     _pose_topology: object = field(default=None, compare=False, repr=False)
 
+    @torch.inference_mode(False)
     def __post_init__(self) -> None:
         pose_stack = self.ligand_pose_stack
         if pose_stack.n_poses != 1 or pose_stack.max_n_blocks < 1:
@@ -137,70 +130,55 @@ class LiveLigandIntraData:
                 self.context_block_indices, dtype=torch.int64, device=pose_stack.device
             ),
         )
+        # All rendered modules share these weights, isolated from the score function.
         object.__setattr__(
-            self,
-            "_rep_scale",
-            torch.ones((), dtype=torch.float64, device=pose_stack.device),
+            self, "_weights", self.score_function.weights_tensor().detach().clone()
         )
 
     @property
     def n_ligand_atoms(self) -> int:
         return self.ligand_pose_stack.max_n_pose_atoms
 
+    @torch.no_grad()
     def set_rep_scale(self, scale: float) -> None:
         """Scale the repulsive weight of every movable interaction."""
-        self._rep_scale.fill_(float(scale))
+        order = self.score_function.all_score_types()
+        if ScoreType.fa_ljrep in order:
+            rep = order.index(ScoreType.fa_ljrep)
+            base = self.score_function.weights_tensor()[rep]
+            self._weights[rep] = base * float(scale)
 
-    def _register(
-        self, pose_stack: PoseStack, column: int | None = None, apply: bool = True
-    ) -> PoseStack:
-        """Record a stack a module is rendered on, and give it this population's
-        ligand topology.
-
-        ``column`` names the movable-pose block a single-block stack holds;
-        ``None`` means the stack mirrors the whole movable layout.
-        """
-        self._rendered_stacks.setdefault(pose_stack.n_poses, []).append(
-            (pose_stack, column)
-        )
-        if apply:
-            self._apply_topology(pose_stack, column)
-        return pose_stack
-
-    def _apply_topology(self, pose_stack: PoseStack, column: int | None) -> None:
-        if self._pose_topology is None:
-            return
-        block_types, connections = self._pose_topology
-        rows = block_types.shape[0]
-        if pose_stack.n_poses % rows:
+    def _apply_topology(self, pose_stack: PoseStack) -> None:
+        ref = self.ligand_pose_stack
+        types, connections = self._pose_topology or (ref.block_type_ind64, None)
+        rows = types.shape[0]
+        if not rows or pose_stack.n_poses % rows:
             raise ValueError("per-pose ligand topology does not divide the batch")
-        repeats = pose_stack.n_poses // rows
-        if column is not None:
-            # A block scored alone: only its own type, and no realized bond.
-            types = block_types[:, column : column + 1]
-        else:
-            types = block_types
-        pose_stack.block_type_ind64.copy_(types.repeat(repeats, 1))
+        # Broadcast over repeats without allocating a tiled copy. Both integer
+        # widths are used by rendered terms, including captured CUDA kernels.
+        if connections is None:
+            connections = ref.inter_residue_connections64
+        for dest, source in (
+            (pose_stack.block_type_ind64, types),
+            (pose_stack.inter_residue_connections64, connections),
+        ):
+            dest.view(pose_stack.n_poses // rows, rows, *dest.shape[1:]).copy_(source)
         pose_stack.block_type_ind.copy_(pose_stack.block_type_ind64)
-        if column is None and connections is not None:
-            pose_stack.inter_residue_connections64.copy_(
-                connections.repeat(repeats, 1, 1, 1)
-            )
-            pose_stack.inter_residue_connections.copy_(
-                pose_stack.inter_residue_connections64
-            )
+        pose_stack.inter_residue_connections.copy_(
+            pose_stack.inter_residue_connections64
+        )
 
     def set_pose_topology(self, block_types, connections) -> None:
-        """Give every rendered stack this population's per-pose ligand block
-        types and connections, written in place so captures stay valid."""
+        """Update cached stacks in place, or restore the reference on reset."""
+        if block_types is None and self._pose_topology is None:
+            return
         object.__setattr__(
             self,
             "_pose_topology",
             None if block_types is None else (block_types, connections),
         )
-        for stacks in self._rendered_stacks.values():
-            for stack, column in stacks:
-                self._apply_topology(stack, column)
+        for stack, _, _ in self._scorer_cache.values():
+            self._apply_topology(stack)
 
     def to(
         self,
@@ -296,183 +274,95 @@ def _movable_block_mask(
     return mask
 
 
-def _scorer_for(data: LiveLigandIntraData, n_poses: int, register: bool = True):
-    cached = data._scorer_cache.get((n_poses, register))
-    if cached is None:
-        pose_stack = repeat_pose_stack(data.ligand_pose_stack, n_poses)
-        if register:
-            data._register(pose_stack)
-        if data.ligand_pose_stack.max_n_blocks > 1:
-            scorer = data.score_function.render_block_pair_scoring_module(
-                pose_stack,
-                movable_blocks=_movable_block_mask(data, pose_stack),
+@torch.inference_mode(False)
+@torch.no_grad()
+def _render_intra(data: LiveLigandIntraData, n_poses: int, block_pairs: bool):
+    """Render on the reference before applying any population overrides."""
+    reference = data.ligand_pose_stack
+    stack = repeat_pose_stack(reference, n_poses)
+    mask = _movable_block_mask(data, stack)
+    score = data.score_function
+    constant = None
+    if block_pairs:
+        scorer = score.render_block_pair_scoring_module(stack, movable_blocks=mask)
+        scorer.weights = data._weights[:, None, None, None]
+    else:
+        scorer = score.render_whole_pose_scoring_module(
+            stack, movable_blocks=mask, include_frozen_energy=False
+        )
+        scorer.weights = data._weights[:, None]
+        if mask is not None:
+            # Whole-pose gradients are cheaper than block-pair autograd. Remove
+            # the fixed context energy per term so the ramp also scales it.
+            pairs = score.render_block_pair_scoring_module(
+                reference, movable_blocks=mask[:1]
             )
-        else:
-            scorer = data.score_function.render_whole_pose_scoring_module(pose_stack)
-        cached = (pose_stack, scorer)
-        data._scorer_cache[(n_poses, register)] = cached
-    return cached[1]
+            unweighted = pairs(reference.coords, sum_terms=False, apply_weights=False)
+            context = data._context_indices
+            frozen = unweighted[:, :, context][:, :, :, context].sum(dim=(2, 3))
+            movable = unweighted.sum(dim=(2, 3)) - frozen
+            constant = scorer.unweighted_scores(stack.coords)[:, 0] - movable[:, 0]
+    if data._pose_topology is not None:
+        data._apply_topology(stack)
+    return stack, scorer, constant
 
 
-class _WholeMovableScorer:
-    """The movable block-pair energy, evaluated as whole-pose scores.
-
-    Equal to :func:`_movable_block_pair_energy` while the context blocks and
-    the movable residues' backbones hold their reference coordinates, as they
-    do throughout docking, but without block-pair autograd: the whole-pose
-    scorer accumulates coordinate derivatives in its forward pass. The energy
-    is the masked whole-pose beta2016 (fa_ljrep scaled by the repulsive ramp)
-    less a constant: the frozen context's own energy, which the block-pair
-    form omits.
-    """
-
-    def __init__(self, data: LiveLigandIntraData, n_poses: int) -> None:
-        reference = data.ligand_pose_stack
-        self._data = data
-        pose_stack = data._register(repeat_pose_stack(reference, n_poses), apply=False)
-        self._whole = data.score_function.render_whole_pose_scoring_module(
-            pose_stack,
-            movable_blocks=_movable_block_mask(data, pose_stack),
-            include_frozen_energy=False,
-        )
-
-        coords = reference.coords.expand(n_poses, -1, -1).contiguous()
-        with torch.no_grad():
-            # Keep one unweighted constant per term so the repulsive ramp also
-            # reweights the frozen context removed from the whole-pose score.
-            expected = _movable_block_pair_scores(
-                data, reference.coords, register=False
-            )[:, 0]
-            self._constant = (
-                self._whole(coords, sum_terms=False, apply_weights=False)[:, 0]
-                - expected
-            ).detach()
-        # Both sides of the constant are now measured on the reference ligand;
-        # give these stacks the population's own topology.
-        data.set_pose_topology(*(data._pose_topology or (None, None)))
-
-    def __call__(self, coords: torch.Tensor) -> torch.Tensor:
-        # Update the rendered scorer's own weights in place for CUDA graph replay.
-        with torch.no_grad():
-            weights = _pair_weights(self._data, self._constant)
-            self._whole.weights[:, 0].copy_(weights)
-        return self._whole(coords) - (self._whole.weights[:, 0] * self._constant).sum()
-
-
-def _whole_movable_scorer_for(data: LiveLigandIntraData, n_poses: int):
-    key = ("whole", n_poses)
-    scorer = data._scorer_cache.get(key)
-    if scorer is None:
-        scorer = _WholeMovableScorer(data, n_poses)
-        data._scorer_cache[key] = scorer
-    return scorer
-
-
-def _pair_weights(data: LiveLigandIntraData, like: torch.Tensor) -> torch.Tensor:
-    """Movable interaction weights, with fa_ljrep on the repulsive ramp.
-
-    Everything but the repulsive ramp is fixed for the life of the data, so it
-    is built once per device and dtype.
-    """
-
-    key = (like.device, like.dtype)
-    cached = data._weight_cache.get(key)
+def _intra_scorer(data, n_poses, *, block_pairs=False):
+    key = (n_poses, block_pairs)
+    cached = data._scorer_cache.get(key)
     if cached is None:
-        base = data.score_function.weights_tensor().to(like, copy=True)
-        order = tuple(data.score_function.all_score_types())
-        rep_index = (
-            order.index(ScoreType.fa_ljrep) if ScoreType.fa_ljrep in order else None
+        cached = data._scorer_cache[key] = _render_intra(data, *key)
+    _, scorer, constant = cached
+    return scorer, constant
+
+
+def _score_intra(data, coords, *, need_gradient):
+    validate_ligand_coords(coords, data.n_ligand_atoms, "intra")
+    if not data._weights.numel():
+        # Preserve a coordinate dependency for the differentiable entry point.
+        return coords.sum(dim=(1, 2)) * 0, (
+            torch.zeros_like(coords) if need_gradient else None
         )
-        cached = (base, rep_index)
-        data._weight_cache[key] = cached
 
-    base, rep_index = cached
-    if rep_index is None:
-        return base
-    weights = base.clone()
-    weights[rep_index] = base[rep_index] * data._rep_scale.to(like)
-    return weights
-
-
-def _movable_block_pair_energy(
-    data: LiveLigandIntraData,
-    ligand_coords: torch.Tensor,
-    register: bool = True,
-) -> torch.Tensor:
-    """Weighted movable block-pair energy of every pose.
-
-    A pair's weight depends only on its term and on whether it is a block with
-    itself, so the block axes are reduced before weighting rather than after:
-    the full ``[term, pose, block, block]`` product is never materialized.
-    """
-
-    pair_sum = _movable_block_pair_scores(data, ligand_coords, register)
-    weights = _pair_weights(data, ligand_coords)
-    return (weights[:, None] * pair_sum).sum(dim=0)
-
-
-def _movable_block_pair_scores(data, ligand_coords, register=True):
-    """Unweighted per-term energies, excluding pairs of frozen context blocks."""
-    scorer = _scorer_for(data, ligand_coords.shape[0], register)
-    unweighted = scorer(
-        ligand_coords.contiguous(), sum_terms=False, apply_weights=False
-    )
-    pair_sum = unweighted.sum(dim=(2, 3))
-    # Context blocks are frozen, so the scorer skips them and every pair of
-    # two of them is both constant and incomplete here.
-    if data.context_block_indices:
-        context = data._context_indices
-        pair_sum = pair_sum - unweighted[:, :, context][:, :, :, context].sum(
-            dim=(2, 3)
+    scorer, constant = _intra_scorer(data, coords.shape[0])
+    coords = coords.contiguous()
+    direct = scorer.value_and_grad(coords.detach()) if need_gradient else None
+    if direct is None:
+        energy = scorer(coords)
+        gradient = (
+            torch.autograd.grad(energy.sum(), coords)[0] if need_gradient else None
         )
-    return pair_sum
+    else:
+        energy, gradient = direct
+    if constant is not None:
+        energy = energy - (data._weights * constant).sum()
+    return energy, gradient
 
 
 def score_ligand_intra(
     data: LiveLigandIntraData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return weighted ligand-intramolecular energy for every ligand pose."""
-
-    validate_ligand_coords(ligand_coords, data.n_ligand_atoms, "intra")
-    if not data.score_function.all_score_types():
-        # Preserve a coordinate dependency so an empty score has zero gradients.
-        return ligand_coords.sum(dim=(1, 2)) * 0
-    if data.ligand_pose_stack.max_n_blocks > 1:
-        scorer = _whole_movable_scorer_for(data, ligand_coords.shape[0])
-    else:
-        scorer = _scorer_for(data, ligand_coords.shape[0])
-    energies = scorer(ligand_coords.contiguous())
-    expected_shape = (ligand_coords.shape[0],)
-    if energies.shape != expected_shape:
-        raise RuntimeError(
-            f"ligand-intra scorer returned {tuple(energies.shape)}; "
-            f"expected {expected_shape}"
-        )
-    return energies
+    return _score_intra(data, ligand_coords, need_gradient=False)[0]
 
 
 def score_ligand_intra_with_gradients(
     data: LiveLigandIntraData, ligand_coords: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return detached weighted energies and compiled-autograd gradients."""
-
+    """Return detached weighted energies and coordinate gradients."""
     return _evaluate_ligand_intra(data, ligand_coords, need_gradient=True)
 
 
 def _evaluate_ligand_intra(
     data: LiveLigandIntraData, ligand_coords: torch.Tensor, *, need_gradient: bool
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    # Both entry points use the differentiable forward's reduction order.
-    # Cached scorers must also support backward after an inference-mode call.
+    # Keep the differentiable forward's reduction order, including for terms
+    # that need autograd and for callers in inference mode.
     with torch.inference_mode(False), torch.enable_grad():
         coords = ligand_coords.detach()
         if coords.is_inference():
             coords = coords.clone()
-        coords.requires_grad_(True)
-        energies = score_ligand_intra(data, coords)
-        gradients = (
-            torch.autograd.grad(energies.sum(), coords)[0].detach()
-            if need_gradient
-            else None
+        energy, gradient = _score_intra(
+            data, coords.requires_grad_(True), need_gradient=need_gradient
         )
-    return energies.detach(), gradients
+    return energy.detach(), gradient
