@@ -24,58 +24,59 @@ scoring. On Apple silicon, the PyTorch frontend can offload work to Metal.
 [Tutorials](https://rosettacommons.github.io/tmol/latest/examples_index.html) ·
 [API reference](https://rosettacommons.github.io/tmol/latest/api_reference.html)
 
-## Install
-
-Use Python 3.12 or newer. For **JAX** alone or alongside PyTorch, follow
-the [JAX source build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
-
-For **PyTorch** 2.11 or newer, install TMol from PyPI. For GPU use, first
-install [PyTorch](https://pytorch.org/get-started/locally/) with the matching
-CUDA major, then choose one command:
-
-```bash
-python -m pip install tmol          # CPU, including Apple Silicon
-python -m pip install "tmol[cu12]"   # CUDA 12-enabled PyTorch
-python -m pip install "tmol[cu13]"   # CUDA 13-enabled PyTorch
-```
-
-The base package includes the PyTorch API, data and compiled CPU kernels.
-GPU extras add `tmol-ops-cu12` or `tmol-ops-cu13` at the same version. GPU use
-also needs a compatible NVIDIA driver; pip does not detect GPUs or select a
-PyTorch CUDA build.
-The [installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
-covers requirements, verification, upgrades, and source builds. TMol wheels work
-across supported PyTorch minor versions; no per-Torch wheel selection is needed.
-
-```python
-import torch, tmol
-print(tmol.__version__, tmol.has_cuda(), torch.cuda.is_available())
-```
-
 ## Quick start
 
-Score a structure on CPU. With matching CUDA-enabled PyTorch and TMol operators,
-use `torch.device("cuda")`:
+Try the [interactive tutorial in Colab](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/tutorial/01_tmol_tutorial.ipynb)
+with a GPU runtime, or use the
+[score playground](https://rosettacommons.github.io/tmol/latest/playground.html)
+in your browser without installing anything.
+
+### Install
+
+Use Python 3.12–3.14. For **JAX**, follow the
+[JAX build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+The published TMol 1.1.0 wheel predates the JAX frontend. Build both frontends
+from the same checkout to switch between them.
+
+For **PyTorch** 2.11 or newer, choose one installation. For GPU use, first
+install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) and
+check `torch.version.cuda` in Python. Match its major version to the extra.
+
+| Device | Install |
+| --- | --- |
+| CPU, including Apple silicon | `python -m pip install tmol` |
+| NVIDIA GPU with CUDA 12 PyTorch | `python -m pip install "tmol[cu12]"` |
+| NVIDIA GPU with CUDA 13 PyTorch | `python -m pip install "tmol[cu13]"` |
+
+GPU extras include CPU support and require a compatible NVIDIA driver.
+See [installation and troubleshooting](https://rosettacommons.github.io/tmol/latest/installation.html)
+for supported platforms, CPU-only PyTorch and source builds.
+
+### Score a protein
+
+This example downloads ubiquitin from the Protein Data Bank and prints one
+weighted score per pose. You can also pass a local PDB or CIF path to
+`pose_stack_from_file`.
 
 ```python
+from io import StringIO
+
 import torch
 import tmol
+from tmol.io import fetch_cif
 
-device = torch.device("cpu")
-pose = tmol.pose_stack_from_file("input.pdb", device=device)
-
-score_function = tmol.beta2016_score_function(device=device)
-score = score_function.render_whole_pose_scoring_module(pose)
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
+pose = tmol.pose_stack_from_file(StringIO(fetch_cif("1UBQ")), device=device)
+sfxn = tmol.beta2016_score_function(device=device)
+score = sfxn.render_whole_pose_scoring_module(pose)
 print(score(pose.coords))
 ```
 
-See the [quickstart](https://rosettacommons.github.io/tmol/latest/quickstart.html) for
-scoring, minimization, repacking, FastRelax, batching, and ligand preparation.
-The [visual glossary](https://rosettacommons.github.io/tmol/latest/terminology.html) explains
-the concepts, and the [score playground](https://rosettacommons.github.io/tmol/latest/playground.html)
-lets you rotate a side chain and inspect TMol scores in the browser. The
-[tutorials](https://rosettacommons.github.io/tmol/latest/examples_index.html) are
-runnable notebooks, each also available in Colab.
+Reuse the scorer when only coordinates change. Render a new one after packing
+or changing the atom layout. The [quickstart](https://rosettacommons.github.io/tmol/latest/quickstart.html)
+covers gradients, minimization, repacking, FastRelax and batches.
+For predictions from a model, try the
+[model input notebook](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb).
 
 ## Development
 

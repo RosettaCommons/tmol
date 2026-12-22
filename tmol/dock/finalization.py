@@ -791,32 +791,6 @@ def _finalize_promoted(
     )
 
 
-def _finalize_reference_pose(
-    reference_pose_stack: PoseStack,
-    backend: ScoringBackend,
-    *,
-    refine: RefineProtocol | None = None,
-    top_pose_metric: str = "score",
-) -> DockingFinalization:
-    """The reference complex itself, refined and scored as a docked candidate is."""
-    if reference_pose_stack.n_poses != 1:
-        raise ValueError("finalization requires one reference pose")
-    genes = torch.zeros(
-        (1, 1, 0),
-        dtype=reference_pose_stack.coords.dtype,
-        device=reference_pose_stack.device,
-    )
-    return _finalize_promoted(
-        reference_pose_stack,
-        backend,
-        _default_refine(backend) if refine is None else refine,
-        top_pose_metric,
-        reference_pose_stack,
-        genes,
-        search_layout(reference_pose_stack, backend),
-    )
-
-
 __all__ = [
     "DockingFinalization",
     "count_non_proton_ligand_chis",

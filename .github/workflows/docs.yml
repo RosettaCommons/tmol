@@ -35,7 +35,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install --yes ccache
 
       - name: restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.CCACHE_DIR }}
           key: tmol-ccache-v1-linux-x86_64-${{ hashFiles('CMakeLists.txt', 'pyproject.toml', 'cmake/**') }}-${{ github.sha }}
@@ -64,7 +64,7 @@ jobs:
       - name: execute tutorials and build docs
         run: .github/ci/run_docs_cpu_work.sh
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
 
@@ -78,7 +78,7 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/tmol-docs-browser/node_modules" node .github/scripts/check_docs_explorers.cjs docs/_build/html
 
       - name: Upload rendered docs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: tmol-docs-html
           path: docs/_build/html
@@ -87,7 +87,6 @@ jobs:
   deploy:
     name: publish docs
     if: >
-      github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository)
@@ -108,7 +107,7 @@ jobs:
           fetch-depth: 0
 
       - name: Download rendered docs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: tmol-docs-html
           path: rendered-docs

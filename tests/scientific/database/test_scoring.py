@@ -1,11 +1,26 @@
 """Validate lookup names and coverage in the frontend scoring databases."""
 
 import itertools
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import attr
 
 from tmol_core.scoring.cartbonded import CROSS_RES_PREFIX
 from tmol_core.scoring.elec import count_pair_table, representative_mapping_for_block
+
+
+def test_concurrent_first_load_is_shared_per_database_class(api, default_database):
+    class FreshDatabase(api.ParameterDatabase):
+        @classmethod
+        def _from_file_with_chemical(cls, path, patched_chemdb):
+            time.sleep(0.01)  # Release the GIL as a real file read would.
+            return object()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        instances = list(pool.map(lambda _: FreshDatabase.get_default(), range(4)))
+    assert instances[0] is not default_database
+    assert all(db is instances[0] for db in instances)
 
 
 def test_hbond_mapper_arguments_and_lazy_defaults(api, default_database):

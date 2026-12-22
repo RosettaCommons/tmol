@@ -284,6 +284,10 @@ def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
     assert copied.restype_set is pbt.restype_set
     assert copied.restype_index is pbt.restype_index
     assert copied.n_atoms is pbt.n_atoms
+    on_cpu = copied.to("cpu")
+    assert on_cpu.restype_index is pbt.restype_index
+    assert on_cpu.restype_set is pbt.restype_set
+    assert on_cpu.to("cpu") is on_cpu
 
 
 def test_packed_types_keep_the_original_order(api, default_restype_set, device):

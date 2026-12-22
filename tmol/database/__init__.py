@@ -28,19 +28,15 @@ class ParameterDatabase(_ParameterDatabase):
     """Immutable parameter context with Torch scoring-table storage."""
 
     _backend = "torch"
-    __default = None
     _load_scoring = staticmethod(ScoringDatabase.from_file)
     _with_mirrored_libraries = staticmethod(_with_mirrored_libraries)
 
     @classmethod
-    def get_default(cls) -> "ParameterDatabase":
-        """Return the process-global cached parameter database (read-only)."""
-        if cls.__dict__.get("_ParameterDatabase__default") is None:
-            cls.__default = cls._from_file_with_chemical(
-                os.path.join(os.path.dirname(__file__), "default"),
-                default_patched_chemical_database(),
-            )
-        return cls.__default
+    def _load_default(cls):
+        return cls._from_file_with_chemical(
+            os.path.join(os.path.dirname(__file__), "default"),
+            default_patched_chemical_database(),
+        )
 
 
 __all__ = []

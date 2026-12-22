@@ -1,0 +1,1 @@
+L-BFGS now keeps the requested history across repeated steps and restored checkpoints. Concurrent callers can safely share the default parameter database, and `ScoringDatabase.from_file()` finds the bundled tables when called without a path.

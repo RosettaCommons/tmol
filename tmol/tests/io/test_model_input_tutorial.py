@@ -8,7 +8,8 @@ def test_model_input_notebook(torch_device, monkeypatch):
     root = Path(__file__).parents[3]
     path = root / "docs/model_input_example.ipynb"
     notebook = json.loads(path.read_text())
-    monkeypatch.setenv("TMOL_EXAMPLE_SOURCE", str(root))
+    monkeypatch.chdir(path.parent)
+    monkeypatch.delenv("TMOL_EXAMPLE_SOURCE", raising=False)
     monkeypatch.setenv("TMOL_EXAMPLE_DEVICE", str(torch_device))
     namespace = {"__name__": "__main__"}
     for index, cell in enumerate(notebook["cells"]):

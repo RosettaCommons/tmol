@@ -80,9 +80,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 2
+STYLE_GUIDE_VERSION = 3
 STYLE_GUIDE_FINGERPRINT = (
-    "a27c16e2e0d469f20d22d704cb9d78de43dbd4d0e0c32ee6456e86a55976c110"
+    "46c33713685d92e1124a10684acb1ace67c31e081a8e1626f146042dee156aad"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -211,6 +211,8 @@ def _resolve_relative(package: str, level: int, module: str | None) -> str:
 
 def _string_list(node: ast.AST) -> list[str]:
     """Keep literal exports even when a registry supplies other names."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _string_list(node.left) + _string_list(node.right)
     if not isinstance(node, (ast.List, ast.Tuple)):
         return []
     return [

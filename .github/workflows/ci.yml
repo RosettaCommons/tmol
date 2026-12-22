@@ -34,7 +34,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -42,9 +42,6 @@ jobs:
         run: |
           python -m pip install pre-commit pytest
           pre-commit run --all-files --show-diff-on-failure
-
-      - name: Enforce every checked API style rule
-        run: python scripts/check_api_style.py
 
       - name: Test the public signature checker
         run: python -m pytest -o addopts= scripts/test_check_api_signatures.py
@@ -64,7 +61,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip pytest packaging build scikit-build-core pyyaml 'cmake>=3.24,<4' ninja
@@ -103,7 +100,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -119,7 +116,7 @@ jobs:
           fi
 
       - name: restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.CCACHE_DIR }}
           key: tmol-ccache-v1-${{ matrix.platform }}-${{ hashFiles('CMakeLists.txt', 'pyproject.toml', 'cmake/**') }}-${{ github.sha }}
@@ -175,7 +172,7 @@ jobs:
           export TMOL_JAX_DATABASE
           python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: test-results-cpu-${{ matrix.platform }}
@@ -214,7 +211,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: tmol-python-packages
           path: jax-dist
@@ -231,13 +228,14 @@ jobs:
           .github/ci/exec_gpu_apptainer.sh .github/ci/test_jax.sh cuda
           SCRIPT
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: test-results-cuda
           path: |
             testing.cuda.junit.xml
             coverage.cuda.xml
+            coverage.jax-cuda.xml
           if-no-files-found: ignore
 
       - uses: test-summary/action@v2
@@ -254,7 +252,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Export canonical data and build wheel and sdist
@@ -264,7 +262,7 @@ jobs:
           .jax-export/bin/python -m pip install \
             --index-url https://download.pytorch.org/whl/cpu torch
           .jax-export/bin/python -m pip install \
-            astor attrs biotite==2.0.0 cattrs decorator networkx numpy packaging \
+            attrs biotite==2.0.0 cattrs decorator networkx numpy packaging \
             'pandas>=2.2' 'pint>=0.23' pyyaml scipy 'toolz>=0.12' \
             typing_inspect build
           PYTHONPATH="$PWD" .jax-export/bin/python scripts/build_packages.py jax-python \
@@ -291,7 +289,7 @@ jobs:
           PY
           .jax-export/bin/python scripts/check_pure_artifacts.py \
             jax-rebuilt/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: tmol-python-packages
           path: jax-dist/*
@@ -306,48 +304,48 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: tmol-python-packages
           path: jax-dist
       - name: Build native CPU plugin and test Torch-free JAX wheel
         run: .github/ci/test_jax.sh cpu
+      - uses: actions/upload-artifact@v6
+        with:
+          name: test-results-jax-cpu
+          path: coverage.jax-cpu.xml
+          if-no-files-found: error
 
   coverage:
     name: Upload coverage reports
-    needs: [cpu, gpu]
+    needs: [cpu, jax-cpu, gpu]
     if: always() && !cancelled() && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
-          name: test-results-cpu-linux-x86_64
-          path: reports/cpu
-      - uses: actions/download-artifact@v4
-        if: needs.gpu.result == 'success' || needs.gpu.result == 'failure'
-        with:
-          name: test-results-cuda
-          path: reports/cuda
+          pattern: test-results-*
+          path: reports
       - uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: reports/cpu/coverage.cpu.xml
+          files: reports/test-results-cpu-linux-x86_64/coverage.cpu.xml,reports/test-results-jax-cpu/coverage.jax-cpu.xml
           flags: cpu
           use_pypi: true
           fail_ci_if_error: true
       - uses: codecov/codecov-action@v5
-        if: always() && hashFiles('reports/cuda/coverage.cuda.xml') != ''
+        if: always() && hashFiles('reports/test-results-cuda/coverage.cuda.xml') != ''
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: reports/cuda/coverage.cuda.xml
+          files: reports/test-results-cuda/coverage.cuda.xml,reports/test-results-cuda/coverage.jax-cuda.xml
           flags: cuda
           use_pypi: true
           fail_ci_if_error: true

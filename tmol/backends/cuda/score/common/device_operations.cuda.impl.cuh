@@ -6,6 +6,7 @@ error_this_should_not_be_compiled();  // gcc should not include this file
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/score/common/device_operations.hh>
+#include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/native_cuda.hh>
 
 namespace tmol::score::common {

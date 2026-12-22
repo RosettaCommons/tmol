@@ -194,6 +194,7 @@ def test_tutorials_use_the_shared_setup_and_do_not_import_test_data():
     for path in _tutorial_notebooks():
         code = _notebook_code(path)
         assert "from notebook_setup import *" in code, path.name
+        assert code.index("setup_colab()") < code.index("from notebook_setup import *")
         assert "device, param_db = setup()" in code, path.name
         assert "tmol.tests" not in code, path.name
         ast.parse(code)

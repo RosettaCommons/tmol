@@ -19,9 +19,9 @@ assert_torch_cuda
 # the memory-heavy packing tests still have room.
 GPU_PYTEST_WORKERS="${GPU_PYTEST_WORKERS:-4}"
 
-COVERAGE_FILE="${GITHUB_WORKSPACE}/.coverage.cuda" \
-  pytest -p no:rerunfailures -ra --durations=25 \
+export COVERAGE_FILE="${GITHUB_WORKSPACE}/.coverage.cuda"
+pytest -p no:rerunfailures -ra --durations=25 \
   -n "${GPU_PYTEST_WORKERS}" --dist=worksteal \
-  --cov="${GITHUB_WORKSPACE}/tmol" \
-  --cov-report="xml:${GITHUB_WORKSPACE}/coverage.cuda.xml" \
+  --cov=tmol --cov=tmol_core --cov-report= \
   --junitxml="${GITHUB_WORKSPACE}/testing.cuda.junit.xml" -k "cuda"
+python -m coverage xml -o "${GITHUB_WORKSPACE}/coverage.cuda.xml"

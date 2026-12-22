@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 2
+Version: 3
 
 See [native kernels and backend architecture](#native-kernels-and-backend-architecture)
 for C++, CUDA, Metal and adapter changes.
@@ -393,7 +393,7 @@ pose_stack_from_file("input.pdb", device)
 def inverseKin(kinforest, coords, requires_grad=False): ...
 
 # Do
-def pose_stack_from_file(source, *, file_format=None, device=None): ...
+def pose_stack_from_file(source, file_format=None, *, device=None): ...
 pose_stack_from_file("input.pdb", device=device)
 
 def inverseKin(kinforest, coords, *, requires_grad=False): ...
@@ -405,9 +405,10 @@ Exempt:
   `tensor.to(device)`;
 - a function whose only parameter is one of these names.
 
-Functions that build something for a device are not exempt:
-`beta2016_score_function(*, param_db=None, device=None)` takes `device` by
-keyword like any other.
+When updating older code, pass `device` by keyword even if the old call still
+runs. In `pose_stack_from_file("input.pdb", device)`, Python binds the second
+argument to `file_format`. In `beta2016_score_function(device)`, it binds the
+first argument to `param_db`. Use `beta2016_score_function(device=device)`.
 
 > [!NOTE]
 > **TODO:**

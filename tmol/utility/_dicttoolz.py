@@ -1,29 +1,5 @@
 from collections.abc import Mapping
 
-from toolz.dicttoolz import (  # noqa
-    assoc,
-    dissoc,
-    assoc_in,
-    get_in,
-    keyfilter,
-    keymap,
-    itemfilter,
-    itemmap,
-    merge,
-    merge_with,
-    update_in,
-    valfilter,
-    valmap,
-)
-
-
-def _items(d):
-    return d.items()
-
-
-def _keys(d):
-    return d.keys()
-
 
 def _vals(d):
     return d.values()
@@ -37,7 +13,7 @@ def _flat_items(d):
     collections.abc.Mapping subtypes.
     """
 
-    for k, v in _items(d):
+    for k, v in d.items():
         if not isinstance(v, Mapping):
             yield ((k,), v)
         else:
@@ -53,7 +29,7 @@ def _unflatten(keys_values, factory=dict):
     assoc_in.
     """
     if isinstance(keys_values, Mapping):
-        keys_values = _items(keys_values)
+        keys_values = keys_values.items()
 
     d = factory()
 

@@ -33,10 +33,12 @@ packages.
 
 For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.
 
-Pip selects the wheel for your Python version and platform. Wheel installation
-needs no compiler or local CUDA toolkit (`nvcc`). Add `--only-binary=:all:` to
-an install command if you want it to fail rather than build any dependency
-from source when a compatible wheel is unavailable.
+TMol wheels include compiled kernels and need no local CUDA toolkit (`nvcc`).
+A dependency such as BioTraj can still need a C compiler if it has no wheel
+for your platform and Python version. To check before installing, run
+`python -m pip install --dry-run --only-binary=:all: tmol` in a fresh
+environment. If pip reports a missing BioTraj wheel, use a Python version
+with a compatible wheel or install a C compiler and allow source builds.
 
 ## CPU-only PyTorch
 

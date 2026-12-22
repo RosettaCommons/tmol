@@ -559,7 +559,11 @@ def test_qualified_boolean_annotations_are_checked(repo, annotation):
     assert {v.rule for v in found if v.owner == "good"} >= {"API005", "API006"}
 
 
-def test_aliased_exports_and_augmented_all_are_checked(repo):
+@pytest.mark.parametrize(
+    "exports",
+    ['[*sorted(registry.values()), "good"]', '["good"] + extra', 'extra + ["good"]'],
+)
+def test_aliased_exports_and_augmented_all_are_checked(repo, exports):
     _write(
         repo,
         "tmol/__init__.py",
@@ -567,7 +571,7 @@ def test_aliased_exports_and_augmented_all_are_checked(repo):
             [
                 "from tmol._impl import _implementation as good",
                 "from tmol._impl import other as ff",
-                '__all__ = [*sorted(registry.values()), "good"]',
+                f"__all__ = {exports}",
                 '__all__ += ["ff"]',
             ]
         ),

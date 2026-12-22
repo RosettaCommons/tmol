@@ -160,12 +160,16 @@ def main():
         assert torch.isfinite(coords.grad).all()
 
     source_root = Path(tmol.__file__).resolve().parents[1]
-    if not (source_root / "pyproject.toml").is_file():
-        # Docs CI installs a wheel built from this checkout.
-        source_root = ROOT
-    code_commit = subprocess.check_output(
-        ["git", "-C", str(source_root), "rev-parse", "HEAD"], text=True
-    ).strip()
+    version = tmol.__version__
+    code_commit = None
+    if (source_root / "pyproject.toml").is_file():
+        version = tomllib.loads((source_root / "pyproject.toml").read_text())[
+            "project"
+        ]["version"]
+        if (source_root / ".git").exists():
+            code_commit = subprocess.check_output(
+                ["git", "-C", str(source_root), "rev-parse", "HEAD"], text=True
+            ).strip()
     data = {
         "schema_version": 1,
         "title": "Rotate Phe45 in ubiquitin",
@@ -184,9 +188,7 @@ def main():
         "weights": sfxn.weights_tensor().detach().numpy().tolist(),
         "frames": frames,
         "provenance": {
-            "tmol_version": tomllib.loads((source_root / "pyproject.toml").read_text())[
-                "project"
-            ]["version"],
+            "tmol_version": version,
             "source_commit": code_commit,
             "torch_version": torch.__version__,
             "device": "cpu",

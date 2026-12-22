@@ -16,10 +16,6 @@ DOCS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = DOCS_DIR.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-# Keep autodoc lightweight and deterministic. The docs should not require a
-# locally built C++/CUDA extension package just to import module docstrings.
-os.environ.setdefault("TMOL_DOCS_BUILD", "1")
-
 try:
     import pypandoc
 

@@ -202,7 +202,7 @@ if(TMOL_HAS_CUDA)
   list(APPEND TORCH_LIBRARIES "${TORCH_CUDA_LIBRARY}")
 endif()
 execute_process(
-  COMMAND ${Python_EXECUTABLE} -m pybind11 --cmakedir
+  COMMAND ${Python_EXECUTABLE} -c "import pybind11; print(pybind11.get_cmake_dir())"
   OUTPUT_VARIABLE _TMOL_PYBIND11_CMAKE_PREFIX_PATH OUTPUT_STRIP_TRAILING_WHITESPACE
   COMMAND_ERROR_IS_FATAL ANY
 )

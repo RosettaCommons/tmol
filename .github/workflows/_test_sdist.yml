@@ -27,17 +27,17 @@ jobs:
         with:
           ref: ${{ inputs.source-ref }}
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: inputs.candidate-run-id != ''
         with:
           name: sdist
           path: dist
           run-id: ${{ inputs.candidate-run-id }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: inputs.candidate-run-id != ''
         with:
           name: core-dist
@@ -62,12 +62,12 @@ jobs:
         run: |
           python scripts/test_package_install.py --sdist dist/*.tar.gz \
             --core-wheel core-dist/tmol_core-*.whl --torch-version '2.14.1'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: inputs.candidate-run-id == ''
         with:
           name: core-dist
           path: core-dist/tmol_core-*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: inputs.candidate-run-id == ''
         with:
           name: sdist

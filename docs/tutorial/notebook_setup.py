@@ -1,15 +1,14 @@
 """Shared setup for the interactive TMol tutorial notebooks.
 
-Every tutorial opens with the same cell::
+In a local checkout, start the interactive tutorial with::
 
     from notebook_setup import *  # noqa: F401,F403
 
     device, param_db = setup()
 
-Importing this module on Google Colab installs the released TMol wheel (matched
-to the runtime's PyTorch) and downloads the example data. Everywhere else it is a
-cheap import: the names the tutorials use are resolved lazily, so a tutorial
-never needs its own import block for the common TMol API.
+On Colab, call ``setup_colab()`` before the star import. It installs the
+released wheel matching PyTorch and fetches the requested example data.
+Importing the module alone does not install packages or download fixtures.
 
 ``setup()`` picks the device, seeds PyTorch and returns the default parameter
 database. ``data_path()`` locates the checked-in example structures, both in a
@@ -183,11 +182,6 @@ def _in_colab() -> bool:
     return True
 
 
-# Colab must have TMol installed before any name below is resolved.
-if _in_colab():
-    setup_colab()
-
-
 def data_path(*parts: str) -> Path:
     """Path to a checked-in example file, e.g. ``data_path("ncaa_fixtures", "x.cif")``.
 
@@ -222,15 +216,15 @@ def setup(seed: int = SEED):
     """Choose the device, seed PyTorch and load the default parameter database.
 
     Returns:
-        ``(device, param_db)``: CUDA when available, otherwise CPU, and
+        ``(device, param_db)``: CUDA when both TMol and PyTorch support it, otherwise CPU, and
         ``ParameterDatabase.get_default()``.
     """
     import torch
 
-    from tmol import ParameterDatabase
+    from tmol import ParameterDatabase, has_cuda
 
     torch.manual_seed(seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if has_cuda() and torch.cuda.is_available() else "cpu")
     return device, ParameterDatabase.get_default()
 
 

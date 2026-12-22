@@ -12,7 +12,7 @@
 // launch helpers on DeviceOperations (load_balancing_search, scan) return
 // TPack and belong to the dispatch layer, which never compiles for Metal.
 
-#include <tmol/score/common/device_operations_fwd.hh>
+#include <tmol/score/common/device_operations.hh>
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>
