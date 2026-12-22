@@ -1,9 +1,11 @@
 """Torch module, higher-order autograd, and CUDA graph contracts."""
 
+import numpy as np
 import pytest
 import torch
 
 from tests.scientific.execution import setup_torch_term
+from tests.scientific.score import sugar_pucker_cycle
 from tmol import ParameterDatabase, pose_stack_from_file
 from tmol.score import NaTorsionEnergyTerm
 
@@ -19,6 +21,25 @@ def _term_and_pose(pdb, torch_device):
         setup_torch_term("NaTorsionEnergyTerm", ParameterDatabase.get_default(), ps),
         ps,
     )
+
+
+@pytest.mark.parametrize("amplitude", [0.15, 0.35])
+def test_pucker_slots_match_parameter_import(amplitude, torch_device):
+    from tmol.score.na_torsion import pucker_weights
+    from tmol.support.scoring._na_torsion_param_import import (
+        PUCKER_TEMPERATURE,
+        RING,
+        _sugar_pucker,
+    )
+
+    xyz, expected = sugar_pucker_cycle(amplitude)
+    imported = [_sugar_pucker(dict(zip(RING, ring))) for ring in xyz]
+    assert set(expected) == set(range(10))
+    np.testing.assert_array_equal(imported, expected)
+
+    for temperature in (PUCKER_TEMPERATURE, 0.001):
+        weights = pucker_weights(torch.tensor(xyz, device=torch_device), temperature)
+        np.testing.assert_array_equal(weights.argmax(-1).cpu().numpy(), expected)
 
 
 def test_block_pair_higher_derivatives(dna_pdb, torch_device):
