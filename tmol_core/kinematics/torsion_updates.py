@@ -113,9 +113,17 @@ def set_named_torsions(
     """Return a new pose stack with the requested torsions set.
 
     The fold forest determines which side of each bond moves. Supply angles
-    in degrees by default, or pass ``degrees=False`` for radians.
+    in degrees by default, or pass ``degrees=False`` for radians. Assign each
+    torsion at most once per pose and block.
     """
     requests = _torsion_requests(pose_stack, poses, blocks, names)
+    # Match negative indices to their positive aliases after bounds checking.
+    keys = {
+        (int(p) % pose_stack.n_poses, int(b) % pose_stack.max_n_blocks, t)
+        for p, b, t, _ in requests
+    }
+    if len(keys) != len(requests):
+        raise ValueError("duplicate torsion assignment for the same pose and block")
     targets = torsion_targets(requests, values, degrees)
     current = _measure_torsions(pose_stack, requests, degrees=False)
     deltas = torsion_deltas(requests, targets, current)

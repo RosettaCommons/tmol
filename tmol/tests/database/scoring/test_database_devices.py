@@ -6,6 +6,7 @@ and the converters that write them must build CPU tensors even under a GPU
 default device.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import pickle
 import zipfile
@@ -83,6 +84,15 @@ def _tensors(value):
 @pytest.mark.parametrize("name", BINARIES)
 def test_shipped_binary_records_only_cpu_storages(name):
     assert _recorded_locations(os.path.join(SCORING_DIR, name)) == {"cpu"}
+
+
+def test_concurrent_explicit_reads_keep_torch_aliases():
+    from tmol.database.scoring._rama import RamaDatabase
+
+    path = os.path.join(SCORING_DIR, "rama.zip")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tables = list(pool.map(RamaDatabase.from_file, [path] * 8))
+    assert all(db.uniq_id == tables[0].uniq_id for db in tables)
 
 
 def test_loaded_libraries_are_on_cpu_under_other_default_device(default_database):
