@@ -7,6 +7,7 @@ import numpy
 from tmol_core.chemical.restypes import uaid_t
 from tmol_core.database.mirrored_dunbrack import _reflect
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.channels import PalettePreparation
 
 
 def _mirror_grid(table, bbstart, bbstep):
@@ -121,19 +122,18 @@ class BackboneTorsionPackedBlockTypesParams(NamedTuple, Generic[_Array]):
     bt_backbone_torsion_atoms: _Array
 
 
-class BackboneTorsionPreparation:
-    @classmethod
-    def from_database(cls, rama, omega):
-        return cls(
-            rama.rama_lookup,
-            omega.bbdep_omega_lookup,
-            [r.table_id for r in rama.rama_tables],
-            [r.table_id for r in omega.bbdep_omega_tables],
-        )
+class BackboneTorsionPreparation(PalettePreparation):
+    """Backbone torsion tables. Frontends supply fit_spline_coefficients."""
 
-    def __init__(self, rama_rows, omega_rows, rama_names, omega_names):
-        self.rama_lookup = table_lookup(rama_rows, rama_names)
-        self.omega_lookup = table_lookup(omega_rows, omega_names)
+    def setup_native(self, database):
+        db = database.scoring
+        BackboneTorsionPreparation.__init__(self, db.rama, db.omega_bbdep)
+
+    def __init__(self, rama, omega):
+        rama_names = [r.table_id for r in rama.rama_tables]
+        omega_names = [r.table_id for r in omega.bbdep_omega_tables]
+        self.rama_lookup = table_lookup(rama.rama_lookup, rama_names)
+        self.omega_lookup = table_lookup(omega.bbdep_omega_lookup, omega_names)
         self.n_rama_tables = len(rama_names)
         self.n_omega_tables = len(omega_names)
 
@@ -226,4 +226,29 @@ class BackboneTorsionPreparation:
             bt_upper_conn_ind=bt_upper_conn_ind,
             bt_is_pro=bt_is_pro,
             bt_backbone_torsion_atoms=bt_backbone_torsion_atoms,
+        )
+
+    def prepare_native(self, pbt):
+        rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
+        host = self._prepared(
+            "packed",
+            lambda: self.prepare_packed(
+                [self.prepare_block(bt) for bt in pbt.active_block_types]
+            ),
+            *pbt.scoring_sources,
+        )
+        fit = self.fit_spline_coefficients
+        rt, ot = self._prepared(
+            "tables",
+            lambda: prepare_backbone_tables(
+                rama.rama_tables, omega.bbdep_omega_tables, fit
+            ),
+            settings=(fit,),
+        )
+        return (
+            *host,
+            rt.tables,
+            numpy.concatenate((rt.bbstarts, rt.bbsteps), axis=1),
+            ot.tables,
+            numpy.concatenate((ot.bbstarts, ot.bbsteps), axis=1),
         )

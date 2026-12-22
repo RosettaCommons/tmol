@@ -4,6 +4,7 @@ from tmol.database import ParameterDatabase
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.score._energy_term import EnergyTerm
 from tmol.utility import resolve_device
+from tmol.utility._device import _dev_tensor
 from tmol_core.chemical.bonds import pack_bond_topology
 
 from ._annotation_cache import AnnotationKey, _cached_annotation, _store_annotation
@@ -35,12 +36,7 @@ class BondDependentTerm(EnergyTerm):
             packed_block_types.active_block_types, packed_block_types.max_n_atoms
         )
         for name, arr in arrays.items():
-            val = (
-                torch.as_tensor(arr, device=self.device)
-                if arr.size
-                else torch.empty(arr.shape, dtype=torch.int32, device=self.device)
-            )
-            setattr(packed_block_types, name, val)
+            setattr(packed_block_types, name, _dev_tensor(arr, self.device))
         fields = tuple(arrays)
         return _store_annotation(
             packed_block_types,

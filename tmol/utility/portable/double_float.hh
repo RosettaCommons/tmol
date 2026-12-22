@@ -46,6 +46,8 @@ struct DoubleFloat {
   // score/common/polynomial.hh casts its accumulator on the way out.
   TMOL_HOST_DEVICE_FUNC explicit operator Real() const { return hi + lo; }
 };
+template <typename Real>
+Real tensor_lane(DoubleFloat<Real>);
 
 // Knuth's two-sum: s is the rounded sum and e the exact rounding error, so
 // a + b == s + e with no loss. Branch-free, and valid for any magnitudes.

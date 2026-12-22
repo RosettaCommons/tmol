@@ -710,7 +710,7 @@ def test_score_term_device(backend, default_database, short_pose, device, name):
         if name == "disulfide":
             assert term.global_params.a_mu.device == device
         elif name == "elec":
-            assert term.param_resolver.device == device
+            assert term.global_params.elec_max_dis.device == device
         elif name == "hbond":
             assert term.hb_param_db.global_param_table.device == device
             assert term.hb_param_db.pair_param_table.device == device
@@ -763,6 +763,23 @@ def _fused_scorer(backend, score, pose):
         module = scorer.gpu if backend.requested_device == "mps" else scorer
         assert module._execution_modules[0].classname == "LJLK+Elec"
     return scorer
+
+
+def test_fused_scoring_releases_database(
+    api, backend, device, short_pose, default_database
+):
+    import copy
+    import gc
+    import weakref
+
+    score = api.ScoreFunction(copy.copy(default_database), device=device)
+    owner = weakref.ref(score.param_db)
+    score.set_weight(api.ScoreType.fa_ljrep, 1.0)
+    score.set_weight(api.ScoreType.fa_elec, 1.0)
+    _fused_scorer(backend, score, short_pose)
+    del score
+    gc.collect()
+    assert owner() is None
 
 
 @pytest.mark.parametrize("weighted", [False, True])

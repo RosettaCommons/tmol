@@ -394,11 +394,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if fused_terms:
                 from tmol_jax.score.terms import nonbonded_energy, prepare_nonbonded
 
-                fused_state = prepare_nonbonded(
-                    pose_stack,
-                    self.param_db,
-                    soft_repulsive=fused_terms[0].soft_repulsive,
-                )
+                fused_state = prepare_nonbonded(pose_stack, fused_terms)
 
         # Reweighting compares database identity without keeping the database alive.
         param_db_ref = weakref.ref(self._param_db)

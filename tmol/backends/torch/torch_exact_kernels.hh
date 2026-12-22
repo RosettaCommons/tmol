@@ -35,7 +35,7 @@
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
-#include <tmol/score/lk_ball/potentials/params.hh>
+#include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge {
 
@@ -108,6 +108,21 @@ auto dunbrack_views(const std::vector<Tensor>& a) {
   });
 }
 
+// Keep one allocation alive for the shared pose and rotamer scratch layout.
+template <Device D, typename Real>
+struct DunbrackBuffer {
+  using Work = kernels::DunbrackWorkspace<Real>;
+  Tensor storage;
+  Work work;
+
+  DunbrackBuffer(int64_t rots, int64_t dihedrals, bool deriv)
+      : storage(
+            TPack<uint8_t, 1, D>::empty(
+                {int64_t(Work(rots, dihedrals, deriv).storage.size_bytes())})
+                .tensor),
+        work(rots, dihedrals, deriv, storage.data_ptr()) {}
+};
+
 template <class Backbone, class Bonded, class Dunbrack, class Connection>
 auto dispatch_exact(
     int64_t id,
@@ -116,9 +131,9 @@ auto dispatch_exact(
     Dunbrack dunbrack,
     Connection connection) {
   switch (id) {
-#define TMOL_TORSION(name, type, id) \
-  case id:                           \
-    return name();
+#define TMOL_TORSION(name, type, id, family, ...) \
+  case id:                                        \
+    return family();
     TMOL_TORSION_SCORES(TMOL_TORSION)
 #undef TMOL_TORSION
 #define TMOL_BONDED(name, type, id) \
@@ -152,7 +167,6 @@ auto exact_pose_typed(
     bool compute_derivs,
     const Tensor& dTdV_in = {}) {
   using I = int32_t;
-  using CoordQuad = tmol::portable::Mat<Real, 4, 3>;
   constexpr bool cuda_f32 = D == Device::CUDA && std::is_same_v<Real, float>;
   using GradReal = std::conditional_t<cuda_f32, double, Real>;
 
@@ -240,14 +254,8 @@ auto exact_pose_typed(
   };
   auto dunbrack = [&]() {
     using namespace score::dunbrack::potentials;
-    int64_t const max_n_dih = a.at(32).size(1),
-                  n_dr = accum_derivs ? n_rots : 0;
-    constexpr bool zero = D == Device::CPU;
-    auto dih_inds = make_buf<Vec<I, 4>, 2, D>({n_rots, max_n_dih}, zero);
-    auto dih_vals = make_buf<Real, 2, D>({n_rots, max_n_dih}, zero);
-    auto dih_deriv =
-        make_buf<CoordQuad, 2, D>({n_dr, max_n_dih}, zero && accum_derivs);
-    auto dterm = make_buf<CoordQuad, 2, D>({n_dr, 3}, zero && accum_derivs);
+    detail::DunbrackBuffer<D, Real> scratch(
+        n_rots, a.at(32).size(1), accum_derivs);
     auto views = std::tuple_cat(
         detail::dunbrack_views<D, Real>(a),
         std::make_tuple(tv<I, 2, D>(a.at(43))));
@@ -263,10 +271,7 @@ auto exact_pose_typed(
               compute_derivs,
               energy,
               grad,
-              dih_inds.view,
-              dih_vals.view,
-              dih_deriv.view,
-              dterm.view);
+              scratch.work);
         });
   };
   auto connection = [&](auto spec) {
@@ -340,7 +345,6 @@ auto exact_rotamer_typed(
     const Tensor& weights = {}) {
   using I = int32_t;
   using R3 = Vec<Real, 3>;
-  using CoordQuad = tmol::portable::Mat<Real, 4, 3>;
   constexpr bool cuda_f32 = (D == Device::CUDA && std::is_same_v<Real, float>);
   using GradReal = std::conditional_t<cuda_f32, double, Real>;
 
@@ -471,16 +475,11 @@ auto exact_rotamer_typed(
     return result(V, dV, disp, rotconn);
   };
   auto dunbrack = [&]() {
-    int64_t const max_n_dih = a.at(32).size(1);
     auto V = energies(3, n_rots);
     TPack<I, 2, D> disp;
     if constexpr (!Backward) disp = TPack<I, 2, D>::zeros({3, V.view.size(1)});
     auto dV = make_buf<Vec<GradReal, 3>, 2, D>({3, acc ? n_atoms : 0}, acc);
-    int64_t const n_dr = acc ? n_rots : 0;
-    auto dih_inds = make_buf<Vec<I, 4>, 2, D>({n_rots, max_n_dih}, Backward);
-    auto dih_vals = make_buf<Real, 2, D>({n_rots, max_n_dih}, Backward);
-    auto dih_deriv = make_buf<CoordQuad, 2, D>({n_dr, max_n_dih}, Backward);
-    auto dterm = make_buf<CoordQuad, 2, D>({n_dr, 3}, Backward);
+    detail::DunbrackBuffer<D, Real> scratch(n_rots, a.at(32).size(1), acc);
     std::apply(
         [&](auto&&... p) {
           score::dunbrack::potentials::
@@ -496,10 +495,7 @@ auto exact_rotamer_typed(
                   compute_derivs,
                   Backward ? dTdV.view : V.view,
                   dV.view,
-                  dih_inds.view,
-                  dih_vals.view,
-                  dih_deriv.view,
-                  dterm.view,
+                  scratch.work,
                   pose_ind_for_rot,
                   block_ind_for_rot,
                   block_type_ind_for_rot,

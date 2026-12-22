@@ -9,14 +9,14 @@
 using namespace tmol::score::common;
 LAUNCH_BOX_32
 
-#define TMOL_PAIR_ENTRY(NAME, POT, CHARGED, MODE, RANK)                    \
+#define TMOL_PAIR_ENTRY(NAME, POT, LAYOUT, MODE, RANK)                    \
   kernel void NAME(                                                      \
       device const int64_t* meta [[buffer(0)]],                          \
       TMOL_MPS_BIND_20,                                                  \
       uint cta [[threadgroup_position_in_grid]],                         \
       uint tid [[thread_position_in_threadgroup]],                       \
       uint n_threads [[threads_per_threadgroup]]) {                      \
-    using Ctx = AtomPairCtx<CHARGED, tmol::portable::MetalView, float, RANK>; \
+    using Ctx = AtomPairCtx<LAYOUT, tmol::portable::MetalView, float, RANK>; \
     static_assert(Ctx::n_views == 20, "atom-pair buffer count");         \
     device void* ptrs[20] = {TMOL_MPS_PTRS_20};                         \
     threadgroup AtomPairSharedMem<float, launch_t> shared;                 \
@@ -33,8 +33,8 @@ LAUNCH_BOX_32
         ctx, shared, work, 0, lane);                                     \
   }
 
-#define TMOL_PAIR_ENTRIES(name, type, id, charged)                            \
-  TMOL_PAIR_ENTRY(name##_eval_energies_by_block_f32, type, charged, Energy, 4) \
-  TMOL_PAIR_ENTRY(name##_eval_energies_f32, type, charged, EnergyAndDerivatives, 4) \
-  TMOL_PAIR_ENTRY(name##_eval_rotamer_energies_by_block_f32, type, charged, Energy, 2)
+#define TMOL_PAIR_ENTRIES(name, type, id, layout)                            \
+  TMOL_PAIR_ENTRY(name##_eval_energies_by_block_f32, type, layout, Energy, 4) \
+  TMOL_PAIR_ENTRY(name##_eval_energies_f32, type, layout, EnergyAndDerivatives, 4) \
+  TMOL_PAIR_ENTRY(name##_eval_rotamer_energies_by_block_f32, type, layout, Energy, 2)
 TMOL_PAIR_SCORES(TMOL_PAIR_ENTRIES)

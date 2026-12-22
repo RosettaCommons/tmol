@@ -1,19 +1,11 @@
-"""Torch electrostatics resolver and annotation cache lifetime."""
+"""Torch electrostatics annotation cache lifetime."""
 
 import gc
 import weakref
 
 from tmol import extended_pose_stack_from_sequences
-from tmol.score.elec._params import ElecParamResolver
 from tests.scientific.execution import setup_torch_term
 from tests.scientific.score.elec import isolated_charge_database
-
-
-def test_construct_elec_param_resolver_smoke(default_database, torch_device):
-    params = ElecParamResolver.from_database(
-        default_database.scoring.elec, torch_device
-    )
-    assert params is not None
 
 
 def test_charge_switch_reuses_geometry_with_bounded_database_lifetime(
@@ -28,12 +20,12 @@ def test_charge_switch_reuses_geometry_with_bounded_database_lifetime(
         term = setup_torch_term("ElecEnergyTerm", database, pose)
         params = term.setup_packed_block_types(pbt)
         owners.append(weakref.ref(database.scoring.elec))
-        charges.append(weakref.ref(params.charges))
+        charges.append(weakref.ref(params["charges"]))
         if geometry is None:
-            geometry = (params.inter, params.intra, params.block_geometry)
+            geometry = (params["inter_paths"], params["intra_paths"])
         else:
-            assert params.inter is geometry[0] and params.intra is geometry[1]
-            assert all(a is b for a, b in zip(params.block_geometry, geometry[2]))
+            assert params["inter_paths"] is geometry[0]
+            assert params["intra_paths"] is geometry[1]
         del term, database, params
     gc.collect()
     assert all(owner() is None for owner in owners)

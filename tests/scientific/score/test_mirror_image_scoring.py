@@ -223,21 +223,13 @@ def test_mirror_image_per_term_gradients(
 @pytest.fixture
 def backbone(default_database):
     scoring = default_database.scoring
-    return BackboneTorsionPreparation.from_database(scoring.rama, scoring.omega_bbdep)
+    return BackboneTorsionPreparation(scoring.rama, scoring.omega_bbdep)
 
 
 @pytest.fixture
-def block_params(
-    backbone, backend, default_database, device, fresh_default_restype_set
-):
+def block_params(backbone, fresh_default_restype_set):
     residues = {bt.name: bt for bt in fresh_default_restype_set.residue_types}
-    prepare = backbone.prepare_block
-    if backend.framework == "torch":
-        term = backend.term_classes().BackboneTorsionEnergyTerm(
-            default_database, device=device
-        )
-        prepare = term.setup_block_type
-    return lambda name: prepare(residues[name])
+    return lambda name: backbone.prepare_block(residues[name])
 
 
 def test_mirror_is_an_involution(default_database):
@@ -280,15 +272,14 @@ def test_resolver_stacks_a_mirror_for_every_table(
     n_omega = len(default_database.scoring.omega_bbdep.bbdep_omega_tables)
     cls = backend.term_classes().BackboneTorsionEnergyTerm
     if backend.framework == "torch":
+        pose = ubiquitin(4)
         term = cls(default_database, device=device)
-        resolver = term.param_resolver
-        rama, grid, omega = term.rama_tables, term.rama_table_params, term.omega_tables
+        tables = term.setup_packed_block_types(pose.packed_block_types)
     else:
-        resolver = backbone
-        state = cls(default_database).setup_for_pose_stack(ubiquitin(4))
-        rama, grid, omega, _ = state.parameters[-4:]
-    assert resolver.n_rama_tables == n_rama
-    assert resolver.n_omega_tables == n_omega
+        tables = cls(default_database).setup_for_pose_stack(ubiquitin(4)).parameters
+    rama, grid, omega, _ = tables[-4:]
+    assert backbone.n_rama_tables == n_rama
+    assert backbone.n_omega_tables == n_omega
     assert rama.shape[0] == 2 * n_rama
     assert omega.shape[0] == 2 * n_omega
     # The mirrored half must have identical grid starts and steps.

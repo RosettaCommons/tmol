@@ -1,7 +1,7 @@
 #pragma once
 
 #include <tmol/utility/tensor/pybind.h>
-#include "unresolved_atom.hh"
+#include "unresolved_atom_types.hh"
 
 namespace pybind11 {
 namespace detail {

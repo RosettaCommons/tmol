@@ -12,12 +12,7 @@ from tmol_core.chemical.bonds import pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
-from tmol_core.scoring.backbone_torsion import (
-    BackboneTorsionPreparation,
-    prepare_backbone_tables,
-)
 from tmol_core.scoring.channels import bind_score_terms
-from tmol_core.scoring.count_pair import packed_ljlk_distances
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
     active_scoring_libraries,
@@ -25,22 +20,14 @@ from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
 )
-from tmol_core.scoring.elec import (
-    charge_override_settings,
-    prepare_electrostatic_parameters,
-)
 from tmol_core.scoring.hbond import (
     hbond_base_inputs,
+    hbond_parameter_tables,
     hbond_tables,
     native_hbond_parameters,
     prepare_hbond_palette,
 )
-from tmol_core.scoring.ljlk import (
-    LJLKOptions,
-    ljlk_palette_fields,
-    native_ljlk_type_parameters,
-    native_ljlk_global_parameters,
-)
+from tmol_core.scoring.ljlk import ljlk_palette_fields
 from tmol_core.scoring.lk_ball import (
     WATER_TORSION_FIELDS,
     lk_ball_tables,
@@ -59,9 +46,7 @@ from tmol_core.scoring.na_torsion_params import (
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from tmol_core.scoring.plan import (
     PairTopology,
-    elec_tables,
     fused_radial_tables,
-    ljlk_tables,
     rotamer_indices,
 )
 from tmol_core.scoring.ref import reference_energies
@@ -96,12 +81,6 @@ def _validate_native_connections(pbt):
         raise NotImplementedError(
             "native nonbonded scoring supports at most 12 ports per residue"
         )
-
-
-def _ljlk_fields(pbt, database):
-    return prepared_palette(
-        pbt, database, "ljlk_fields", lambda: ljlk_palette_fields(pbt, database)
-    )
 
 
 def _pose_topology(pose, *, spatial=True):
@@ -193,61 +172,10 @@ def _radial_inputs(pose, rotamers):
     return (*indices, t.near_blocks, t.bondsep, t.n_atoms)
 
 
-def _elec_chemistry(pose, database):
-    pbt, device = pose.packed_block_types, pose.coords.device
-    types = pbt.active_block_types
-
-    def prepare():
-        elec = prepare_electrostatic_parameters(
-            types,
-            pbt.max_n_atoms,
-            database.scoring.elec,
-            database.scoring.genbonded.rosetta_typed,
-            chem_db=pbt.chem_db,
-        )
-        arrays = (*elec_tables(pbt, elec), elec.global_parameters)
-        return jax.device_put(arrays, device), float(elec.global_parameters[0, 4])
-
-    return prepared_palette(
-        pbt,
-        database,
-        "elec_native",
-        prepare,
-        device=device,
-        settings=charge_override_settings(types),
-    )
-
-
-def _ljlk_chemistry(pose, database, soft_repulsive):
-    pbt, device = pose.packed_block_types, pose.coords.device
-
-    def prepare():
-        params = native_ljlk_type_parameters(_ljlk_fields(pbt, database))
-        paths, generic = packed_ljlk_distances(
-            pbt.active_block_types,
-            pbt.max_n_atoms,
-            database.scoring.genbonded.rosetta_typed,
-        )
-        atom_types = pbt.atom_types
-        if atom_types.dtype != np.int32:
-            atom_types = check_int32(atom_types, "LJ/LK atom type indices exceed int32")
-        arrays = ljlk_tables(pbt, atom_types, paths, generic, params)
-        # Standard and soft repulsion differ by one scalar in the global row.
-        gp = database.scoring.ljlk.global_parameters
-        standard = native_ljlk_global_parameters(gp)
-        soft = native_ljlk_global_parameters(gp, soft_repulsive=True)
-        return jax.device_put((arrays, standard, soft), device), float(standard[0, 0])
-
-    (arrays, standard, soft), reach = prepared_palette(
-        pbt, database, "ljlk_native", prepare, device=device
-    )
-    return (*arrays, soft if soft_repulsive else standard), reach
-
-
-def prepare_nonbonded(pose, database, *, soft_repulsive=False, rotamers=None):
+def prepare_nonbonded(pose, terms, *, rotamers=None):
+    """Bind the score function's configured terms in native pair order."""
     topo = _radial_inputs(pose, rotamers)
-    ljlk, lj_reach = _ljlk_chemistry(pose, database, soft_repulsive)
-    elec, elec_reach = _elec_chemistry(pose, database)
+    (ljlk, lj_reach), (elec, elec_reach) = (t._radial_tables(pose) for t in terms)
     params = (*topo, *fused_radial_tables(ljlk, elec))
     precise = pose.coords.device.platform == "gpu"
     return PreciseTermState(params, precise, max(lj_reach, elec_reach))
@@ -336,28 +264,33 @@ class _PairEnergyTerm(_NativeEnergyTerm):
         )
 
 
-class _IndependentNonbondedTerm(_PairEnergyTerm):
-    soft_repulsive = False
+class _AtomPairEnergyTerm(_PairEnergyTerm):
+    """Serve a shared atom-pair preparation with device tables per palette."""
 
-    def _radial_tables(self, pose_stack):
-        if self._native.charged:
-            chem, reach = _elec_chemistry(pose_stack, self.param_db)
-            pose_stack.packed_block_types.elec_partial_charge = chem[0]
-            return chem, reach
-        return _ljlk_chemistry(pose_stack, self.param_db, self.soft_repulsive)
+    def _radial_tables(self, pose):
+        pbt, device = pose.packed_block_types, pose.coords.device
+
+        def prepare():
+            palette = self.palette_tables(pbt)
+            derived = self.parameter_tables(self.parameter_sets(), palette, np)
+            return jax.device_put(self.tables(pbt, palette, derived), device)
+
+        chem = prepared_palette(
+            pbt,
+            self.param_db,
+            f"{self._term_key}_native",
+            prepare,
+            device=device,
+            settings=(*self.palette_settings(pbt), *self.parameter_settings()),
+        )
+        for name, attr in self.exports.items():
+            setattr(pbt, attr, chem[self.operands.index(name)])
+        return chem, self.reach()
 
     def _pair_parameters(self, pose, rotamers):
         topo = _radial_inputs(pose, rotamers)
         chem, reach = self._radial_tables(pose)
         return (*topo, *chem), reach
-
-
-class ElecEnergyTerm(_IndependentNonbondedTerm):
-    """Electrostatics with the charge-pair layout."""
-
-
-class LJLKEnergyTerm(LJLKOptions, _IndependentNonbondedTerm):
-    """Lennard-Jones and solvation with optional soft repulsion."""
 
 
 def prepare_hbond_metadata(pbt, database):
@@ -395,14 +328,9 @@ class HBondEnergyTerm(_PairEnergyTerm):
             _, hb = prepare_hbond_metadata(pbt, database)
             bonds = prepare_bond_metadata(pbt)
             params = native_hbond_parameters(database.chemical, database.scoring.hbond)
+            pair, poly, glob = hbond_parameter_tables(params)
             return jax.device_put(
-                (
-                    hbond_tables(pbt, hb, bonds),
-                    params["pair_param_table"],
-                    np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
-                    params["global_param_table"],
-                ),
-                device=device,
+                (hbond_tables(pbt, hb, bonds), pair, poly.view(np.uint8), glob), device
             )
 
         tables, *params = prepared_palette(
@@ -451,7 +379,9 @@ class LKBallEnergyTerm(_PairEnergyTerm):
         def build_chem():
             def meta():
                 hb_b, hb_p = prepare_hbond_metadata(pbt, database)
-                lk = prepare_lk_ball_palette(pbt, hb_b, _ljlk_fields(pbt, database))
+                lk = prepare_lk_ball_palette(
+                    pbt, hb_b, ljlk_palette_fields(pbt, database)
+                )
                 return hb_p, lk
 
             hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
@@ -562,17 +492,20 @@ def device_dunbrack_tables(tables, dtype, device):
     )
 
 
+def dunbrack_dimensions(parameters):
+    return parameters[0].size, parameters[24].shape[1]
+
+
 class DunbrackEnergyTerm(_NativeEnergyTerm):
     _workspace_target = "tmol_dunbrack_energy"
-    _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
-    _precise_dimensions = classmethod(
-        lambda cls, p, c: (
-            p[0].size,
-            p[24].shape[1],
-            c.shape[0],
-            c.shape[0] * c.shape[1],
-        )
-    )
+
+    @classmethod
+    def _dimensions(cls, parameters, coords):
+        return (*dunbrack_dimensions(parameters), coords.shape[0])
+
+    @classmethod
+    def _precise_dimensions(cls, parameters, coords):
+        return (*cls._dimensions(parameters, coords), coords.size // 3)
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, additional_block_types=()):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
@@ -635,23 +568,33 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
 class _PaletteEnergyTerm(_NativeEnergyTerm):
     """Transfer shared host tables once per palette, database and device."""
 
-    def __init__(self, param_db):
-        super().__init__(param_db)
-        self.setup_native(param_db)
+    fit_spline_coefficients = staticmethod(fit_bspline_coefficients)
+
+    @classmethod
+    def _dimensions(cls, parameters, coords):
+        if cls._native.family == "backbone_torsion":
+            return (coords.shape[0],)
+        return super()._dimensions(parameters, coords)
 
     @classmethod
     def _precise_dimensions(cls, parameters, coords):
+        if cls._native.family == "backbone_torsion":
+            return (coords.shape[0], coords.shape[0] * coords.shape[1])
         return coords.shape[:2] if cls._native.family == "bonded" else None
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
         dev = pose_stack.coords.device
         bonded = self._native.family == "bonded"
+        backbone = self._native.family == "backbone_torsion"
 
         def prepare():
             tables = self.prepare_native(pbt)
             if bonded:
                 return None, jax.device_put(tables, device=dev)
+            if backbone:
+                chem = (atom_downstream_of_conn(pbt), *tables)
+                return None, jax.device_put(chem, device=dev)
             inputs = self.native_inputs(
                 tables,
                 connection_atoms=pbt.conn_atoms,
@@ -672,6 +615,10 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
                 device=dev,
                 settings=self.preparation_settings,
             )
+            if backbone:
+                return PreciseTermState(
+                    pose_arguments(pose_stack) + chem, dev.platform == "gpu"
+                )
             if not bonded and (not include_empty or self.validate is not None):
                 indices = np.asarray(pose_stack.block_type_ind)
                 connections = np.asarray(pose_stack.inter_residue_connections)
@@ -688,54 +635,6 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
         if not include_empty and pbt is pose_stack.packed_block_types:
             return self._prepared_pose(pose_stack, prepare_pose)
         return prepare_pose()
-
-
-class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
-    _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
-    _precise_dimensions = classmethod(
-        lambda cls, p, c: (c.shape[0], c.shape[0] * c.shape[1])
-    )
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-        dev = pose_stack.coords.device
-
-        def prepare():
-            rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
-            prep = self._prepared(
-                "resolver",
-                lambda: BackboneTorsionPreparation.from_database(rama, omega),
-            )
-            host = self._prepared(
-                "packed",
-                lambda: prep.prepare_packed(
-                    [prep.prepare_block(bt) for bt in pbt.active_block_types]
-                ),
-                *pbt.scoring_sources,
-            )
-            rt, ot = self._prepared(
-                "tables",
-                lambda: prepare_backbone_tables(
-                    rama.rama_tables, omega.bbdep_omega_tables, fit_bspline_coefficients
-                ),
-                settings=(fit_bspline_coefficients,),
-            )
-            return jax.device_put(
-                (
-                    atom_downstream_of_conn(pbt),
-                    *host,
-                    rt.tables,
-                    np.concatenate((rt.bbstarts, rt.bbsteps), axis=1),
-                    ot.tables,
-                    np.concatenate((ot.bbstarts, ot.bbsteps), axis=1),
-                ),
-                device=dev,
-            )
-
-        chem = prepared_palette(pbt, self.param_db, "backbone", prepare, device=dev)
-        return PreciseTermState(
-            pose_arguments(pose_stack) + chem, dev.platform == "gpu"
-        )
 
 
 def na_block_parameters(pbt):
@@ -864,4 +763,4 @@ class _ResidueEnergyTerm(EnergyTerm):
         return {cls.score_types()[0]: term_state.astype(coords.dtype)}
 
 
-bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm)
+bind_score_terms(globals(), _PaletteEnergyTerm, _ResidueEnergyTerm, _AtomPairEnergyTerm)

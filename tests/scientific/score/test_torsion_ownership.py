@@ -13,7 +13,7 @@ from tests.data import data_path
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded import CartBondedPreparation
 from tmol_core.scoring.dunbrack_topology import prepare_dunbrack_block
-from tmol_core.scoring.genbonded import GenBondedPreparation
+from tmol_core.scoring.genbonded import GenBondedPackedData
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
 from . import pdb_pose
 from .dunbrack import with_library
@@ -108,32 +108,32 @@ def genbonded(default_database, backend):
 
 
 def _genbonded(backend, database):
-    if backend.framework == "torch":
-        return backend.term_classes().GenBondedEnergyTerm(
-            database, device=backend.device
-        )
-    scoring = database.scoring
-    return GenBondedPreparation(database.chemical, scoring.genbonded, scoring.dun)
+    cls = backend.term_classes().GenBondedEnergyTerm
+    return (
+        cls(database, device=backend.device)
+        if backend.framework == "torch"
+        else cls(database)
+    )
 
 
 def test_no_bond_is_constrained_twice(
     default_database, default_restype_set, backend, genbonded
 ):
     """No rotatable bond is scored by two terms at once."""
+    scoring = default_database.scoring
+    cartbonded = CartBondedPreparation(
+        scoring.cartbonded, scoring.genbonded.rosetta_typed
+    )
     if backend.framework == "torch":
-        terms = backend.term_classes()
-        cartbonded = terms.CartBondedEnergyTerm(default_database, device=backend.device)
-        term = terms.DunbrackEnergyTerm(default_database, device=backend.device)
+        from tmol.score import DunbrackEnergyTerm
+
+        term = DunbrackEnergyTerm(default_database, device=backend.device)
 
         def dunbrack(bt):
             term.setup_block_type(bt)
             return bt.dunbrack_attrs
 
     else:
-        scoring = default_database.scoring
-        cartbonded = CartBondedPreparation(
-            scoring.cartbonded, scoring.genbonded.rosetta_typed
-        )
         tables = backend.dunbrack_tables(default_database)
 
         def dunbrack(bt):
@@ -291,16 +291,15 @@ def test_isopeptide_chi_follows_dunbrack_lookup(api, backend, device):
     # Reuse the same residue and packed annotations with and without a library.
     for lookup, expected in ((dun, 0), (no_glu, 3), (dun, 0)):
         term = _genbonded(backend, with_library(db, lookup))
-        if backend.framework == "torch":
+        local, _, _ = term.prepare_block(glu)
+        tables = (
             term.setup_packed_block_types(pbt)
-            local = glu.genbonded_intra_subgraphs
-            bins = to_numpy(pbt.genbonded_connection_bond_bins)[index, conn]
-        else:
-            local, _, _ = term.prepare_block(glu)
-            packed = term.prepare_packed(
-                pbt.active_block_types, max_n_conn=pbt.max_n_conn
-            )
-            bins = packed.connection_bond_bins[index, conn]
+            if backend.framework == "torch"
+            else term.prepare_native(pbt)
+        )
+        bins = to_numpy(
+            tables[GenBondedPackedData._fields.index("connection_bond_bins")]
+        )[index, conn]
         assert sum(tag == 0 and {j, k} == axis for tag, _, j, k, _ in local) == expected
         assert bins[0] != 0  # CD–NZ itself remains a generic amide torsion.
         assert np.count_nonzero(bins[paths]) == expected

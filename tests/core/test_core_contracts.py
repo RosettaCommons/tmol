@@ -190,20 +190,19 @@ def test_chemical_and_scoring_host_contracts(chemistry):
         2, *(len(b.connections) for b in bts)
     )
     anames, flags = atom_types.atom_type_parameters(chemistry.atom_types)
-    assert ljlk.ljlk_type_parameters(anames, scoring["ljlk"]).native_parameters(
-        flags
-    ).shape[0] == len(anames)
-    assert (
-        ljlk.native_ljlk_global_parameters(scoring["ljlk"].global_parameters).shape[1]
-        >= 1
-    )
-    assert elec.prepare_electrostatic_parameters(
+    lj = ljlk.ljlk_type_parameters(anames, scoring["ljlk"])
+    assert lj.values.shape == (len(anames), len(ljlk.LJLK_FIELDS))
+    charge_table = elec.partial_charge_table(scoring["elec"])
+    charges, ligand = elec.pack_elec_charges(
         bts,
+        [
+            elec.partial_charges_for_block(b, charge_table, chem_db=chemistry)
+            for b in bts
+        ],
+        frozenset(scoring["genbonded"].rosetta_typed),
         max_at,
-        scoring["elec"],
-        scoring["genbonded"].rosetta_typed,
-        chem_db=chemistry,
-    ).charges.shape == (len(bts), max_at)
+    )
+    assert charges.shape == (len(bts), max_at) and ligand.shape == (len(bts),)
     paths, generic = count_pair.packed_ljlk_distances(
         bts, max_at, scoring["genbonded"].rosetta_typed
     )

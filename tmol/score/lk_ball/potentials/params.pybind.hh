@@ -4,7 +4,7 @@
 #include <tmol/utility/tensor/pybind.h>
 
 #include "lk_ball.hh"
-#include "params.hh"
+#include "params_types.hh"
 
 namespace pybind11 {
 namespace detail {

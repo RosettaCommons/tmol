@@ -38,6 +38,8 @@ from tmol_jax.score._execution import restore_pytree_operands, split_pytree_oper
 from tmol_jax.score._native import cast_float_params, fixed_params, workspace_sizes
 from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
+    DunbrackEnergyTerm,
+    dunbrack_dimensions,
     na_packed_state,
     prepare_nonbonded,
 )
@@ -275,12 +277,10 @@ def _sparse_values(coords, state, indices):
     )
 
 
-def _prepare_pair(pose, rotamers, term, *, weights=None):
+def _prepare_pair(pose, rotamers, term, *, fused=(), weights=None):
     gpu = pose.device.platform == "gpu"
-    if weights is not None:
-        state = prepare_nonbonded(
-            pose, term.param_db, soft_repulsive=term.soft_repulsive, rotamers=rotamers
-        )
+    if fused:
+        state = prepare_nonbonded(pose, fused, rotamers=rotamers)
         return _SparseScore.fused(
             state.parameters, jnp.asarray(weights, pose.coords.dtype), state.reach, gpu
         )
@@ -460,8 +460,8 @@ def _bind_dunbrack(rotamers, params, gpu, movable=()):
 
 
 def _dunbrack_target_ws(coords, params, precise):
-    target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
-    dims = (params[0].size, params[24].shape[1])
+    target, ws_target = DunbrackEnergyTerm._rotamer_target, DunbrackEnergyTerm._target
+    dims = dunbrack_dimensions(params)
     if precise and coords.dtype == jnp.float32:
         target += "_precise"
         ws_target += "_precise"
@@ -802,8 +802,7 @@ class RotamerScorer:
                         "Block-pair and rotamer scoring require registered terms. "
                         f"Use whole-pose scoring for {type(term).__name__}."
                     )
-                key = term._term_key
-                if fused and key == "elec":
+                if fused and term is fused[1]:
                     continue
                 if term._native and term._native.pair_layout:
                     prepare, evaluate = _prepare_pair, _sparse_values
@@ -811,7 +810,8 @@ class RotamerScorer:
                     prepare, evaluate = _EXECUTION[term._execution_family]
                 provided = tuple(term.score_types_provided())
                 opts = {}
-                if fused and key == "ljlk":
+                if fused and term is fused[0]:
+                    opts["fused"] = fused
                     opts["weights"] = tuple(
                         score_function.get_weight(st) for st in _PAIR_TYPES
                     )

@@ -22,12 +22,6 @@
 
 namespace tmol::kernels {
 
-TMOL_KERNEL_ELEM_T(score::backbone_torsion::potentials::RamaTableParams, 4);
-TMOL_KERNEL_ELEM_T(score::disulfide::potentials::DisulfideGlobalParams, 33);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalSiteParams, 4);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalFanParams, 2);
-TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalBridgeParams, 2);
-
 // ---------------------------------------------------------------------------
 // GenBonded & CartBonded (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
@@ -411,7 +405,7 @@ using BackboneTorsionKernel = BackboneTorsionKernelT<false>;
 using BackboneTorsionPreciseKernel = BackboneTorsionKernelT<true>;
 
 template <bool PreciseGradient = false>
-struct RotamerBackboneStageT : StageBase {
+struct RotamerBackboneTorsionStageT : StageBase {
   static int fill(int64_t op, size_t idx, bool cuda_f32) {
     return (idx == 0 && !(PreciseGradient && cuda_f32 && op == 1)) ? 0 : -1;
   }
@@ -478,12 +472,10 @@ struct RotamerBackboneStageT : StageBase {
 
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double) {
-    detail::run_sparse_score<RotamerBackboneStageT, Ops, D>(
+    detail::run_sparse_score<RotamerBackboneTorsionStageT, Ops, D>(
         s, 1 + size_t(PreciseGradient), "invalid sparse backbone operands");
   }
 };
-using RotamerBackboneStage = RotamerBackboneStageT<false>;
-using RotamerBackbonePreciseStage = RotamerBackboneStageT<true>;
 
 // ---------------------------------------------------------------------------
 // Dunbrack (whole-pose & sparse rotamer)
@@ -614,10 +606,6 @@ struct DunbrackKernelT : KernelBase {
       const DunbrackScratch<Real>& work,
       TView<Real, 1, D> weights = {}) {
     using I = int32_t;
-    using Derivative = typename DunbrackScratch<Real>::Derivative;
-    auto rots = p.coord_offset.size(0),
-         dihedrals = std::get<20>(tables).size(1);
-    auto drots = deriv ? rots : 0;
     std::apply(
         [&](auto... t) {
           score::dunbrack::potentials::
@@ -634,13 +622,7 @@ struct DunbrackKernelT : KernelBase {
                   deriv,
                   e,
                   g,
-                  contiguous_view<Vec<I, 4>, 2, D>(
-                      work.atoms, {rots, dihedrals}),
-                  contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
-                  contiguous_view<Derivative, 2, D>(
-                      work.dihedral_derivatives, {drots, dihedrals}),
-                  contiguous_view<Derivative, 2, D>(
-                      work.term_derivatives, {drots, 3}),
+                  work,
                   {},
                   {},
                   {},
@@ -698,7 +680,6 @@ struct RotamerDunbrackStageT : StageBase {
   template <template <Device> class Ops, Device D, typename Real, bool Bwd>
   static void run_typed(const StageCtx& s) {
     using I = int32_t;
-    using Derivative = typename DunbrackWorkspace<Real>::Derivative;
     Views<D> in{s.a}, out{s.out};
     auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
     auto off = in.template v<I, 1>(1, {-1});
@@ -724,13 +705,6 @@ struct RotamerDunbrackStageT : StageBase {
     s.clear();
 
     DunbrackWorkspace<Real> work(rots, dihedrals, Bwd, s.out[1].data, 0, gvals);
-    auto s_atoms =
-        contiguous_view<Vec<I, 4>, 2, D>(work.atoms, {rots, dihedrals});
-    auto s_vals = contiguous_view<Real, 2, D>(work.values, {rots, dihedrals});
-    auto s_dder = contiguous_view<Derivative, 2, D>(
-        work.dihedral_derivatives, {Bwd ? rots : 0, dihedrals});
-    auto s_tder = contiguous_view<Derivative, 2, D>(
-        work.term_derivatives, {Bwd ? rots : 0, 3});
     ContextManager ctx;
     OptionalAccumulator<PreciseGradient, Ops, D, Real> deriv;
     using GradReal = typename decltype(deriv)::Value;
@@ -753,10 +727,7 @@ struct RotamerDunbrackStageT : StageBase {
                   args.values,
                   contiguous_view<Vec<GradReal, 3>, 2, D>(
                       gptr, {3, Bwd ? atoms : 0}),
-                  s_atoms,
-                  s_vals,
-                  s_dder,
-                  s_tder,
+                  work,
                   o0,
                   o1,
                   o2,
@@ -772,8 +743,6 @@ struct RotamerDunbrackStageT : StageBase {
         s, 3, "invalid sparse Dunbrack operands");
   }
 };
-using RotamerDunbrackStage = RotamerDunbrackStageT<false>;
-using RotamerDunbrackPreciseStage = RotamerDunbrackStageT<true>;
 
 // ---------------------------------------------------------------------------
 // Disulfide & Metal Coordination (whole-pose, rotamer topology, sparse rotamer)

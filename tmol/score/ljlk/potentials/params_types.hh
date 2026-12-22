@@ -1,13 +1,5 @@
 #pragma once
 
-// Plain parameter structs, free of the torch tensor layer.
-//
-// Split out of params.hh so that device-side scalar math can include the
-// struct definitions without dragging in TensorUtil.h (and through it Eigen
-// and torch), which exist only for the enable_tensor_view specializations.
-// A Metal kernel receives these as bound buffers and needs the layout, not
-// the tensor machinery. See tmol/tests/utility/portable/.
-
 namespace tmol {
 namespace score {
 namespace ljlk {
@@ -29,6 +21,8 @@ struct LJLKTypeParams {
   Real lk_coeff;
   Real lk_inv_lambda2;
 };
+template <typename Real>
+Real tensor_lane(LJLKTypeParams<Real>);
 
 template <typename Real>
 struct LJGlobalParams {
@@ -38,6 +32,8 @@ struct LJGlobalParams {
   Real lj_hbond_OH_donor_dis;
   Real lj_hbond_hdis;
 };
+template <typename Real>
+Real tensor_lane(LJGlobalParams<Real>);
 
 }  // namespace potentials
 }  // namespace ljlk

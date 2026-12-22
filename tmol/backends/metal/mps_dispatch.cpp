@@ -63,15 +63,34 @@ struct PairShader {
   const char* rotamer_derivatives = nullptr;
 };
 
+template <class T>
+struct TypeTag {
+  using type = T;
+};
+
+// Calls f(TypeTag<Layout>) with the atom-pair layout registered for op_id.
+template <class F>
+void with_pair_layout(int64_t op_id, F&& f) {
+  switch (op_id) {
+#define TMOL_PAIR_LAYOUT(name, type, id, layout) \
+  case id:                                       \
+    return f(TypeTag<layout>{});
+    TMOL_PAIR_SCORES(TMOL_PAIR_LAYOUT)
+#undef TMOL_PAIR_LAYOUT
+    default:
+      TORCH_CHECK(false, "unknown Metal atom-pair score op_id");
+  }
+}
+
 PairShader pair_shader(int64_t op_id) {
   switch (op_id) {
-#define TMOL_PAIR_SHADER(name, type, id, charged)            \
-  case id:                                                   \
-    return {                                                 \
-        charged ? PairLayout::Charge : PairLayout::AtomType, \
-        type::channels,                                      \
-        #name "_eval_energies_by_block_f32",                 \
-        #name "_eval_energies_f32",                          \
+#define TMOL_PAIR_SHADER(name, type, id, layout)                     \
+  case id:                                                           \
+    return {                                                         \
+        layout::charged ? PairLayout::Charge : PairLayout::AtomType, \
+        type::channels,                                              \
+        #name "_eval_energies_by_block_f32",                         \
+        #name "_eval_energies_f32",                                  \
         #name "_eval_rotamer_energies_by_block_f32"};
 #define TMOL_HBOND_SHADER(name, type, id)       \
   case id:                                      \
@@ -135,10 +154,10 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
           c,
           nb.view);
     };
-    if (shader.layout == PairLayout::Charge)
-      launch(detail::bind_atom_pair<true, D, Real, 4>(rot_coords, a));
-    else
-      launch(detail::bind_atom_pair<false, D, Real, 4>(rot_coords, a));
+    with_pair_layout(op_id, [&](auto tag) {
+      using Layout = typename decltype(tag)::type;
+      launch(detail::bind_atom_pair<Layout, D, Real, 4>(rot_coords, a));
+    });
     if (cell_red)
       score::common::
           pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
@@ -237,10 +256,10 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
           disp.view.size(1),
           true);
     };
-    if (shader.layout == PairLayout::Charge)
-      launch(detail::bind_atom_pair<true, D, Real, 2>(rot_coords, a));
-    else
-      launch(detail::bind_atom_pair<false, D, Real, 2>(rot_coords, a));
+    with_pair_layout(op_id, [&](auto tag) {
+      using Layout = typename decltype(tag)::type;
+      launch(detail::bind_atom_pair<Layout, D, Real, 2>(rot_coords, a));
+    });
     return {sc.tensor, dV.tensor, disp.tensor};
   }
   auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})

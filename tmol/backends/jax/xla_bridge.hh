@@ -570,16 +570,16 @@ ffi::Error run_sampling(
   TMOL_JAX_REACH_STAGE(                                                        \
       tmol_rotamer_##name##_precise,                                           \
       RotamerNonbondedStage<tmol::kernels::__VA_ARGS__, true>);
-#define TMOL_JAX_TYPED_PAIR(name, type, id)             \
-  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, false>) \
-  TMOL_JAX_REACH_STAGE(                                 \
-      tmol_rotamer_##name,                              \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, false>>);
-#define TMOL_JAX_CHARGED_PAIR(name, type, id)                      \
-  TMOL_JAX_REACH_KERNEL(                                           \
-      tmol_##name,                                                 \
-      NonbondedKernel<tmol::kernels::AtomPairKernel<type, true>>); \
-  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, true>)
+#define TMOL_JAX_TYPED_PAIR(name, type, id, layout)      \
+  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, layout>) \
+  TMOL_JAX_REACH_STAGE(                                  \
+      tmol_rotamer_##name,                               \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, layout>>);
+#define TMOL_JAX_CHARGED_PAIR(name, type, id, layout)                \
+  TMOL_JAX_REACH_KERNEL(                                             \
+      tmol_##name,                                                   \
+      NonbondedKernel<tmol::kernels::AtomPairKernel<type, layout>>); \
+  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, layout>)
 TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PAIR)
 TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PAIR)
 TMOL_JAX_PAIR_POSE(nonbonded, FusedPairKernel<false>)
@@ -680,9 +680,13 @@ TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
 TMOL_CONNECTION_SCORES(TMOL_JAX_CONNECTION)
 #undef TMOL_JAX_CONNECTION
 
-#define TMOL_JAX_TORSION(name, type, id)      \
-  TMOL_JAX_KERNEL(tmol_##name, type##Kernel); \
-  TMOL_JAX_KERNEL(tmol_##name##_precise, type##PreciseKernel);
+#define TMOL_JAX_TORSION(name, type, id, family, rotamer, stage) \
+  TMOL_JAX_KERNEL(tmol_##name, type##Kernel);                    \
+  TMOL_JAX_KERNEL(tmol_##name##_precise, type##PreciseKernel);   \
+  TMOL_JAX_##stage##_STAGE(                                      \
+      tmol_rotamer_##rotamer, Rotamer##type##StageT<false>);     \
+  TMOL_JAX_##stage##_STAGE(                                      \
+      tmol_rotamer_##rotamer##_precise, Rotamer##type##StageT<true>);
 TMOL_TORSION_SCORES(TMOL_JAX_TORSION)
 #undef TMOL_JAX_TORSION
 TMOL_JAX_ENERGY(
@@ -709,18 +713,12 @@ TMOL_JAX_ENERGY(
          run_kernel<tmol::kernels::CopyConformerRowsKernel, int64_t, int64_t>),
     .Attr<int64_t>("n_rows").Attr<int64_t>("root_shift"));
 TMOL_JAX_KERNEL(tmol_correct_conformer_chi, CorrectConformerChiKernel);
-TMOL_JAX_SIMPLE_STAGE(tmol_rotamer_dunbrack, RotamerDunbrackStage);
-TMOL_JAX_SIMPLE_STAGE(
-    tmol_rotamer_dunbrack_precise, RotamerDunbrackPreciseStage);
 TMOL_JAX_STAGE(
     tmol_rotamer_na_torsion,
     (tmol::jax::
          run_stage<tmol::kernels::RotamerNaTorsionStage, double, double>),
     .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
 TMOL_JAX_SIMPLE_STAGE(tmol_na_rotamer_topology, NaRotamerTopologyStage);
-TMOL_JAX_REACH_STAGE(tmol_rotamer_backbone, RotamerBackboneStage);
-TMOL_JAX_REACH_STAGE(
-    tmol_rotamer_backbone_precise, RotamerBackbonePreciseStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_leaf_atoms, LeafAtomStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_histidine, HistidineStage);
 TMOL_JAX_SIMPLE_STAGE(tmol_hydrogen_completion, HydrogenStage);

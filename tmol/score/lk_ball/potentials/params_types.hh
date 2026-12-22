@@ -1,13 +1,5 @@
 #pragma once
 
-// Plain parameter structs, free of the torch tensor layer.
-//
-// Split out of params.hh so that device-side scalar math can include the
-// struct definitions without dragging in TensorUtil.h (and through it Eigen
-// and torch), which exist only for the enable_tensor_view specializations.
-// A Metal kernel receives these as bound buffers and needs the layout, not
-// the tensor machinery. See tmol/tests/utility/portable/.
-
 namespace tmol {
 namespace score {
 namespace lk_ball {
@@ -25,6 +17,8 @@ struct LKBallTypeParams {
   Real is_acceptor;
   Real is_carbon_lk;
 };
+template <typename Real>
+Real tensor_lane(LKBallTypeParams<Real>);
 
 template <typename Real>
 struct LKBallGlobalParams {
@@ -35,6 +29,8 @@ struct LKBallGlobalParams {
   Real distance_threshold;  // maximum distance two heavy-atoms can be to have a
                             // non-zero interaction energy
 };
+template <typename Real>
+Real tensor_lane(LKBallGlobalParams<Real>);
 
 template <typename Real>
 struct LKBallWaterGenGlobalParams {
@@ -43,6 +39,8 @@ struct LKBallWaterGenGlobalParams {
   Real lkb_water_angle_sp3;
   Real lkb_water_angle_ring;
 };
+template <typename Real>
+Real tensor_lane(LKBallWaterGenGlobalParams<Real>);
 
 }  // namespace potentials
 }  // namespace lk_ball

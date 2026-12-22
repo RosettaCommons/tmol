@@ -129,26 +129,14 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
                        TMOL_SHARED_PTR(int const) conn_ats) {
     res.coords = common::load_tile_coords<DeviceDispatch, D, nt>(
         res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
-    if constexpr (Ctx::charged)
-      res.params = &ctx.params.charges[res.block_type][start];
-    else
-      res.params = &ctx.params.atom_types[res.block_type][start];
+    res.params = ctx.params.atoms(res.block_type, start);
     count_pair::load_paths<DeviceDispatch, D, nt, TileSize>(
         ctx.params.paths, res, conn_ats, start, count, lane);
   };
-  auto const intra_paths = [&]() {
-    if constexpr (Ctx::charged)
-      return ctx.params.intra_paths;
-    else
-      return ctx.params.paths;
-  }();
+  auto const intra_paths = ctx.params.intra_path_view();
   auto parameter = [&](TMOL_THREAD Residue const& res,
                        int i) -> decltype(auto) {
-    if constexpr (Ctx::charged)
-      return res.params[i];
-    else
-      return ctx.params
-          .type_params[res.params[i * ctx.params.atom_types.stride(1)]];
+    return ctx.params.parameter(res.params, i);
   };
   auto evaluate_tile = [=](TMOL_THREAD Data& tile,
                            int start1,

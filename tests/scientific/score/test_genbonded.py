@@ -13,7 +13,8 @@ from tests.scientific.pack.groups import group_task
 from tmol_core.chemical.restypes import BondType
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.runtime import to_numpy
-from tmol_core.scoring.genbonded import GenBondedPreparation
+from tmol_core.cache import _latest_annotation
+from tmol_core.scoring.genbonded import GenBondedPreparation, GenBondedPackedData
 from . import pdb_pose, perturb_coords, repack_rotamers, scaled_genbonded, single_term
 
 _CONFORMER_SEED = 20250828
@@ -381,25 +382,23 @@ def test_invalid_reference_is_rejected(
 
     chemical = default_database.chemical
     bt = lysine(chemical, {"CE": reference})
+    types = api.chemical.ResidueTypeSet.from_restype_list(chemical, [bt])
+    pbt = api.PackedBlockTypes.from_restype_list(chemical, types, [bt], device=device)
     if backend.framework == "torch":
         from tmol.score import GenBondedEnergyTerm
 
         term = GenBondedEnergyTerm(default_database, device=device)
-        prepare = partial(term.setup_block_type, bt)
+        prepare = partial(term.setup_packed_block_types, pbt)
     else:
         from tmol_jax.score.terms import GenBondedEnergyTerm
 
         term = GenBondedEnergyTerm(default_database)
-        types = api.chemical.ResidueTypeSet.from_restype_list(chemical, [bt])
-        pbt = api.PackedBlockTypes.from_restype_list(
-            chemical, types, [bt], device=device
-        )
         pose = api.extended_pose_stack_from_sequences("K", device=device)
         prepare = partial(term.setup_for_pose_stack, pose, pbt, include_empty=True)
     for _ in range(2):
         with pytest.raises(ValueError, match="LYS atom CE: invalid genbonded_type"):
             prepare()
-        assert not hasattr(bt, "genbonded_intra_subgraphs")
+        assert _latest_annotation(pbt, "_genbonded_annotation") is None
 
 
 def _without_local_paths(backend, database, pose, module, coords, ports, monkeypatch):
@@ -411,7 +410,8 @@ def _without_local_paths(backend, database, pose, module, coords, ports, monkeyp
 
     if backend.framework == "torch":
         # The rendered module must follow edits to live packed annotations.
-        bins = pose.packed_block_types.genbonded_connection_bond_bins
+        tables = _latest_annotation(pose.packed_block_types, "_genbonded_annotation")
+        bins = tables[GenBondedPackedData._fields.index("connection_bond_bins")]
         original = bins.clone()
         try:
             disable(bins)

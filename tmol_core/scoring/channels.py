@@ -54,8 +54,12 @@ class TermSpec(NamedTuple):
 
 
 # Terms with the same layout share chemistry, options and neighbor selection.
-LJLK_PAIR = NativeScore("atom_pair", movable=False, pair_layout="ljlk")
-CHARGE_PAIR = NativeScore("atom_pair", movable=False, pair_layout="elec")
+LJLK_PAIR = NativeScore(
+    "atom_pair", "ljlk.LJLKPreparation", movable=False, pair_layout="ljlk"
+)
+CHARGE_PAIR = NativeScore(
+    "atom_pair", "elec.ElecPreparation", movable=False, pair_layout="elec"
+)
 HBOND_PAIR = NativeScore("hbond", movable=False, pair_layout="hbond")
 WATER_PAIR = NativeScore("lk_ball", movable=False, pair_layout="lk_ball")
 
@@ -95,7 +99,7 @@ _TERMS = {
             "cart_impropers",
             "cart_hxltorsions",
         ),
-        NativeScore("bonded", "cartbonded.CartBondedPalette"),
+        NativeScore("bonded", "cartbonded.CartBondedPreparation"),
         kernel="CartBonded",
     ),
     "constraint": TermSpec("ConstraintEnergyTerm", 1, ("constraint",)),
@@ -116,7 +120,11 @@ _TERMS = {
         "BackboneTorsionEnergyTerm",
         2,
         ("rama", "omega"),
-        NativeScore("backbone_torsion", rotamer_name="backbone"),
+        NativeScore(
+            "backbone_torsion",
+            "backbone_torsion.BackboneTorsionPreparation",
+            rotamer_name="backbone",
+        ),
         public_order=(1, 0),
         kernel="BackboneTorsion",
     ),
@@ -145,7 +153,7 @@ _TERMS = {
         "GenBondedEnergyTerm",
         2,
         ("gen_torsions",),
-        NativeScore("bonded", "genbonded.GenBondedPalette"),
+        NativeScore("bonded", "genbonded.GenBondedPreparation"),
         kernel="GenBonded",
     ),
     "na_torsion": TermSpec("NaTorsionEnergyTerm", 2, ("na_torsion", "na_torsion_well")),
@@ -243,7 +251,7 @@ def bind_score_term(cls):
     return cls
 
 
-def bind_score_terms(namespace, palette, residue):
+def bind_score_terms(namespace, palette, residue, atom_pair):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
 
     def preparation(path):
@@ -257,11 +265,12 @@ def bind_score_terms(namespace, palette, residue):
             continue
         if term.residue_value:
             bases = (preparation(term.residue_value), residue)
+        elif spec and spec.preparation:
+            frontend = atom_pair if spec.family == "atom_pair" else palette
+            bases = (frontend, preparation(spec.preparation))
         elif spec and spec.pair_layout:
             # Inherit the layout's chemistry and options, never its scoring target.
             bases = (namespace[TERM_CLASSES[spec.pair_layout]],)
-        elif spec and spec.preparation:
-            bases = (palette, preparation(spec.preparation))
         else:
             continue
         namespace[name] = bind_score_term(
@@ -281,6 +290,8 @@ class ScoreTerm:
     def _init_preparations(self, param_db):
         self.param_db = param_db
         self._preparations = PreparationCache()
+        if self._native and self._native.preparation:
+            self.setup_native(param_db)
 
     @property
     def _is_stock(self):

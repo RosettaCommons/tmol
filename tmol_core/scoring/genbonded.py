@@ -10,6 +10,7 @@ from itertools import permutations
 from typing import Any, List, NamedTuple
 import numpy
 
+from tmol_core.scoring.atom_ids import AtomNames
 from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
@@ -63,7 +64,7 @@ _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
 
 
 class GenBondedPackedData(NamedTuple):
-    """Host arrays in kernel order, also used to name Torch annotations."""
+    """Host arrays in native kernel order."""
 
     intra_subgraphs: numpy.ndarray
     intra_subgraph_offsets: numpy.ndarray
@@ -108,33 +109,30 @@ def _impropers(neighbors):
     ]
 
 
-class GenBondedPalette(PalettePreparation):
+class GenBondedPreparation(AtomNames, PalettePreparation):
+    """Preparation scoped to one chemical and generic-bonded database pair."""
+
+    # Without a gradient request, evaluate values only.
+    value_only_without_gradient = True
+
     def applies(self, types, indices):
-        return has_generic_atoms(
-            types, indices, self.param_db.scoring.genbonded.rosetta_typed
+        return has_generic_atoms(types, indices, self.gen_database.rosetta_typed)
+
+    def setup_native(self, database):
+        GenBondedPreparation.__init__(
+            self, database.chemical, database.scoring.genbonded, database.scoring.dun
         )
 
     def prepare_native(self, pbt):
-        db = self.param_db
-        prep = self._prepared(
-            "resolver",
-            lambda: GenBondedPreparation(
-                db.chemical, db.scoring.genbonded, db.scoring.dun
-            ),
-        )
         packed = self._prepared(
             "packed",
-            lambda: prep.prepare_packed(
+            lambda: self.prepare_packed(
                 pbt.active_block_types, max_n_conn=pbt.max_n_conn
             ),
             *pbt.scoring_sources,
             settings=(pbt.max_n_conn,),
         )
-        return (*packed, *self._prepared("inter_tables", prep.inter_tables))
-
-
-class GenBondedPreparation:
-    """Preparation scoped to one chemical and generic-bonded database pair."""
+        return (*packed, *self._prepared("inter_tables", self.inter_tables))
 
     def __init__(self, chemical_database, genbonded_database, dunbrack_database=None):
         self._dunbrack_database = dunbrack_database

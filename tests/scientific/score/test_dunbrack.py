@@ -422,13 +422,10 @@ def _shifted_mean_scorer(backend, database, pose, block_pairs, shift, monkeypatc
     # must stay unchanged, including after this scorer is released.
     if backend.framework == "torch":
         from tmol.score import DunbrackEnergyTerm
-        from tmol.score.dunbrack._params import ScoringDunbrackDatabaseView
         from tests.scientific.execution import prepare_torch_term
 
         term = DunbrackEnergyTerm(database, device=pose.device)
-        index = [
-            field.name for field in attr.fields(ScoringDunbrackDatabaseView)
-        ].index("rotameric_mean_tables")
+        index = list(term.global_params.scoring_db).index("rotameric_mean_tables")
         term.dunbrack_db[index] = term.dunbrack_db[index].double() + shift
         prepare_torch_term(term, pose)
         render = (
