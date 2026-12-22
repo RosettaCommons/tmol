@@ -13,9 +13,9 @@ Renames are followed, so a fragment renamed by a later pull request keeps the
 one that wrote it. A fragment whose commit names no pull request, such as one
 from a rebase merge or committed directly to the branch, keeps its name and is
 listed. A fragment that reached the branch inside another pull request, as in a
-stack merged into its base branch, is named after that pull request. When the pull request already has a fragment of
-the same type, the new name gets a counter, ``<number>.<type>.<k>.md``, as
-towncrier allows.
+stack merged into its base branch, is named after that pull request. When the
+pull request already has a fragment of the same type, the new name gets a
+counter, ``<number>.<type>.<k>.md``, as towncrier allows.
 
 Usage:
   python scripts/name_release_fragments.py            # rename
@@ -28,10 +28,10 @@ import argparse
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from check_release_fragments import FRAGMENT, REPO_ROOT, _config
+
 PULL_REQUEST = re.compile(r"\(#(\d+)\)\s*$")
 
 
@@ -56,14 +56,6 @@ def pull_request_of(root: Path, path: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _type_of(name: str, types: set[str]) -> str | None:
-    parts = name.split(".")
-    for part in reversed(parts[1:-1]):
-        if part in types:
-            return part
-    return None
-
-
 def _free_name(taken: set[str], number: int, fragment_type: str) -> str:
     name = f"{number}.{fragment_type}.md"
     counter = 0
@@ -80,18 +72,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
 
-    config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["towncrier"]
+    config = _config(root)
     directory = root / config["directory"]
     types = {entry["directory"] for entry in config["type"]}
     taken = {path.name for path in directory.iterdir()}
     unnamed = []
     for path in sorted(directory.glob("+*.md")):
-        fragment_type = _type_of(path.name, types)
+        match = FRAGMENT.fullmatch(path.name)
         number = pull_request_of(root, path)
-        if fragment_type is None or number is None:
+        if not match or match[1] not in types or number is None:
             unnamed.append(path)
             continue
-        new = directory / _free_name(taken, number, fragment_type)
+        new = directory / _free_name(taken, number, match[1])
         taken.add(new.name)
         print(f"{path.relative_to(root)} -> {new.relative_to(root)}")
         if not args.dry_run:

@@ -6,8 +6,7 @@ and any text in a ``breaking`` fragment, which the release notes template
 places in the migration table. This script rejects, for each fragment:
 
 - a name that isn't ``<pull request>.<type>.md`` or ``+<name>.<type>.md`` with
-  a type from ``[tool.towncrier]`` in pyproject.toml (towncrier would link any
-  other first part as a pull request number);
+  a type from ``[tool.towncrier]`` and an optional numeric counter before ``.md``;
 - no text, once HTML comments are removed;
 - a Markdown heading, which would break the structure of the notes;
 - a fenced code block, which the pull request link after it would leave
@@ -35,6 +34,9 @@ import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# A dotted name is valid only for an unnumbered fragment. Towncrier uses
+# the entire prefix before the type as the issue link.
+FRAGMENT = re.compile(r"(?:[0-9]+|\+.+?)\.([^.]+)(?:\.[0-9]+)?\.md")
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
 
@@ -52,19 +54,15 @@ def _table_cells(row: str) -> list[str] | None:
 
 def fragment_problems(path: Path, types: set[str]) -> list[str]:
     """What is wrong with one fragment; empty if it is valid."""
-    parts = path.name.split(".")
-    if len(parts) < 3 or parts[-1] != "md":
-        return ["name must be <pull request>.<type>.md or +<name>.<type>.md"]
-    fragment_type = parts[-2] if parts[-2] in types else parts[-3]
-    if fragment_type not in types or not parts[0]:
-        return [f"type must be one of {', '.join(sorted(types))}"]
-    # towncrier links anything else as a pull request number.
-    if not (parts[0].isdigit() or parts[0].startswith("+")):
+    match = FRAGMENT.fullmatch(path.name)
+    if match is None:
         return [
-            "name must start with the pull request number, e.g. "
-            f"712.{fragment_type}.md, or with + if it has none yet, e.g. "
-            f"+{parts[0]}.{fragment_type}.md"
+            "name must be <pull request>.<type>.md or +<name>.<type>.md, "
+            "e.g. 712.feature.md, 712.feature.1.md or +logger.feature.md"
         ]
+    fragment_type = match[1]
+    if fragment_type not in types:
+        return [f"type must be one of {', '.join(sorted(types))}"]
 
     text = COMMENT.sub("", path.read_text())
     lines = [line for line in text.splitlines() if line.strip()]
@@ -92,13 +90,13 @@ def misnumbered(root: Path, directory: str, base: str, number: int) -> list[str]
     """Problems with fragments added since ``base`` named for another number."""
     added = subprocess.run(
         # Three dots: what the pull request adds since it left ``base``.
-        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A"]
+        ["git", "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A"]
         + [f"{base}...HEAD", "--", directory],
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
+    ).stdout.split("\0")
     problems = []
     for name in added:
         fragment = Path(name).name

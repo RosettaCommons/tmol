@@ -108,6 +108,7 @@ def _check(project, capsys):
     [
         ("699.feature.md", "Added a failure logger.\n"),
         ("+fix.bugfix.md", "Fixed a crash.\n"),
+        ("700.breaking.1.md", "| `f(x)` | `g(x)` | renamed |\n"),
         ("700.breaking.md", "| `f(x, y)` | `f(x, z=y)` | `y` renamed to `z` |\n"),
         (
             "+tmol.score.breaking.md",
@@ -139,13 +140,10 @@ def test_valid_fragments_pass(project, capsys, name, text):
             "contains a code block",
         ),
         ("800.feature.txt", "Added it.\n", "name must be"),
+        ("800.feature.typo.md", "Added it.\n", "name must be"),
+        ("800.typo.feature.md", "Added it.\n", "name must be"),
         ("800.feat.md", "Added it.\n", "type must be one of"),
-        (
-            "fixtypo.feature.md",
-            "Added it.\n",
-            "name must start with the pull request number, e.g. 712.feature.md, "
-            "or with + if it has none yet, e.g. +fixtypo.feature.md",
-        ),
+        ("fixtypo.feature.md", "Added it.\n", "name must be"),
         ("800.breaking.md", "Renamed y to z.\n", "must be one table row"),
         ("800.breaking.md", "| `f(x)` | `g(x)` |\n", "must be one table row"),
         (

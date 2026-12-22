@@ -11,7 +11,10 @@ A fragment is named `+<name>.<type>.md`, for example
 `+ligand-logging.feature.md`, or `<pull request>.<type>.md`, which CI checks
 against the pull request. At release, `scripts/name_release_fragments.py`
 renames each `+` fragment after the pull request that added it, so the notes
-link to it. It holds one or two sentences in Markdown, written for users, with
+link to it. Additional fragments of the same type from one pull request get a
+counter, for example `712.breaking.1.md`.
+
+Write one or two sentences in Markdown for users, with
 no headings or code blocks. `scripts/check_release_fragments.py`, run by
 pre-commit, checks this.
 
