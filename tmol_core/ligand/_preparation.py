@@ -2664,8 +2664,8 @@ def _prepare_mol2(
         if mode == "keep":
             raise ValueError(
                 'mode="keep" requires explicit hydrogens and authoritative partial '
-                'charges that sum to the formal charge. Use mode="auto" to generate '
-                'them. To retain input coordinates, also set geometry="keep".'
+                'charges that sum to zero or the formal charge. Use mode="auto" to '
+                'generate them. To retain input coordinates, set geometry="keep".'
             )
         if mode == "regenerate":
             lig = _without_oxyacid_overprotonation(lig)

@@ -96,9 +96,9 @@ For both `prepare_ligand_from_mol2()` and `write_params_from_mol2()`,
 `mode` selects the protonation state and partial charges.
 
 - `mode="auto"` (default): preserve complete inputs with explicit hydrogens
-  and finite partial charges from a supported charge model. If any are missing
-  or the total differs from the formal charge by more than 0.001, regenerate
-  the charges and protonation state.
+  and finite partial charges from a supported charge model. The total must
+  match the formal charge or zero (for neutralized models) within 0.001.
+  Otherwise TMol regenerates the charges and protonation state.
 - `mode="keep"`: require prepared input and preserve its protonation and charges.
 - `mode="regenerate"`: always run pH-dependent preparation, including for
   neutralized phosphate inputs with explicit hydrogens and valid partial charges.

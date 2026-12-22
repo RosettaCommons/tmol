@@ -537,7 +537,7 @@ def _nonstandard_residue_info_from_sdf(
         # PoseBusters 6T88: Kekule bonds state the tautomer a heavy-atom file implies
         mol.SetProp(_SOURCE_KEKULE_PROP, "1")
     return _nonstandard_residue_info_from_mol2_mol(
-        mol, "", res_name, source=str(sdf_path)
+        mol, None, res_name, source=str(sdf_path)
     )
 
 
@@ -667,7 +667,7 @@ def _nonstandard_residue_info_from_mol2_block(
         )
     return _nonstandard_residue_info_from_mol2_mol(
         mol,
-        charge_model,
+        prepared_net,
         res_name,
         source="<mol2 block>",
         single_bond_ids=_mol2_single_bond_ids(mol2_block),
@@ -676,7 +676,7 @@ def _nonstandard_residue_info_from_mol2_block(
 
 def _nonstandard_residue_info_from_mol2_mol(
     mol: Chem.Mol,
-    charge_model: str,
+    prepared_net: int | None,
     res_name: str | None,
     *,
     source: str,
@@ -684,10 +684,9 @@ def _nonstandard_residue_info_from_mol2_mol(
 ) -> NonStandardResidueInfo:
     """Build ``NonStandardResidueInfo`` from an already-parsed mol2 RDKit mol.
 
-    Shared core of the file and in-memory-block mol2 entry points. ``charge_model``
-    is the TRIPOS ``charge_type`` (already parsed from the source) used to decide
-    whether the per-atom charges are authoritative; ``source`` labels the input in
-    error messages. ``single_bond_ids`` is the set of 1-based atom-row pairs
+    ``prepared_net`` is the rounded sum of complete, trusted partial charges,
+    or None when charges must be generated. ``source`` labels the input in error
+    messages. ``single_bond_ids`` is the set of 1-based atom-row pairs
     the source records as literal single bonds (see :func:`_mol2_single_bond_ids`);
     these are mapped to disambiguated atom names and stored as
     ``original_single_bonds`` so the CHI classifier can honor the mol2 bond order.
@@ -770,12 +769,10 @@ def _nonstandard_residue_info_from_mol2_mol(
         atom.GetNumImplicitHs() or atom.GetNumRadicalElectrons()
         for atom in complete.GetAtoms()
     )
-    use_input_charges = (
-        len(partial_charges) == n_atoms
-        and not missing_hydrogens
-        and _charge_model_is_authoritative(charge_model)
-        and abs(sum(partial_charges.values()) - Chem.GetFormalCharge(mol))
-        <= _MOL2_CHARGE_TOLERANCE
+    # Some prepared charge models intentionally neutralize charged species.
+    use_input_charges = not missing_hydrogens and prepared_net in (
+        0,
+        Chem.GetFormalCharge(mol),
     )
     authoritative_q = partial_charges if use_input_charges else None
 

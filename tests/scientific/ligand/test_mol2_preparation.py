@@ -341,9 +341,10 @@ def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
     return path
 
 
-def test_mol2_charges_must_match_formal_charge(api, tmp_path):
+@pytest.mark.parametrize("charge", ["0.77", "1.4"])
+def test_mol2_incompatible_charge_total(api, tmp_path, charge):
     path = _amide_mol2(tmp_path, cn=1.35)
-    path.write_text(path.read_text().replace("LIG 0.4", "LIG 0.77"))
+    path.write_text(path.read_text().replace("LIG 0.4", f"LIG {charge}"))
     source = api.ligand.nonstandard_residue_info_from_mol2(path)
     assert source.protonate and source.partial_charges is None
     with pytest.raises(ValueError, match="formal charge"):
