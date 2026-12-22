@@ -1,0 +1,1 @@
+Grid scoring now applies the repulsive ramp to single-block ligands and restores cached scores when a topology override is cleared. MOL2 preparation checks the charge total, and SMILES parameters record the requested pH and method. Named torsion updates reject duplicate targets. Explicit parameter archive reads are safe across threads.

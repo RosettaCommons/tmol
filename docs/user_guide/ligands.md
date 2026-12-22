@@ -96,15 +96,15 @@ For both `prepare_ligand_from_mol2()` and `write_params_from_mol2()`,
 `mode` selects the protonation state and partial charges.
 
 - `mode="auto"` (default): preserve complete inputs with explicit hydrogens
-  and finite partial charges from a supported charge model; otherwise run
-  the preparation pipeline.
+  and finite partial charges from a supported charge model. If any are missing
+  or the total differs from the formal charge by more than 0.001, regenerate
+  the charges and protonation state.
 - `mode="keep"`: require prepared input and preserve its protonation and charges.
 - `mode="regenerate"`: always run pH-dependent preparation, including for
   neutralized phosphate inputs with explicit hydrogens and valid partial charges.
 
-Check the net charge and protonation state before reusing input charges.
-The reader can accept partial charges that do not sum to the formal charge.
-A MOL2 charge-model label alone does not establish the intended protonation pH.
+Check that the supplied protonation state matches your target pH. The MOL2
+charge model alone cannot establish it.
 
 ### Choose a reference for minimization
 
@@ -270,7 +270,12 @@ python scripts/ligand_prep/smiles_to_params.py 'CCO' ethanol --seed 17
 The first argument is the SMILES string. The second is the output path
 without the `.tmol` extension. The default residue name is `L_1`. Use
 `--res-name` to match your structure and `--seed` for a reproducible conformer.
-See `--help` for `--ph`, `--no-protonate` and `--heavy-chi-samples`.
+Use `--ph` to set the target pH or `--no-protonate` to keep the input state.
+
+For SMILES, `properties.protonation.pH` records the requested pH, even when
+skipped. The `method` field records whether TMol called `dimorphite` or kept
+the `input` state. Older files can omit this field. The `protonation_state`
+label groups residues for packing. Use the atom charges for net charge.
 
 `.tmol` is TMol's YAML parameter format. Its optional `chemical`, `elec`, and
 `cartbonded` sections must be mappings or `null`; omitted and `null` sections

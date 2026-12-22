@@ -341,6 +341,22 @@ def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
     return path
 
 
+def test_mol2_charges_must_match_formal_charge(api, tmp_path):
+    path = _amide_mol2(tmp_path, cn=1.35)
+    path.write_text(path.read_text().replace("LIG 0.4", "LIG 0.77"))
+    source = api.ligand.nonstandard_residue_info_from_mol2(path)
+    assert source.protonate and source.partial_charges is None
+    with pytest.raises(ValueError, match="formal charge"):
+        api.ligand.prepare_ligand_from_mol2(path, mode="keep")
+    database, _ = api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", seed=17)
+    charges = [
+        row.charge
+        for row in database.scoring.elec.atom_charge_parameters
+        if row.res == "LIG"
+    ]
+    assert charges and sum(charges) == pytest.approx(0, abs=1e-3)
+
+
 @pytest.mark.parametrize(
     "mode, distortion, error",
     [

@@ -306,6 +306,8 @@ class ProtonationProperties:
     protonated_atoms: Tuple[str, ...]
     protonation_state: str
     pH: float
+    # Preparation metadata. Only protonation_state defines the packing group.
+    method: Optional[str] = None
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)

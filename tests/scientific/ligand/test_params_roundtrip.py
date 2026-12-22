@@ -23,6 +23,20 @@ from tmol_core.runtime import to_numpy
 from .preparation import conjugate_array, single_prep
 
 
+@pytest.mark.parametrize("ph, protonate", [(2, True), (10, True), (10, False)])
+def test_saved_smiles_protonation(api, tmp_path, ph, protonate):
+    info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
+        "CC(=O)O", ph=ph, protonate=protonate, seed=17
+    )
+    path = tmp_path / "acid.tmol"
+    write_params_file(api.ligand.prepare_single_ligand(info), path)
+    (prep,) = load_params_file(path)
+    metadata = prep.residue_type.properties.protonation
+    assert metadata.pH == ph
+    assert metadata.method == ("dimorphite" if protonate else "input")
+    assert metadata.protonation_state == "neutral"  # Existing packing group.
+
+
 def _charges(db):
     return {(p.res, p.atom): p.charge for p in db.scoring.elec.atom_charge_parameters}
 

@@ -34,7 +34,10 @@ def _local_identity(restype, charges, bonded):
     definition = cattr.unstructure(restype)
     if not definition["conjugation_context"]:
         definition.pop("conjugation_context")
-    # An absent optional reference must not invalidate existing v1 bundles.
+    # Keep existing v1 bundles valid when optional metadata is absent.
+    protonation = definition["properties"]["protonation"]
+    if protonation["method"] is None:
+        del protonation["method"]
     for atom in definition["atoms"]:
         if atom["cartbonded_reference"] is None:
             atom.pop("cartbonded_reference")

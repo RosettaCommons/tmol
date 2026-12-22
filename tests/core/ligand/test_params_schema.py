@@ -103,6 +103,7 @@ def test_explicit_false_zero_and_empty_properties_are_preserved(tmp_path):
     assert result.polymer.sidechain_chirality == ""
     assert not result.polymer.termini_variants
     assert result.protonation.pH == 0
+    assert result.protonation.method is None
     assert not result.protonation.protonated_atoms
     assert result.protonation.protonation_state == ""
 

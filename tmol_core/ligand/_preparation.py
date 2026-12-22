@@ -567,6 +567,7 @@ def prepare_single_ligand(
         typing_state=typing_state,
         assign_ring_chis=assign_ring_chis,
         generate_heavy_chi_samples=generate_heavy_chi_samples,
+        protonation=ligand_info.protonation,
         original_single_bonds=ligand_info.original_single_bonds,
         frame_excluded_atoms=frame_excluded,
     )
@@ -2663,8 +2664,8 @@ def _prepare_mol2(
         if mode == "keep":
             raise ValueError(
                 'mode="keep" requires explicit hydrogens and authoritative partial '
-                'charges. Use mode="auto" to generate them. To retain input '
-                'coordinates, also set geometry="keep".'
+                'charges that sum to the formal charge. Use mode="auto" to generate '
+                'them. To retain input coordinates, also set geometry="keep".'
             )
         if mode == "regenerate":
             lig = _without_oxyacid_overprotonation(lig)

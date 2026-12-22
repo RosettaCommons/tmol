@@ -92,9 +92,10 @@ from tmol import (
     pose_stack_from_atom_array,
     beta2016_score_function,
     calculate_fragment_interactions,
+    has_cuda,
 )
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if has_cuda() and torch.cuda.is_available() else "cpu")
 structure = biotite.structure.io.load_structure("complex.cif")
 if isinstance(structure, struc.AtomArrayStack):
     structure = structure[0]
