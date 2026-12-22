@@ -131,6 +131,12 @@ std::vector<Tensor> build_grid(
   TORCH_CHECK(
       n_voxels <= (std::numeric_limits<int32_t>::max() - 1) / n_probes,
       "grid dimensions must fit 32-bit work indices");
+  TORCH_CHECK(
+      !build_lk_ball
+          || (receptor_waters.dim() == 3
+              && receptor_waters.size(0) == receptor_coords.size(0)
+              && receptor_waters.size(1) == 4 && receptor_waters.size(2) == 3),
+      "LK-Ball requires receptor_waters with shape [n_atoms, 4, 3]");
   auto const* weights =
       host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
@@ -144,7 +150,6 @@ std::vector<Tensor> build_grid(
   Tensor lk_ball = tmol::native::empty({lk_probes, lk_voxels}, options);
   Tensor lk_water = tmol::native::empty({lk_probes, lk_voxels}, options);
   Tensor lk_bridge = tmol::native::empty({lk_probes, lk_voxels}, options);
-  if (!build_lk_ball) receptor_waters = tmol::native::empty({1, 4, 3}, options);
 
   TMOL_DISPATCH_FLOATING_DEVICE(
       options, "build_grid", ([&] {

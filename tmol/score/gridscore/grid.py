@@ -537,6 +537,7 @@ def compute_receptor_grids(
 ) -> list[torch.Tensor]:
     """Receptor-vs-probe grids on ``device``: ``[fa_atr, fa_rep, fa_sol, fa_elec]``
     plus ``[lk_ball, lk_ball_water, lk_bridge]`` when ``lk_ball_weights`` is given.
+    LK-Ball requires four water slots per receptor atom, padded with NaNs.
 
     ``fa_rep`` is transformed, typed grids are ``[probe, x, y, z]``. Inputs are
     CPU tensors (float64 coordinates and charges, int64 types); a CSR cell list
@@ -558,8 +559,8 @@ def compute_receptor_grids(
         receptor_coords, cell_origin, cell_dims, max_dis
     )
     build_lk_ball = lk_ball_weights is not None
-    if receptor_waters is None:
-        receptor_waters = torch.zeros((1, 4, 3), dtype=torch.float64)
+    if not build_lk_ball or receptor_waters is None:
+        receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
     if lk_ball_weights is None:
         lk_ball_weights = torch.zeros(4, dtype=torch.float64)
     on = lambda t: t.contiguous().to(device)  # noqa: E731
@@ -633,7 +634,7 @@ def build_grid(
         [type_rows[name] for name in atom_type_names], dtype=torch.int64
     )
 
-    receptor_waters = None
+    reference_waters = lk_ball_weights = None
     if build_lk_ball:
         lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
         lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
@@ -642,8 +643,13 @@ def build_grid(
             lk_ball_term,
             water_distance=GRID_LK_BALL_WATER_DISTANCE,
         )
-    else:
-        reference_waters = None
+        if score_function is None:
+            score_function = beta2016_score_function(
+                device=torch.device("cpu"), param_db=param_db
+            )
+        lk_ball_weights = torch.stack(
+            [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
+        ).to(dtype=torch.float64, device="cpu")
     (
         ligand_coords,
         receptor_coords,
@@ -661,15 +667,6 @@ def build_grid(
         ljlk_term, elec_term
     )
 
-    lk_ball_weights = None
-    if build_lk_ball:
-        if score_function is None:
-            score_function = beta2016_score_function(
-                device=torch.device("cpu"), param_db=param_db
-            )
-        lk_ball_weights = torch.stack(
-            [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
-        ).to(dtype=torch.float64, device="cpu")
     device = resolve_device(device)
     fa_atr, fa_rep, fa_sol, fa_elec, *lk = compute_receptor_grids(
         receptor_coords,
