@@ -104,7 +104,6 @@ jobs:
         with:
           ref: gh-pages
           path: gh-pages
-          fetch-depth: 0
 
       - name: Download rendered docs
         uses: actions/download-artifact@v7
@@ -154,10 +153,11 @@ jobs:
           user_email: github-actions[bot]@users.noreply.github.com
 
   cleanup-preview:
-    name: remove closed PR preview
+    name: remove closed PR previews
     if: >-
-      github.event_name == 'pull_request' && github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     concurrency:
       group: docs-pages-publish
@@ -166,22 +166,32 @@ jobs:
     permissions:
       contents: write
       pages: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v5
         with:
           ref: gh-pages
-      - name: Remove preview and request Pages build
+      - name: Stage closed previews
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
-          git rm -r --ignore-unmatch -- "previews/pr-${PR_NUMBER}"
+          # Retry missed cleanups and leave reopened PRs alone.
+          for preview in previews/pr-*; do
+            [[ -d "$preview" && "$preview" =~ ^previews/pr-([1-9][0-9]*)$ ]] || continue
+            state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}" --jq .state)
+            if [[ "$state" == closed ]]; then
+              git rm -rq -- "$preview"
+            fi
+          done
+      - name: Publish preview cleanup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           if git diff --cached --quiet; then
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git commit -m "Remove documentation preview for closed PR #${PR_NUMBER}"
+          git commit -m "Remove documentation previews for closed PRs"
           git push origin HEAD:gh-pages
           gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
