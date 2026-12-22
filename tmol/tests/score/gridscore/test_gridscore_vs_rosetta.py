@@ -11,15 +11,10 @@ import numpy
 import pytest
 import torch
 
-from tmol.database import ParameterDatabase
-from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 from tmol.score.gridscore import build_grid
 from tmol.score.ljlk._params import LJLKParamResolver
-from tmol.tests.data import data_path
-from tmol.tests.ligand.test_protein_ligand_ddg import (
-    LIGAND_RES_NAME,
-    _load_complex_cif,
-)
+from tests.scientific.ligand.interface import LIGAND_RES_NAME
+from tmol.tests.ligand.complexes import load_target_pose
 
 ROSETTA_GRID_DUMP = Path(
     os.environ.get(
@@ -34,22 +29,6 @@ MAX_ABS_TOLERANCE = 1.0e-3
 # catches unexpected drift/regression from that known value. Tighten to
 # MAX_ABS_TOLERANCE once F21 is resolved.
 FAELEC_CHARACTERIZATION_BOUND = 0.40
-PLI_DATA_DIR = data_path("protein_ligand_test")
-
-
-def _load_cdk2_pose():
-    param_db = ParameterDatabase.get_default()
-    pose_stack, context = pose_stack_from_atom_array(
-        _load_complex_cif("cdk2"),
-        device=torch.device("cpu"),
-        prepare_ligands=True,
-        ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        optimize_hydrogens=False,
-        param_db=param_db,
-        return_context=True,
-    )
-    pose_stack.coords = pose_stack.coords.to(dtype=torch.float64)
-    return pose_stack, context.parameter_database
 
 
 def _raw_entries_by_channel(manifest):
@@ -88,7 +67,7 @@ def test_raw_grids_match_rosetta_dump():
     assert set(raw_entries["faelec"]) == {None}
     probe_names = tuple(sorted(probe_name_sets[0]))
 
-    pose_stack, param_db = _load_cdk2_pose()
+    pose_stack, param_db = load_target_pose()
     resolver = LJLKParamResolver.from_database(
         param_db.chemical, param_db.scoring.ljlk, torch.device("cpu")
     )

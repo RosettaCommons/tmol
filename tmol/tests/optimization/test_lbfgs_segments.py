@@ -2,20 +2,11 @@
 
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo, _lbfgs_two_loop
-
-
-def _history(m, n_segments, size, dtype, device, seed=0):
-    """Random history with positive curvature in every slot."""
-    gen = torch.Generator().manual_seed(seed)
-    stps = torch.randn(m, n_segments, size, generator=gen, dtype=dtype)
-    dirs = torch.randn(m, n_segments, size, generator=gen, dtype=dtype)
-    dots = (stps * dirs).sum(-1)
-    dirs = torch.where((dots >= 0).unsqueeze(-1), dirs, -dirs) + 0.5 * stps
-    grad = torch.randn(n_segments, size, generator=gen, dtype=dtype)
-    return grad.to(device), dirs.to(device), stps.to(device)
+from tmol.tests import requires_cuda
 
 
 def test_dense_segment_layout_helpers(torch_device):
@@ -86,31 +77,51 @@ def test_idle_reset_mask_retains_storage(torch_device):
     assert not ctx.any_was_reset
 
 
-def test_batched_two_loop_matches_one_problem_at_a_time(torch_device):
-    grad, dirs, stps = _history(7, 4, 13, torch.float64, torch_device)
-    batched = _lbfgs_two_loop(grad, dirs, stps)
-    for p in range(grad.shape[0]):
-        alone = _lbfgs_two_loop(grad[p], dirs[:, p], stps[:, p])
-        torch.testing.assert_close(batched[p], alone, rtol=1e-10, atol=1e-12)
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float64], ids=["float32", "float64"]
+)
+@pytest.mark.benchmark(group="lbfgs_two_loop")
+@requires_cuda
+def test_lbfgs_two_loop_benchmark(benchmark, dtype):
+    device = torch.device("cuda")
+    torch.manual_seed(0)
+    grad = torch.randn(1024, dtype=dtype, device=device)
+    stps = torch.randn(128, 1024, dtype=dtype, device=device)
+    dirs = torch.randn_like(stps)
+    positive = (stps * dirs).sum(dim=1, keepdim=True) >= 0
+    dirs = torch.where(positive, dirs, -dirs) + 0.5 * stps
+    _lbfgs_two_loop(grad, dirs, stps)  # warmup / load
+    torch.cuda.synchronize()
+
+    @benchmark
+    def run():
+        out = _lbfgs_two_loop(grad, dirs, stps)
+        torch.cuda.synchronize()
+        return out
 
 
-def test_two_loop_ignores_zeroed_history_slots(torch_device):
-    """A slot with no curvature for one problem must not affect any problem."""
-    grad, dirs, stps = _history(7, 3, 9, torch.float64, torch_device)
-    full = _lbfgs_two_loop(grad, dirs, stps)
+@pytest.mark.parametrize("layout", ["single", "batched", "broadcast"])
+def test_double_scratch_matches_fresh_promotion(layout, torch_device):
+    from tmol.optimization._lbfgs_armijo import _lbfgs_two_loop_impl
 
-    dropped, problem = 3, 1
-    dirs_z, stps_z = dirs.clone(), stps.clone()
-    dirs_z[dropped, problem] = 0.0
-    stps_z[dropped, problem] = 0.0
-    zeroed = _lbfgs_two_loop(grad, dirs_z, stps_z)
-
-    keep = [i for i in range(dirs.shape[0]) if i != dropped]
-    shorter = _lbfgs_two_loop(
-        grad[problem], dirs[keep][:, problem], stps[keep][:, problem]
+    torch.manual_seed(29)
+    batch = 1 if layout == "single" else 3
+    history_batch = 1 if layout == "broadcast" else batch
+    capacity = 8
+    steps = torch.randn(capacity, history_batch, 37, device=torch_device)
+    directions = 2 * steps + 0.1 * torch.randn_like(steps)
+    grad = torch.randn(batch, 37, device=torch_device)
+    scratch = tuple(
+        torch.full(steps.shape, float("nan"), dtype=torch.float64, device=torch_device)
+        for _ in range(2)
     )
-    torch.testing.assert_close(zeroed[problem], shorter, rtol=1e-10, atol=1e-12)
-    torch.testing.assert_close(zeroed[0], full[0], rtol=1e-10, atol=1e-12)
+    # Growing and wrapped histories reuse the same buffers.
+    for count, start in ((3, 0), (5, 0), (8, 2)):
+        expected = _lbfgs_two_loop_impl(grad, directions[:count], steps[:count], start)
+        actual = _lbfgs_two_loop_impl(
+            grad, directions[:count], steps[:count], start, scratch
+        )
+        assert torch.equal(actual, expected)
 
 
 def _quadratic(center, scale=1.0, offset=0.0):

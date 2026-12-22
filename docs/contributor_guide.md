@@ -4,14 +4,12 @@ Set up an editable installation using {doc}`Development </user_guide/development
 
 ## Documentation
 
-Sphinx builds the Markdown/RST guides and the notebooks in `docs/tutorial/`.
-Execute the notebooks before building HTML:
+For documentation, use `-e ".[dev,docs]"` in the
+[local setup](user_guide/development.md#local-setup) command that installs
+the matching core wheel. Execute the notebooks in `docs/tutorial/` before
+building the HTML:
 
 ```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.14"
-python -m pip install "scikit-build-core>=0.10" "pybind11>=2.12" ninja packaging "cmake>=3.24,<4"
-python -m pip install --no-build-isolation -e ".[docs]" \
-  -Ccmake.define.TMOL_ENABLE_CUDA=OFF
 python .github/scripts/smoke_tutorial_notebooks.py --write
 make -C docs html
 ```
@@ -79,7 +77,8 @@ For tutorials, keep the explanation next to the operation it explains:
 ## Code style
 
 Follow the {doc}`style guide </style_guide>`. Pre-commit enforces its
-formatting and checked API rules.
+formatting and checked API rules. For native changes, use the
+[kernel layout and review checklist](style_guide.md#native-kernels-and-backend-architecture).
 
 Pre-commit also checks that existing public signatures stay compatible. A
 change that could break an existing call needs a migration entry: a row of the

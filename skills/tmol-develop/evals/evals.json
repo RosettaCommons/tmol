@@ -14,7 +14,7 @@
         ]
       },
       "expected_behavior": [
-        "Uses isolated build/JIT caches for baseline and candidate",
+        "Uses each revision's own source dependencies and isolated build/JIT caches",
         "Synchronizes CUDA timing and uses matched representative inputs",
         "Tests decomposed and unweighted scores, custom or zero weights, and gradients when affected",
         "Reports latency, peak allocated memory, launch counts, and correctness together",

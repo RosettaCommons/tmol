@@ -1,23 +1,17 @@
 #pragma once
 
-// The state the fused LJ/LK + elec rotamer-pair kernel reads.
-//
-// The fused CPU and CUDA kernel captures these as TView locals of one large
-// lambda. A Metal entry point has nowhere for such a closure to live, so the
-// Metal path names them here instead, in the same way ljlk_ctx.hh and
-// elec_ctx.hh do for the unfused terms.
-//
-// Only the packing variant is described: rotamer pairs, weighted, no
-// gradient. That is the only one Metal runs; see ljlk_elec_kernels.hh.
+// Views shared by fused LJ/LK + electrostatics on CPU, CUDA and Metal.
+// Metal runs only the weighted rotamer forward pass.
 //
 // Templated on the view so the field list is declared exactly once: the host
 // instantiates it with TView, and a Metal translation unit -- which cannot
 // include the torch tensor layer -- with tmol::portable::MetalView.
 
-#include <tmol/score/elec/potentials/params_types.hh>
-#include <tmol/score/ljlk/potentials/params_types.hh>
-#include <tmol/utility/portable/device.hh>
-#include <tmol/utility/portable/matrix.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
+#include <tmol/score/elec/potentials/atom_pair_layout.hh>
+#include <tmol/score/elec/potentials/elec.hh>
+#include <tmol/score/ljlk/potentials/atom_pair_layout.hh>
+#include <tmol/score/ljlk/potentials/ljlk.hh>
 
 namespace tmol {
 namespace score {
@@ -25,7 +19,7 @@ namespace ljlk {
 namespace potentials {
 
 template <template <typename, int> class View, typename Real, typename Int>
-struct LJLKElecRotCtxT {
+struct LJLKElecCtxT {
   // Coordinates and the rotamer/block indexing that locates them
   View<tmol::portable::Vec<Real, 3>, 1> rot_coords;
   View<Int, 1> rot_coord_offset;
@@ -41,25 +35,21 @@ struct LJLKElecRotCtxT {
 
   // Chemical properties of each block type
   View<Int, 1> block_type_n_atoms;
-  View<Int, 2> block_type_atom_types;
   View<Int, 1> block_type_n_interblock_bonds;
   View<Int, 2> block_type_atoms_forming_chemical_bonds;
-  View<Int, 3> block_type_ljlk_path_distance;
   View<Int, 1> block_type_all_atoms_ligand_typed;
-  View<LJLKTypeParams<Real>, 1> ljlk_type_params;
-  View<LJGlobalParams<Real>, 1> ljlk_global_params;
-  View<Real, 2> block_type_partial_charge;
-  View<Int, 3> block_type_elec_inter_repr_path_distance;
-  View<Int, 3> block_type_elec_intra_repr_path_distance;
-  View<tmol::score::elec::potentials::ElecGlobalParams<Real>, 1>
-      elec_global_params;
+  AtomPairLayout::Tables<View, Real> ljlk;
+  elec::potentials::AtomPairLayout::Tables<View, Real> elec;
 
-  // The four score weights (ljatr, ljrep, lk, elec), and one weighted energy
-  // per dispatch entry, [1, 1, 1, n_pairs].
+  // Optional weights (ljatr, ljrep, lk, elec) and pose or pair energies.
   View<Real, 1> score_weights;
   View<Real, 4> output;
 
-  // Enumerate the views in a fixed order, applying f to each. The host walks
+  // Whole-pose dispatch only. The Metal rotamer kernel needs neither field.
+  View<Int, 2> rot_offset_for_block;
+  int max_n_blocks = {};
+
+  // Enumerate the rotamer views in a fixed order. The host walks
   // it to bind each view's buffer; the Metal entry walks the same order to
   // rebuild the views.
   template <typename F>
@@ -72,17 +62,11 @@ struct LJLKElecRotCtxT {
     f(pose_stack_inter_block_bondsep);
     f(dispatch_indices);
     f(block_type_n_atoms);
-    f(block_type_atom_types);
     f(block_type_n_interblock_bonds);
     f(block_type_atoms_forming_chemical_bonds);
-    f(block_type_ljlk_path_distance);
     f(block_type_all_atoms_ligand_typed);
-    f(ljlk_type_params);
-    f(ljlk_global_params);
-    f(block_type_partial_charge);
-    f(block_type_elec_inter_repr_path_distance);
-    f(block_type_elec_intra_repr_path_distance);
-    f(elec_global_params);
+    ljlk.visit_views(f);
+    elec.visit_views(f);
     f(score_weights);
     f(output);
   }

@@ -8,7 +8,7 @@ from tmol.dock import ExactBackend
 from tmol.dock.ligand_dofs import LigandVariantDOFs, build_ligand_docking_dofs
 from tmol.dock.scoring_backend import MinimizationResult, ScoringBackend
 from tmol.score._score_types import ScoreType
-from tmol.tests.dock.test_ligand_dof_roundtrip import _ligand_block
+from tmol.tests.ligand.complexes import find_ligand_block
 
 
 class _BareBackend(ScoringBackend):
@@ -45,7 +45,7 @@ def test_continuous_scoring_already_carries_the_metal_term(cdk2_pose_and_db):
 def test_one_ligand_form_minimizes_on_the_dofs_it_was_handed(cdk2_pose_and_db):
     """Recorded variants do not disturb a population that agrees on its form."""
     pose_stack, param_db = cdk2_pose_and_db
-    ligand_block = _ligand_block(pose_stack)
+    ligand_block = find_ligand_block(pose_stack)
     backend = ExactBackend(ligand_block=ligand_block, param_db=param_db)
     docking_dofs = build_ligand_docking_dofs(pose_stack, ligand_block)
 

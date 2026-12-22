@@ -24,6 +24,8 @@ from the same parameter database. CUDA is optional.
 - Large batches can exceed memory or native dispatch limits. The skill relies on
   automatic chunking, permits a lower explicit bound, and retains checked native
   failures.
+- Energy can plateau with a large gradient. Check the mobile gradient and
+  verify the reference geometry of repaired ligands.
 - Relax is stochastic and scores are modeling objectives, not experimental
   validation. The skill seeds regression runs and reports that limitation.
 

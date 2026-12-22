@@ -128,8 +128,6 @@ atom_charge_parameters:
 - {res: DCYS, atom: HG, charge: 0.21609}
 - {res: DCYS, atom: N, charge: -0.77049}
 - {res: DCYS, atom: O, charge: -0.76511}
-- {res: DCYS, atom: HB2, charge: 0.12155}
-- {res: DCYS, atom: HB3, charge: 0.12155}
 - {res: 'DCYS:cterm', atom: OXT, charge: -0.67724}
 - {res: 'DCYS:cterm', atom: O, charge: -0.67724}
 - {res: 'DCYS:cterm', atom: C, charge: 0.35448}
@@ -809,7 +807,6 @@ atom_cp_reps_parameters:
 - {res: 'DALA:nterm_neutral', atm_inner: N, atm_outer: H1}
 - {res: 'DALA:nterm_neutral', atm_inner: N, atm_outer: H2}
 - {res: DALA, atm_inner: C, atm_outer: O}
-- {res: DALA, atm_inner: N, atm_outer: H}
 - {res: 'DARG:cterm', atm_inner: C, atm_outer: O}
 - {res: 'DARG:cterm', atm_inner: C, atm_outer: OXT}
 - {res: 'DARG:nterm', atm_inner: N, atm_outer: H1}
@@ -906,7 +903,6 @@ atom_cp_reps_parameters:
 - {res: 'DHIS:nterm_neutral', atm_inner: N, atm_outer: H2}
 - {res: DHIS, atm_inner: N, atm_outer: H}
 - {res: DHIS, atm_inner: C, atm_outer: O}
-- {res: DHIS, atm_inner: ND1, atm_outer: HD1}
 - {res: DHIS, atm_inner: NE2, atm_outer: HE2}
 - {res: 'DHIS_D:cterm', atm_inner: C, atm_outer: O}
 - {res: 'DHIS_D:cterm', atm_inner: C, atm_outer: OXT}
@@ -918,7 +914,17 @@ atom_cp_reps_parameters:
 - {res: DHIS_D, atm_inner: N, atm_outer: H}
 - {res: DHIS_D, atm_inner: C, atm_outer: O}
 - {res: DHIS_D, atm_inner: ND1, atm_outer: HD1}
-- {res: DHIS_D, atm_inner: NE2, atm_outer: HE2}
+- {res: 'DHIS_POS:cterm', atm_inner: C, atm_outer: O}
+- {res: 'DHIS_POS:cterm', atm_inner: C, atm_outer: OXT}
+- {res: 'DHIS_POS:nterm', atm_inner: N, atm_outer: H1}
+- {res: 'DHIS_POS:nterm', atm_inner: N, atm_outer: H2}
+- {res: 'DHIS_POS:nterm', atm_inner: N, atm_outer: H3}
+- {res: 'DHIS_POS:nterm_neutral', atm_inner: N, atm_outer: H1}
+- {res: 'DHIS_POS:nterm_neutral', atm_inner: N, atm_outer: H2}
+- {res: DHIS_POS, atm_inner: N, atm_outer: H}
+- {res: DHIS_POS, atm_inner: C, atm_outer: O}
+- {res: DHIS_POS, atm_inner: ND1, atm_outer: HD1}
+- {res: DHIS_POS, atm_inner: NE2, atm_outer: HE2}
 - {res: 'DHIS_DEP:cterm', atm_inner: C, atm_outer: O}
 - {res: 'DHIS_DEP:cterm', atm_inner: C, atm_outer: OXT}
 - {res: 'DHIS_DEP:nterm', atm_inner: N, atm_outer: H1}
@@ -946,9 +952,6 @@ atom_cp_reps_parameters:
 - {res: 'DLEU:nterm_neutral', atm_inner: N, atm_outer: H2}
 - {res: DLEU, atm_inner: N, atm_outer: H}
 - {res: DLEU, atm_inner: C, atm_outer: O}
-- {res: DLEU, atm_inner: N, atm_outer: H1}
-- {res: DLEU, atm_inner: N, atm_outer: H2}
-- {res: DLEU, atm_inner: N, atm_outer: H3}
 - {res: 'DLYS:cterm', atm_inner: C, atm_outer: O}
 - {res: 'DLYS:cterm', atm_inner: C, atm_outer: OXT}
 - {res: 'DLYS:nterm', atm_inner: N, atm_outer: H1}

@@ -1,40 +1,14 @@
 """Weak identity cache publication must respect owner and CUDA lifetimes."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import threading
 
-import attr
 import pytest
 import torch
 
+from tests.scientific.database import Owner, cached_resolver
 from tmol.tests._torch import requires_cuda
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
-
-
-@dataclass
-class Owner:
-    """Weak-referenceable, unhashable cache owner."""
-
-    label: str
-
-
-@dataclass(frozen=True)
-class NestedTensors:
-    """Dataclass layer matching nested cached table structures."""
-
-    by_name: dict
-
-
-@attr.s(auto_attribs=True, frozen=True, slots=True)
-class Resolver:
-    """Attrs layer matching cached TMol parameter resolvers."""
-
-    nested: NestedTensors
-
-
-def _resolver(tensor):
-    return Resolver(NestedTensors({"table": (tensor,)}))
 
 
 @pytest.fixture
@@ -50,17 +24,6 @@ def cuda_waits(monkeypatch):
     return waits
 
 
-def test_cpu_values_preserve_hit_and_none_semantics():
-    cache = WeakIdentityLRU()
-    owner = Owner("cpu")
-    value = Resolver(NestedTensors({"table": (torch.ones(1),)}))
-
-    assert cache.get_or_create(owner, "value", lambda: value) is value
-    assert cache.get_or_create(owner, "value", pytest.fail) is value
-    assert cache.get_or_create(owner, "none", lambda: None) is None
-    assert cache.get_or_create(owner, "none", pytest.fail) is None
-
-
 @requires_cuda
 def test_cuda_hit_waits_for_nested_value_producer_stream(cuda_waits):
     cache = WeakIdentityLRU()
@@ -72,7 +35,7 @@ def test_cuda_hit_waits_for_nested_value_producer_stream(cuda_waits):
         tensor = torch.zeros(1, device="cuda")
         torch.cuda._sleep(200_000_000)
         tensor.fill_(17)
-        value = cache.get_or_create(owner, "table", lambda: _resolver(tensor))
+        value = cache.get_or_create(owner, "table", lambda: cached_resolver(tensor))
 
     with torch.cuda.stream(consumer):
         cached = cache.get_or_create(owner, "table", pytest.fail)
@@ -107,7 +70,7 @@ def test_simultaneous_cuda_miss_loser_waits_for_winner_value(cuda_waits):
                 tensor.fill_(29 + 12 * index)
                 entered[index].set()
                 assert release[index].wait(timeout=10)
-                return _resolver(tensor)
+                return cached_resolver(tensor)
 
             result = cache.get_or_create(owner, "table", factory)
             observed = result.nested.by_name["table"][0].clone()

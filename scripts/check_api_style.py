@@ -80,9 +80,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 1
+STYLE_GUIDE_VERSION = 2
 STYLE_GUIDE_FINGERPRINT = (
-    "7311cfc5726a9f3cdc13c2637b74c4f76cfa57af469ee77aeb385a4e4f76db24"
+    "a27c16e2e0d469f20d22d704cb9d78de43dbd4d0e0c32ee6456e86a55976c110"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -121,6 +121,8 @@ ENVIRONMENT_RANK = {
     "chemical_db": 2,
     "chemdb": 2,
     "canonical_ordering": 3,
+    # The policy for names absent from the ordering follows the ordering.
+    "unknown_residues": 4,
 }
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
@@ -1300,7 +1302,7 @@ def _project_sources(root: Path):
         if (
             path.suffix not in {".py", ".ipynb"}
             or not path.is_file()
-            or relative.parts[:2] == ("tmol", "extern")
+            or relative.parts[:2] in {("tmol", "extern"), ("tmol_core", "extern")}
             or any(
                 part in {".git", ".venv", "__pycache__", "node_modules", "_build"}
                 for part in relative.parts

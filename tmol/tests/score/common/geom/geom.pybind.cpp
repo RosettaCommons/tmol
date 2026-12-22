@@ -1,8 +1,4 @@
-#include <pybind11/eigen.h>
-
-#include <tmol/utility/tensor/pybind.h>
-#include <torch/extension.h>
-
+#include <tmol/utility/portable/pybind.h>
 #include <tmol/score/common/geom.hh>
 
 using namespace tmol::score::common;
@@ -55,4 +51,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   using namespace pybind11::literals;
 
   bind<double>(m);
+  auto single = m.def_submodule("single");
+  bind<float>(single);
 }

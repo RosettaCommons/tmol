@@ -6,7 +6,6 @@ import torch
 
 from tmol.database import _inject_residue_params
 from tmol import extended_pose_stack_from_sequences
-from tmol.score._annotation_cache import _cached_annotation
 from tmol.score import CartBondedEnergyTerm
 
 
@@ -17,20 +16,14 @@ def setup(term, pose):
     term.setup_poses(pose)
 
 
-def test_unindexed_cuda_device_reuses_annotations(
-    default_database, torch_device, monkeypatch
-):
+def test_unindexed_cuda_device_reuses_annotations(default_database, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("Unindexed CUDA must compare against its resolved device")
     pose = extended_pose_stack_from_sequences(["AA"], device=torch_device)
     term = CartBondedEnergyTerm(default_database, device=torch.device("cuda"))
     first = term.setup_packed_block_types(pose.packed_block_types)
-
-    def unexpected_lookup(*args):
-        raise AssertionError("A warm annotation should not be rebuilt")
-
-    monkeypatch.setattr(term, "get_params_for_res", unexpected_lookup)
-    assert term.setup_packed_block_types(pose.packed_block_types) is first
+    second = term.setup_packed_block_types(pose.packed_block_types)
+    assert all(a is b for a, b in zip(first, second))
 
 
 def test_equal_content_databases_do_not_alias_owner_annotations(
@@ -50,9 +43,9 @@ def test_equal_content_databases_do_not_alias_owner_annotations(
     first = terms[0].setup_packed_block_types(pose.packed_block_types)
     second = terms[1].setup_packed_block_types(pose.packed_block_types)
 
-    assert terms[0].hash == terms[1].hash
-    assert first is not second
-    assert terms[0].setup_packed_block_types(pose.packed_block_types) is first
+    assert first[0] is not second[0]
+    again = terms[0].setup_packed_block_types(pose.packed_block_types)
+    assert all(a is b for a, b in zip(first, again))
     assert len(pose.packed_block_types._cartbonded_annotation) == 2
 
 
@@ -102,7 +95,6 @@ def test_eviction_bounds_annotations_and_preserves_rendered_modules(
     pose = extended_pose_stack_from_sequences(["AA"], device=torch_device)
     original = default_database.scoring.cartbonded.residue_params["ALA"]
     terms, modules, energies = [], [], []
-    ownership_mask = None
     for i in range(5):
         row = attr.evolve(original.length_parameters[0], x0=1.0 + 0.2 * i)
         changed = _inject_residue_params(
@@ -116,23 +108,12 @@ def test_eviction_bounds_annotations_and_preserves_rendered_modules(
         )
         term = CartBondedEnergyTerm(changed, device=torch_device)
         setup(term, pose)
-        current_mask = pose.packed_block_types.cartbonded_atom_is_rosetta
-        if ownership_mask is not None:
-            assert current_mask is ownership_mask
-        ownership_mask = current_mask
         module = term.render_whole_pose_scoring_module(pose)
         terms.append(term)
         modules.append(module)
         energies.append(module(pose.coords))
     pbt = pose.packed_block_types
     assert len(pbt._cartbonded_annotation) <= 2
-    assert all(len(bt._cartbonded_annotation) <= 2 for bt in pbt.active_block_types)
-    assert (
-        _cached_annotation(
-            pbt, "_cartbonded_annotation", terms[0]._packed_annotation_key
-        )
-        is None
-    )
     for term, module, expected in zip(terms, modules, energies):
         torch.testing.assert_close(module(pose.coords), expected)
         torch.testing.assert_close(

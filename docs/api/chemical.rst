@@ -7,4 +7,5 @@ imported from the top-level package and documented in :doc:`top_level`.
 .. automodule:: tmol.chemical
    :members:
    :imported-members:
+   :inherited-members:
    :show-inheritance:

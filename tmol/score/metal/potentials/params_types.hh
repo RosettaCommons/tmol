@@ -1,13 +1,5 @@
 #pragma once
 
-// Plain parameter structs, free of the torch tensor layer.
-//
-// Split out of params.hh so that device-side scalar math can include the
-// struct definitions without dragging in TensorUtil.h (and through it Eigen
-// and torch), which exist only for the enable_tensor_view specializations.
-// A Metal kernel receives these as bound buffers and needs the layout, not
-// the tensor machinery. See tmol/tests/utility/portable/.
-
 namespace tmol {
 namespace score {
 namespace metal {
@@ -21,6 +13,8 @@ struct MetalSiteParams {
   Real radial_sd;
   Real lateral_sd;
 };
+template <typename Real>
+Real tensor_lane(MetalSiteParams<Real>);
 
 // one row per (metal block type, fan atom pair)
 template <typename Real>
@@ -28,6 +22,8 @@ struct MetalFanParams {
   Real l0;
   Real sd;
 };
+template <typename Real>
+Real tensor_lane(MetalFanParams<Real>);
 
 // one row per donor key: the smallest metal-donor-metal angle a bridge takes,
 // and the width of the wall below it, both in radians
@@ -36,6 +32,8 @@ struct MetalBridgeParams {
   Real floor;
   Real width;
 };
+template <typename Real>
+Real tensor_lane(MetalBridgeParams<Real>);
 
 }  // namespace potentials
 }  // namespace metal

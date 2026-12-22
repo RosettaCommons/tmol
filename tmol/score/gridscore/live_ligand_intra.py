@@ -8,7 +8,7 @@ import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score import beta2016_score_function
 from tmol.score import ScoreFunction
@@ -56,20 +56,16 @@ def _intra_score_function(
         # Metal coordination is excluded: docking declares and scores the
         # ligand's bonds through the backend, and counting them here too would
         # double every site the search forms.
-        whole = ScoreFunction(param_db, device=device)
-        whole.set_options(dict(beta.term_options))
-        for score_type in beta.all_score_types():
-            weight = float(beta.get_weight(score_type))
-            if score_type == ScoreType.metal_coordination:
-                weight = 0.0
-            if weight:
-                whole.set_weight(score_type, weight)
-        return whole
+        score_types = tuple(
+            st for st in beta.all_score_types() if st != ScoreType.metal_coordination
+        )
+    else:
+        score_types = _LJLK_ELEC_SCORE_TYPES + (ScoreType.gen_torsions,)
+        if include_cart_bonded:
+            score_types += _CART_SCORE_TYPES
+
     result = ScoreFunction(param_db, device=device)
     result.set_options(dict(beta.term_options))
-    score_types = _LJLK_ELEC_SCORE_TYPES + (ScoreType.gen_torsions,)
-    if include_cart_bonded:
-        score_types += _CART_SCORE_TYPES
     for score_type in score_types:
         result.set_weight(score_type, float(beta.get_weight(score_type)))
     return result
@@ -285,14 +281,6 @@ def build_live_ligand_intra_data(
     )
 
 
-def _validate_ligand_coords(
-    data: LiveLigandIntraData, ligand_coords: torch.Tensor
-) -> None:
-    validate_ligand_coords(
-        ligand_coords, data.n_ligand_atoms, data.ligand_pose_stack.coords, "intra"
-    )
-
-
 def _movable_block_mask(
     data: LiveLigandIntraData, pose_stack: PoseStack
 ) -> torch.Tensor | None:
@@ -340,30 +328,12 @@ class _WholeMovableScorer:
 
     def __init__(self, data: LiveLigandIntraData, n_poses: int) -> None:
         reference = data.ligand_pose_stack
-        device, dtype = reference.device, reference.coords.dtype
         self._data = data
-        # A rendered scorer's weights alias its score function's, and the
-        # repulsive ramp rewrites them in place; data.score_function may be
-        # the memoized beta2016 every other scorer shares, so score with a
-        # private copy.
-        sfxn = ScoreFunction(data.param_db, device=device)
-        sfxn.set_options(dict(data.score_function.term_options))
-        for score_type in data.score_function.all_score_types():
-            sfxn.set_weight(
-                score_type, float(data.score_function.get_weight(score_type))
-            )
         pose_stack = data._register(repeat_pose_stack(reference, n_poses), apply=False)
-        self._whole = sfxn.render_whole_pose_scoring_module(
+        self._whole = data.score_function.render_whole_pose_scoring_module(
             pose_stack,
             movable_blocks=_movable_block_mask(data, pose_stack),
             include_frozen_energy=False,
-        )
-        order = tuple(sfxn.all_score_types())
-        self._base_weights = (
-            sfxn.weights_tensor().to(device=device, dtype=dtype).clone()
-        )
-        self._rep_index = (
-            order.index(ScoreType.fa_ljrep) if ScoreType.fa_ljrep in order else None
         )
 
         coords = reference.coords.expand(n_poses, -1, -1).contiguous()
@@ -381,18 +351,11 @@ class _WholeMovableScorer:
         # give these stacks the population's own topology.
         data.set_pose_topology(*(data._pose_topology or (None, None)))
 
-    def _set_weights(self) -> None:
-        # Tensor ops and in-place copies only, so a captured CUDA graph keeps
-        # following the repulsive ramp.
-        scale = self._data._rep_scale.to(self._base_weights.dtype)
-        weights = self._base_weights.clone()
-        if self._rep_index is not None:
-            weights[self._rep_index] = weights[self._rep_index] * scale
-        with torch.no_grad():
-            self._whole.weights.copy_(weights.unsqueeze(1))
-
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
-        self._set_weights()
+        # Update the rendered scorer's own weights in place for CUDA graph replay.
+        with torch.no_grad():
+            weights = _pair_weights(self._data, self._constant)
+            self._whole.weights[:, 0].copy_(weights)
         return self._whole(coords) - (self._whole.weights[:, 0] * self._constant).sum()
 
 
@@ -405,19 +368,17 @@ def _whole_movable_scorer_for(data: LiveLigandIntraData, n_poses: int):
     return scorer
 
 
-def _pair_weights(
-    data: LiveLigandIntraData, device: torch.device, dtype: torch.dtype
-) -> torch.Tensor:
-    """Per-term block-pair weights, with fa_ljrep on the repulsive ramp.
+def _pair_weights(data: LiveLigandIntraData, like: torch.Tensor) -> torch.Tensor:
+    """Movable interaction weights, with fa_ljrep on the repulsive ramp.
 
     Everything but the repulsive ramp is fixed for the life of the data, so it
     is built once per device and dtype.
     """
 
-    key = (device, dtype)
+    key = (like.device, like.dtype)
     cached = data._weight_cache.get(key)
     if cached is None:
-        base = data.score_function.weights_tensor().to(device=device, dtype=dtype)
+        base = data.score_function.weights_tensor().to(like, copy=True)
         order = tuple(data.score_function.all_score_types())
         rep_index = (
             order.index(ScoreType.fa_ljrep) if ScoreType.fa_ljrep in order else None
@@ -429,7 +390,7 @@ def _pair_weights(
     if rep_index is None:
         return base
     weights = base.clone()
-    weights[rep_index] = base[rep_index] * data._rep_scale.to(dtype)
+    weights[rep_index] = base[rep_index] * data._rep_scale.to(like)
     return weights
 
 
@@ -446,7 +407,7 @@ def _movable_block_pair_energy(
     """
 
     pair_sum = _movable_block_pair_scores(data, ligand_coords, register)
-    weights = _pair_weights(data, ligand_coords.device, ligand_coords.dtype)
+    weights = _pair_weights(data, ligand_coords)
     return (weights[:, None] * pair_sum).sum(dim=0)
 
 
@@ -472,7 +433,7 @@ def score_ligand_intra(
 ) -> torch.Tensor:
     """Return weighted ligand-intramolecular energy for every ligand pose."""
 
-    _validate_ligand_coords(data, ligand_coords)
+    validate_ligand_coords(ligand_coords, data.n_ligand_atoms, "intra")
     if not data.score_function.all_score_types():
         # Preserve a coordinate dependency so an empty score has zero gradients.
         return ligand_coords.sum(dim=(1, 2)) * 0

@@ -1,14 +1,7 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "compiled.cpu.cpp",
-        "compiled.cuda.cu",
-    ],
-    "tmol_dun_sampler",
-)
+_bridge = _load_bridge()
 
-_dun_sample_chi = _ops.dun_sample_chi
+
+def _dun_sample_chi(*args):
+    return _bridge.dun_sample_chi(list(args[:-1]), int(args[-1]))

@@ -1,10 +1,13 @@
-#include <tmol/utility/tensor/native.hh>
 #pragma once
 
+#include <tmol/utility/tensor/native.hh>
+
 #include <string>
+#include <type_traits>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorUtil.h>
+
 namespace tmol {
 
 template <

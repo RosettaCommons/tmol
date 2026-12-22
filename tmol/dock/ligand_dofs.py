@@ -22,10 +22,10 @@ import torch
 
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.kinematics import BondDOFTypes, JumpDOFTypes, NodeType
-from tmol.kinematics._fold_forest import EdgeType, FoldForest
-from tmol.kinematics._move_map import MoveMap
+from tmol_core.kinematics.fold_forest import EdgeType, FoldForest
+from tmol.kinematics._kinematics import MoveMap
 from tmol.kinematics import PoseStackKinematicsModule
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.gridscore._movable import (
     validated_sidechain_blocks,
 )

@@ -5,17 +5,6 @@ import numpy
 import tmol.score.common._stack_condense as sc
 
 
-def test_condense_numpy_inds():
-    vals = numpy.array(
-        [[0, 1, -1, 3, 4], [-1, 1, 2, -1, -1], [0, -1, 2, 3, -1]], dtype=int
-    )
-    selection = vals != -1
-    condensed_inds = sc._condense_numpy_inds(selection)
-
-    expected = numpy.array([[0, 1, 3, 4], [1, 2, -1, -1], [0, 2, 3, -1]], dtype=int)
-    numpy.testing.assert_equal(condensed_inds, expected)
-
-
 def test_condense_torch_inds(torch_device):
     vals = torch.tensor(
         [[0, 1, -1, 3, 4], [-1, 1, 2, -1, -1], [0, -1, 2, 3, -1]],
@@ -92,13 +81,6 @@ def test_condense_subset(torch_device):
 
     subset = sc._condense_subset(vals, vals_to_keep)
     torch.testing.assert_close(subset, expected)
-
-
-def test_condense_numpy_inds_from_doc_string():
-    input = numpy.array([[0, 1, 0, 1], [1, 1, 0, 1]], dtype=int) == 1
-    expected_output = numpy.array([[1, 3, -1], [0, 1, 3]], dtype=int)
-    actual_output = sc._condense_numpy_inds(input)
-    numpy.testing.assert_equal(actual_output, expected_output)
 
 
 def test_condense_torch_inds_from_doc_string():
@@ -213,241 +195,23 @@ def test_take_condensed_3d_subset_from_doc_string():
     torch.testing.assert_close(actual_output, expected_output)
 
 
-@pytest.mark.parametrize("torch_dtype", [torch.int32, torch.int64])
-def test_tile_subset_indices_torch(torch_device, torch_dtype):
-    heavy_inds = torch.tensor(
-        [0, 1, 2, 3, 4, 5, 8, 10, 11, 12, 13], dtype=torch_dtype, device=torch_device
+@pytest.mark.parametrize("shape", [(0, 3), (2, 0), (3, 5)])
+def test_empty_selection(shape, torch_device):
+    selection = torch.zeros(shape, dtype=torch.bool, device=torch_device)
+    expected = numpy.empty((shape[0], 0), dtype=numpy.int64)
+    numpy.testing.assert_equal(
+        sc._condense_numpy_inds(selection.cpu().numpy()), expected
     )
-    heavy_subset_wi_tile, n_in_tile = sc._tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds.cpu()
-    assert heavy_subset_wi_tile.device == torch_device
-    assert n_in_tile.device == torch_device
-    assert heavy_subset_wi_tile.dtype == torch_dtype
-    assert n_in_tile.dtype == torch_dtype
+    actual = sc._condense_torch_inds(selection, device=torch_device)
+    torch.testing.assert_close(actual, torch.as_tensor(expected, device=torch_device))
 
-    heavy_subset_wi_tile = heavy_subset_wi_tile.cpu().numpy()
-    n_in_tile = n_in_tile.cpu().numpy()
-    gold_subset_wi_tile = numpy.array(
-        [0, 1, 2, 3, 4, 5, -1, -1, 0, 2, 3, 4, 5, -1, -1, -1], dtype=numpy.int64
+
+def test_condense_subset_gradients_and_fill(torch_device):
+    values = torch.randn(2, 3, 2, device=torch_device, requires_grad=True)
+    keep = torch.tensor(
+        [[False, True, False], [True, False, True]], device=torch_device
     )
-    gold_n_in_tile = numpy.array([6, 5], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_subset_wi_tile, heavy_subset_wi_tile)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("torch_dtype", [torch.int32, torch.int64])
-def test_tile_subset_indices_torch2(torch_device, torch_dtype):
-    heavy_inds = torch.tensor(
-        [0, 1, 2, 8, 10, 11], dtype=torch_dtype, device=torch_device
-    )
-    heavy_subset_wi_tile, n_in_tile = sc._tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds.cpu()
-    assert heavy_subset_wi_tile.device == torch_device
-    assert n_in_tile.device == torch_device
-    assert heavy_subset_wi_tile.dtype == torch_dtype
-    assert n_in_tile.dtype == torch_dtype
-
-    heavy_subset_wi_tile = heavy_subset_wi_tile.cpu().numpy()
-    n_in_tile = n_in_tile.cpu().numpy()
-    gold_subset_wi_tile = numpy.array(
-        [0, 1, 2, -1, -1, -1, -1, -1, 0, 2, 3, -1, -1, -1, -1, -1], dtype=numpy.int64
-    )
-    gold_n_in_tile = numpy.array([3, 3], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_subset_wi_tile, heavy_subset_wi_tile)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("numpy_dtype", [numpy.int32, numpy.int64])
-def test_tile_subset_indices_numpy(numpy_dtype):
-    heavy_inds = numpy.array([0, 1, 2, 3, 4, 5, 8, 10, 11, 12, 13], dtype=numpy_dtype)
-    heavy_subset_wi_tile, n_in_tile = sc._tile_subset_indices(heavy_inds, 8)
-    assert heavy_subset_wi_tile.dtype == numpy_dtype
-    assert n_in_tile.dtype == numpy_dtype
-
-    gold_subset_wi_tile = numpy.array(
-        [0, 1, 2, 3, 4, 5, -1, -1, 0, 2, 3, 4, 5, -1, -1, -1], dtype=numpy.int64
-    )
-    gold_n_in_tile = numpy.array([6, 5], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_subset_wi_tile, heavy_subset_wi_tile)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("numpy_dtype", [numpy.int32, numpy.int64])
-def test_tile_subset_indices_numpy2(numpy_dtype):
-    heavy_inds = numpy.array([0, 1, 2, 3, 8, 10, 11], dtype=numpy_dtype)
-    heavy_subset_wi_tile, n_in_tile = sc._tile_subset_indices(heavy_inds, 8)
-    assert heavy_subset_wi_tile.dtype == numpy_dtype
-    assert n_in_tile.dtype == numpy_dtype
-
-    gold_subset_wi_tile = numpy.array(
-        [0, 1, 2, 3, -1, -1, -1, -1, 0, 2, 3, -1, -1, -1, -1, -1], dtype=numpy_dtype
-    )
-    gold_n_in_tile = numpy.array([4, 3], dtype=numpy_dtype)
-    numpy.testing.assert_equal(gold_subset_wi_tile, heavy_subset_wi_tile)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("torch_dtype", [torch.int32, torch.int64])
-def test_arg_tile_subset_indices_torch(torch_device, torch_dtype):
-    heavy_inds = torch.tensor(
-        [0, 1, 2, 3, 4, 5, 8, 10, 11, 12, 13], dtype=torch_dtype, device=torch_device
-    )
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds.cpu()
-    assert tiled_subset_orig_inds.device == torch_device
-    assert n_in_tile.device == torch_device
-    assert tiled_subset_orig_inds.dtype == torch_dtype
-    assert n_in_tile.dtype == torch_dtype
-
-    tiled_subset_orig_inds = tiled_subset_orig_inds.cpu().numpy()
-    n_in_tile = n_in_tile.cpu().numpy()
-    gold_tiled_subset_orig_inds = numpy.array(
-        [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, -1, -1, -1], dtype=numpy.int64
-    )
-    gold_n_in_tile = numpy.array([6, 5], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("torch_dtype", [torch.int32, torch.int64])
-def test_arg_tile_subset_indices_torch2(torch_device, torch_dtype):
-    heavy_inds = torch.tensor(
-        [0, 1, 2, 8, 10, 11], dtype=torch_dtype, device=torch_device
-    )
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds.cpu()
-    assert tiled_subset_orig_inds.device == torch_device
-    assert n_in_tile.device == torch_device
-    assert tiled_subset_orig_inds.dtype == torch_dtype
-    assert n_in_tile.dtype == torch_dtype
-
-    tiled_subset_orig_inds = tiled_subset_orig_inds.cpu().numpy()
-    n_in_tile = n_in_tile.cpu().numpy()
-    gold_tiled_subset_orig_inds = numpy.array(
-        [0, 1, 2, -1, -1, -1, -1, -1, 3, 4, 5, -1, -1, -1, -1, -1], dtype=numpy.int64
-    )
-    gold_n_in_tile = numpy.array([3, 3], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("torch_dtype", [torch.int32, torch.int64])
-def test_arg_tile_subset_indices_torch_w_max_n_entries(torch_device, torch_dtype):
-    heavy_inds = torch.tensor(
-        [0, 1, 2, 8, 10, 11], dtype=torch_dtype, device=torch_device
-    )
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8, 20)
-    heavy_inds = heavy_inds.cpu()
-    assert tiled_subset_orig_inds.device == torch_device
-    assert n_in_tile.device == torch_device
-    assert tiled_subset_orig_inds.dtype == torch_dtype
-    assert n_in_tile.dtype == torch_dtype
-
-    tiled_subset_orig_inds = tiled_subset_orig_inds.cpu().numpy()
-    n_in_tile = n_in_tile.cpu().numpy()
-    gold_tiled_subset_orig_inds = numpy.array(
-        [
-            0,
-            1,
-            2,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            3,
-            4,
-            5,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-        ],
-        dtype=numpy.int64,
-    )
-    gold_n_in_tile = numpy.array([3, 3, 0], dtype=numpy.int64)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("numpy_dtype", [numpy.int32, numpy.int64])
-def test_arg_tile_subset_indices_numpy(numpy_dtype):
-    heavy_inds = numpy.array([0, 1, 2, 3, 4, 5, 8, 10, 11, 12, 13], dtype=numpy_dtype)
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds
-    assert tiled_subset_orig_inds.dtype == numpy_dtype
-    assert n_in_tile.dtype == numpy_dtype
-
-    gold_tiled_subset_orig_inds = numpy.array(
-        [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, -1, -1, -1], dtype=numpy_dtype
-    )
-    gold_n_in_tile = numpy.array([6, 5], dtype=numpy_dtype)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("numpy_dtype", [numpy.int32, numpy.int64])
-def test_arg_tile_subset_indices_numpy2(numpy_dtype):
-    heavy_inds = numpy.array([0, 1, 2, 3, 8, 10, 11], dtype=numpy_dtype)
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8)
-    heavy_inds = heavy_inds
-    assert tiled_subset_orig_inds.dtype == numpy_dtype
-    assert n_in_tile.dtype == numpy_dtype
-
-    gold_tiled_subset_orig_inds = numpy.array(
-        [0, 1, 2, 3, -1, -1, -1, -1, 4, 5, 6, -1, -1, -1, -1, -1], dtype=numpy_dtype
-    )
-    gold_n_in_tile = numpy.array([4, 3], dtype=numpy_dtype)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
-
-
-@pytest.mark.parametrize("numpy_dtype", [numpy.int32, numpy.int64])
-def test_arg_tile_subset_indices_numpy_w_max_n_entries(numpy_dtype):
-    heavy_inds = numpy.array([0, 1, 2, 3, 8, 10, 11], dtype=numpy_dtype)
-    tiled_subset_orig_inds, n_in_tile = sc._arg_tile_subset_indices(heavy_inds, 8, 20)
-    heavy_inds = heavy_inds
-    assert tiled_subset_orig_inds.dtype == numpy_dtype
-    assert n_in_tile.dtype == numpy_dtype
-
-    gold_tiled_subset_orig_inds = numpy.array(
-        [
-            0,
-            1,
-            2,
-            3,
-            -1,
-            -1,
-            -1,
-            -1,
-            4,
-            5,
-            6,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-        ],
-        dtype=numpy_dtype,
-    )
-    gold_n_in_tile = numpy.array([4, 3, 0], dtype=numpy_dtype)
-    numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
-    numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
+    result = sc._condense_subset(values, keep, default_fill=13)
+    torch.testing.assert_close(result[0, 1], values.new_full((2,), 13))
+    (grad,) = torch.autograd.grad(result.sum(), values)
+    torch.testing.assert_close(grad, keep[..., None].expand_as(values).to(values))

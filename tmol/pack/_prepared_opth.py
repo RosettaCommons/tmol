@@ -5,35 +5,30 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+import attr
 import torch
 
-from tmol.pack._packer_task import PackerTask, PackerPalette, SetPackerTask
-from tmol.pack.rotamer._opth_sampler import OptHSampler
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
+from tmol.pack.rotamer._samplers import OptHSampler
+from tmol.score.common._scoring_module import _reusable_setup
 from tmol.utility.weak_identity_cache import (
     _cuda_devices,
     _record_cuda_readiness,
     _wait_for_cuda_readiness,
 )
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pose.bond_separation import InterBlockBondsep
 
 if TYPE_CHECKING:
-    from tmol.pose._pose_stack import PoseStack
+    from tmol_core.pose.pose_stack import PoseStack
+
+
+def _is_seq(val: Any) -> bool:
+    return isinstance(val, Sequence) and not isinstance(val, (str, bytes))
 
 
 class PreparedOptHTask:
-    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally.
-
-    Pass this object as the task to ``pack_rotamers``. Only task construction
-    and chemical annotations are reused. Conformer coordinates, interaction
-    energies and annealing are recomputed on every call. The pose must retain
-    the same immutable topology objects; replacing coordinates is supported.
-
-    The captured annotations belong to this task's exact chemical database and
-    sampler. Reinstating them also handles alternating other packer tasks on
-    the same packed types. Score-function annotations are never overwritten.
-    Like ordinary packing on shared annotation owners, calls must be serialized
-    on the host. This object is process/device local, not a portable archive.
-    """
+    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally."""
 
     _pose_fields = (
         "block_coord_offset",
@@ -57,13 +52,27 @@ class PreparedOptHTask:
     _packed_fields = (
         "rotamer_kinforest",
         "opth_sample_cache",
+        "_opth_sampler_host_cache",
         "_opth_sampler_key",
         "mc_fingerprints",
+    )
+    _required_snapshot_keys = frozenset(
+        {
+            "protocol",
+            "packed_block_types",
+            "topology",
+            "bondsep",
+            "coordinate_shape",
+            "flip_NHQ",
+            "sampler_id",
+            "annotations",
+        }
     )
 
     device: torch.device
     enabled: bool
 
+    @_reusable_setup
     def __init__(
         self,
         pose_stack: PoseStack,
@@ -73,14 +82,28 @@ class PreparedOptHTask:
     ) -> None:
         self._pbt = pose_stack.packed_block_types
         self._chem_db = self._pbt.chem_db
+        backend = pose_stack._backend()
+
+        def track(name, tensor):
+            version = backend.array_version(tensor)
+            if version is None:
+                raise ValueError(
+                    f"Prepared OptH requires {name} to be a PyTorch tensor "
+                    "created outside torch.inference_mode()"
+                )
+            return name, tensor, version
+
         self._topology = tuple(
-            (name, getattr(pose_stack, name), getattr(pose_stack, name)._version)
-            for name in self._pose_fields
+            track(name, getattr(pose_stack, name)) for name in self._pose_fields
         )
-        self._bondsep = pose_stack.inter_block_bondsep
-        self._bondsep_versions = (
-            self._bondsep.near_blocks._version,
-            self._bondsep.bondsep._version,
+        self._bondsep = sep = pose_stack.inter_block_bondsep
+        distances = (
+            (sep.near_blocks, sep.bondsep)
+            if isinstance(sep, InterBlockBondsep)
+            else (sep,)
+        )
+        self._bondsep_versions = tuple(
+            track("inter_block_bondsep", t) for t in distances
         )
         self._shape = tuple(pose_stack.coords.shape)
         self.device = pose_stack.device
@@ -104,26 +127,21 @@ class PreparedOptHTask:
                 self._chem_db, tuple(self._task.conformer_samplers), self._pbt
             )
         else:
-            # Only instance aliases change when a qualified snapshot is decoded.
-            # The retained chemistry and tensor plans are the same objects as
-            # those in the decoded PoseStack/context.
-            import attr
-
-            previous = state["sampler_id"]
-            current = id(self._sampler)
+            prev_id, cur_id = state["sampler_id"], id(self._sampler)
             for owner, values in state["annotations"]:
                 for name, value in values:
                     if name == "_mc_sampler_aliases":
                         value = {
-                            current if key == previous else key: item
-                            for key, item in value.items()
+                            cur_id if k == prev_id else k: v for k, v in value.items()
                         }
                     elif owner is self._pbt and name == "mc_fingerprints":
-                        mapping = {
-                            current if key == previous else key: item
-                            for key, item in value.sampler_mapping.items()
-                        }
-                        value = attr.evolve(value, sampler_mapping=mapping)
+                        value = attr.evolve(
+                            value,
+                            sampler_mapping={
+                                cur_id if k == prev_id else k: v
+                                for k, v in value.sampler_mapping.items()
+                            },
+                        )
                     setattr(owner, name, value)
         self._annotations = tuple(
             (
@@ -143,37 +161,13 @@ class PreparedOptHTask:
             tuple(values for _, values in self._annotations)
         )
 
-    _required_snapshot_keys = frozenset(
-        {
-            "protocol",
-            "packed_block_types",
-            "topology",
-            "bondsep",
-            "coordinate_shape",
-            "flip_NHQ",
-            "sampler_id",
-            "annotations",
-        }
-    )
-
     def _check_topology_versions(self) -> None:
-        if self._bondsep_versions != (
-            self._bondsep.near_blocks._version,
-            self._bondsep.bondsep._version,
-        ):
-            raise ValueError("Prepared OptH topology changed: inter_block_bondsep")
-        for name, tensor, version in self._topology:
+        for name, tensor, version in self._topology + self._bondsep_versions:
             if tensor._version != version:
                 raise ValueError(f"Prepared OptH topology changed: {name}")
 
     def snapshot(self) -> dict[str, Any]:
-        """Return static state for a trusted, version-bound topology archive.
-
-        Archive this together with its pose/context so shared chemical objects
-        keep their identity. The caller owns format/version qualification and
-        serialization of TMol chemical objects; this is not a portable model
-        file or a cache for coordinate-dependent conformers/energies.
-        """
+        """Return static state for a trusted, version-bound topology archive."""
         self._check_topology_versions()
         _wait_for_cuda_readiness(self._readiness)
         return {
@@ -226,38 +220,31 @@ class PreparedOptHTask:
             (pose_stack.packed_block_types, cls._packed_fields),
         ]
         annotations = state["annotations"]
-        if not isinstance(annotations, Sequence) or isinstance(
-            annotations, (str, bytes)
-        ):
+        if not _is_seq(annotations):
             raise ValueError("Prepared OptH snapshot annotations are malformed")
         if len(owners) != len(annotations):
             raise ValueError("Prepared OptH snapshot annotations have different owners")
         for (owner, allowed), entry in zip(owners, annotations):
-            if (
-                not isinstance(entry, Sequence)
-                or isinstance(entry, (str, bytes))
-                or len(entry) != 2
-            ):
+            if not _is_seq(entry) or len(entry) != 2:
                 raise ValueError("Prepared OptH snapshot annotations are malformed")
             expected, values = entry
             if owner is not expected:
                 raise ValueError(
                     "Prepared OptH snapshot annotations have different owners"
                 )
-            if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+            if not _is_seq(values):
                 raise ValueError("Prepared OptH snapshot annotations are malformed")
             if any(
-                not isinstance(pair, Sequence)
-                or isinstance(pair, (str, bytes))
-                or len(pair) != 2
-                or pair[0] not in allowed
+                not _is_seq(pair) or len(pair) != 2 or pair[0] not in allowed
                 for pair in values
             ):
                 raise ValueError(
                     "Prepared OptH snapshot contains an unsupported annotation attribute"
                 )
-        cuda_devices = _cuda_devices(tuple(values for _, values in annotations))
-        if any(device != pose_stack.device for device in cuda_devices):
+        if any(
+            d != pose_stack.device
+            for d in _cuda_devices(tuple(v for _, v in annotations))
+        ):
             raise ValueError(
                 "Prepared OptH snapshot annotations are on a different device"
             )

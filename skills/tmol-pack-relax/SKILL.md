@@ -56,6 +56,12 @@ Constraints must be attached to the pose and have a nonzero score-function
 weight. Preserve that pair of requirements when diagnosing a constraint that
 appears inactive.
 
+When checking convergence, use `verbose=True` and compare the final mobile
+`max_grad` with the requested `optimizer_kwargs["gradtol"]`. Energy changes
+alone can be small while gradients remain large. Check the
+[ligand reference](../../docs/user_guide/ligands.md#choose-a-reference-for-minimization)
+before minimizing a pose with repaired connectivity.
+
 ## FastRelax
 
 ```python

@@ -36,6 +36,12 @@ def main():
         type=Path,
         help="Matching tmol wheel for a CUDA operator candidate",
     )
+    parser.add_argument(
+        "--core-wheel",
+        type=Path,
+        required=True,
+        help="Matching tmol-core release candidate",
+    )
     parser.add_argument("--torch-version", required=True)
     parser.add_argument("--torch-index", default="https://pypi.org/simple")
     parser.add_argument("--default-torch", action="store_true")
@@ -64,7 +70,14 @@ def main():
             "tmol" not in packages or packages["tmol"][0] != version
         ):
             parser.error("CUDA operators require --base-wheel at the same version")
-        venv.EnvBuilder(with_pip=True).create(work / "env")
+        core_name, core_version, _, _ = parse_wheel_filename(args.core_wheel.name)
+        if core_name != "tmol-core" or core_version != version:
+            parser.error(f"Expected a tmol-core wheel at version {version}")
+        core_artifact = files / args.core_wheel.name
+        shutil.copy2(args.core_wheel, core_artifact)
+        packages[core_name] = (core_version, core_artifact)
+        # A relocatable Python finds libpython relative to its original executable.
+        venv.EnvBuilder(with_pip=True, symlinks=True).create(work / "env")
         python = work / "env/bin/python"
         pip = [python, "-m", "pip", "--isolated"]
         check(*pip, "install", "--upgrade", "pip", cwd=work)
@@ -94,7 +107,11 @@ def main():
                     [artifact], work / f"simple/{name}/index.html", f"{url}/files"
                 )
             build = (
-                ["--no-binary=tmol", "--no-build-isolation"]
+                [
+                    "--no-binary=tmol",
+                    "--no-build-isolation",
+                    "--only-binary=tmol-core",
+                ]
                 if args.sdist
                 else ["--only-binary=" + ",".join(packages)]
             )

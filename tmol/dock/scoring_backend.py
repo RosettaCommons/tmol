@@ -32,20 +32,18 @@ from tmol.dock.ligand_dofs import (
     repeat_docking_dofs,
     LigandVariantDOFs,
 )
-from tmol.kinematics._datatypes import KinForest, NodeType
+from tmol.kinematics._kinematics import KinForest, MinimizerMap, NodeType
 from tmol.kinematics.compiled._compiled_ops import (
-    _forward_only_op,
     _forward_with_ht_op,
     _inverse_kin,
     _kin_deriv_op,
 )
-from tmol.kinematics._move_map import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import _build_kinforest_network, _run_min
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose import repeat_pose_stack
-from tmol.pose._inter_block_bondsep import InterBlockBondsep
+from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore.grid import _setup_scoring_parameters
@@ -208,7 +206,7 @@ def _docking_site(
         # Every bound form the search can reach, built before anything is
         # rendered: detection then only picks among these block types, so
         # no scoring module is rebuilt and no captured graph is invalidated.
-        from tmol.io.details._metal_detection import _with_donor_patches
+        from tmol.io.details._canonical_details import _with_donor_patches
 
         pbt = reference_pose_stack.packed_block_types
         complete = _with_donor_patches(
@@ -775,13 +773,13 @@ class _LightweightGridObjective:
 
     def _forward_only(self, masked_dofs: torch.Tensor) -> torch.Tensor:
         self._set_masked_dofs(masked_dofs)
-        return _forward_only_op(
+        return _forward_with_ht_op(
             self.full_dofs,
             self.nodes_f,
             self.scans_f,
             self.gens_f,
             self.kintree,
-        )
+        )[0]
 
     def energy_and_gradient(
         self, masked_dofs: torch.Tensor
@@ -966,21 +964,6 @@ def _write_into(buffers: Optional[tuple], values: Optional[tuple]) -> Optional[t
     for b, v in zip(buffers, values):
         b.copy_(v)
     return buffers
-
-
-_HBOND_POSE_TABLES = (
-    "ligand_donor_atoms",
-    "ligand_donor_types",
-    "ligand_acceptor_atoms",
-    "ligand_acceptor_types",
-)
-_LK_BALL_POSE_TABLES = (
-    "ligand_polar_atoms",
-    "ligand_water_kinds",
-    "ligand_water_atoms",
-    "ligand_water_params",
-    "ligand_water_is_ring",
-)
 
 
 def _kinematic_layout(objective: _LightweightGridObjective) -> tuple:
@@ -1722,15 +1705,15 @@ class GridBackend(ScoringBackend):
         if self.live_lk_ball is not None:
             set_lk_ball_pose_variants(self.live_lk_ball, block_types)
         for scorer in self._scorers.values():
-            # Pushed here, not only on fetch: a replayed graph fetches nothing.
+            if scorer.live_hbond is not None and self.live_hbond.variant_sites:
+                scorer.live_hbond._set_variant_tables(self.live_hbond._pose_tables())
+            if scorer.live_lk_ball is not None and self.live_lk_ball.variant_waters:
+                scorer.live_lk_ball._set_pose_tables(
+                    self.live_lk_ball._pose_tables(), scorer._grid_slot_of
+                )
+            # set_pose_atom_state refreshes grid polar types from the new water rows.
             scorer.set_pose_atom_state(*self._pose_atom_state)
             scorer.set_intra_topology(*(self._pose_intra_state or (None,)))
-            if scorer.live_hbond is not None:
-                set_hbond_pose_variants(scorer.live_hbond, block_types)
-            if scorer.live_lk_ball is not None:
-                set_lk_ball_pose_variants(
-                    scorer.live_lk_ball, block_types, scorer._grid_slot_of
-                )
 
     def _intra_topology(self, pose_stack: PoseStack):
         """Per-pose ligand block types, bonds and movable-slot order.
@@ -2032,12 +2015,9 @@ class GridBackend(ScoringBackend):
                 *(scorer._lk_tables or ()),
                 *(scorer._intra_packing or ()),
             ]
-            for data, names in (
-                (scorer.live_hbond, _HBOND_POSE_TABLES),
-                (scorer.live_lk_ball, _LK_BALL_POSE_TABLES),
-            ):
+            for data in (scorer.live_hbond, scorer.live_lk_ball):
                 if data is not None:
-                    tables += [getattr(data, name) for name in names]
+                    tables.extend(data._pose_tables())
         return tuple(None if t is None else t.data_ptr() for t in tables)
 
     def _minimizer_for(

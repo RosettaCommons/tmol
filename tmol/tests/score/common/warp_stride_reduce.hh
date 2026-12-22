@@ -1,3 +1,5 @@
+#pragma once
+
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorPack.h>

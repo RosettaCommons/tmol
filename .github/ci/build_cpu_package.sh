@@ -21,7 +21,11 @@ if [ "$(uname -m)" = aarch64 ]; then
     'biotraj @ git+https://github.com/biotite-dev/biotraj.git@v1.2.2'
 fi
 uv pip install 'cmake>=3.18,<4' 'scikit-build-core>=0.10' ninja \
-  'packaging>=24.2' 'pybind11>=2.12'
+  'packaging>=24.2' 'pybind11>=2.12' build 'setuptools>=77' wheel
+
+core_dist=$(mktemp -d)
+trap 'rm -rf "${core_dist}"' EXIT
+python scripts/build_packages.py core --no-isolation --outdir "${core_dist}"
 
 export CMAKE_PREFIX_PATH
 CMAKE_PREFIX_PATH=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')
@@ -37,5 +41,6 @@ if command -v ccache >/dev/null; then
   )
 fi
 extras="${TMOL_INSTALL_EXTRAS:-dev}"
-MAX_JOBS="${MAX_JOBS:-4}" uv pip install --no-build-isolation-package tmol -e ".[${extras}]" \
+MAX_JOBS="${MAX_JOBS:-4}" uv pip install --find-links "${core_dist}" \
+  --no-build-isolation-package tmol -e ".[${extras}]" \
   "${cmake_args[@]}"
