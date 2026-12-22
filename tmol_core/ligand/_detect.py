@@ -891,7 +891,6 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     return attr.evolve(
         info,
         source_atom_order=source_order,
-        protonate=False,
         protonation=ProtonationProperties(
             protonated_atoms=(),
             protonation_state="neutral",
