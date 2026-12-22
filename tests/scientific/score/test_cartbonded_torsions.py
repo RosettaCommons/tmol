@@ -95,6 +95,8 @@ def test_cartesian_torsion_gradient(backend, torsion, block_pairs):
     with backend.double_precision():
         for a, b, fraction in (
             (1, 1, 1),
+            # Away from the midpoint, q = 1/8 distinguishes smoothstep from a linear ramp.
+            (0.025, 1, 11 / 256),
             (0.05, 1, 0.5),
             (1, 0.05, 0.5),
             (0.05, 0.05, 0.25),
