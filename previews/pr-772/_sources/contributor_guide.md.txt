@@ -80,6 +80,12 @@ Follow the {doc}`style guide </style_guide>`. Pre-commit enforces its
 formatting and checked API rules. For native changes, use the
 [kernel layout and review checklist](style_guide.md#native-kernels-and-backend-architecture).
 
+Pre-commit also checks that existing public signatures stay compatible. A
+change that could break an existing call needs a migration entry: a row of the
+release's migration table, which the check writes for you to complete. See
+[Signature compatibility](style_guide.md#signature-compatibility) in the style
+guide.
+
 ## Pull requests
 
 Before opening a PR:

@@ -122,10 +122,6 @@ their own device fixtures. A JAX-only run excludes `tmol/tests/` from
 repository discovery. Use `-rs` for skip reasons and `-m slow` to select
 the slow checks omitted by default.
 
-Ligand charge generation is intentionally strict. Partial charges come from the
-SMILES to mol2 step (MMFF94, or EEM where MMFF94 cannot type the molecule)
-and are applied by atom index. There is no charge-mode switch.
-
 ## Containers
 
 Use a base image that meets the [build requirements](#local-setup). These

@@ -583,6 +583,11 @@ compare before showing the table or plot.</p></li>
 <p>Follow the <a class="reference internal" href="style_guide.html"><span class="doc">style guide</span></a>. Pre-commit enforces its
 formatting and checked API rules. For native changes, use the
 <a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel layout and review checklist</span></a>.</p>
+<p>Pre-commit also checks that existing public signatures stay compatible. A
+change that could break an existing call needs a migration entry: a row of the
+release’s migration table, which the check writes for you to complete. See
+<a class="reference internal" href="style_guide.html#signature-compatibility"><span class="std std-ref">Signature compatibility</span></a> in the style
+guide.</p>
 </section>
 <section id="pull-requests">
 <h2>Pull requests<a class="headerlink" href="#pull-requests" title="Link to this heading">#</a></h2>

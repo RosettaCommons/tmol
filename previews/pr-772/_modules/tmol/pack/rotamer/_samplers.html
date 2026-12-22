@@ -508,7 +508,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_dev_tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.scan_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">repeat_local_kinforest</span><span class="p">,</span>
@@ -845,7 +845,7 @@
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Dunbrack residue-to-library names must be unique"</span><span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span> <span class="o">=</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">(</span>
                 <span class="n">resolver</span><span class="o">.</span><span class="n">all_table_indices</span><span class="p">[</span><span class="s2">"dun_table_name"</span><span class="p">]</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(),</span>
-                <span class="n">resolver</span><span class="o">.</span><span class="n">scoring_db_aux</span><span class="o">.</span><span class="n">nchi_for_table_set</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
+                <span class="n">resolver</span><span class="o">.</span><span class="n">block_parameters</span><span class="p">[</span><span class="mi">1</span><span class="p">][</span><span class="s2">"nchi_for_table_set"</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
                 <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">n_rotamers_for_tableset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
             <span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_resolver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_settings</span> <span class="o">=</span> <span class="n">resolver</span><span class="p">,</span> <span class="kc">None</span>
@@ -998,16 +998,8 @@
             <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">dev_arr</span><span class="p">(</span><span class="n">v</span><span class="p">):</span>
-            <span class="n">r</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-                <span class="n">v</span><span class="p">,</span>
-                <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-            <span class="p">)</span>
-            <span class="k">return</span> <span class="p">(</span>
-                <span class="n">r</span>
-                <span class="k">if</span> <span class="n">r</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span>
-                <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">r</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">r</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-            <span class="p">)</span>
+            <span class="n">dtype</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="k">return</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="p">)</span>
 
         <span class="n">sampled_chi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">launch_rotamer_building</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
@@ -1043,18 +1035,20 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_sampling_database_for_dtype</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">dtype</span><span class="p">):</span>
         <span class="n">resolver</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">dun_param_resolver</span>
-        <span class="k">if</span> <span class="n">dtype</span> <span class="o">==</span> <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="o">.</span><span class="n">rotameric_prob_tables</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span>
-        <span class="k">return</span> <span class="n">SimpleNamespace</span><span class="p">(</span>
-            <span class="o">**</span><span class="n">_sampling_precision_cache</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
-                <span class="n">resolver</span><span class="p">,</span>
-                <span class="n">dtype</span><span class="p">,</span>
-                <span class="k">lambda</span><span class="p">:</span> <span class="p">{</span>
-                    <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span> <span class="k">else</span> <span class="n">v</span><span class="p">)</span>
-                    <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="p">))</span>
-                    <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span><span class="p">,</span> <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">),)</span>
+        <span class="n">tables</span> <span class="o">=</span> <span class="n">resolver</span><span class="o">.</span><span class="n">sampling_db</span>
+        <span class="k">if</span> <span class="n">dtype</span> <span class="o">==</span> <span class="n">tables</span><span class="o">.</span><span class="n">rotameric_prob_tables</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">tables</span>
+        <span class="k">return</span> <span class="n">_sampling_precision_cache</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
+            <span class="n">resolver</span><span class="p">,</span>
+            <span class="n">dtype</span><span class="p">,</span>
+            <span class="k">lambda</span><span class="p">:</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
+                <span class="n">tables</span><span class="p">,</span>
+                <span class="o">**</span><span class="p">{</span>
+                    <span class="n">k</span><span class="p">:</span> <span class="n">v</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">asdict</span><span class="p">(</span><span class="n">tables</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span>
                 <span class="p">},</span>
-            <span class="p">)</span>
+            <span class="p">),</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">launch_rotamer_building</span><span class="p">(</span>

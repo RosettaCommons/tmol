@@ -562,6 +562,27 @@ for selecting individual coordinates.</p>
 <span class="n">minimized_pose_stack</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="o">=</span><span class="n">coord_mask</span><span class="p">)</span>
 </pre></div>
 </div>
+<section id="check-convergence">
+<h3>Check convergence<a class="headerlink" href="#check-convergence" title="Link to this heading">#</a></h3>
+<p>For the default L-BFGS/Armijo optimizer, <code class="docutils literal notranslate"><span class="pre">verbose=True</span></code> reports the largest
+absolute gradient component over movable variables across the batch
+(<code class="docutils literal notranslate"><span class="pre">max_grad</span></code>), the requested <code class="docutils literal notranslate"><span class="pre">gradtol</span></code>, and counts of converged and stalled
+segments. With <code class="docutils literal notranslate"><span class="pre">fixed_iterations=True</span></code> or zero iterations, the optimizer
+skips convergence checks and reports <code class="docutils literal notranslate"><span class="pre">converged=unchecked</span></code>.</p>
+<p>The default <code class="docutils literal notranslate"><span class="pre">gradtol=None</span></code> allows stopping on energy changes alone.
+To require a small gradient, set <code class="docutils literal notranslate"><span class="pre">gradtol</span></code> in <code class="docutils literal notranslate"><span class="pre">optimizer_kwargs</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">result</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="o">=</span><span class="n">coord_mask</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">optimizer_kwargs</span><span class="o">=</span><span class="p">{</span><span class="s2">"gradtol"</span><span class="p">:</span> <span class="mf">1e-3</span><span class="p">,</span> <span class="s2">"max_iter"</span><span class="p">:</span> <span class="mi">500</span><span class="p">},</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>A run can still stall or reach its iteration limit. For an external optimizer
+such as SciPy L-BFGS-B, check the stopping reason and the maximum absolute
+mobile gradient separately. If a large gradient persists near a ligand
+torsion, inspect the atoms defining its planes for near-collinearity and
+check the <a class="reference internal" href="ligands.html#choose-a-reference-for-minimization"><span class="std std-ref">reference geometry</span></a>.</p>
+</section>
 </section>
 <section id="constraints">
 <h2>Constraints<a class="headerlink" href="#constraints" title="Link to this heading">#</a></h2>
@@ -815,7 +836,10 @@ scoring for custom terms and while hooks are installed on score terms.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cartesian-minimization">Cartesian minimization</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cartesian-minimization">Cartesian minimization</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#check-convergence">Check convergence</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#constraints">Constraints</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#missing-side-chains-and-hydrogens">Missing side chains and hydrogens</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#kinematic-minimization">Kinematic minimization</a></li>
