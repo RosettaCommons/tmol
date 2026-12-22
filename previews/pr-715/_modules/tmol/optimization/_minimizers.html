@@ -1033,10 +1033,12 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">full_dofs</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""All degrees of freedom, with the current values for movable ones."""</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="o">.</span><span class="n">dofs</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">full_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Pose coordinates at the current degrees of freedom, without gradients."""</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_kinematic_scoring</span><span class="o">.</span><span class="n">coords</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="p">)</span>
 
@@ -1408,7 +1410,13 @@
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Run minimization on a PoseStack in internal DOF space."""</span>
+<span class="w">    </span><span class="sd">"""Minimize the internal degrees of freedom selected by ``move_map``.</span>
+
+<span class="sd">    ``fold_forest`` determines how changing a torsion or jump moves downstream</span>
+<span class="sd">    atoms. A new move map starts with all degrees of freedom fixed. If you</span>
+<span class="sd">    supply ``movable_blocks`` to limit scoring, include every block that can</span>
+<span class="sd">    move as a result. Pass optimizer settings through ``optimizer_kwargs``.</span>
+<span class="sd">    """</span>
     <span class="n">use_graph</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="ow">and</span> <span class="n">optimizer_cls</span> <span class="ow">is</span> <span class="n">LBFGS_Armijo</span>
         <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">None</span>
@@ -1444,6 +1452,9 @@
 
 <span class="sd">    Set ``coord_mask`` to a boolean array shaped ``[pose, atom]`` on the</span>
 <span class="sd">    pose's device. Each true entry allows all three coordinates to move.</span>
+<span class="sd">    Without a mask all atoms can move. Pass optimizer settings through</span>
+<span class="sd">    ``optimizer_kwargs``. The default L-BFGS optimizer uses CUDA graphs on</span>
+<span class="sd">    CUDA unless you set ``cuda_graph=False``.</span>
 <span class="sd">    """</span>
     <span class="n">use_graph</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="ow">and</span> <span class="n">optimizer_cls</span> <span class="ow">is</span> <span class="n">LBFGS_Armijo</span>

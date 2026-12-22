@@ -94,4 +94,6 @@ Reference
 .. automodule:: tmol
    :members:
    :imported-members:
+   :inherited-members: Enum, int, Generic
+   :exclude-members: native_arguments, scoring_sources, configured_terms, update_term_membership
    :show-inheritance:

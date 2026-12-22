@@ -498,7 +498,8 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModuleType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterator</span>
 
-<span class="n">BACKENDS</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"torch"</span><span class="p">,</span> <span class="s2">"jax"</span><span class="p">)</span>
+<span class="n">_FRONTENDS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"torch"</span><span class="p">:</span> <span class="s2">"tmol"</span><span class="p">,</span> <span class="s2">"jax"</span><span class="p">:</span> <span class="s2">"tmol_jax"</span><span class="p">}</span>
+<span class="n">BACKENDS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_FRONTENDS</span><span class="p">)</span>
 <span class="n">ENV_VAR</span> <span class="o">=</span> <span class="s2">"TMOL_BACKEND"</span>
 
 <span class="n">_LOCK</span> <span class="o">=</span> <span class="n">threading</span><span class="o">.</span><span class="n">RLock</span><span class="p">()</span>
@@ -527,16 +528,21 @@
     <span class="k">return</span> <span class="n">installed</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">installed</span> <span class="k">else</span> <span class="s2">"torch"</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_missing_module</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="c1"># A checkout can expose both frontends with only one framework installed.</span>
+    <span class="c1"># A directory of test data can also appear as a namespace package.</span>
+    <span class="k">for</span> <span class="n">module</span> <span class="ow">in</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">_FRONTENDS</span><span class="p">[</span><span class="n">name</span><span class="p">]):</span>
+        <span class="n">spec</span> <span class="o">=</span> <span class="n">find_spec</span><span class="p">(</span><span class="n">module</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">spec</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">spec</span><span class="o">.</span><span class="n">origin</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">module</span>
+    <span class="k">return</span> <span class="kc">None</span>
+
+
 <div class="viewcode-block" id="available_backends">
 <a class="viewcode-back" href="../../api/top_level.html#tmol.available_backends">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">available_backends</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Return installed backends without importing PyTorch or JAX."""</span>
-    <span class="n">available</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">if</span> <span class="n">find_spec</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">find_spec</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">available</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">find_spec</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">find_spec</span><span class="p">(</span><span class="s2">"jax"</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">available</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"jax"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">available</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">BACKENDS</span> <span class="k">if</span> <span class="n">_missing_module</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span></div>
 
 
 
@@ -567,9 +573,22 @@
 
 <span class="nd">@cache</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">target</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span><span class="o">.</span><span class="n">_torch_backend_view</span><span class="p">()</span>
+    <span class="n">missing</span> <span class="o">=</span> <span class="n">_missing_module</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">missing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ModuleNotFoundError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Backend </span><span class="si">{</span><span class="n">target</span><span class="si">!r}</span><span class="s2"> requires module </span><span class="si">{</span><span class="n">missing</span><span class="si">!r}</span><span class="s2">"</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">missing</span>
+        <span class="p">)</span>
+    <span class="n">frontend</span> <span class="o">=</span> <span class="n">import_module</span><span class="p">(</span><span class="n">_FRONTENDS</span><span class="p">[</span><span class="n">target</span><span class="p">])</span>
+    <span class="k">if</span> <span class="n">target</span> <span class="o">!=</span> <span class="s2">"torch"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">frontend</span>
+    <span class="c1"># A missing attribute on tmol can be forwarded to the active frontend.</span>
+    <span class="n">view</span> <span class="o">=</span> <span class="nb">vars</span><span class="p">(</span><span class="n">frontend</span><span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"_torch_backend_view"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">view</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ImportError</span><span class="p">(</span>
+            <span class="s2">"The installed tmol package lacks backend switching. "</span>
+            <span class="s2">"Install tmol and tmol-jax from the same checkout."</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">view</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="set_backend">

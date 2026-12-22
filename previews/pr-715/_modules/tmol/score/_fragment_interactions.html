@@ -492,12 +492,10 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.split_block_mapping</span><span class="w"> </span><span class="kn">import</span> <span class="n">SplitBlockMapping</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.fragment_interactions</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.fragment_interactions</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">FragmentInteractionScores</span><span class="p">,</span>
     <span class="n">FragmentRecord</span><span class="p">,</span>
     <span class="n">_LegacyFragmentMapping</span><span class="p">,</span>
-    <span class="n">_LegacyFragmentRecord</span><span class="p">,</span>
-    <span class="n">_NormalizedFragmentRecord</span><span class="p">,</span>
     <span class="n">fragment_mapping_plan</span><span class="p">,</span>
     <span class="n">fragments_per_chunk</span><span class="p">,</span>
     <span class="n">validate_fragment_interaction_request</span><span class="p">,</span>
@@ -585,7 +583,16 @@
     <span class="n">mapping</span><span class="p">:</span> <span class="n">SplitBlockMapping</span> <span class="o">|</span> <span class="n">_LegacyFragmentMapping</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">FragmentInteractionScores</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Return each ligand fragment's interaction with ``partner_mask``."""</span>
+<span class="w">    </span><span class="sd">"""Score each ligand fragment against the blocks selected by ``partner_mask``.</span>
+
+<span class="sd">    Use the pose's parameter database for ``sfxn``. The boolean mask must</span>
+<span class="sd">    match ``pose_stack.block_type_ind`` in shape and device and exclude all</span>
+<span class="sd">    ligand fragments. Each pose must have the same fragment layout.</span>
+
+<span class="sd">    The result's ``mapping`` identifies the fragment columns of ``scores``.</span>
+<span class="sd">    Scores have shape ``[term, pose, fragment]``, or ``[pose, fragment]``</span>
+<span class="sd">    with ``sum_terms=True``.</span>
+<span class="sd">    """</span>
     <span class="n">_</span><span class="p">,</span> <span class="n">data</span> <span class="o">=</span> <span class="n">validate_fragment_interaction_request</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span>
         <span class="n">partner_mask</span><span class="p">,</span>

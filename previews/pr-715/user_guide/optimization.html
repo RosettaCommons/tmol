@@ -663,6 +663,11 @@ score-function weights. By default it minimizes every atom coordinate:</p>
 <span class="n">relaxed_pose_stack</span> <span class="o">=</span> <span class="n">fast_relax</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">)</span>
 </pre></div>
 </div>
+<p>FastRelax temporarily changes the weights in <code class="docutils literal notranslate"><span class="pre">sfxn</span></code>. In PyTorch, calling
+<code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device=device)</span></code> twice returns the same object.
+For overlapping calls, give each its own score function by passing
+<code class="docutils literal notranslate"><span class="pre">param_db=ParameterDatabase.get_default()</span></code> or the pose’s
+<code class="docutils literal notranslate"><span class="pre">context.parameter_database</span></code>.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">minimizer</span></code> argument chooses the minimization mode and carries its
 settings. <code class="docutils literal notranslate"><span class="pre">CartesianRelaxMinimizer</span></code> minimizes atom coordinates, optionally
 restricted by a <code class="docutils literal notranslate"><span class="pre">CartesianMoveMap</span></code>. <code class="docutils literal notranslate"><span class="pre">KinematicRelaxMinimizer</span></code> minimizes

@@ -482,8 +482,9 @@
   <h1>Source code for tmol.io._canonical</h1><div class="highlight"><pre>
 <span></span><span class="sd">"""Torch canonical form, ordering, PDB record I/O, chain deduction, and deconstruction."""</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">os</span><span class="w"> </span><span class="kn">import</span> <span class="n">path</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">List</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">List</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
@@ -494,7 +495,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResidueTypeSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">GEOMETRY_NAMES</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.alternates</span><span class="w"> </span><span class="kn">import</span> <span class="n">_records_with_one_alternate</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.pdb_info</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_ATOM_B_FACTOR</span><span class="p">,</span> <span class="n">DEFAULT_ATOM_OCCUPANCY</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
@@ -505,11 +505,8 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical</span><span class="w"> </span><span class="kn">import</span> <span class="n">declared_metal_connections</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">CanonicalOrdering</span> <span class="k">as</span> <span class="n">CoreCanonicalOrdering</span><span class="p">,</span>
-    <span class="n">CysSpecialCaseIndices</span><span class="p">,</span>
     <span class="n">HisSpecialCaseIndices</span><span class="p">,</span>
-    <span class="n">PolymerConnectionIndices</span><span class="p">,</span>
     <span class="n">only_coordinates_a_metal</span> <span class="k">as</span> <span class="n">_only_coordinates_a_metal</span><span class="p">,</span>
-    <span class="n">ordered_set</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.chain_deduction</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">chain_indices_for_pose</span> <span class="k">as</span> <span class="n">_chain_inds_for_pose_stack</span><span class="p">,</span>
@@ -556,12 +553,20 @@
 <div class="viewcode-block" id="CanonicalOrdering">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.CanonicalOrdering">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">CanonicalOrdering</span><span class="p">(</span><span class="n">CoreCanonicalOrdering</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Shared chemical ordering with Torch device-array conversion."""</span>
+<span class="w">    </span><span class="sd">"""Map residue and atom names to indices for structure input and output.</span>
+
+<span class="sd">    ``restype_io_equiv_classes`` lists the residue names in index order.</span>
+<span class="sd">    Each entry groups variants, such as internal and terminal forms, that</span>
+<span class="sd">    share a name. ``restypes_ordered_atom_names[name]`` lists the atom slots</span>
+<span class="sd">    across those variants. ``restypes_atom_index_mapping[name]`` also accepts</span>
+<span class="sd">    atom name aliases. Use the same ordering for input coordinates and the</span>
+<span class="sd">    context that builds the pose.</span>
+<span class="sd">    """</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">create_src_2_tmol_mappings</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
-        <span class="n">src_aa_name3s</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
-        <span class="n">src_atom_names_for_name3s</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span>
+        <span class="n">src_aa_name3s</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">src_atom_names_for_name3s</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
@@ -710,6 +715,8 @@
     <span class="n">residue_end</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">2</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.alternates</span><span class="w"> </span><span class="kn">import</span> <span class="n">_records_with_one_alternate</span>
+
     <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_records_with_one_alternate</span><span class="p">(</span><span class="n">_parse_pdb</span><span class="p">(</span><span class="n">pdb_lines_or_fname</span><span class="p">))</span>
     <span class="k">if</span> <span class="n">residue_start</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">residue_end</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_select_atom_records_res_subset</span><span class="p">(</span>

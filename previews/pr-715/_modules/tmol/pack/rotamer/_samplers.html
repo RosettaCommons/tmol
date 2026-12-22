@@ -494,13 +494,10 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.patching</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">ConjugatedGroup</span><span class="p">,</span>
-    <span class="n">_find_conjugated_groups</span><span class="p">,</span>
-    <span class="n">_lockstep_group_for_block</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">_find_conjugated_groups</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_runtime</span><span class="p">,</span> <span class="n">to_numpy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">AnnotationKey</span><span class="p">,</span>
     <span class="n">_get_or_store_annotation</span><span class="p">,</span>
@@ -517,16 +514,7 @@
     <span class="n">repeat_local_kinforest</span><span class="p">,</span>
     <span class="n">repeat_local_scan_plan</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.chi</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span>
-    <span class="n">apply_chi_sample_budget</span> <span class="k">as</span> <span class="n">_apply_chi_sample_budget</span><span class="p">,</span>
-    <span class="n">budgeted_chi_samples</span> <span class="k">as</span> <span class="n">_budgeted_chi_samples</span><span class="p">,</span>
-    <span class="n">checked_sample_count</span><span class="p">,</span>
-    <span class="n">chi_depths</span> <span class="k">as</span> <span class="n">_chi_depths</span><span class="p">,</span>
-    <span class="n">chi_moving_roots</span> <span class="k">as</span> <span class="n">_chi_moving_roots</span><span class="p">,</span>
-    <span class="n">n_conformers</span> <span class="k">as</span> <span class="n">_n_conformers</span><span class="p">,</span>
-    <span class="n">sidechain_roots_for_chis</span> <span class="k">as</span> <span class="n">_sc_roots_for_chis</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.chi</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">cached_group_sampling_topology</span><span class="p">,</span>
     <span class="n">group_torsion_nodes</span><span class="p">,</span>
@@ -545,52 +533,19 @@
     <span class="n">prepare_dunbrack_sampler_residue</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.fingerprint</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">AtomFingerprint</span><span class="p">,</span>
-    <span class="n">MCFingerprint</span><span class="p">,</span>
-    <span class="n">MCFingerprints</span><span class="p">,</span>
-    <span class="n">_mainchain_region</span><span class="p">,</span>
-    <span class="n">_mc_inds_for_chiral_mc_atom</span><span class="p">,</span>
     <span class="n">annotate_residue_type_with_sampler_fingerprints</span> <span class="k">as</span> <span class="n">_annotate_residue_type_with_sampler_fingerprints</span><span class="p">,</span>  <span class="c1"># noqa: E501</span>
     <span class="n">create_mainchain_fingerprint</span><span class="p">,</span>
     <span class="n">create_non_sidechain_fingerprint</span><span class="p">,</span>
-    <span class="n">fingerprint_mapping_layout</span><span class="p">,</span>
-    <span class="n">pack_fingerprint_rows</span><span class="p">,</span>
     <span class="n">prepare_pbt_atom_copy_plan</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">PackedRotamerKintree</span><span class="p">,</span>
-    <span class="n">RotamerKintree</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">,</span>
-    <span class="n">pack_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_block_group_rotamer_kinematics</span><span class="p">,</span>
     <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">,</span>
-    <span class="n">prepare_rotamer_kinematics</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">CHI_STEPS</span><span class="p">,</span>
-    <span class="n">MAX_SYN_WELL</span><span class="p">,</span>
-    <span class="n">annotate_na_sampler_residue</span><span class="p">,</span>
-    <span class="n">expanded_samples</span> <span class="k">as</span> <span class="n">_expanded_samples</span><span class="p">,</span>
-    <span class="n">na_chi_counts</span><span class="p">,</span>
-    <span class="n">pack_na_sampler_params</span><span class="p">,</span>
-    <span class="n">proton_combinations</span> <span class="k">as</span> <span class="n">_proton_combinations</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">OptHSamplerPackedBlockTypeCache</span><span class="p">,</span>
-    <span class="n">OptHSamplerRTCache</span><span class="p">,</span>
-    <span class="n">_build_empty_proton_cache</span><span class="p">,</span>
-    <span class="n">_compute_nhq_downstream_kfo</span><span class="p">,</span>
-    <span class="n">annotate_opth_residue</span><span class="p">,</span>
-    <span class="n">opth_builds_residue</span><span class="p">,</span>
-    <span class="n">opth_sampling_counts</span><span class="p">,</span>
-    <span class="n">opth_sampling_fill</span><span class="p">,</span>
-    <span class="n">opth_sampling_proton</span><span class="p">,</span>
-    <span class="n">pack_opth_metadata</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_sampling_proton</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">ChiSampler</span><span class="p">,</span>
-    <span class="n">ConformerSample</span><span class="p">,</span>
-    <span class="n">ConformerSampler</span><span class="p">,</span>
     <span class="n">ConjugatedChiSamplerBase</span><span class="p">,</span>
     <span class="n">ConjugatedSCSampler</span><span class="p">,</span>
     <span class="n">FallbackSampler</span><span class="p">,</span>
@@ -600,17 +555,13 @@
     <span class="n">OptHSamplerBase</span><span class="p">,</span>
     <span class="n">SidechainSampler</span><span class="p">,</span>
     <span class="n">_check_task_sample_budget</span><span class="p">,</span>
-    <span class="n">_checked_sample_count</span><span class="p">,</span>
     <span class="n">_sampler_for_task</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sampling_request</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">backbone_dihedral_indices</span><span class="p">,</span>
     <span class="n">build_dunbrack_request</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sidechain</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">sidechain_atoms_from_parents</span> <span class="k">as</span> <span class="n">_bfs_sidechain_atoms_jit</span><span class="p">,</span>
-    <span class="n">sidechain_region</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.sidechain</span><span class="w"> </span><span class="kn">import</span> <span class="n">sidechain_region</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
@@ -618,30 +569,16 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_host_array</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">value</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_inverse_cpu</span><span class="p">(</span><span class="o">*</span><span class="n">arrays</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
-    <span class="k">return</span> <span class="n">_inverse_kin</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="n">sc_roots</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]):</span>
     <span class="k">return</span> <span class="n">sidechain_region</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">sc_roots</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_rotamer_kinforest_from_data</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">mainchain_atoms</span><span class="p">,</span> <span class="n">ideal</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">prepare_rotamer_kinematics</span><span class="p">(</span>
-        <span class="n">data</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">mainchain_atoms</span><span class="p">,</span> <span class="n">ideal</span><span class="p">,</span> <span class="n">_inverse_cpu</span>
-    <span class="p">)</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
-    <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">_inverse_cpu</span><span class="p">)</span>
+    <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">(</span>
+        <span class="n">restype</span><span class="p">,</span> <span class="n">get_runtime</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span><span class="o">.</span><span class="n">inverse_kinematics_cpu</span>
+    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_construct_block_group_kinforest</span><span class="p">(</span>
@@ -650,7 +587,7 @@
     <span class="k">return</span> <span class="n">prepare_block_group_rotamer_kinematics</span><span class="p">(</span>
         <span class="n">block_types</span><span class="p">,</span>
         <span class="n">links</span><span class="p">,</span>
-        <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">_inverse_cpu</span><span class="p">,</span>
+        <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">get_runtime</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span><span class="o">.</span><span class="n">inverse_kinematics_cpu</span><span class="p">,</span>
         <span class="n">anchor</span><span class="o">=</span><span class="n">anchor</span><span class="p">,</span>
         <span class="n">kinforest_data</span><span class="o">=</span><span class="n">kinforest_data</span><span class="p">,</span>
     <span class="p">)</span>
@@ -658,7 +595,7 @@
 
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_coalesce_single_residue_kinforests</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-    <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">_inverse_cpu</span><span class="p">)</span>
+    <span class="n">prepare_pbt_rotamer_kinematics</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
 
 
 <span class="nd">@_validate_args</span>
@@ -927,9 +864,12 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"DunbrackChiSampler"</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">dun_param_resolver</span><span class="o">=</span><span class="n">param_resolver</span><span class="p">)</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.sampler_name">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span>
+        <span class="k">return</span> <span class="s2">"DunbrackChiSampler"</span></div>
+
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackSamplingMetadata</span><span class="p">:</span>
@@ -937,6 +877,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_metadata</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.annotate_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.annotate_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerRTCache</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
             <span class="n">restype</span><span class="p">,</span>
@@ -950,8 +892,11 @@
                 <span class="n">prepare_kinematics</span><span class="o">=</span><span class="n">_construct_single_residue_kinforest</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">attr</span><span class="o">=</span><span class="s2">"dun_sampler_cache"</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="DunbrackChiSampler.annotate_packed_block_types">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.annotate_packed_block_types">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunSamplerPBTCache</span><span class="p">:</span>
@@ -989,12 +934,16 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">(),</span>
             <span class="n">build</span><span class="p">,</span>
             <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="s2">"dun_sampler_cache"</span><span class="p">,</span> <span class="s2">"_dun_sampler_host_metadata"</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="DunbrackChiSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">defines_rotamers</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
@@ -1002,10 +951,13 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">dun_sampler_cache</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
+<div class="viewcode-block" id="DunbrackChiSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.DunbrackChiSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sidechain_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
@@ -1027,8 +979,8 @@
             <span class="n">task</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_dun_sampler_host_metadata</span><span class="p">,</span>
             <span class="n">task</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="bp">self</span><span class="p">)],</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
-            <span class="n">to_numpy</span><span class="o">=</span><span class="n">_host_array</span><span class="p">,</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">,</span>
             <span class="n">real_dtype</span><span class="o">=</span><span class="p">(</span>
                 <span class="n">numpy</span><span class="o">.</span><span class="n">float64</span>
                 <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span>
@@ -1081,10 +1033,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">backbone_dihedral_indices</span><span class="p">(</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_dun_sampler_host_metadata</span><span class="p">,</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">indices</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">bb_dihedral_ind</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
@@ -1166,14 +1118,18 @@
 
 
 
+<div class="viewcode-block" id="create_dunbrack_sampler_from_database">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.create_dunbrack_sampler_from_database">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">create_dunbrack_sampler_from_database</span><span class="p">(</span>
     <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackChiSampler</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Build a Dunbrack side-chain sampler using the pose's database and device."""</span>
     <span class="k">return</span> <span class="n">DunbrackChiSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
         <span class="n">DunbrackParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">dun</span><span class="p">,</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="p">)</span>
-    <span class="p">)</span>
+    <span class="p">)</span></div>
+
 
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
@@ -1245,14 +1201,14 @@
         <span class="n">chi_for_rotamers</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">c</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">opth_sample_cache</span>
-        <span class="n">owners</span> <span class="o">=</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
+        <span class="n">owners</span> <span class="o">=</span> <span class="n">to_numpy</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="p">)</span>
         <span class="n">atoms</span><span class="p">,</span> <span class="n">sources</span> <span class="o">=</span> <span class="n">opth_sampling_proton</span><span class="p">(</span>
-            <span class="n">_host_array</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
-            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">_host_array</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
+            <span class="n">numpy</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">))</span> <span class="o">-</span> <span class="n">to_numpy</span><span class="p">(</span><span class="n">rot_offset_for_gbt</span><span class="p">)[</span><span class="n">owners</span><span class="p">],</span>
             <span class="n">SimpleNamespace</span><span class="p">(</span>
-                <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
-                <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>
-                <span class="n">n_samples_per_chi</span><span class="o">=</span><span class="n">_host_array</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">),</span>
+                <span class="n">has_proton_chi</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">),</span>
+                <span class="n">chi_defining_atom</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">),</span>
+                <span class="n">n_samples_per_chi</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">),</span>
                 <span class="n">expanded_samples</span><span class="o">=</span><span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">chi_for_rotamers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
@@ -1263,6 +1219,8 @@
         <span class="n">chi_defining_atom_for_rotamer</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">atoms</span><span class="p">[</span><span class="n">active</span><span class="p">]</span>
         <span class="n">chi_for_rotamers</span><span class="p">[</span><span class="n">active</span><span class="p">]</span> <span class="o">=</span> <span class="n">c</span><span class="o">.</span><span class="n">expanded_samples</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">sources</span><span class="p">[</span><span class="n">active</span><span class="p">]]</span>
 
+<div class="viewcode-block" id="OptHSampler.fill_dofs_for_samples">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1293,6 +1251,7 @@
                 <span class="n">conf_dofs_kto</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">,</span>
             <span class="p">)</span></div>
+</div>
 
 
 
@@ -1316,6 +1275,8 @@
             <span class="p">),</span>
         <span class="p">)</span>
 
+<div class="viewcode-block" id="NaChiRotamerSampler.from_database">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.NaChiRotamerSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span>
@@ -1325,6 +1286,11 @@
         <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"NaChiRotamerSampler"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Build a nucleic-acid chi sampler from the chemical and scoring tables.</span>
+
+<span class="sd">        ``chi_sample_level=0`` samples the well centers. Levels 1–4 add</span>
+<span class="sd">        offsets from the centers. Set ``sample_syn=False`` to skip syn states.</span>
+<span class="sd">        """</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="n">params</span><span class="o">=</span><span class="n">NaTorsionParams</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">na_torsion</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
@@ -1335,6 +1301,7 @@
             <span class="n">sample_syn</span><span class="o">=</span><span class="n">sample_syn</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span></div>
+</div>
 
 
 
@@ -1409,7 +1376,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_fold_group_conformers</span><span class="p">(</span><span class="n">rot_kf</span><span class="p">,</span> <span class="n">dofs</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_forward_only_op</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_forward_with_ht_op</span>
 
     <span class="n">count</span><span class="p">,</span> <span class="n">n_atoms</span> <span class="o">=</span> <span class="n">dofs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">dofs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span>
     <span class="k">if</span> <span class="n">count</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
@@ -1423,13 +1390,13 @@
             <span class="p">]</span>
         <span class="p">)</span>
     <span class="n">nodes</span><span class="p">,</span> <span class="n">scans</span><span class="p">,</span> <span class="n">gens</span> <span class="o">=</span> <span class="n">repeat_local_scan_plan</span><span class="p">(</span><span class="n">rot_kf</span><span class="p">,</span> <span class="n">count</span><span class="p">)</span>
-    <span class="n">coords</span> <span class="o">=</span> <span class="n">_forward_only_op</span><span class="p">(</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">_forward_with_ht_op</span><span class="p">(</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">([</span><span class="n">dofs</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="p">:</span><span class="mi">1</span><span class="p">],</span> <span class="n">dofs</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">9</span><span class="p">)]),</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">nodes</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dofs</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">scans</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dofs</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">gens</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">),</span>
         <span class="n">_repeated_kinforest</span><span class="p">(</span><span class="n">rot_kf</span><span class="p">,</span> <span class="n">count</span><span class="p">,</span> <span class="n">dofs</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-    <span class="p">)</span>
+    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
     <span class="k">return</span> <span class="n">coords</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">count</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span>
         <span class="p">:,</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="n">rot_kf</span><span class="o">.</span><span class="n">id</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">dofs</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="p">]</span>

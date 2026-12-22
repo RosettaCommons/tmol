@@ -592,15 +592,28 @@
 <div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span>[ ]:
 </pre></div>
 </div>
-<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_spec</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_form</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalForm</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_default_canonical_ordering</span><span class="p">,</span>
-    <span class="n">_default_packed_block_types</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_construction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_pose_stack_from_canonical_form</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_construction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_pose_stack_from_canonical_form</span>
+
+<span class="k">if</span> <span class="n">find_spec</span><span class="p">(</span><span class="s2">"tmol.io._canonical"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="c1"># The 1.1.0 wheel used in Colab has separate modules.</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_form</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalForm</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">_default_canonical_ordering</span><span class="p">,</span>
+        <span class="n">_default_packed_block_types</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_deconstruction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_canonical_form_from_pose_stack</span>
+<span class="k">else</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">CanonicalForm</span><span class="p">,</span>
+        <span class="n">_canonical_form_from_pose_stack</span><span class="p">,</span>
+        <span class="n">_default_canonical_ordering</span><span class="p">,</span>
+        <span class="n">_default_packed_block_types</span><span class="p">,</span>
+    <span class="p">)</span>
 
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span>
     <span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"TMOL_EXAMPLE_DEVICE"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_DEVICE"</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="k">else</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span><span class="p">)</span>
@@ -716,10 +729,7 @@
 <div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span>[ ]:
 </pre></div>
 </div>
-<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_deconstruction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_canonical_form_from_pose_stack</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">check_and_score</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">input_coords</span><span class="p">,</span> <span class="n">expected_ca</span><span class="p">):</span>
+<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">check_and_score</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">input_coords</span><span class="p">,</span> <span class="n">expected_ca</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Check identity and differentiate the score into supplied coordinates."""</span>
     <span class="n">ordering</span> <span class="o">=</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
     <span class="n">canonical</span> <span class="o">=</span> <span class="n">_canonical_form_from_pose_stack</span><span class="p">(</span><span class="n">ordering</span><span class="p">,</span> <span class="n">pose</span><span class="p">)</span>

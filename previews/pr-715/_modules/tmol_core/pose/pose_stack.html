@@ -542,6 +542,12 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Batch of molecular systems with shared residue-type definitions.</span>
 
+<span class="sd">    Each row of ``coords`` stores one pose's atoms consecutively, with</span>
+<span class="sd">    padding at the end. Use ``real_atoms`` to select its atoms, or</span>
+<span class="sd">    ``expand_coords()`` for coordinates grouped by residue. For each block,</span>
+<span class="sd">    ``block_coord_offset`` gives its first atom and ``block_type_ind`` indexes</span>
+<span class="sd">    ``packed_block_types.active_block_types``. A negative type marks padding.</span>
+
 <span class="sd">    The public constructor retains the positional order of the Torch arrays.</span>
 <span class="sd">    Pass ``None`` for 64-bit index views to materialize them on first use.</span>
 <span class="sd">    """</span>
@@ -822,17 +828,28 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__len__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
         <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
 
-    <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>
-    <span class="n">max_n_blocks</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]))</span>
+    <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="n">doc</span><span class="o">=</span><span class="s2">"Poses in the batch."</span>
+    <span class="p">)</span>
+    <span class="n">max_n_blocks</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span>
+        <span class="n">doc</span><span class="o">=</span><span class="s2">"Padded number of blocks per pose."</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">max_n_rots_per_pose</span> <span class="o">=</span> <span class="n">max_n_blocks</span>
-    <span class="n">max_n_atoms</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">))</span>
+    <span class="n">max_n_atoms</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">),</span>
+        <span class="n">doc</span><span class="o">=</span><span class="s2">"Largest atom count among the packed block types."</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">max_n_block_atoms</span> <span class="o">=</span> <span class="n">max_n_atoms</span>
     <span class="n">max_n_atoms_per_block</span> <span class="o">=</span> <span class="n">max_n_atoms</span>
-    <span class="n">max_n_pose_atoms</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]))</span>
+    <span class="n">max_n_pose_atoms</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">doc</span><span class="o">=</span><span class="s2">"Padded atom count per pose."</span>
+    <span class="p">)</span>
     <span class="n">max_n_atoms_per_pose</span> <span class="o">=</span> <span class="n">max_n_pose_atoms</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">n_ats_per_block</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Atom count for each block, with zero for padding."""</span>
         <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
         <span class="n">safe</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">clip_min</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">b</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">)</span>
         <span class="n">counts</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="n">b</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">)</span>
@@ -840,6 +857,8 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">real_atoms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Boolean mask selecting the non-padding atoms in ``coords``."""</span>
+
         <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
             <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
             <span class="k">with</span> <span class="n">b</span><span class="o">.</span><span class="n">device_scope</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
@@ -854,7 +873,8 @@
 
     <span class="n">atom_is_real</span> <span class="o">=</span> <span class="n">real_atoms</span>
     <span class="n">n_res_per_pose</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span>
+        <span class="n">doc</span><span class="o">=</span><span class="s2">"Number of non-padding residues in each pose."</span><span class="p">,</span>
     <span class="p">)</span>
 
 <div class="viewcode-block" id="PoseStack.is_real_block">
@@ -901,7 +921,7 @@
 <div class="viewcode-block" id="PoseStack.expand_coords">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PoseStack.expand_coords">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Expand packed coordinates into ``[pose, residue, residue_atom, 3]``."""</span>
+<span class="w">        </span><span class="sd">"""Return ``[pose, residue, residue_atom, 3]`` coordinates and a real-atom mask."""</span>
         <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
         <span class="k">with</span> <span class="n">b</span><span class="o">.</span><span class="n">device_scope</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
             <span class="n">local</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
@@ -998,7 +1018,12 @@
 <div class="viewcode-block" id="PoseStack.clone_sharing_topology">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PoseStack.clone_sharing_topology">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">clone_sharing_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Copy per-pose state while sharing immutable bond topology."""</span>
+<span class="w">        </span><span class="sd">"""Copy mutable pose state while sharing bond topology.</span>
+
+<span class="sd">        Use this for coordinate updates. Treat inter-residue connections and</span>
+<span class="sd">        bond separations as read-only in both poses. Use ``clone()`` if you</span>
+<span class="sd">        need to edit them. Immutable JAX poses return themselves.</span>
+<span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_clone_fields</span><span class="p">(</span><span class="n">share_topology</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></div>
 
 

@@ -519,6 +519,8 @@ python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </sp
 <span class="w">  </span>-Ccmake.define.TMOL_BUILD_TESTS<span class="o">=</span>ON
 </pre></div>
 </div>
+<p>After editing <code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code> or switching branches,
+<a class="reference internal" href="../installation.html#refresh-the-core-wheel"><span class="std std-ref">refresh the core wheel</span></a>.</p>
 <p>Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
 in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API and
 must be rebuilt when changing that runtime.</p>

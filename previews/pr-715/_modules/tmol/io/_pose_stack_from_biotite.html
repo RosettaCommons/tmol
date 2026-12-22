@@ -494,6 +494,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">toolz</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol._load_ext</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_bridge</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResidueTypeSet</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
@@ -533,10 +534,7 @@
     <span class="n">raise_missing_mainchain_coords</span><span class="p">,</span>
     <span class="n">validate_atom37_shape</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">covalent_bonds_from_biotite</span> <span class="k">as</span> <span class="n">_covalent_bonds_from_biotite</span><span class="p">,</span>
-    <span class="n">is_metal</span> <span class="k">as</span> <span class="n">_is_metal</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_metal</span> <span class="k">as</span> <span class="n">_is_metal</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.atomworks_encoding</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">ATOMWORKS_ATOM37_NAMES</span><span class="p">,</span>
     <span class="n">ATOMWORKS_NAME3S</span><span class="p">,</span>
@@ -548,10 +546,6 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.build_context</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseBuildContext</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_atom_array</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_canonical_atom_array</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_atom_mapping</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">map_atoms_to_canonical</span> <span class="k">as</span> <span class="n">_map_atoms_to_canonical</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.extended</span><span class="w"> </span><span class="kn">import</span> <span class="n">EXTENDED_BACKBONE_TORSIONS</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.optimize_hydrogens</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">format_missing_heavy_atoms_for_pose</span><span class="p">,</span>
     <span class="n">format_missing_ligand_atoms_error</span><span class="p">,</span>
@@ -560,7 +554,6 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.polymer_gaps</span><span class="w"> </span><span class="kn">import</span> <span class="n">filter_disconnected_bonds</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_export</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">atom_array_from_canonical_fields</span><span class="p">,</span>
     <span class="n">atom_array_from_pose_stack</span> <span class="k">as</span> <span class="n">_core_atom_array_from_pose_stack</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_io</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
@@ -714,7 +707,6 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_from_canonical</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">canonical_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_pose_leaf_atoms</span>
 
         <span class="n">mapping</span><span class="p">,</span> <span class="n">pose_mapping</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">canonical_atom_mapping</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_atom_mapping</span>
         <span class="n">source_coords</span> <span class="o">=</span> <span class="n">canonical_coords</span><span class="p">[</span><span class="n">mapping</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">mapping</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]]</span>
@@ -770,20 +762,22 @@
 
         <span class="n">pbt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">ann</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">build_missing_leaf_atom_icoor_ann</span>
-        <span class="n">coords</span> <span class="o">=</span> <span class="n">_gen_pose_leaf_atoms</span><span class="p">(</span>
+        <span class="n">coords</span> <span class="o">=</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">leaf_atoms</span><span class="p">(</span>
             <span class="n">coords</span><span class="p">,</span>
-            <span class="n">block_leaf_missing</span><span class="p">,</span>
-            <span class="n">pose_missing</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">geom</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids_backup</span><span class="p">,</span>
-            <span class="n">ann</span><span class="o">.</span><span class="n">geom_backup</span><span class="p">,</span>
-            <span class="n">coords</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">)),</span>
+            <span class="p">[</span>
+                <span class="n">block_leaf_missing</span><span class="p">,</span>
+                <span class="n">pose_missing</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+                <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
+                <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">geom</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">anc_uaids_backup</span><span class="p">,</span>
+                <span class="n">ann</span><span class="o">.</span><span class="n">geom_backup</span><span class="p">,</span>
+                <span class="n">coords</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">)),</span>
+            <span class="p">],</span>
         <span class="p">)</span>
         <span class="n">coords</span> <span class="o">=</span> <span class="n">_apply_h_geometric_completion</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
@@ -1087,7 +1081,13 @@
     <span class="n">strict_ligands</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseBuildContext</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Build the structure-independent construction context."""</span>
+<span class="w">    </span><span class="sd">"""Prepare a reusable context for structures with the same chemistry.</span>
+
+<span class="sd">    The context holds the parameter database, canonical ordering, residue</span>
+<span class="sd">    types and packed tables. Set ``prepare_ligands=True`` to include ligands</span>
+<span class="sd">    from the input. Reuse the context on the same device and pass its</span>
+<span class="sd">    ``parameter_database`` to the score function.</span>
+<span class="sd">    """</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_ligands</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
@@ -1108,7 +1108,6 @@
         <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
         <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
         <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
-        <span class="n">input_hydrogens</span><span class="o">=</span><span class="n">_with_input_hydrogens</span><span class="p">,</span>
         <span class="n">ligand_preparer</span><span class="o">=</span><span class="n">_prepare_ligands</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">use_default_context</span><span class="p">:</span>
@@ -1166,6 +1165,14 @@
 <span class="sd">    Residues missing from the active ordering are omitted with a warning.</span>
 <span class="sd">    Pass ``unknown_residues="raise"`` to reject them, or ``prepare_ligands=True``</span>
 <span class="sd">    to prepare ligand parameters before checking the ordering.</span>
+
+<span class="sd">    Use ``return_context=True`` to get the pose and its build context.</span>
+<span class="sd">    For another structure with the same chemistry, pass ``context=`` and</span>
+<span class="sd">    omit ``param_db``, ``ligand_params_files`` and ``prepare_ligands``.</span>
+
+<span class="sd">    Set ``optimize_hydrogens=False`` to skip hydrogen optimization.</span>
+<span class="sd">    Missing side chains may still require packing. For differentiable input</span>
+<span class="sd">    with a supplied topology, see :func:`tmol.io.pose_stack_from_atom37_and_topology`.</span>
 <span class="sd">    """</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">(</span>
         <span class="p">(</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
@@ -1177,7 +1184,6 @@
         <span class="n">context</span><span class="p">,</span>
         <span class="n">build_context</span><span class="o">=</span><span class="n">build_context_from_atom_array</span><span class="p">,</span>
         <span class="n">default_database</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">,</span>
-        <span class="n">input_hydrogens</span><span class="o">=</span><span class="n">_with_input_hydrogens</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
         <span class="n">find_metal_coordination</span><span class="o">=</span><span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"find_additional_metal_coordination"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
@@ -1488,17 +1494,6 @@
     <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"torch_device"</span><span class="p">,</span> <span class="n">torch_device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">))</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_with_input_hydrogens</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">,</span> <span class="n">ph</span><span class="p">,</span> <span class="n">co</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">,</span> <span class="n">find_metal_coordination</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">_structure_context</span><span class="o">.</span><span class="n">_with_input_hydrogens</span><span class="p">(</span>
-        <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">ph</span><span class="p">,</span>
-        <span class="n">co</span><span class="p">,</span>
-        <span class="n">chemdb</span><span class="p">,</span>
-        <span class="n">find_metal_coordination</span><span class="p">,</span>
-        <span class="n">default_canonical_ordering</span><span class="o">=</span><span class="n">_canonical_ordering_for_biotite</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
 <div class="viewcode-block" id="canonical_form_from_biotite">
 <a class="viewcode-back" href="../../../api/io.html#tmol.io.canonical_form_from_biotite">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">canonical_form_from_biotite</span><span class="p">(</span>
@@ -1517,10 +1512,15 @@
 
 <span class="sd">    Pass ``unknown_residues="raise"`` to reject residues absent from</span>
 <span class="sd">    ``canonical_ordering`` instead of warning and dropping them.</span>
+
+<span class="sd">    The result includes chain and residue indices, connectivity, labels and</span>
+<span class="sd">    coordinates in canonical atom order. With ``atom37_coords``, the array</span>
+<span class="sd">    defines the topology and its integer ``token_id`` and ``atom37_slot``</span>
+<span class="sd">    annotations select coordinates from the tensor.</span>
 <span class="sd">    """</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">))</span>
     <span class="k">if</span> <span class="n">canonical_ordering</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">()</span>
+        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_validate_atom37_coords</span><span class="p">(</span><span class="n">atom37_coords</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
     <span class="n">plan</span> <span class="o">=</span> <span class="n">prepare_canonical_atom_array</span><span class="p">(</span>
@@ -1562,28 +1562,12 @@
     <span class="k">return</span> <span class="n">CanonicalForm</span><span class="p">(</span><span class="o">**</span><span class="n">fields</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_paramdb_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">ParameterDatabase</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_restype_set_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">ResidueTypeSet</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_canonical_ordering_for_biotite</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">CanonicalOrdering</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_packed_block_types_for_biotite</span><span class="p">(</span><span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">_default_packed_block_types</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-
-
 <span class="nd">@_validate_args</span>
 <span class="nd">@toolz</span><span class="o">.</span><span class="n">functoolz</span><span class="o">.</span><span class="n">memoize</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_packed_block_types_for_biotite_with_metals</span><span class="p">(</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
-    <span class="n">rts</span> <span class="o">=</span> <span class="n">_restype_set_for_biotite</span><span class="p">()</span>
+    <span class="n">rts</span> <span class="o">=</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
         <span class="n">rts</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">rts</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
@@ -1597,7 +1581,7 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_restype_set_sharing_default</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ResidueTypeSet</span><span class="p">:</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_restype_set_for_biotite</span><span class="p">()</span><span class="o">.</span><span class="n">extended</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span><span class="o">.</span><span class="n">extended</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">)</span>
 
@@ -1610,13 +1594,13 @@
     <span class="n">packed</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">_packed_block_types_for_biotite_with_metals</span>
         <span class="k">if</span> <span class="n">with_metals</span>
-        <span class="k">else</span> <span class="n">_packed_block_types_for_biotite</span>
+        <span class="k">else</span> <span class="n">_default_packed_block_types</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">PoseBuildContext</span><span class="p">(</span>
-        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">_canonical_ordering_for_biotite</span><span class="p">(),</span>
+        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">_default_canonical_ordering</span><span class="p">(),</span>
         <span class="n">packed_block_types</span><span class="o">=</span><span class="n">packed</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
-        <span class="n">parameter_database</span><span class="o">=</span><span class="n">_paramdb_for_biotite</span><span class="p">(),</span>
-        <span class="n">restype_set</span><span class="o">=</span><span class="n">_restype_set_for_biotite</span><span class="p">(),</span>
+        <span class="n">parameter_database</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
+        <span class="n">restype_set</span><span class="o">=</span><span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="p">)</span>
 
 
@@ -1631,19 +1615,6 @@
     <span class="k">return</span> <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">pbt</span>
 
 
-<span class="nd">@_validate_args</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_biotite_from_canonical_form</span><span class="p">(</span>
-    <span class="n">cf</span><span class="p">:</span> <span class="n">CanonicalForm</span><span class="p">,</span>
-    <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">include_virtual_atoms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">atom_array_from_canonical_fields</span><span class="p">(</span>
-        <span class="n">cf</span><span class="o">.</span><span class="n">as_dict</span><span class="p">(),</span>
-        <span class="n">co</span> <span class="k">if</span> <span class="n">co</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">(),</span>
-        <span class="n">include_virtual_atoms</span><span class="o">=</span><span class="n">include_virtual_atoms</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
 <div class="viewcode-block" id="atom_array_from_pose_stack">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.atom_array_from_pose_stack">[docs]</a>
 <span class="nd">@_validate_args</span>
@@ -1654,7 +1625,12 @@
     <span class="n">merge_fragments</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">include_virtual_atoms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Convert a PoseStack to a Biotite AtomArray or AtomArrayStack."""</span>
+<span class="w">    </span><span class="sd">"""Convert a PoseStack to a Biotite AtomArray or AtomArrayStack.</span>
+
+<span class="sd">    By default, reassemble fragmented ligands and omit virtual atoms.</span>
+<span class="sd">    Set ``merge_fragments=False`` to inspect individual fragments, or</span>
+<span class="sd">    ``include_virtual_atoms=True`` to retain virtual sites.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">_core_atom_array_from_pose_stack</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span>
         <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">canonical_ordering</span><span class="p">,</span>
@@ -1677,7 +1653,13 @@
     <span class="n">device</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">object</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Build a PoseStack from a PDB, CIF, MOL2 or SDF structure."""</span>
+<span class="w">    </span><span class="sd">"""Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.</span>
+
+<span class="sd">    Pass a path, text or stream. Use ``model`` to select a PDB or CIF model,</span>
+<span class="sd">    ``assembly_id`` for a CIF assembly, or ``residue_start`` and</span>
+<span class="sd">    ``residue_end`` for a zero-based slice with an exclusive end.</span>
+<span class="sd">    Other keywords go to :func:`tmol.pose_stack_from_atom_array`.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">_structure_io_shared</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span>
         <span class="n">source</span><span class="p">,</span>
         <span class="n">file_format</span><span class="p">,</span>
@@ -1718,7 +1700,12 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Map each residue type's Atom37 slots to canonical atom indices."""</span>
+<span class="w">    </span><span class="sd">"""Map each residue type's Atom37 slots to canonical atom indices.</span>
+
+<span class="sd">    Supply a sequence of atom names per residue name, in input slot order.</span>
+<span class="sd">    The integer result is indexed by ``[residue_type, slot]``. Empty,</span>
+<span class="sd">    unknown and terminus-only names map to ``-1``.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span>
         <span class="n">_core_atom37_slot_map</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">atom_names_by_slot</span><span class="p">),</span>
         <span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
@@ -1789,7 +1776,17 @@
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Build a differentiable PoseStack from Atom37 tensors alone."""</span>
+<span class="w">    </span><span class="sd">"""Build a differentiable PoseStack from Atom37 tensors alone.</span>
+
+<span class="sd">    Provide coordinates shaped ``[pose, token, slot, 3]`` and ``[pose, token]``</span>
+<span class="sd">    arrays for ``res_types`` and ``chain_id``. Residue indices refer to</span>
+<span class="sd">    ``context.canonical_ordering``; use ``-1`` for padding. All inputs must</span>
+<span class="sd">    share the context's device.</span>
+
+<span class="sd">    Slots default to AtomWorks protein order. For other layouts, build a</span>
+<span class="sd">    ``slot_map`` with :func:`tmol.io.atom37_slot_map_for_ordering`. Use</span>
+<span class="sd">    ``covalent_bonds`` for connections outside the polymer chains.</span>
+<span class="sd">    """</span>
     <span class="n">_check_same_device</span><span class="p">(</span>
         <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">),</span>
         <span class="p">(</span><span class="s2">"res_types"</span><span class="p">,</span> <span class="n">res_types</span><span class="p">),</span>
@@ -1906,7 +1903,12 @@
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Build a PoseStack from AtomWorks UNIFIED_ATOM37_ENCODING tensors."""</span>
+<span class="w">    </span><span class="sd">"""Build a PoseStack from AtomWorks ``UNIFIED_ATOM37_ENCODING`` tensors.</span>
+
+<span class="sd">    Supply ``[pose, token, 37, 3]`` coordinates, residue tokens 1–20 (0 for</span>
+<span class="sd">    padding) and a chain ID per token. For a custom residue ordering, use</span>
+<span class="sd">    :func:`tmol.io.pose_stack_from_atom37`.</span>
+<span class="sd">    """</span>
     <span class="n">_check_same_device</span><span class="p">(</span>
         <span class="p">(</span><span class="s2">"coords"</span><span class="p">,</span> <span class="n">coords</span><span class="p">),</span> <span class="p">(</span><span class="s2">"residue_type"</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">),</span> <span class="p">(</span><span class="s2">"chain_iid"</span><span class="p">,</span> <span class="n">chain_iid</span><span class="p">)</span>
     <span class="p">)</span>
@@ -1934,7 +1936,17 @@
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Build a differentiable PoseStack from Atom37 coordinates and a topology."""</span>
+<span class="w">    </span><span class="sd">"""Build a differentiable PoseStack from Atom37 coordinates and a topology.</span>
+
+<span class="sd">    The Biotite structure supplies residue identities and connectivity. Its</span>
+<span class="sd">    integer ``token_id`` and ``atom37_slot`` annotations select entries in the</span>
+<span class="sd">    ``[pose, token, 37, 3]`` tensor. Unmapped atoms use reference coordinates.</span>
+<span class="sd">    Each mapped triplet must be finite or entirely NaN. An all-NaN triplet</span>
+<span class="sd">    marks a missing atom even if the reference supplies a coordinate.</span>
+
+<span class="sd">    The default differentiable path rejects missing heavy atoms that would</span>
+<span class="sd">    require side-chain packing.</span>
+<span class="sd">    """</span>
     <span class="n">_check_same_device</span><span class="p">(</span>
         <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">),</span>
         <span class="p">(</span><span class="s2">"context"</span><span class="p">,</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
@@ -1955,33 +1967,15 @@
 <div class="viewcode-block" id="atomworks_from_pose_stack">
 <a class="viewcode-back" href="../../../api/io.html#tmol.io.atomworks_from_pose_stack">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">atomworks_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Convert a PoseStack back to AtomWorks UNIFIED_ATOM37_ENCODING tensors."""</span>
+<span class="w">    </span><span class="sd">"""Return AtomWorks coordinates, residue tokens and chain IDs on the pose device.</span>
+
+<span class="sd">    Coordinates have shape ``[pose, token, 37, 3]``. Unused slots contain zeros.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">_core_atomworks_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span></div>
 
 
 
 <span class="c1"># ---- Sequence construction ----</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_create_pose_stack_from_sequences</span><span class="p">(</span>
-    <span class="n">seqs</span><span class="p">,</span>
-    <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">PackedBlockTypes</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">termini</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-    <span class="n">context</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">PoseBuildContext</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-<span class="p">):</span>
-    <span class="k">return</span> <span class="n">_extended</span><span class="o">.</span><span class="n">create_pose_stack_from_sequences</span><span class="p">(</span>
-        <span class="n">seqs</span><span class="p">,</span>
-        <span class="n">packed_block_types</span><span class="o">=</span><span class="n">packed_block_types</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span>
-        <span class="n">termini</span><span class="o">=</span><span class="n">termini</span><span class="p">,</span>
-        <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">,</span>
-        <span class="n">return_context</span><span class="o">=</span><span class="n">return_context</span><span class="p">,</span>
-        <span class="n">backend</span><span class="o">=</span><span class="s2">"torch"</span><span class="p">,</span>
-    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="extended_pose_stack_from_sequences">
@@ -1995,7 +1989,14 @@
     <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Build a PoseStack from sequences with ideal geometry and extended torsions."""</span>
+<span class="w">    </span><span class="sd">"""Build a PoseStack from sequences with ideal geometry and extended torsions.</span>
+
+<span class="sd">    Pass one string or a sequence of strings, one per pose. Uppercase letters</span>
+<span class="sd">    select amino acids, lowercase letters select DNA and ``:`` starts a new</span>
+<span class="sd">    chain. Use ``X[NAME]`` for an explicit residue type. Pass ``context`` or</span>
+<span class="sd">    ``param_db`` to supply the chemistry, and ``return_context=True`` to get</span>
+<span class="sd">    the context alongside the pose.</span>
+<span class="sd">    """</span>
     <span class="k">return</span> <span class="n">_extended</span><span class="o">.</span><span class="n">extended_pose_stack_from_sequences</span><span class="p">(</span>
         <span class="n">seqs</span><span class="p">,</span>
         <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">,</span>
