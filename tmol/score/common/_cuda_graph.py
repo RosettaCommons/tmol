@@ -1,6 +1,119 @@
 """CUDA scoring capture with ownership that follows its pending backwards."""
 
+from contextlib import contextmanager
+import gc
+import threading
+import warnings
+
 import torch
+
+_CAPTURE_LOCK = threading.RLock()
+
+
+@contextmanager
+def capture_guard():
+    """Serialize CUDA capture and keep cyclic finalizers outside recording."""
+    # Entering a CUDA graph synchronizes the device. Both synchronization
+    # and destroying an older graph would invalidate another capture.
+    with _CAPTURE_LOCK:
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            yield
+        finally:
+            if enabled:
+                gc.enable()
+
+
+def capture_scoring_graphs(graphs, weights, example, mode, *, forward, autograd):
+    """Keep each replay tied to the weight buffer used during capture."""
+    if mode not in ("forward", "forward_backward", "both"):
+        raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
+
+    def needs_capture(key):
+        entry = graphs.get(key)
+        return (
+            entry is None
+            or entry[0] is not weights
+            or (key == "autograd" and not entry[1].matches_trainable())
+        )
+
+    if mode in ("forward", "both") and needs_capture("forward"):
+        graphs["forward"] = weights, _InferenceCUDAGraph(forward, example)
+    if mode in ("forward_backward", "both") and needs_capture("autograd"):
+        sample = example.detach().clone().requires_grad_(True)
+        with (
+            torch.cuda.device(sample.device),
+            torch.enable_grad(),
+            warnings.catch_warnings(),
+        ):
+            warnings.filterwarnings(
+                "ignore", message="The AccumulateGrad node's stream does not match"
+            )
+            graphs["autograd"] = weights, CapturedScoringGraph(autograd, sample)
+
+
+def replay_scoring_graph(graphs, scorer, coords):
+    """Replay for the current inputs, or let the caller use eager scoring."""
+    if not graphs:
+        return None
+    grad = torch.is_grad_enabled() and (
+        coords.requires_grad or scorer.weights.requires_grad
+    )
+    entry = graphs.get("autograd" if grad else "forward")
+    if entry is None:
+        return None
+    weights, graph = entry
+    if weights is not scorer.weights or scorer._requires_eager_terms():
+        return None
+    if not grad:
+        return graph(coords)
+    # Only registered Parameters participate in the captured backward.
+    if not graph.matches_trainable() or (
+        weights.requires_grad and not isinstance(weights, torch.nn.Parameter)
+    ):
+        return None
+    # Optimizers retain losses across calls, while replay reuses its output.
+    return graph(coords).clone()
+
+
+def _validate_graph_input(coords, sample):
+    if coords.shape != sample.shape:
+        raise ValueError(
+            "CUDA graph coordinates must have shape "
+            f"{tuple(sample.shape)}; got {tuple(coords.shape)}"
+        )
+    if coords.dtype != sample.dtype:
+        raise TypeError(
+            f"CUDA graph coordinates must have dtype {sample.dtype}; got {coords.dtype}"
+        )
+    if coords.device != sample.device:
+        raise ValueError(
+            f"CUDA graph coordinates must be on {sample.device}; got {coords.device}"
+        )
+
+
+class _InferenceCUDAGraph:
+    """Forward-only graph replay with a fixed-address input buffer."""
+
+    def __init__(self, module, example_coords):
+        self._coords = example_coords.detach().clone()
+        with capture_guard(), torch.cuda.device(example_coords.device):
+            stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream), torch.no_grad():
+                for _ in range(3):
+                    module(self._coords)
+            torch.cuda.current_stream().wait_stream(stream)
+            self._graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self._graph, stream=stream), torch.no_grad():
+                self._output = module(self._coords)
+
+    def __call__(self, coords: torch.Tensor) -> torch.Tensor:
+        _validate_graph_input(coords, self._coords)
+        self._coords.copy_(coords)
+        self._graph.replay()
+        return self._output
 
 
 class _ReplayScoringGraph(torch.autograd.Function):
@@ -68,10 +181,17 @@ class CapturedScoringGraph(torch.nn.Module):
         self._graph_training_state = module.training
         self._coords = example_coords
         self._parameters_for_capture = tuple(module.parameters())
+        self._captured_param_requires_grad = tuple(
+            p.requires_grad for p in self._parameters_for_capture
+        )
         inputs = (example_coords,) + self._parameters_for_capture
         differentiable = tuple(value for value in inputs if value.requires_grad)
 
-        with torch.cuda.device(example_coords.device), torch.enable_grad():
+        with (
+            capture_guard(),
+            torch.cuda.device(example_coords.device),
+            torch.enable_grad(),
+        ):
             torch.cuda.synchronize()
             # Torch's default graph-capture stream may belong to another
             # device. Warm and capture on the same explicit device stream.
@@ -114,7 +234,14 @@ class CapturedScoringGraph(torch.nn.Module):
                 for value in inputs
             )
 
+    def matches_trainable(self) -> bool:
+        return (
+            tuple(p.requires_grad for p in self._parameters_for_capture)
+            == self._captured_param_requires_grad
+        )
+
     def forward(self, coords: torch.Tensor) -> torch.Tensor:
         if self.module.training != self._graph_training_state:
             return self.module(coords)
+        _validate_graph_input(coords, self._coords)
         return _ReplayScoringGraph.apply(self, coords, *self._parameters_for_capture)

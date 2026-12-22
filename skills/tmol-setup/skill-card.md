@@ -11,9 +11,9 @@ TMol maintainers. BSD-3-Clause; see the repository `LICENSE`.
 
 ## Requirements
 
-Python 3.12+, PyTorch 2.5+, and a matching supported platform. Source/JIT builds
-need CMake, Ninja, and a C++ compiler; CUDA source/JIT builds additionally need
-`nvcc`. No credentials are required for public releases.
+Python 3.12+, PyTorch 2.11+, and a supported platform. Source builds use the
+checkout's `tmol-core` wheel, PyTorch 2.14+ headers and CMake. Source and JIT
+builds need Ninja and a C++ compiler; CUDA builds additionally need `nvcc`.
 
 ## Risks and mitigations
 

@@ -1,13 +1,5 @@
 #pragma once
 
-// Plain parameter structs, free of the torch tensor layer.
-//
-// Split out of params.hh so that device-side scalar math can include the
-// struct definitions without dragging in TensorUtil.h (and through it Eigen
-// and torch), which exist only for the enable_tensor_view specializations.
-// A Metal kernel receives these as bound buffers and needs the layout, not
-// the tensor machinery. See tmol/tests/utility/portable/.
-
 namespace tmol {
 
 //  unresolved atom ids are three integers:
@@ -35,4 +27,6 @@ struct UnresolvedAtomID {
   Int conn_id;
   Int n_bonds_from_conn;
 };
+template <typename Int>
+Int tensor_lane(UnresolvedAtomID<Int>);
 }  // namespace tmol

@@ -46,6 +46,7 @@ T unbox(StableIValue value) {
   } else
     return stable::detail::to<T>(value);
 }
+inline StableIValue box(double value) { return stable::detail::from(value); }
 inline StableIValue box(const Tensor& value) {
   return stable::detail::from(
       value.defined() ? value.handle() : stable::Tensor());
@@ -124,9 +125,9 @@ void invoke_boxed(
     return unpack();
   }();
   if constexpr (std::is_void_v<Result>)
-    std::apply(fn, args);
+    std::apply(fn, std::move(args));
   else
-    box_result(stack, std::apply(fn, args));
+    box_result(stack, std::apply(fn, std::move(args)));
 }
 struct Library {
   stable::detail::StableLibrary definitions, implementations;

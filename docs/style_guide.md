@@ -1,6 +1,9 @@
 # Style guide
 
-Version: 1
+Version: 2
+
+See [native kernels and backend architecture](#native-kernels-and-backend-architecture)
+for C++, CUDA, Metal and adapter changes.
 
 The code rules apply to all project-owned Python code and notebook cells,
 including tools, tests and private implementations; vendored dependencies are
@@ -39,7 +42,7 @@ with the public methods and fields of public classes. That includes methods
 inherited from TMol base classes, `__call__`, and fields assigned on `self`.
 A name re-exported under an alias is checked under its public name, and every
 `@overload` is checked as well as the implementation. Implementation modules
-are underscore-prefixed (`tmol/pose/_pose_stack.py`) and their objects are
+are underscore-prefixed (`tmol/pose/_packed_block_types.py`) and their objects are
 re-exported through a package `__init__.py`. Helpers that are not exported
 start with `_`.
 
@@ -90,9 +93,8 @@ PyTorch lints its Python with flake8 and Ruff rules through `lintrunner`, for th
 <details>
 <summary>Reasoning: FMT3</summary>
 
-TMol's C++ and CUDA kernels live next to their Python modules
-and are reviewed together, so they get the same mechanical formatting for the
-same reasons as FMT1.
+Consistent formatting makes it easier to review changes across a shared
+kernel and its frontend adapters.
 
 </details>
 
@@ -208,6 +210,9 @@ option (API005). Everything after it is keyword-only, in the same order.
   primary input of `inject_params_file(param_db, path)`.
 - An index into a configuration object follows that object: `score_type`
   follows `score_function`.
+- The `unknown_residues` policy follows the environment that defines which
+  residues are known. Keep it keyword-only so positional `context`, `param_db`
+  and `canonical_ordering` arguments retain their existing positions.
 - Tensor options follow PyTorch's order
   (`torch.zeros(*size, dtype=None, device=None, requires_grad=False)`).
   Methods named `to` are exempt and follow `torch.Tensor.to(device, dtype)`.
@@ -1181,6 +1186,124 @@ This is a boundary-design convention, not a prescribed dataset storage format.
 CIF/BCIF and their documented annotations remain valid interoperable sources;
 a Parquet index or lazy sample sequence is an architectural choice for a dataset
 consumer, not a requirement for TMol's molecular representation.
+
+## Native kernels and backend architecture
+
+### Where code belongs
+
+| Change | Location |
+| --- | --- |
+| Shared host data, validation and preparation | `tmol_core/` |
+| Tensor views, workspaces and buffer ownership | `tmol/kernels/tensor_ref.hh` and `dlpack.hh` |
+| CPU scheduling, device operations and CUDA streams | `tmol/kernels/host_parallel.hh` and `ops.hh` |
+| Shared operations and orchestration | `tmol/kernels/`, with operation contracts in `registry.hh` |
+| Domain math and derivatives | The owning module, such as `tmol/score/*/potentials/`, `tmol/pack/compiled/` or `tmol/kinematics/compiled/` |
+| Portable math, views and device qualifiers | `tmol/utility/portable/` and `tmol/utility/tensor/` |
+| Registration, streams, allocations and error translation | `tmol/backends/torch/` and `tmol/backends/jax/` |
+| Device launches and shaders | `tmol/backends/cpu/`, `cuda/` and `metal/` |
+| User APIs, array conversion and autodiff | `tmol/` and `tmol_jax/` |
+
+For a new operation, first find its counterpart in the other frontend.
+Define the shape and dtype contract once. Keep the computation with its
+owning module and bind both frontends to it. When extending an existing
+operation, reuse its dispatch and workspace layout.
+
+For [constant per-residue scores](shared_core.md#registering-a-constant-per-residue-type),
+define the value and any configurable options in shared Python code.
+
+For [native score registration](shared_core.md#registering-a-native-score),
+declare the execution family and C++ kernel together in one `TermSpec`
+in `tmol_core/scoring/channels.py`. The builds generate native bindings
+from this registry.
+Reuse the family dispatch for both frontends. Keep public score indices
+and named operators stable. Put a new term's validation, topology and
+table order in shared code.
+
+For bonded terms, bind the table shapes once in `tmol/kernels/score_bonded.hh`.
+Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
+generic bonded terms use `tmol/score/common/bonded.hh` for dispatch, masks,
+channel weights and reduction. Keep parameter lookup and evaluation in the
+term’s `*_pair.hh`. For torsions across a connection, use the path table in
+`tmol/score/common/connection.hh` starting at `FIRST_TORSION_PATH`.
+
+For radial atom pairs, use the [existing parameter layouts](shared_core.md#radial-atom-pairs)
+when possible. Keep the formula and radial derivative together in the
+potential. Share them with any fused optimization. The traversal in
+`tmol/score/common/atom_pair.hh` owns the Cartesian gradients and
+reductions. `tmol/kernels/atom_pair.hh` owns CPU and CUDA launches.
+For [hydrogen bonds](shared_core.md#hydrogen-bonds), reuse the native
+donor and acceptor traversal and base-atom indexing.
+For [water-mediated pairs](shared_core.md#water-mediated-pairs), keep
+water generation and its chain rule separate from the pair potential.
+
+For other tiled block pairs, keep one traversal and select energy, energy
+with derivatives or backward work with `PairEvaluationMode`. Use `BlockPair::load` in
+`tmol/score/common/block_pair.hh` for the shared index layout. Check
+padding before accessing dependent tables. In the Torch adapter an
+`int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects
+zero pairs. Test both shapes because they have the same element count.
+
+Use `count_pair::prepare` once per block pair. Bind both residue views to
+their own storage and pass one tile loader to `tile_evaluate_rot_pair`.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+`evaluate_atom_pairs` for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.
+
+For Torch pair scoring, bind common inputs in
+`tmol/backends/torch/nonbonded_inputs.hh` and reuse `NeighborDispatch` for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an `extern template` declaration.
+
+For Metal kernels, put common inputs in a member shared by the forward and
+backward contexts. Metal does not support class inheritance. Count the
+metadata buffer toward the 31-buffer limit and test both shader entries.
+See `tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh` for an example.
+
+### Backend architecture (`ARCH1`–`ARCH6`)
+
+| ID | Rule |
+| --- | --- |
+| ARCH1 | Keep `tmol_core` independent of Torch and JAX. The installed JAX frontend must run without Torch. |
+| ARCH2 | Shared headers may depend on other portable TMol headers, C++17 and supported third-party math headers. Keep Torch, ATen, XLA FFI and pybind11 types at the adapter boundary. |
+| ARCH3 | Adapters check inputs, borrow views, select the device and stream, bind storage and call shared operations. Keep formulas and traversal in shared code. |
+| ARCH4 | Version the native interface. Catch standard and unknown exceptions before they cross a C or FFI boundary. Preserve the status, error text or failure sentinel expected by the caller. |
+| ARCH5 | Keep internal symbols hidden. Restrict `--use_fast_math` to the opt-in nonbonded CUDA translation units. Use `detail::TuMathTag` to keep exact and fast instantiations distinct at link time. |
+| ARCH6 | Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add [shared tests](shared_core.md#writing-a-shared-test) in `tests/scientific/`. |
+
+### Native kernel rules (`KER1`–`KER8`)
+
+| ID | Rule |
+| --- | --- |
+| KER1 | Start headers with `#pragma once` and include their direct dependencies. Keep helpers in `detail`. Use inline definitions or templates in shared headers. Define exported symbols in a single translation unit per library. |
+| KER2 | Use portable math, `TView` and the existing device qualifiers. Use `if constexpr` for device selection. Guard CUDA syntax and CUDA-only includes with `__CUDACC__` so a host compiler can parse shared headers. |
+| KER3 | Accept the caller's stream and workspace on captured paths. Measure and bind scratch space with the same layout. Avoid allocations, device-wide synchronization and mutable global state during capture. On eager paths, use RAII and transfer ownership exactly once. |
+| KER4 | Validate rank, dtype, dimensions, alignment, device and non-empty pointers before access. Check products, byte counts and alignment rounding before allocation or narrowing. Handle empty work explicitly. Reserve `assert` for internal debug checks. |
+| KER5 | Specify launch bounds for CUDA kernels. For positive `n` and `nt`, use `(n - 1) / nt + 1` to count blocks. Check grid limits, CUDA status codes and launch errors at dispatch. |
+| KER6 | Preserve the documented accumulation precision. Use the caller’s thread pool when available. Give workers disjoint outputs or reduce private sums in a fixed order. Wait for started work before propagating errors, including scheduling failures. |
+| KER7 | Metal floating-point buffers use `float32`. Handle required double precision on the CPU, guard optional buffers, and synchronize the device that did the work when timing. |
+| KER8 | Document shapes, units, strides, padding, sentinels and permitted aliasing at the boundary. Apply FMT3 to C++ and CUDA. Indent Metal templates with two spaces. |
+
+### Checking a native change
+
+Run the focused tests from an editable build. Select the backends available
+on the machine, then run the affected GPU lanes before merging a device change.
+
+```bash
+pre-commit run clang-format --all-files
+python -m pytest -q tests/native tmol/tests/utility/test_cpp_extension.py
+python -m pytest -q tests/core tests/scientific --backend torch-cpu,jax-cpu
+```
+
+The portability tests check that `#pragma once` is the first directive in
+project headers. They compile each host-compatible `tmol/kernels/*.hh`
+independently and a broader set together. CUDA-only headers need NVCC.
+`scripts/check_native_abi.py` checks imported symbols in wheels.
+Runtime tests check ABI versions and frontend isolation. Review ownership,
+exception handling, stream use, precision and capture safety in the code.
+For performance changes, follow the [benchmarking guide](user_guide/benchmarking.md)
+and compare synchronized timings, peak memory and results on matching inputs.
 
 ## Inconsistencies with PyTorch
 

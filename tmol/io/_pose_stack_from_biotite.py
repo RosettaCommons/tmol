@@ -1,47 +1,88 @@
+"""Torch structure I/O: Biotite, Atom37, AtomWorks, file, and sequence pose builders."""
+
+from collections.abc import Mapping, Sequence
 import copy
-from typing import TYPE_CHECKING
+import logging
+from pathlib import Path
+from typing import Any, Literal, Optional, TYPE_CHECKING, Union
 
 import attr
-import torch
-import numpy
-import toolz
 import biotite
 import biotite.structure
-import logging
-import warnings
+import numpy
+import toolz
+import torch
+from tmol._load_ext import _load_bridge
 
-from tmol.types._functional import _validate_args
 from tmol.chemical import ResidueTypeSet
-from tmol.chemical._restypes import BondType as ChemBondType
-from tmol.chemical._bond_orders import _chemical_bond_orders
 from tmol.database import ParameterDatabase
-from tmol.database.chemical import _metal_table, _site_connections
-from tmol.io._atomworks_reader import (
-    INFERRED_POLYMER_BOND,
-    _renumbered_decreasing_chains,
+from tmol.io._canonical import (
+    CanonicalForm,
+    CanonicalOrdering,
+    _default_canonical_ordering,
+    _default_packed_block_types,
 )
-from tmol.io.details._select_from_canonical import _validate_ligand_hydrogens
-from tmol.io._input_termini import (
-    EXPLICIT_TERMINI,
-    _validate_connection_hydrogens,
-    _with_stated_termini,
+from tmol_core.io.methyl_branches import (
+    _ORIENTATION_ROUNDOFF_BOUND,
+    _normalized_methyl_volume,
 )
-from tmol.io._canonical_ordering import _only_coordinates_a_metal, CanonicalOrdering
-from tmol.io._protonation import (
-    PROTONATION_VARIANT,
-    _database_forms,
-    _residues_lacking_hydrogens,
-    _with_atomworks_hydrogens,
+from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+from tmol.io.details._canonical_details import _methyl_type_tables
+from tmol.io.details._missing_atoms import (
+    _apply_h_geometric_completion,
+    _minimize_proton_chis,
+    _optimize_hydrogens,
 )
-from tmol.io._canonical_form import CanonicalForm
-from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
-from tmol.io._build_context import PoseBuildContext
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.utility._biotite_util import _get_all_residue_positions
+from tmol_core.pose.pose_stack import PoseStack
+from tmol.types._functional import _validate_args
 from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
+from tmol_core.io import extended as _extended
+from tmol_core.io import structure_context as _structure_context
+from tmol_core.io import structure_io as _structure_io_shared
+from tmol_core.io.atom37 import (
+    Atom37MappingError,
+    canonical_atom37_coords,
+    atom37_slot_map_for_ordering as _core_atom37_slot_map,
+    has_ambiguous_his_template as _has_ambiguous_his_template,
+    prepare_atom37_biotite_topology as _prepare_atom37_biotite_topology,
+    prepare_atom37_routing as _prepare_atom37_routing,
+    raise_malformed_atom37_triplets,
+    raise_missing_mainchain_coords,
+    validate_atom37_shape,
+)
+from tmol_core.io.atom_array import is_metal as _is_metal
+from tmol_core.io.atomworks_encoding import (  # noqa: F401
+    ATOMWORKS_ATOM37_NAMES,
+    ATOMWORKS_NAME3S,
+    _ATOMWORKS_MAX_PROTEIN_IDX,
+    _ATOMWORKS_MIN_PROTEIN_IDX,
+    atomworks_from_pose_stack as _core_atomworks_from_pose_stack,
+    atomworks_parameter_database,
+    atomworks_restype_map,
+)
+from tmol_core.io.build_context import PoseBuildContext
+from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
+from tmol_core.io.optimize_hydrogens import (
+    format_missing_heavy_atoms_for_pose,
+    format_missing_ligand_atoms_error,
+    format_nan_coords_error,
+    remap_atom_mapping,
+)
+from tmol_core.io.polymer_gaps import filter_disconnected_bonds
+from tmol_core.io.structure_export import (
+    atom_array_from_pose_stack as _core_atom_array_from_pose_stack,
+)
+from tmol_core.io.structure_io import (  # noqa: F401
+    READ_FORMATS,
+    WRITE_FORMATS,
+    StructureFormat,
+    StructureSource,
+    atom_array_from_file,
+    file_from_atom_array,
+    load_sliced_atom_array,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,24 +90,27 @@ if TYPE_CHECKING:
     from tmol.ligand._fragmentation import FragmentedLigandPoseMapping
 
 _MAX_PREPARED_BATCH_SIZES = 4
+_filter_supported_atoms_and_connectivity = (
+    _structure_context._filter_supported_atoms_and_connectivity
+)
+
+
+def __getattr__(name):
+    return getattr(_structure_io_shared, name)
 
 
 def _clone_pose_topology(pose_stack: PoseStack) -> PoseStack:
-    """Clone caller-mutable pose data while retaining shared chemical types."""
     result = pose_stack.clone()
     result.pdb_info = copy.deepcopy(pose_stack.pdb_info)
     result.split_block_mapping = copy.deepcopy(pose_stack.split_block_mapping)
     return result
 
 
-class Atom37MappingError(ValueError):
-    """An AtomArray cannot be routed unambiguously into an Atom37 tensor."""
+# ---- Prepared Atom37 pose topology & builder ----
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class _PreparedAtom37PoseTopology:
-    """Fixed pose layout plus the masks needed to rebuild missing leaf atoms."""
-
     pose_stack: PoseStack
     canonical_atom_mapping: torch.Tensor
     pose_atom_mapping: torch.Tensor
@@ -97,59 +141,37 @@ class _PreparedAtom37PoseTopology:
         atom_occupancy: numpy.ndarray | None = None,
         atom_b_factor: numpy.ndarray | None = None,
     ) -> "_PreparedAtom37PoseTopology":
-        canonical_atom_mapping = canonical_atom_mapping.to(torch.int64)
+        dev = pose_stack.device
+        canonical_atom_mapping = canonical_atom_mapping.to(torch.int64).clone()
         pose_atom_mapping = pose_atom_mapping.to(torch.int64)
-        block_leaf_atom_is_missing = torch.zeros(
-            (
-                pose_stack.n_poses,
-                pose_stack.max_n_blocks,
-                pose_stack.max_n_block_atoms,
-            ),
-            dtype=torch.bool,
-            device=pose_stack.device,
-        )
-        pose_atom_is_missing = torch.zeros(
-            pose_stack.coords.shape[:2], dtype=torch.bool, device=pose_stack.device
-        )
-        # These routes depend only on the prepared topology. Cache them once;
-        # replay must still read atom presence from the current coordinates.
         pose_ind, pose_atom = pose_atom_mapping.unbind(dim=1)
         block_ind = canonical_atom_mapping[:, 1]
         offsets = pose_stack.block_coord_offset64[pose_ind, block_ind]
         block_atom = pose_atom - offsets
         block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
         pbt = pose_stack.packed_block_types
-        # A construction mapping may include this frame's methyl permutation.
-        # Cache the topology's named mapping, never a coordinate-dependent swap.
-        canonical_atom_mapping = canonical_atom_mapping.clone()
-        canonical_atom_mapping[:, 2] = (
-            pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
-                block_type, block_atom
-            ]
-        )
+        can_map = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map
+        canonical_atom_mapping[:, 2] = can_map[block_type, block_atom]
         sibling = pbt.terminal_chi_sibling[block_type, block_atom]
         pose_to_mapping = torch.full(
-            pose_stack.coords.shape[:2], -1, dtype=torch.int64, device=pose_stack.device
+            pose_stack.coords.shape[:2], -1, dtype=torch.int64, device=dev
         )
         pose_to_mapping[pose_ind, pose_atom] = torch.arange(
-            len(canonical_atom_mapping), device=pose_stack.device
+            len(canonical_atom_mapping), device=dev
         )
         sibling_mapping = pose_to_mapping[pose_ind, (offsets + sibling).clamp_min(0)]
-        from tmol.io.details._methyl_branch_construction import _methyl_type_tables
 
         definitions, desired_signs, swaps = _methyl_type_tables(pbt)
         btypes = pose_stack.block_type_ind64
-        safe_btypes = btypes.clamp_min(0)
-        eligible = (btypes >= 0) & (desired_signs[safe_btypes] != 0)
+        eligible = (btypes >= 0) & (desired_signs[btypes.clamp_min(0)] != 0)
         if methyl_branch_is_equivalent is not None:
             eligible = eligible & methyl_branch_is_equivalent
         epi, ebi = torch.nonzero(eligible, as_tuple=True)
-        dev = pose_stack.device
+        empty1 = torch.empty((0,), dtype=torch.int64, device=dev)
         if len(epi):
-            ebt = btypes[epi, ebi]
             def_pose_atoms = (
                 pose_stack.block_coord_offset64[epi, ebi].unsqueeze(-1)
-                + definitions[ebt]
+                + definitions[btypes[epi, ebi]]
             )
             def_map = pose_to_mapping[epi.unsqueeze(-1), def_pose_atoms]
             all_mapped = (def_map >= 0).all(dim=-1)
@@ -157,31 +179,35 @@ class _PreparedAtom37PoseTopology:
             desired_for_blocks = desired_signs[btypes[epi, ebi]]
         else:
             def_map = torch.empty((0, 4), dtype=torch.int64, device=dev)
-            desired_for_blocks = torch.empty((0,), dtype=torch.int64, device=dev)
+            desired_for_blocks = empty1
         if len(epi):
             block_slot = torch.full(btypes.shape, -1, dtype=torch.int64, device=dev)
             block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
             row_slot = block_slot[pose_ind, block_ind]
-            swapped_block_atom = swaps[block_type, block_atom]
-            is_swap_row = (row_slot >= 0) & (swapped_block_atom != block_atom)
-            swap_rows = torch.nonzero(is_swap_row, as_tuple=True)[0]
+            swapped_ba = swaps[block_type, block_atom]
+            swap_rows = torch.nonzero(
+                (row_slot >= 0) & (swapped_ba != block_atom), as_tuple=True
+            )[0]
             swap_block = row_slot[swap_rows]
-            swap_canonical = (
-                pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
-                    block_type[swap_rows], swapped_block_atom[swap_rows]
-                ]
-            )
+            swap_canonical = can_map[block_type[swap_rows], swapped_ba[swap_rows]]
         else:
-            swap_block = torch.empty((0,), dtype=torch.int64, device=dev)
-            swap_rows = torch.empty((0,), dtype=torch.int64, device=dev)
-            swap_canonical = torch.empty((0,), dtype=torch.int64, device=dev)
-        pose_template = _clone_pose_topology(pose_stack)
+            swap_block = swap_rows = swap_canonical = empty1
         return cls(
-            pose_stack=pose_template,
+            pose_stack=_clone_pose_topology(pose_stack),
             canonical_atom_mapping=canonical_atom_mapping,
             pose_atom_mapping=pose_atom_mapping,
-            block_leaf_atom_is_missing=block_leaf_atom_is_missing,
-            pose_atom_is_missing=pose_atom_is_missing,
+            block_leaf_atom_is_missing=torch.zeros(
+                (
+                    pose_stack.n_poses,
+                    pose_stack.max_n_blocks,
+                    pose_stack.max_n_block_atoms,
+                ),
+                dtype=torch.bool,
+                device=dev,
+            ),
+            pose_atom_is_missing=torch.zeros(
+                pose_stack.coords.shape[:2], dtype=torch.bool, device=dev
+            ),
             block_has_missing_atoms=block_has_missing_atoms,
             real_atoms=pose_stack.real_atoms,
             mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
@@ -199,34 +225,37 @@ class _PreparedAtom37PoseTopology:
     def pose_from_canonical(
         self, canonical_coords: torch.Tensor
     ) -> tuple[PoseStack, torch.Tensor]:
-        """Rebind coordinates and rebuild leaf atoms in the prepared pose layout."""
-        mapping = self.canonical_atom_mapping
-        pose_mapping = self.pose_atom_mapping
+
+        mapping, pose_mapping = self.canonical_atom_mapping, self.pose_atom_mapping
         source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
         finite = torch.isfinite(source_coords).all(dim=-1)
-        pose_ind = pose_mapping[:, 0]
-        pose_atom = pose_mapping[:, 1]
+        pose_ind, pose_atom = pose_mapping[:, 0], pose_mapping[:, 1]
         block_ind = mapping[:, 1]
         block_atom = (
             pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
         )
         if len(self.methyl_desired_sign):
-            from tmol.io._methyl_branches import (
-                _ORIENTATION_ROUNDOFF_BOUND,
-                _normalized_methyl_volume,
-            )
-
             defining = source_coords[self.methyl_def_mapping]
             present = torch.isfinite(defining).all(dim=(-1, -2))
             if bool(present.any()):
-                volume = _normalized_methyl_volume(
-                    defining[present].detach().to(torch.float64)
+                # Compute in float64 on CPU when on MPS (MPS lacks float64 support).
+                def_present = defining[present].detach()
+                vol_src = (
+                    def_present.cpu().to(torch.float64)
+                    if def_present.device.type == "mps"
+                    else def_present.to(torch.float64)
                 )
+                volume = _normalized_methyl_volume(vol_src)
                 if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
                     raise ValueError(
                         "Cannot canonically name a planar or numerically unresolved methyl-branch center"
                     )
-                swap_present = volume * self.methyl_desired_sign[present] < 0
+                desired = (
+                    self.methyl_desired_sign[present].cpu()
+                    if def_present.device.type == "mps"
+                    else self.methyl_desired_sign[present]
+                )
+                swap_present = (volume * desired < 0).to(present.device)
                 if bool(swap_present.any()):
                     swapped = torch.zeros_like(present)
                     swapped[present] = swap_present
@@ -239,89 +268,73 @@ class _PreparedAtom37PoseTopology:
                         mapping[:, 0], mapping[:, 1], mapping[:, 2]
                     ]
                     finite = torch.isfinite(source_coords).all(dim=-1)
-        block_leaf_atom_is_missing = self.block_leaf_atom_is_missing.clone()
-        block_leaf_atom_is_missing[
+
+        block_leaf_missing = self.block_leaf_atom_is_missing.clone()
+        block_leaf_missing[
             pose_ind[~finite], block_ind[~finite], block_atom[~finite]
         ] = True
-        pose_atom_is_missing = self.pose_atom_is_missing.clone()
-        pose_atom_is_missing[pose_ind[~finite], pose_atom[~finite]] = True
+        pose_missing = self.pose_atom_is_missing.clone()
+        pose_missing[pose_ind[~finite], pose_atom[~finite]] = True
         coords = torch.zeros_like(self.pose_stack.coords)
         coords[pose_ind[finite], pose_atom[finite]] = source_coords[finite]
 
         pbt = self.pose_stack.packed_block_types
-        from tmol.io.details._build_missing_leaf_atoms import (
-            _apply_h_geometric_completion,
-        )
-        from tmol.io.details.compiled._compiled import _gen_pose_leaf_atoms
-
-        coords = _gen_pose_leaf_atoms(
+        ann = pbt.build_missing_leaf_atom_icoor_ann
+        coords = _load_bridge().leaf_atoms(
             coords,
-            block_leaf_atom_is_missing,
-            pose_atom_is_missing,
-            self.pose_stack.block_coord_offset,
-            self.pose_stack.block_type_ind,
-            self.pose_stack.inter_residue_connections,
-            pbt.n_atoms,
-            pbt.atom_downstream_of_conn,
-            pbt.build_missing_leaf_atom_icoor_ann.anc_uaids,
-            pbt.build_missing_leaf_atom_icoor_ann.geom,
-            pbt.build_missing_leaf_atom_icoor_ann.anc_uaids_backup,
-            pbt.build_missing_leaf_atom_icoor_ann.geom_backup,
-            coords.new_empty((0, 0)),  # no dihedral overrides
+            [
+                block_leaf_missing,
+                pose_missing,
+                self.pose_stack.block_coord_offset,
+                self.pose_stack.block_type_ind,
+                self.pose_stack.inter_residue_connections,
+                pbt.n_atoms,
+                pbt.atom_downstream_of_conn,
+                ann.anc_uaids,
+                ann.geom,
+                ann.anc_uaids_backup,
+                ann.geom_backup,
+                coords.new_empty((0, 0)),
+            ],
         )
         coords = _apply_h_geometric_completion(
             pbt,
             coords,
-            block_leaf_atom_is_missing,
+            block_leaf_missing,
             self.pose_stack.block_coord_offset,
             self.pose_stack.block_type_ind,
             self.pose_stack.inter_residue_connections,
         )
         pose_stack = _clone_pose_topology(self.pose_stack)
         pose_stack.coords = coords
-        # Metadata belongs to the source atom too; the first frame's naming
-        # decision must not become the metadata convention for later frames.
         if (
             self.canonical_atom_occupancy is not None
             or self.canonical_atom_b_factor is not None
         ):
-            source_rows = tuple(mapping.cpu().numpy().T)
+            src_rows = tuple(mapping.cpu().numpy().T)
             pose_rows = tuple(pose_mapping.cpu().numpy().T)
             for name, values in (
                 ("atom_occupancy", self.canonical_atom_occupancy),
                 ("atom_b_factor", self.canonical_atom_b_factor),
             ):
                 if values is not None:
-                    getattr(pose_stack.pdb_info, name)[pose_rows] = values[source_rows]
+                    getattr(pose_stack.pdb_info, name)[pose_rows] = values[src_rows]
         return pose_stack, mapping
 
     def has_missing_nonleaf(self, canonical_coords: torch.Tensor) -> bool:
-        """Return whether replay would require sidechain packing."""
         mapping = self.canonical_atom_mapping
-        source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
-        missing = ~torch.isfinite(source_coords).all(dim=-1)
+        missing = ~torch.isfinite(
+            canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
+        ).all(dim=-1)
         if not bool(torch.any(missing)):
             return False
-
-        # An atom that ends a chi (OE1) is rebuilt from its sibling (NE2), so it
-        # does not need packing as long as the sibling was supplied.
         sibling_present = self.mapped_has_sibling & ~missing[self.mapped_sibling]
         return bool(torch.any(missing & self.mapped_is_nonleaf & ~sibling_present))
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class PreparedAtom37PoseBuilder:
-    """Bind immutable Biotite topology for repeated Atom37 pose construction.
-
-    Calls accept float32 coordinates shaped ``[n_poses, n_tokens, 37, 3]`` on
-    the context's device. The first call for a batch size prepares its fixed
-    pose topology; up to four recently used batch sizes are cached. Inputs with
-    coordinate-dependent atom presence or ambiguous histidine hydrogens use the
-    normal uncached construction path.
-
-    The builder owns a mutable topology cache and is not safe for concurrent
-    calls. Use one builder per calling thread when pose construction overlaps.
-    """
+    """Bind immutable Biotite topology for repeated Atom37 pose construction."""
 
     context: PoseBuildContext
     canonical_template: CanonicalForm
@@ -336,6 +349,29 @@ class PreparedAtom37PoseBuilder:
     _pose_topologies: dict[int, _PreparedAtom37PoseTopology] = attr.ib(
         factory=dict, eq=False, repr=False
     )
+    _mainchain_indices: tuple[torch.Tensor, torch.Tensor] | None = attr.ib(
+        init=False, default=None, eq=False, repr=False
+    )
+
+    def __attrs_post_init__(self):
+        if self.required_mainchain_entries:
+            device = self.canonical_template.coords.device
+            object.__setattr__(
+                self,
+                "_mainchain_indices",
+                (
+                    torch.tensor(
+                        [e[0] for e in self.required_mainchain_entries],
+                        dtype=torch.int64,
+                        device=device,
+                    ),
+                    torch.tensor(
+                        [e[1] for e in self.required_mainchain_entries],
+                        dtype=torch.int64,
+                        device=device,
+                    ),
+                ),
+            )
 
     def __call__(
         self,
@@ -345,39 +381,17 @@ class PreparedAtom37PoseBuilder:
         opt_h_minimize: bool = False,
         backprop_compatible_rebuild: bool = True,
     ) -> PoseStack:
-        """Build a differentiable pose batch.
-
-        Args:
-            atom37_coords: Float32 coordinates shaped
-                ``[n_poses, n_tokens, 37, 3]`` on the context's device.
-            optimize_hydrogens: Optimize the placement of hydrogens the
-                input lacks (default), without flipping ASN/GLN/HIS. False
-                keeps input hydrogens at their input positions and builds
-                missing ones from ideal geometry.
-            opt_h_minimize: With ``optimize_hydrogens``, also minimize the
-                optimized proton chis after packing them.
-            backprop_compatible_rebuild: Optimize hydrogens differentiably,
-                and raise ``ValueError`` if missing atoms require sidechain
-                packing (default). False allows packing to rebuild entire
-                affected sidechains, including observed atoms, without
-                input-coordinate gradients. The input backbone is retained.
-                Terminal-chi oxygens with observed siblings are rebuilt
-                differentiably in either mode.
-
-        Returns:
-            A pose whose coordinates remain differentiable with respect to
-            ``atom37_coords``.
-        """
         canonical_coords = self._canonical_coords(atom37_coords)
+        fallback_kw = dict(
+            optimize_hydrogens=optimize_hydrogens,
+            optH_minimize=opt_h_minimize,
+            backprop_compatible_rebuild=backprop_compatible_rebuild,
+            atom37_coords=atom37_coords,
+            fragment_mapping=self.fragment_mapping,
+        )
         if not self._topology_cache_safe:
             return _pose_stack_from_canonical_form_and_context(
-                self._canonical_form(canonical_coords),
-                self.context,
-                optimize_hydrogens=optimize_hydrogens,
-                optH_minimize=opt_h_minimize,
-                backprop_compatible_rebuild=backprop_compatible_rebuild,
-                atom37_coords=atom37_coords,
-                fragment_mapping=self.fragment_mapping,
+                self._canonical_form(canonical_coords), self.context, **fallback_kw
             )
         n_poses = atom37_coords.shape[0]
         topology = self._pose_topologies.pop(n_poses, None)
@@ -393,54 +407,35 @@ class PreparedAtom37PoseBuilder:
                 fragment_mapping=self.fragment_mapping,
                 return_atom_mapping=True,
             )
-            block_has_missing_atoms = details["block_has_missing_atoms"]
-            if bool(torch.any(block_has_missing_atoms)):
+            missing_blocks = details["block_has_missing_atoms"]
+            if bool(torch.any(missing_blocks)):
                 if not optimize_hydrogens:
                     return pose_stack
                 return _pose_stack_from_canonical_form_and_context(
-                    cf,
-                    self.context,
-                    optimize_hydrogens=optimize_hydrogens,
-                    optH_minimize=opt_h_minimize,
-                    backprop_compatible_rebuild=backprop_compatible_rebuild,
-                    atom37_coords=atom37_coords,
-                    fragment_mapping=self.fragment_mapping,
+                    cf, self.context, **fallback_kw
                 )
             topology = _PreparedAtom37PoseTopology.from_pose(
                 pose_stack,
                 canonical_coords,
                 details["can_atom_mapping"],
                 details["ps_atom_mapping"],
-                block_has_missing_atoms,
+                missing_blocks,
                 cf.methyl_branch_is_equivalent,
                 cf.atom_occupancy,
                 cf.atom_b_factor,
             )
-        else:
-            if topology.has_missing_nonleaf(canonical_coords):
-                self._pose_topologies[n_poses] = topology
-                return _pose_stack_from_canonical_form_and_context(
-                    self._canonical_form(canonical_coords),
-                    self.context,
-                    optimize_hydrogens=optimize_hydrogens,
-                    optH_minimize=opt_h_minimize,
-                    backprop_compatible_rebuild=backprop_compatible_rebuild,
-                    atom37_coords=atom37_coords,
-                    fragment_mapping=self.fragment_mapping,
-                )
-        # a new topology replays too, so every call places hydrogens the same way
+        elif topology.has_missing_nonleaf(canonical_coords):
+            self._pose_topologies[n_poses] = topology
+            return _pose_stack_from_canonical_form_and_context(
+                self._canonical_form(canonical_coords), self.context, **fallback_kw
+            )
+
         pose_stack, source_mapping = topology.pose_from_canonical(canonical_coords)
         if len(self._pose_topologies) >= _MAX_PREPARED_BATCH_SIZES:
             self._pose_topologies.pop(next(iter(self._pose_topologies)))
         self._pose_topologies[n_poses] = topology
 
         if optimize_hydrogens:
-            from tmol.io.details._optimize_hydrogens import (
-                _minimize_proton_chis,
-                _optimize_hydrogens,
-            )
-
-            # no NHQ flips, so the cached topology and atom layout still hold
             if backprop_compatible_rebuild:
                 pose_stack, _ = _optimize_hydrogens(
                     pose_stack,
@@ -448,9 +443,7 @@ class PreparedAtom37PoseBuilder:
                     minimize=opt_h_minimize,
                 )
             else:
-                from tmol.pack._build_missing_sidechains import (
-                    _build_missing_sidechains,
-                )
+                from tmol.pack._pack_rotamers import _build_missing_sidechains
 
                 pose_stack = _build_missing_sidechains(
                     pose_stack,
@@ -471,15 +464,11 @@ class PreparedAtom37PoseBuilder:
                 source_mapping,
                 topology.pose_atom_mapping,
             )
-        # Pose construction validates the initial topology. Check the initial
-        # packed result too, but do not force a CUDA-to-host synchronization on
-        # every replay of an already validated fixed topology.
         if optimize_hydrogens and not topology_was_cached:
             _assert_no_nan_coords(pose_stack, topology.real_atoms)
         return pose_stack
 
     def _canonical_coords(self, atom37_coords: torch.Tensor) -> torch.Tensor:
-        """Overlay one coordinate batch without expanding static topology data."""
         device = self.context.packed_block_types.device
         _validate_atom37_coords(atom37_coords, device)
         if self.max_token_id >= atom37_coords.shape[1]:
@@ -487,166 +476,106 @@ class PreparedAtom37PoseBuilder:
                 f"token_id {self.max_token_id} exceeds atom37_coords token count "
                 f"{atom37_coords.shape[1]}"
             )
-
         n_poses = atom37_coords.shape[0]
         template = self.canonical_template
-        template_n_poses = template.coords.shape[0]
-        if template_n_poses not in (1, n_poses):
+        t_poses = template.coords.shape[0]
+        if t_poses not in (1, n_poses):
             raise ValueError(
-                f"Biotite structure has {template_n_poses} poses but "
-                f"atom37_coords has {n_poses}"
+                f"Biotite structure has {t_poses} poses but atom37_coords has {n_poses}"
             )
-
-        coords = template.coords
         coords = (
-            coords.clone()
-            if template_n_poses == n_poses
-            else coords.expand(n_poses, *coords.shape[1:]).clone()
+            template.coords.clone()
+            if t_poses == n_poses
+            else template.coords.expand(n_poses, *template.coords.shape[1:]).clone()
         )
         source_coords = atom37_coords[:, self.mapped_token_id, self.mapped_slot]
-        _validate_mapped_atom37_triplets(
-            source_coords, self.mapped_token_id, self.mapped_slot
-        )
+        has_inf = torch.isinf(source_coords).any(dim=-1)
+        nan_count = torch.isnan(source_coords).sum(dim=-1)
+        malformed = has_inf | ((nan_count > 0) & (nan_count < 3))
         coords[:, self.mapped_residue, self.mapped_atom] = source_coords
-        _validate_effective_mainchain_coords(coords, self.required_mainchain_entries)
+        if self._mainchain_indices is not None:
+            req_res, req_atom = self._mainchain_indices
+            absent = ~torch.isfinite(coords[:, req_res, req_atom]).all(dim=-1)
+            any_malformed, any_absent = (
+                torch.stack((malformed.any(), absent.any())).cpu().tolist()
+            )
+        else:
+            absent, any_malformed, any_absent = None, bool(malformed.any()), False
+        if any_malformed:
+            raise_malformed_atom37_triplets(
+                malformed, has_inf, (self.mapped_token_id, self.mapped_slot)
+            )
+        if any_absent:
+            raise_missing_mainchain_coords(absent, self.required_mainchain_entries)
         return coords
 
     def _canonical_form(self, coords: torch.Tensor) -> CanonicalForm:
-        """Expand the static canonical topology for an uncached batch size."""
         template = self.canonical_template
         n_poses = coords.shape[0]
-
-        def tensor_for_poses(value):
-            if value is None or value.shape[0] == n_poses:
-                return value
-            return value.expand(n_poses, *value.shape[1:]).clone()
-
-        def array_for_poses(value):
-            if value is None or value.shape[0] == n_poses:
-                return value
-            return numpy.repeat(value, n_poses, axis=0)
-
-        def bonds_for_poses(value):
-            if value is None or template.coords.shape[0] == n_poses:
-                return value
-            bonds = value.repeat(n_poses, 1)
-            bonds[:, 0] = torch.arange(n_poses, device=coords.device).repeat_interleave(
-                value.shape[0]
-            )
-            return bonds
-
-        return CanonicalForm(
-            chain_id=tensor_for_poses(template.chain_id),
-            res_types=tensor_for_poses(template.res_types),
-            coords=coords,
-            res_labels=array_for_poses(template.res_labels),
-            residue_insertion_codes=array_for_poses(template.residue_insertion_codes),
-            chain_labels=array_for_poses(template.chain_labels),
-            atom_occupancy=array_for_poses(template.atom_occupancy),
-            atom_b_factor=array_for_poses(template.atom_b_factor),
-            disulfides=bonds_for_poses(template.disulfides),
-            res_not_connected=tensor_for_poses(template.res_not_connected),
-            cyclic_bonds=bonds_for_poses(template.cyclic_bonds),
-            covalent_bonds=bonds_for_poses(template.covalent_bonds),
-            metal_coordination=bonds_for_poses(template.metal_coordination),
-            residue_annotations=array_for_poses(template.residue_annotations),
-            methyl_branch_is_equivalent=tensor_for_poses(
-                template.methyl_branch_is_equivalent
-            ),
+        same = template.coords.shape[0] == n_poses
+        bond_fields = (
+            "disulfides",
+            "cyclic_bonds",
+            "covalent_bonds",
+            "metal_coordination",
         )
+        fields = {}
+        for f in attr.fields(CanonicalForm):
+            val = getattr(template, f.name)
+            if f.name == "coords":
+                fields[f.name] = coords
+            elif val is None or same:
+                fields[f.name] = val
+            elif f.name in bond_fields:
+                bonds = val.repeat(n_poses, 1)
+                bonds[:, 0] = torch.arange(
+                    n_poses, device=coords.device
+                ).repeat_interleave(val.shape[0])
+                fields[f.name] = bonds
+            elif isinstance(val, torch.Tensor):
+                fields[f.name] = val.expand(n_poses, *val.shape[1:]).clone()
+            else:
+                fields[f.name] = numpy.repeat(val, n_poses, axis=0)
+        return CanonicalForm(**fields)
 
 
 @_validate_args
 def prepare_atom37_pose_builder(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     context: PoseBuildContext,
+    *,
+    unknown_residues: str = "drop",
 ) -> PreparedAtom37PoseBuilder:
     """Prepare a callable for repeatedly binding Atom37 coordinates to topology.
 
-    This is the campaign-oriented counterpart to
-    :func:`pose_stack_from_atom37_and_topology`: immutable residue identity,
-    connectivity, fragmentation, and Atom37 routing are resolved once. Calling
-    the returned builder with a coordinate tensor constructs a differentiable
-    pose while retaining TMol's usual missing-atom behavior. The returned
-    builder keeps finite input hydrogens and, by default, optimizes the missing
-    ones after construction; pass ``optimize_hydrogens=False`` to leave them at
-    ideal geometry.
+    Residue identities and connectivity are resolved once, before binding any
+    coordinates. Pass ``unknown_residues="raise"`` to reject residues absent
+    from the context instead of warning and dropping them.
     """
     device = context.packed_block_types.device
-    fragment_mapping = None
-    if context.fragment_definitions:
-        from tmol.ligand._fragmentation import _expand_fragmented_ligands
-
-        biotite_structure, fragment_mapping = _expand_fragmented_ligands(
-            biotite_structure, context.fragment_definitions
-        )
-
-    biotite_structure = _normalize_input_identifiers(
-        biotite_structure, context.canonical_ordering.name3_aliases
+    topology = _prepare_atom37_biotite_topology(
+        biotite_structure, context, unknown_residues=unknown_residues
     )
-    biotite_structure = _with_input_chemistry_normalized(
-        biotite_structure, _metal_atom_names(co=context.canonical_ordering)
+    canonical_template = _canonical_form_from_host_plan(topology.plan, device)
+    token_id, slot, mapped_res, mapped_at = topology.routing
+    ambiguous_his = _has_ambiguous_his_template(
+        topology.plan, context.canonical_ordering
     )
-    filtered, _ = _filter_supported_atoms_and_connectivity(
-        biotite_structure,
-        context.canonical_ordering,
-        filter_missing_mainchain=False,
-    )
-    canonical_template = canonical_form_from_biotite(
-        filtered,
-        device=device,
-        canonical_ordering=context.canonical_ordering,
-        missing_density_distance_threshold=0.0,
-        _filter_missing_mainchain=False,
-    )
-    atom_residue = _get_all_residue_positions(filtered)
-    valid_mask, valid_atom, valid_residue = _map_atoms_to_canonical(
-        context.canonical_ordering,
-        atom_residue,
-        filtered.res_name,
-        filtered.atom_name,
-        filtered.element,
-    )
-    token_id, slot, mapped_residue, mapped_atom = _atom37_mapping(
-        filtered, valid_mask, valid_residue, valid_atom
-    )
-    mapped_token_id = torch.as_tensor(token_id, device=device)
-    mapped_slot = torch.as_tensor(slot, device=device)
-    mapped_residue = torch.as_tensor(mapped_residue, device=device)
-    mapped_atom = torch.as_tensor(mapped_atom, device=device)
-    his_inds = context.canonical_ordering.his_inds
-    ambiguous_his = False
-    if his_inds.his_co_aa_inds:
-        ambiguous_atom_inds = torch.tensor(
-            [his_inds.his_HN_in_co, his_inds.his_NH_in_co, his_inds.his_NN_in_co],
-            device=device,
-        )
-        is_his = torch.isin(
-            canonical_template.res_types,
-            torch.tensor(his_inds.his_co_aa_inds, device=device),
-        )
-        ambiguous_his = bool(
-            torch.any(
-                is_his.unsqueeze(-1)
-                & torch.isfinite(
-                    canonical_template.coords[:, :, ambiguous_atom_inds]
-                ).all(dim=-1)
-            )
-        )
     return PreparedAtom37PoseBuilder(
         context=context,
         canonical_template=canonical_template,
-        mapped_token_id=mapped_token_id,
-        mapped_slot=mapped_slot,
-        mapped_residue=mapped_residue,
-        mapped_atom=mapped_atom,
+        mapped_token_id=torch.as_tensor(token_id, device=device),
+        mapped_slot=torch.as_tensor(slot, device=device),
+        mapped_residue=torch.as_tensor(mapped_res, device=device),
+        mapped_atom=torch.as_tensor(mapped_at, device=device),
         max_token_id=int(token_id.max()),
-        required_mainchain_entries=_required_mainchain_entries(
-            filtered, context.canonical_ordering
-        ),
-        fragment_mapping=fragment_mapping,
-        topology_cache_safe=not ambiguous_his,
+        required_mainchain_entries=topology.required_mainchain_entries,
+        fragment_mapping=topology.fragment_mapping,
+        topology_cache_safe=not ambiguous_his and not topology.has_metals,
     )
+
+
+# ---- Context & Biotite pose construction ----
 
 
 @_validate_args
@@ -665,140 +594,53 @@ def build_context_from_atom_array(
     strict_ligands: bool = True,
     device: torch.device | None = None,
 ) -> PoseBuildContext:
-    """Build the structure-independent construction context.
+    """Prepare a reusable context for structures with the same chemistry.
 
-    The returned context holds only database/ligand-derived pieces (canonical
-    ordering, residue-type set, packed block types, parameter database); it does
-    not depend on the input structure's coordinates and can be reused across
-    structures sharing the same ligand(s). ``biotite_structure`` is used only to
-    detect and prepare ligands (when ``prepare_ligands=True``).
-
-    Args:
-        biotite_structure: Input AtomArray or AtomArrayStack. Used only for
-            ligand detection/preparation when ``prepare_ligands=True``.
-        device: Target torch device. ``None`` uses PyTorch's default
-            device.
-        param_db: Optional parameter database. When provided, canonical ordering,
-            residue types, and packed block types are built from this database.
-            If prepare_ligands=True, it is extended with ligand data. If None,
-            defaults are used.
-        prepare_ligands: If True, detect and prepare non-standard residues
-            (via ``tmol.ligand``, which uses RDKit for atom typing and
-            residue-type construction).
-        ligand_ph: pH AtomWorks protonates residues lacking hydrogens at before
-            ligands are prepared (default 7.4, only used when
-            prepare_ligands=True).
-        strict_atom_types: If True, unknown ligand atom types raise errors
-            instead of using a fallback element heuristic.
-        strict_ligands: If True (default), raise when a detected ligand cannot
-            be prepared and registered (instead of silently dropping it during
-            pose construction). Pass False to fall back to warn-and-skip. Only
-            used when prepare_ligands=True.
-        ligand_params_files: Optional list of tmol YAML params file paths.
-            Residues defined in these files skip the RDKit/OB pipeline.
-        chem_comp_types: ``{comp_id: type}`` from the input file's
-            ``_chem_comp`` table (see
-            ``tmol.ligand._detect._chem_comp_types_from_cif``), which says whether a
-            residue belongs to a polymer where the file does not number it
-            along a sequence. Only used when prepare_ligands=True.
-        ligand_seed: Fixed RNG seed for the conformer each prepared residue
-            is built from, making preparation reproducible. Only used when
-            prepare_ligands=True.
-        ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;
-            "input" and "names" take the input's names where its hydrogens pair
-            up parent by parent. Only used when prepare_ligands=True.
-
-        ligand_params_output: Optional path for the reusable prepared parameter
-            bundle. Only used when prepare_ligands=True; input normalization is
-            identical to ordinary context construction.
-
-    Returns:
-        PoseBuildContext containing canonical ordering, packed block
-        types, parameter database, and residue type set.
+    The context holds the parameter database, canonical ordering, residue
+    types and packed tables. Set ``prepare_ligands=True`` to include ligands
+    from the input. Reuse the context on the same device and pass its
+    ``parameter_database`` to the score function.
     """
     device = resolve_device(device)
-    _validate_ligand_hydrogens(ligand_hydrogens)
-    # aliased names are resolved before ligand detection, or the residue the
-    #    alias points at would be prepared as a nonstandard one
-    if ligand_params_files and not prepare_ligands:
-        from tmol.ligand import inject_params_files
 
-        param_db = inject_params_files(
-            param_db or ParameterDatabase.get_default(),
-            ligand_params_files,
-            strict_atom_types=strict_atom_types,
-        )
-    chemdb = (param_db or ParameterDatabase.get_default()).chemical
-    biotite_structure = _normalize_input_identifiers(
+    def _prepare_ligands(*args, **kwargs):
+        from tmol.ligand import prepare_ligands as prepare
+
+        return prepare(*args, **kwargs)
+
+    prepared = _structure_context.prepare_structure_context(
         biotite_structure,
-        {alias.name3: alias.read_as for alias in chemdb.name3_aliases},
+        parameter_database=param_db,
+        default_database=ParameterDatabase.get_default,
+        prepare_ligands=prepare_ligands,
+        ligand_ph=ligand_ph,
+        strict_atom_types=strict_atom_types,
+        strict_ligands=strict_ligands,
+        ligand_params_files=ligand_params_files,
+        ligand_params_output=ligand_params_output,
+        chem_comp_types=chem_comp_types,
+        ligand_seed=ligand_seed,
+        ligand_hydrogens=ligand_hydrogens,
+        ligand_preparer=_prepare_ligands,
     )
-    biotite_structure = _with_input_chemistry_normalized(
-        biotite_structure, _metal_atom_names(chemdb=chemdb)
-    )
+    if prepared.use_default_context:
+        return _default_pose_build_context_for(prepared.structure, device)
+    db = prepared.parameter_database
     if prepare_ligands:
-        biotite_structure = _with_input_hydrogens(
-            biotite_structure, ligand_ph, None, chemdb, True
-        )
-    biotite_structure, coordinating_atoms = _without_metal_coordination_bonds(
-        biotite_structure
-    )
-    if prepare_ligands:
-        from tmol.ligand import prepare_ligands as _prepare_ligands
-
-        using_default_database = param_db is None
-        if param_db is None:
-            param_db = ParameterDatabase.get_default()
-
-        # Take the names preparation cut a covalent bond to. A ligand skipped
-        # under strict_ligands=False loses its bonds there, and building the
-        # pose from the original graph would reject the dangling partner the
-        # caller was told would simply be dropped.
-        param_db, co, fragment_definitions, cut_partners = _prepare_ligands(
-            biotite_structure,
-            param_db=param_db,
-            ph=ligand_ph,
-            strict_atom_types=strict_atom_types,
-            params_files=ligand_params_files,
-            params_output=ligand_params_output,
-            strict_ligands=strict_ligands,
-            return_fragment_definitions=True,
-            return_cut_partners=True,
-            chem_comp_types=chem_comp_types,
-            seed=ligand_seed,
-            coordinating_atoms=coordinating_atoms,
-            input_hydrogen_names=ligand_hydrogens != "rebuild",
-        )
-        if (
-            using_default_database
-            and param_db is _paramdb_for_biotite()
-            and not fragment_definitions
-        ):
-            return _default_pose_build_context_for(biotite_structure, device)
-
-        rts = _restype_set_sharing_default(param_db.chemical)
+        co = prepared.canonical_ordering
+        rts = _restype_set_sharing_default(db.chemical)
         pbt = PackedBlockTypes.from_restype_list(
             rts.chem_db, rts, rts.residue_types, device=device
         )
-        return PoseBuildContext(
-            cut_covalent_partners=cut_partners,
-            canonical_ordering=co,
-            packed_block_types=pbt,
-            parameter_database=param_db,
-            restype_set=rts,
-            fragment_definitions=fragment_definitions,
-        )
-
-    if param_db is None:
-        return _default_pose_build_context_for(biotite_structure, device)
-
-    db = param_db
-    co, rts, pbt = _derived_types_for_param_db(db, device)
+    else:
+        co, rts, pbt = _derived_types_for_param_db(db, device)
     return PoseBuildContext(
         canonical_ordering=co,
         packed_block_types=pbt,
         parameter_database=db,
         restype_set=rts,
+        fragment_definitions=prepared.fragment_definitions,
+        cut_covalent_partners=prepared.cut_covalent_partners,
     )
 
 
@@ -817,6 +659,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     context: PoseBuildContext | None = None,
     param_db: ParameterDatabase | None = None,
     *,
+    unknown_residues: str = "drop",
     optimize_hydrogens: bool = True,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
@@ -824,166 +667,47 @@ def pose_stack_from_atom_array(  # noqa: C901
     strict_atom_types: bool = False,
     strict_ligands: bool = True,
     return_context: bool = False,
-    device: torch.device | None = None,
+    device: torch.device | str | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a PoseStack from an AtomArray or AtomArrayStack.
+    """Build a PoseStack from a Biotite AtomArray or AtomArrayStack.
 
-    To score many structures that share the same ligand(s) efficiently, build
-    the (expensive, structure-independent) context once and reuse it::
+    Residues missing from the active ordering are omitted with a warning.
+    Pass ``unknown_residues="raise"`` to reject them, or ``prepare_ligands=True``
+    to prepare ligand parameters before checking the ordering.
 
-        context = build_context_from_atom_array(struct0, device=dev, prepare_ligands=True)
-        for struct in structures:
-            pose_stack = pose_stack_from_atom_array(struct, device=dev, context=context)
+    Use ``return_context=True`` to get the pose and its build context.
+    For another structure with the same chemistry, pass ``context=`` and
+    omit ``param_db``, ``ligand_params_files`` and ``prepare_ligands``.
 
-    Reusing a context skips rebuilding the parameter database, canonical
-    ordering, residue-type set, and packed block types; only the per-structure
-    canonical form is recomputed (see the ``context`` arg).
-
-    Missing non-polymer atoms use prepared conformer geometry and resolved
-    coordinate anchors. If only an attachment's endpoints are resolved, its
-    first declared torsion sample and the next resolved partner atom can orient
-    the missing component. These are starting conformers for scoring/packing,
-    not recovered experimental coordinates. Supplied heavy-atom coordinates
-    stay unchanged; insufficient or degenerate references still raise.
-
-    Args:
-        biotite_structure: A Biotite AtomArray or AtomArrayStack.
-        device: Target PyTorch device. ``None`` follows ``context``,
-            then ``atom37_coords``, and otherwise uses PyTorch's default device.
-        param_db: Optional ParameterDatabase. When provided, conversion and pose
-            construction use this database. If prepare_ligands=True, it is
-            extended with ligand data. Mutually exclusive with ``context``.
-        missing_density_distance_threshold: Distance threshold in Angstroms.
-            Adjacent polymer residues whose connection atoms exceed this distance
-            are disconnected only where topology was inferred. A supplied bond
-            across a gap raises; set to 0 to retain it. Default is 2.4.
-        optimize_hydrogens: Residues the input gives no hydrogens take
-            AtomWorks' protonation state: database residues then get hydrogens
-            built by tmol, other residues those AtomWorks places. When True
-            (default), residues with complete heavy atoms are packed with
-            OptHSampler to optimize hydrogen positions and NHQ flips, while
-            residues with missing heavy atoms are rebuilt with
-            DunbrackChiSampler. When False, preserve finite input hydrogen
-            coordinates and build only missing hydrogens and heavy-atom
-            sidechains. With
-            ``atom37_coords``, nothing is flipped and input hydrogens keep
-            their coordinates; only missing ones are optimized. Generated
-            ligand hydrogens follow ``ligand_hydrogens`` instead.
-        optH_minimize: With ``optimize_hydrogens``, minimize the proton chis
-            in torsion space after packing them, rather than leaving them at
-            the sampled values.
-        backprop_compatible_rebuild: Set when gradients through construction
-            will be used. Hydrogen optimization then rebuilds the atoms it
-            moves differentiably, and missing atoms requiring sidechain
-            packing raise ``ValueError``. When False, packing rebuilds entire
-            affected sidechains, including observed atoms, without their
-            input-coordinate gradients; the input backbone is retained.
-            Terminal-chi oxygens with observed siblings can be rebuilt
-            differentiably in either mode. Defaults to True with
-            ``atom37_coords`` and False otherwise.
-        prepare_ligands: If True, detect and prepare non-standard residues
-            (see ``build_context_from_atom_array`` for details).
-        ligand_ph: pH AtomWorks protonates residues lacking hydrogens at
-            (default 7.4).
-        strict_atom_types: If True, unknown ligand atom types raise errors
-            instead of using a fallback element heuristic.
-        strict_ligands: If True (default), raise when a detected ligand cannot
-            be prepared and registered, instead of silently dropping it. Pass
-            False to warn-and-skip. Only used when prepare_ligands=True.
-        ligand_params_files: Optional list of tmol YAML params file paths.
-        chem_comp_types: ``{comp_id: type}`` from the input file's
-            ``_chem_comp`` table, which says whether a residue belongs to a
-            polymer where the file does not number it along a sequence. Only
-            used when prepare_ligands=True.
-        ligand_seed: Fixed RNG seed for the conformer each prepared residue
-            is built from, making preparation reproducible. Only used when
-            prepare_ligands=True.
-        ligand_hydrogens: Hydrogens of generated ligand types. "input" takes the
-            input's names where its hydrogens pair up with the prepared ones
-            parent by parent, and keeps each input hydrogen at bond length from
-            the parent its name gives it. "names" (default) takes the names but
-            rebuilds every coordinate. "rebuild" names them by parent and
-            rebuilds every coordinate.
-        packer_seed: Seed of the packer that places hydrogens and builds missing
-            side chains; unseeded, it continues torch's global random state.
-        return_context: If True, return ``(pose_stack, PoseBuildContext)``.
-        context: Reusable context from ``build_context_from_atom_array``. It must
-            be on ``device`` and is mutually exclusive with ``param_db``
-            and ``prepare_ligands=True``.
-        atom37_coords: Optional coordinates shaped ``[pose, token, 37, xyz]``.
-            When supplied, mapped coordinates are read from this tensor using
-            the input structure's integer ``token_id`` and ``atom37_slot``
-            annotations. Wholly finite mapped triplets are authoritative;
-            all-NaN mapped triplets are missing and do not fall back to the
-            Biotite coordinates. Unmapped finite Biotite atoms remain context,
-            and absent leaf atoms are completed normally. Partial-NaN or
-            infinite mapped triplets raise :class:`Atom37MappingError`. The
-            resulting pose coordinates remain connected to this tensor for
-            autograd. Geometry-based missing-density and
-            additional-disulfide detection are disabled so topology is fixed.
-        **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
-
-        ligand_params_output: Optional path for the reusable prepared parameter
-            bundle. Only used when prepare_ligands=True; input normalization is
-            identical to ordinary context construction.
-
-    Returns:
-        PoseStack when no optional values requested and return_context is False.
-        ``(PoseStack, PoseBuildContext)`` when return_context is True.
-        ``(PoseStack, dict)`` when optional return values were requested via kwargs.
-        Fragmented poses expose their block mapping as
-        ``pose_stack.split_block_mapping``.
+    Set ``optimize_hydrogens=False`` to skip hydrogen optimization.
+    Missing side chains may still require packing. For differentiable input
+    with a supplied topology, see :func:`tmol.io.pose_stack_from_atom37_and_topology`.
     """
     device = _check_same_device(
         ("device", device),
         ("context", None if context is None else context.packed_block_types.device),
         ("atom37_coords", atom37_coords),
     )
-
-    if context is not None:
-        if param_db is not None or ligand_params_files:
-            raise ValueError(
-                "Pass either context= or param_db=/ligand_params_files, not both; the context "
-                "already carries its parameter database."
-            )
-        if prepare_ligands:
-            raise ValueError(
-                "context= already contains prepared ligands; do not also pass "
-                "prepare_ligands=True."
-            )
-    else:
-        if prepare_ligands and atom37_coords is None:
-            biotite_structure = _with_input_hydrogens(
-                biotite_structure,
-                ligand_ph,
-                None,
-                (param_db or _paramdb_for_biotite()).chemical,
-                kwargs.get("find_additional_metal_coordination", True),
-            )
-        context = build_context_from_atom_array(
-            biotite_structure,
-            device=device,
-            param_db=param_db,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            strict_atom_types=strict_atom_types,
-            strict_ligands=strict_ligands,
-            ligand_params_files=ligand_params_files,
-            chem_comp_types=chem_comp_types,
-            ligand_seed=ligand_seed,
-            ligand_hydrogens=ligand_hydrogens,
-            ligand_params_output=ligand_params_output,
-        )
-    if atom37_coords is None:
-        biotite_structure = _with_input_hydrogens(
-            biotite_structure,
-            ligand_ph,
-            context.canonical_ordering,
-            context.parameter_database.chemical,
-            kwargs.get("find_additional_metal_coordination", True),
-        )
-
+    biotite_structure, context = _structure_context.prepare_pose_input(
+        biotite_structure,
+        context,
+        build_context=build_context_from_atom_array,
+        default_database=ParameterDatabase.get_default,
+        atom37_coords=atom37_coords,
+        find_metal_coordination=kwargs.get("find_additional_metal_coordination", True),
+        device=device,
+        param_db=param_db,
+        prepare_ligands=prepare_ligands,
+        ligand_ph=ligand_ph,
+        strict_atom_types=strict_atom_types,
+        strict_ligands=strict_ligands,
+        ligand_params_files=ligand_params_files,
+        chem_comp_types=chem_comp_types,
+        ligand_seed=ligand_seed,
+        ligand_hydrogens=ligand_hydrogens,
+        ligand_params_output=ligand_params_output,
+    )
     fragment_mapping = None
     if context.fragment_definitions:
         from tmol.ligand._fragmentation import _expand_fragmented_ligands
@@ -991,16 +715,17 @@ def pose_stack_from_atom_array(  # noqa: C901
         biotite_structure, fragment_mapping = _expand_fragmented_ligands(
             biotite_structure, context.fragment_definitions
         )
-
-    # The canonical form is per-structure, so it is always computed here for the
-    # given structure (never carried in the reusable context).
     cf = canonical_form_from_biotite(
         biotite_structure,
         device=device,
         canonical_ordering=context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
         atom37_coords=atom37_coords,
+        unknown_residues=unknown_residues,
         _cut_covalent_partners=context.cut_covalent_partners,
+        _chemical_database=(
+            context.parameter_database.chemical if atom37_coords is not None else None
+        ),
     )
     disconnected = kwargs.pop("res_not_connected", None)
     if disconnected is not None:
@@ -1012,20 +737,13 @@ def pose_stack_from_atom_array(  # noqa: C901
             raise ValueError(
                 "res_not_connected must be a boolean [pose, residue, 2] tensor on the pose device"
             )
-        bonds = cf.covalent_bonds
-        if bonds is not None:
-            ports = context.canonical_ordering.polymer_conn_inds
-            remove = torch.zeros(len(bonds), dtype=torch.bool, device=device)
-            for direction, names in enumerate(
-                (ports.down_atom_for_co_restype, ports.up_atom_for_co_restype)
-            ):
-                lookup = torch.tensor(names, device=device)
-                for column in (1, 3):
-                    pose, residue = bonds[:, 0], bonds[:, column]
-                    remove |= disconnected[pose, residue, direction] & (
-                        bonds[:, column + 1] == lookup[cf.res_types[pose, residue]]
-                    )
-            bonds = bonds[~remove]
+        bonds = filter_disconnected_bonds(
+            context.canonical_ordering,
+            cf.res_types,
+            cf.covalent_bonds,
+            disconnected,
+            as_index=lambda values: torch.as_tensor(values, device=device),
+        )
         cf = attr.evolve(cf, res_not_connected=disconnected, covalent_bonds=bonds)
 
     return _pose_stack_from_canonical_form_and_context(
@@ -1056,75 +774,21 @@ def _pose_stack_from_canonical_form_and_context(
     packer_seed: int | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a pose from a canonical form and a reusable build context.
-
-    This is the single construction path. Every entry point -- canonical
-    amino-acid Atom37 tensors, an Atom37 batch bound to a fixed topology, a
-    parsed CIF/PDB structure -- reduces its input to a
-    :py:class:`~tmol.io.CanonicalForm` plus a
-    :py:class:`~tmol.io.PoseBuildContext` and finishes here. The entry points
-    differ only in how they *derive* those two objects, not in how a pose is
-    built from them.
-
-    The context carries the canonical ordering and packed block types, so
-    noncanonical residues, ligands, and covalent links are handled by the same
-    code as standard amino acids: nothing here inspects an ``AtomArray``.
-    Callers that already hold a canonical form and a context -- notably
-    repeated guidance or search steps over one fixed topology -- should call
-    this directly rather than re-deriving topology per batch.
-
-    Args:
-      cf: Canonical-form tensors describing residue identity and coordinates.
-      context: Structure-independent chemistry resolved once.
-      optimize_hydrogens: Run optH after construction, flipping ASN/GLN/HIS
-        unless ``atom37_coords`` is given, in which case finite input
-        coordinates, hydrogens included, are kept. False preserves finite input
-        hydrogens instead of optimizing them.
-      optH_minimize: Minimize the optimized proton chis after packing them.
-      backprop_compatible_rebuild: The caller will use gradients through
-        construction. optH then rebuilds the atoms it moves differentiably
-        from the input atoms, and a block missing heavy atoms raises a
-        ``ValueError``: the packer that would build them gives its atoms no
-        gradient. When False, optH and any missing heavy atoms are packed
-        together without gradients, as before. ``None`` (default) means True
-        with ``atom37_coords`` and False otherwise.
-      atom37_coords: When supplied, the autograd-tracked source of ``cf``'s
-        coordinates; retained so gradients survive hydrogen rebuilding.
-      fragment_mapping: Mapping produced when fragmented ligands were expanded.
-      return_context: Also return the context used.
-      packer_seed: Seed of the packer, as for ``pose_stack_from_atom_array``.
-
-    Returns:
-      The constructed pose, optionally with atom mappings or the context.
-    """
-    from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
     from tmol.pack import FixedAAChiSampler
-    from tmol.pack._build_missing_sidechains import _atoms_placed_by_samplers
+    from tmol_core.io.optimize_hydrogens import input_packer_atoms_for_context
 
-    # amino-acid side chains a rotamer sampler covers are left for the packer
     samplers = (context._dunbrack_sampler, FixedAAChiSampler())
-
-    def packer_atoms(rt):
-        return _atoms_placed_by_samplers(rt, samplers)
+    packer_atoms = input_packer_atoms_for_context(context)
 
     if atom37_coords is not None:
-        # Both searches are geometric, so leaving either on makes the chemistry
-        # depend on how close the coordinates happen to be -- and, because the
-        # topology is cached, on which frame of a trajectory arrived first.
         kwargs.setdefault("find_additional_disulfides", False)
         kwargs.setdefault("find_additional_cyclic_closures", False)
-
-    caller_requested_atom_mapping = bool(kwargs.get("return_atom_mapping", False))
+    caller_requested_mapping = bool(kwargs.get("return_atom_mapping", False))
     if atom37_coords is not None:
-        # Coordinate rebuilding / hydrogen optimization may return a detached
-        # coordinate tensor. Keep the canonical-to-pose mapping so the finite
-        # input coordinates can be restored afterward without name matching.
         kwargs["return_atom_mapping"] = True
+    return_missing = bool(kwargs.pop("return_block_has_missing_atoms", False))
 
-    return_block_has_missing_atoms = bool(
-        kwargs.pop("return_block_has_missing_atoms", False)
-    )
-    result = _pose_stack_from_canonical_form(
+    pose_stack, opt_return_vals = _pose_stack_from_canonical_form(
         context.canonical_ordering,
         context.packed_block_types,
         *cf,
@@ -1132,35 +796,23 @@ def _pose_stack_from_canonical_form_and_context(
         packer_atoms=packer_atoms,
         **kwargs,
     )
-
-    pose_stack, opt_return_vals = result
     if fragment_mapping is not None:
         from tmol.ligand._fragmentation import _apply_fragment_connections
 
         pose_stack = _apply_fragment_connections(pose_stack, fragment_mapping)
         fragment_mapping = pose_stack.split_block_mapping
-    block_has_missing_atoms = opt_return_vals["block_has_missing_atoms"]
 
-    has_missing_atoms = block_has_missing_atoms is not None and bool(
-        torch.any(block_has_missing_atoms)
-    )
-    if has_missing_atoms:
-        _assert_no_ligand_with_missing_atoms(pose_stack, block_has_missing_atoms)
-
+    block_has_missing = opt_return_vals["block_has_missing_atoms"]
+    has_missing = block_has_missing is not None and bool(torch.any(block_has_missing))
+    if has_missing:
+        _assert_no_ligand_with_missing_atoms(pose_stack, block_has_missing)
     if backprop_compatible_rebuild is None:
         backprop_compatible_rebuild = atom37_coords is not None
-    if backprop_compatible_rebuild and has_missing_atoms:
-        _raise_missing_heavy_atoms_for_backprop(pose_stack, block_has_missing_atoms)
+    if backprop_compatible_rebuild and has_missing:
+        _raise_missing_heavy_atoms_for_backprop(pose_stack, block_has_missing)
 
-    # An NHQ flip moves heavy atoms and may retype a histidine; atom37 inputs
-    # keep their heavy atoms, block types and atom layout as given.
     flip_NHQ = atom37_coords is None
-    # Differentiably: optH packs without gradients, then rebuilds what it
-    # moved from the input atoms.
-    optimized = backprop_compatible_rebuild and optimize_hydrogens
-    if optimized:
-        from tmol.io.details._optimize_hydrogens import _optimize_hydrogens
-
+    if backprop_compatible_rebuild and optimize_hydrogens:
         pose_stack, new_for_old = _optimize_hydrogens(
             pose_stack,
             context._opth_score_function,
@@ -1168,58 +820,46 @@ def _pose_stack_from_canonical_form_and_context(
             minimize=optH_minimize,
             flip_NHQ=flip_NHQ,
         )
-        if new_for_old is not None and "ps_atom_mapping" in opt_return_vals:
-            _remap_atom_mapping(opt_return_vals, new_for_old)
-
-    # Otherwise, as on master: one packing run, without gradients, for optH and
-    # any missing heavy atoms.
-    needs_packing = (
+        remap_atom_mapping(opt_return_vals, new_for_old)
+    elif (
         not backprop_compatible_rebuild
-        and block_has_missing_atoms is not None
-        and (has_missing_atoms or optimize_hydrogens)
-    )
-    if needs_packing:
+        and block_has_missing is not None
+        and (has_missing or optimize_hydrogens)
+    ):
         pose_stack = _pack_after_construction(
             pose_stack,
             context,
-            block_has_missing_atoms,
-            has_missing_atoms,
+            block_has_missing,
+            has_missing,
             optimize_hydrogens=optimize_hydrogens,
             optH_minimize=optH_minimize,
             packer_seed=packer_seed,
             flip_NHQ=flip_NHQ,
         )
 
-    # finite atom37 inputs, hydrogens included, keep their coordinates; a block
-    # whose side chain the packer rebuilt keeps only its non-rebuilt atoms
-    if atom37_coords is not None and (needs_packing or optimized):
+    if atom37_coords is not None:
         pose_stack = _restore_canonical_input_coords(
             pose_stack,
             cf.coords,
             opt_return_vals["can_atom_mapping"],
             opt_return_vals["ps_atom_mapping"],
-            repacked_blocks=block_has_missing_atoms if has_missing_atoms else None,
-            samplers=(
-                *samplers,
-                context._na_sampler if has_missing_atoms else None,
-            ),
+            canonical_res_types=cf.res_types,
+            repacked_blocks=block_has_missing if has_missing else None,
+            samplers=(*samplers, context._na_sampler if has_missing else None),
         )
-    if atom37_coords is not None and not caller_requested_atom_mapping:
-        del opt_return_vals["can_atom_mapping"]
-        del opt_return_vals["ps_atom_mapping"]
+        if not caller_requested_mapping:
+            del opt_return_vals["can_atom_mapping"]
+            del opt_return_vals["ps_atom_mapping"]
 
     if fragment_mapping is not None:
         pose_stack.split_block_mapping = fragment_mapping
     _assert_no_nan_coords(pose_stack)
-
-    # This code tries to faithfully return what the caller expects based on the optional
-    # return values that they requested. Since we override the return_block_has_missing_atoms
-    # bool to True, we cannot just count on the existence or absence of optional returned vals
-    if return_context:
-        return pose_stack, context
-    if len(opt_return_vals) > (0 if return_block_has_missing_atoms else 1):
-        return pose_stack, opt_return_vals
-    return pose_stack
+    return _structure_context.pose_build_result(
+        pose_stack,
+        opt_return_vals,
+        context=context if return_context else None,
+        return_missing=return_missing,
+    )
 
 
 def _pack_after_construction(
@@ -1233,16 +873,13 @@ def _pack_after_construction(
     packer_seed: int | None,
     flip_NHQ: bool,
 ) -> PoseStack:
-    """Master's packing run, without gradients: build missing heavy atoms and,
-    with optimize_hydrogens, optimize hydrogens on the complete residues."""
-    from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+    from tmol.pack._pack_rotamers import _build_missing_sidechains
 
     sfxn = (
         context._packing_score_function
         if has_missing_atoms
         else context._opth_score_function
     )
-    na_sampler = context._na_sampler if has_missing_atoms else None
     if has_missing_atoms:
         logger.info(
             "%i blocks with missing heavy atoms",
@@ -1254,29 +891,14 @@ def _pack_after_construction(
         context._dunbrack_sampler,
         block_has_missing_atoms,
         optimize_hydrogens=optimize_hydrogens,
-        na_sampler=na_sampler,
+        na_sampler=context._na_sampler if has_missing_atoms else None,
         has_missing_atoms=has_missing_atoms,
         seed=packer_seed,
         flip_NHQ=flip_NHQ,
     )
     if optH_minimize and optimize_hydrogens:
-        from tmol.io.details._optimize_hydrogens import _minimize_proton_chis
-
         pose_stack = _minimize_proton_chis(pose_stack, context._opth_score_function)
     return pose_stack
-
-
-def _remap_atom_mapping(opt_return_vals: dict, new_for_old: torch.Tensor) -> None:
-    """Point the atom mapping at the atoms' new indices after optH retyped a
-    histidine; an atom the new tautomer lacks maps nowhere and is dropped."""
-    can = opt_return_vals["can_atom_mapping"]
-    ps = opt_return_vals["ps_atom_mapping"]
-    new = new_for_old[ps[:, 0].long(), ps[:, 1].long()]
-    kept = new >= 0
-    opt_return_vals["can_atom_mapping"] = can[kept]
-    opt_return_vals["ps_atom_mapping"] = torch.stack(
-        (ps[kept, 0], new[kept].to(ps.dtype)), dim=1
-    )
 
 
 def _restore_canonical_input_coords(
@@ -1286,44 +908,32 @@ def _restore_canonical_input_coords(
     pose_atom_mapping: torch.Tensor,
     repacked_blocks: torch.Tensor | None = None,
     samplers: tuple = (),
+    *,
+    canonical_res_types: torch.Tensor | None = None,
 ) -> PoseStack:
-    """Restore finite canonical inputs after coordinate rebuilding or packing.
-
-    TMol's packing pipeline deliberately treats coordinates as values rather
-    than as an autograd graph. Atom37 callers need the reverse behavior: keep
-    rebuilt/optimized coordinates for missing atoms and hydrogens, but route
-    every finite input atom back to the differentiable canonical tensor. The
-    atom mapping returned by pose construction makes this a pair of indexed
-    tensor operations and avoids matching residue or atom names.
-
-    A block in ``repacked_blocks`` ([n_poses, max_n_blocks]) had its side chain
-    rebuilt by ``samplers``, and the rebuilt side chain is one rotamer. Input
-    side-chain atoms of such a block, observed or not, are not restored: mixing
-    them with the rotamer's atoms would give a side chain that belongs to
-    neither. Only the atoms the packer itself copies from the input (those
-    ``_atoms_placed_by_samplers`` does not rebuild) are restored.
-    """
-    canonical_atom_mapping = canonical_atom_mapping.to(torch.int64)
-    pose_atom_mapping = pose_atom_mapping.to(torch.int64)
-    source_coords = canonical_coords[
-        canonical_atom_mapping[:, 0],
-        canonical_atom_mapping[:, 1],
-        canonical_atom_mapping[:, 2],
-    ]
+    if (
+        canonical_res_types is not None
+        and canonical_res_types.shape[1] != 1
+        and bool((canonical_res_types == -1).any())
+    ):
+        order = torch.argsort(
+            (canonical_res_types == -1).to(torch.int8), dim=1, stable=True
+        )
+        canonical_coords = torch.gather(
+            canonical_coords,
+            1,
+            order.unsqueeze(-1).unsqueeze(-1).expand_as(canonical_coords),
+        )
+    can_map = canonical_atom_mapping.to(torch.int64)
+    ps_map = pose_atom_mapping.to(torch.int64)
+    source_coords = canonical_coords[can_map[:, 0], can_map[:, 1], can_map[:, 2]]
     finite = torch.isfinite(source_coords).all(dim=-1)
     if repacked_blocks is not None and bool(torch.any(repacked_blocks)):
         finite = finite & ~_atom_is_rebuilt_by_packer(
-            pose_stack,
-            canonical_atom_mapping,
-            pose_atom_mapping,
-            repacked_blocks,
-            samplers,
+            pose_stack, can_map, ps_map, repacked_blocks, samplers
         )
     coords = pose_stack.coords.clone()
-    coords[
-        pose_atom_mapping[finite, 0],
-        pose_atom_mapping[finite, 1],
-    ] = source_coords[finite]
+    coords[ps_map[finite, 0], ps_map[finite, 1]] = source_coords[finite]
     result = copy.copy(pose_stack)
     result.coords = coords
     return result
@@ -1336,169 +946,179 @@ def _atom_is_rebuilt_by_packer(
     repacked_blocks: torch.Tensor,
     samplers: tuple,
 ) -> torch.Tensor:
-    """For each mapped input atom: was it rebuilt by the packer?"""
-    from tmol.pack._build_missing_sidechains import _atoms_placed_by_samplers
+    from tmol.pack._pack_rotamers import _atoms_placed_by_samplers
+    from tmol_core.pack.input_completion import packer_atom_table
 
     pbt = pose_stack.packed_block_types
-    pose_ind = pose_atom_mapping[:, 0]
-    block_ind = canonical_atom_mapping[:, 1]
+    pose_ind, block_ind = pose_atom_mapping[:, 0], canonical_atom_mapping[:, 1]
     block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
     block_atom = (
         pose_atom_mapping[:, 1] - pose_stack.block_coord_offset64[pose_ind, block_ind]
     )
     repacked = repacked_blocks[pose_ind, block_ind]
-
-    placed = torch.zeros(
-        (pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device=pbt.device
+    types = torch.unique(block_type[repacked]).tolist()
+    table = packer_atom_table(
+        pbt, types, lambda bt: _atoms_placed_by_samplers(bt, samplers)
     )
-    for bt_ind in torch.unique(block_type[repacked]).tolist():
-        rt = pbt.active_block_types[bt_ind]
-        placed[bt_ind, : rt.n_atoms] = torch.from_numpy(
-            _atoms_placed_by_samplers(rt, samplers)
-        ).to(pbt.device)
+    placed = torch.from_numpy(table).to(pbt.device)
     return repacked & placed[block_type.clamp_min(0), block_atom]
 
 
 def _assert_no_ligand_with_missing_atoms(
     pose_stack: PoseStack, block_has_missing_atoms: "torch.Tensor"
 ) -> None:
-    """Reject ligand gaps left unresolved by the coordinate builder.
-
-    Available construction frames have already been used. Polymer rotamer
-    sampling cannot place an unanchored ligand or resolve the remaining gaps.
-    """
-    pbt = pose_stack.packed_block_types
-    block_type_ind = pose_stack.block_type_ind
-    block_coord_offset = pose_stack.block_coord_offset
-    coords = pose_stack.coords
-    pdb_info = getattr(pose_stack, "pdb_info", None)
-
-    flagged = torch.nonzero(block_has_missing_atoms, as_tuple=False).cpu().tolist()
-    bad: list[str] = []
-    for pi, bi in flagged:
-        bt_ind = int(block_type_ind[pi, bi].item())
-        if bt_ind < 0:
-            continue
-        bt = pbt.active_block_types[bt_ind]
-        if bt.properties.polymer.is_polymer:
-            continue  # protein/nucleic — handled by sidechain rebuild
-
-        n_ats = len(bt.atoms)
-        atom_start = int(block_coord_offset[pi, bi].item())
-        block_coords = coords[pi, atom_start : atom_start + n_ats]
-        missing_mask = torch.isnan(block_coords).any(dim=-1)
-        missing_names = [
-            bt.atoms[ai].name
-            for ai in torch.nonzero(missing_mask, as_tuple=False).flatten().tolist()
-        ]
-
-        label = ""
-        if pdb_info is not None and pdb_info.residue_labels is not None:
-            chain = pdb_info.chain_labels[pi, bi]
-            resid = pdb_info.residue_labels[pi, bi]
-            label = f" chain={chain} resid={resid}"
-        bad.append(
-            f"pose={pi} block={bi} bt={bt.name}{label} "
-            f"missing_atoms={missing_names}"
-        )
-
-    if bad:
-        raise RuntimeError(
-            "Ligand (non-polymer) block(s) have missing heavy atoms; "
-            "the available construction frames cannot place them. "
-            "Provide enough resolved anchors or a complete ligand structure "
-            "before calling pose_stack_from_atom_array:\n  " + "\n  ".join(bad)
-        )
+    msg = format_missing_ligand_atoms_error(pose_stack, block_has_missing_atoms)
+    if msg is not None:
+        raise RuntimeError(msg)
 
 
 def _raise_missing_heavy_atoms_for_backprop(
     pose_stack: PoseStack, block_has_missing_atoms: torch.Tensor
 ) -> None:
-    """Reject missing heavy atoms when the caller needs gradients: only the
-    packer can build them, and its coordinates carry no gradient."""
-    pbt = pose_stack.packed_block_types
-    pdb_info = getattr(pose_stack, "pdb_info", None)
-    bad = []
-    for pi, bi in torch.nonzero(block_has_missing_atoms).cpu().tolist():
-        bt_ind = int(pose_stack.block_type_ind[pi, bi])
-        if bt_ind < 0:
-            continue
-        bt = pbt.active_block_types[bt_ind]
-        start = int(pose_stack.block_coord_offset[pi, bi])
-        missing = torch.isnan(pose_stack.coords[pi, start : start + len(bt.atoms)]).any(
-            dim=-1
-        )
-        names = [bt.atoms[a].name for a in torch.nonzero(missing).flatten().tolist()]
-        label = ""
-        if pdb_info is not None and pdb_info.residue_labels is not None:
-            label = (
-                f" chain={pdb_info.chain_labels[pi, bi]}"
-                f" resid={pdb_info.residue_labels[pi, bi]}"
-            )
-        bad.append(f"pose={pi} block={bi} bt={bt.name}{label} missing_atoms={names}")
     raise ValueError(
-        "backprop_compatible_rebuild=True, but block(s) are missing heavy atoms. "
-        "Only rotamer packing can build them, and packed coordinates carry no "
-        "gradient. Supply the missing atoms, or pass "
-        "backprop_compatible_rebuild=False to build them without gradients:\n  "
-        + "\n  ".join(bad[:20])
+        format_missing_heavy_atoms_for_pose(pose_stack, block_has_missing_atoms)
     )
 
 
 def _assert_no_nan_coords(
     pose_stack: PoseStack, real_atoms: torch.Tensor | None = None
 ) -> None:
-    """Raise a descriptive error if any real atom in the PoseStack has NaN coords.
-
-    Reports the offending pose, residue label/chain, block-type name, and atom
-    name so failures in the auto-parsing pipeline (ligand prep, leaf-atom
-    rebuild, sidechain build) can be traced to a specific residue.
-    """
-    coords = pose_stack.coords
     real = pose_stack.real_atoms if real_atoms is None else real_atoms
-    nan_atom_mask = torch.isnan(coords).any(dim=-1) & real
-    if not torch.any(nan_atom_mask):
-        return
+    nan_mask = torch.isnan(pose_stack.coords).any(dim=-1) & real
+    if torch.any(nan_mask):
+        raise RuntimeError(format_nan_coords_error(pose_stack, nan_mask))
 
-    pbt = pose_stack.packed_block_types
-    block_coord_offset = pose_stack.block_coord_offset
-    block_type_ind = pose_stack.block_type_ind
-    pdb_info = getattr(pose_stack, "pdb_info", None)
 
-    bad: list[str] = []
-    nan_idxs = torch.nonzero(nan_atom_mask, as_tuple=False).cpu().tolist()
-    for pi, at_idx in nan_idxs:
-        valid_block_mask = block_type_ind[pi] >= 0
-        valid_block_inds = torch.nonzero(valid_block_mask, as_tuple=False).flatten()
-        offsets = block_coord_offset[pi, valid_block_inds]
-        sel = torch.nonzero(offsets <= at_idx, as_tuple=False).flatten()
-        if sel.numel() == 0:
-            continue
-        bi = int(valid_block_inds[sel[-1]].item())
-        offset_in_block = at_idx - int(block_coord_offset[pi, bi].item())
-        bt = pbt.active_block_types[int(block_type_ind[pi, bi].item())]
-        atom_name = (
-            bt.atoms[offset_in_block].name
-            if 0 <= offset_in_block < len(bt.atoms)
-            else f"#{offset_in_block}"
+# ---- Biotite / Atom37 / AtomWorks / File / Sequence adapters ----
+
+
+def _validate_atom37_coords(
+    atom37_coords: torch.Tensor, torch_device: torch.device
+) -> None:
+    validate_atom37_shape(atom37_coords)
+    if atom37_coords.dtype != torch.float32:
+        raise TypeError(
+            f"atom37_coords must have dtype torch.float32; got {atom37_coords.dtype}"
         )
-        label = ""
-        if pdb_info is not None and pdb_info.residue_labels is not None:
-            chain = pdb_info.chain_labels[pi, bi]
-            resid = pdb_info.residue_labels[pi, bi]
-            label = f" chain={chain} resid={resid}"
-        bad.append(
-            f"pose={pi} block={bi} bt={bt.name}{label} atom={atom_name} "
-            f"(global_atom_idx={at_idx})"
-        )
+    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
 
-    head = bad[:20]
-    tail = f"\n  ... and {len(bad) - 20} more" if len(bad) > 20 else ""
-    raise RuntimeError(
-        "NaN coordinates produced by pose_stack_from_atom_array:\n  "
-        + "\n  ".join(head)
-        + tail
+
+def canonical_form_from_biotite(
+    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
+    missing_density_distance_threshold: float = 2.4,
+    atom37_coords: torch.Tensor | None = None,
+    canonical_ordering: CanonicalOrdering | None = None,
+    *,
+    unknown_residues: str = "drop",
+    device: torch.device | None = None,
+    _filter_missing_mainchain: bool = True,
+    _cut_covalent_partners: frozenset[str] = frozenset(),
+    _chemical_database: Any | None = None,
+) -> CanonicalForm:
+    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
+
+    Pass ``unknown_residues="raise"`` to reject residues absent from
+    ``canonical_ordering`` instead of warning and dropping them.
+
+    The result includes chain and residue indices, connectivity, labels and
+    coordinates in canonical atom order. With ``atom37_coords``, the array
+    defines the topology and its integer ``token_id`` and ``atom37_slot``
+    annotations select coordinates from the tensor.
+    """
+    device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
+    if canonical_ordering is None:
+        canonical_ordering = _default_canonical_ordering()
+    if atom37_coords is not None:
+        _validate_atom37_coords(atom37_coords, device)
+    plan = prepare_canonical_atom_array(
+        biotite_structure,
+        canonical_ordering,
+        missing_density_distance_threshold=missing_density_distance_threshold,
+        filter_missing_mainchain=_filter_missing_mainchain,
+        cut_partners=_cut_covalent_partners,
+        atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
+        chemical_database=_chemical_database,
+        unknown_residues=unknown_residues,
     )
+    coordinates = None
+    if atom37_coords is not None:
+        coordinates = canonical_atom37_coords(plan, canonical_ordering, atom37_coords)
+    return _canonical_form_from_host_plan(plan, device, coordinates)
+
+
+def _canonical_form_from_host_plan(plan, device, coordinates=None):
+    fields = plan.fields.copy()
+    fields["coords"] = (
+        torch.as_tensor(fields["coords"], device=device)
+        if coordinates is None
+        else coordinates
+    )
+    for name in (
+        "chain_id",
+        "res_types",
+        "res_not_connected",
+        "disulfides",
+        "covalent_bonds",
+        "metal_coordination",
+        "protonation_variants",
+        "methyl_branch_is_equivalent",
+    ):
+        if fields[name] is not None:
+            fields[name] = torch.as_tensor(fields[name], device=device)
+    return CanonicalForm(**fields)
+
+
+@_validate_args
+@toolz.functoolz.memoize
+def _packed_block_types_for_biotite_with_metals(
+    device: torch.device,
+) -> PackedBlockTypes:
+    rts = ResidueTypeSet.get_default()
+    return PackedBlockTypes.from_restype_list(
+        rts.chem_db, rts, rts.residue_types, device=device
+    )
+
+
+def _default_pose_build_context_for(
+    structure, device: torch.device
+) -> PoseBuildContext:
+    return _default_pose_build_context(device, bool(_is_metal(structure).any()))
+
+
+def _restype_set_sharing_default(chemical_db) -> ResidueTypeSet:
+    try:
+        return ResidueTypeSet.get_default().extended(chemical_db)
+    except ValueError:
+        return ResidueTypeSet.from_database(chemical_db)
+
+
+@_validate_args
+@toolz.functoolz.memoize
+def _default_pose_build_context(
+    device: torch.device, with_metals: bool
+) -> PoseBuildContext:
+    packed = (
+        _packed_block_types_for_biotite_with_metals
+        if with_metals
+        else _default_packed_block_types
+    )
+    return PoseBuildContext(
+        canonical_ordering=_default_canonical_ordering(),
+        packed_block_types=packed(device),
+        parameter_database=ParameterDatabase.get_default(),
+        restype_set=ResidueTypeSet.get_default(),
+    )
+
+
+def _derived_types_for_param_db(
+    param_db: ParameterDatabase, device: torch.device
+) -> tuple[CanonicalOrdering, ResidueTypeSet, PackedBlockTypes]:
+    co = CanonicalOrdering.from_chemdb(param_db.chemical)
+    rts = _restype_set_sharing_default(param_db.chemical)
+    pbt = PackedBlockTypes.from_restype_list(
+        rts.chem_db, rts, rts.residue_types, device=device
+    )
+    return co, rts, pbt
 
 
 @_validate_args
@@ -1509,1986 +1129,360 @@ def atom_array_from_pose_stack(
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    """Convert a PoseStack to an AtomArray or AtomArrayStack.
+    """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack.
 
-    Args:
-        pose_stack: Pose stack to convert.
-        canonical_ordering: Canonical ordering used for conversion. Provide the ordering that
-            was used when ligands or custom residue types are present. By
-            default it is built from the pose's own chemical database when
-            the pose holds types outside the standard ordering.
-        merge_fragments: Restore fragmented ligands to their original residue
-            identity. Set to False to keep fragment residues separate.
-        include_virtual_atoms: Also write virtual atoms, such as a metal's
-            site virtuals. A metal split out of a component is then left as
-            its own residue, which its virtuals belong to; otherwise it is put
-            back in the component it came from.
-
-    Returns:
-        Biotite AtomArray for single-pose or AtomArrayStack for multi-pose,
-        with every bond the poses' residue types and connections declare:
-        bond orders within residues, and chemical bonds between them, metal
-        coordination typed COORDINATION.
+    By default, reassemble fragmented ligands and omit virtual atoms.
+    Set ``merge_fragments=False`` to inspect individual fragments, or
+    ``include_virtual_atoms=True`` to retain virtual sites.
     """
-    if canonical_ordering is None:
-        canonical_ordering = _canonical_ordering_for_pose_stack(pose_stack)
-    cf = _canonical_form_from_pose_stack(canonical_ordering, pose_stack)
-    structure, block_for_atom = _biotite_from_canonical_form_impl(
-        cf, canonical_ordering, include_virtual_atoms
-    )
-    structure.bonds = _bonds_from_pose_stack(pose_stack, structure, block_for_atom)
-    if "is_polymer" not in structure.get_annotation_categories():
-        # absent input residue annotations, is_polymer follows each block type
-        block_is_polymer = numpy.array(
-            [
-                bt.properties.polymer.is_polymer
-                for bt in pose_stack.packed_block_types.active_block_types
-            ]
-        )[pose_stack.block_type_ind[0].cpu().numpy()]
-        structure.set_annotation("is_polymer", block_is_polymer[block_for_atom])
-    if not include_virtual_atoms and cf.metal_origins is not None:
-        structure = _with_metals_rejoined(
-            structure, block_for_atom, cf.metal_origins[0]
-        )
-    sbm = getattr(pose_stack, "split_block_mapping", None)
-    if merge_fragments and sbm is not None and sbm.entries:
-        from tmol.ligand._fragmentation import recombine_fragmented_ligands
-
-        structure = recombine_fragmented_ligands(structure, pose_stack)
-    return _renumbered_for_cif(structure)
-
-
-def _canonical_ordering_for_pose_stack(pose_stack: PoseStack) -> CanonicalOrdering:
-    """Default Biotite ordering, or one built from the pose's own chemical database.
-
-    Generated ligand and custom residue types are absent from the default
-    ordering, but the pose's packed block types carry the database they came from.
-    """
-    co = _canonical_ordering_for_biotite()
-    known = set(co.restype_io_equiv_classes)
-    block_types = pose_stack.packed_block_types.active_block_types
-    if all(bt.io_equiv_class in known for bt in block_types):
-        return co
-    return CanonicalOrdering.from_chemdb(pose_stack.packed_block_types.chem_db)
-
-
-def _with_metals_rejoined(structure, block_for_atom, origins):
-    """Put each split-out metal back in the component it came from."""
-    block_for_atom = numpy.asarray(block_for_atom)
-    after = {}
-    for block in numpy.flatnonzero([o is not None for o in origins]):
-        res_id, ins_code, res_name, atom_name = origins[block]
-        metal = numpy.flatnonzero(block_for_atom == block)
-        if len(metal) != 1:
-            continue
-        metal = int(metal[0])
-        component = numpy.flatnonzero(
-            (structure.chain_id == structure.chain_id[metal])
-            & (structure.res_id == res_id)
-            & (structure.ins_code == ins_code)
-            & (structure.res_name == res_name)
-        )
-        if not len(component):
-            continue
-        structure.res_id[metal] = res_id
-        structure.res_name[metal] = res_name
-        structure.atom_name[metal] = atom_name
-        structure.ins_code[metal] = ins_code
-        structure.hetero[metal] = structure.hetero[component[0]]
-        after[metal] = int(component[-1])
-        # within a residue CIF has no coordination order; the split retypes them
-        bonds = structure.bonds.as_array()
-        inside = ((bonds[:, 0] == metal) & numpy.isin(bonds[:, 1], component)) | (
-            (bonds[:, 1] == metal) & numpy.isin(bonds[:, 0], component)
-        )
-        bonds[inside, 2] = biotite.structure.BondType.SINGLE
-        structure.bonds = biotite.structure.BondList(structure.array_length(), bonds)
-    if not after:
-        return structure
-    order = []
-    for i in range(structure.array_length()):
-        if i in after:
-            continue
-        order.append(i)
-        order += [m for m, last in after.items() if last == i]
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        return structure[:, order]
-    return structure[order]
-
-
-def _bonds_from_pose_stack(pose_stack, structure, block_for_atom):
-    """The bond table of an exported structure, from the pose's residue types, which
-    every pose of the stack must share; bonds to atoms left out are dropped."""
-    block_types = pose_stack.block_type_ind64
-    connections = pose_stack.inter_residue_connections64
-    if not (
-        torch.equal(block_types, block_types[:1].expand_as(block_types))
-        and torch.equal(connections, connections[:1].expand_as(connections))
-    ):
-        raise ValueError(
-            "poses with different residue types or connections cannot share "
-            "one bond table"
-        )
-    pbt = pose_stack.packed_block_types
-    bt_for_block = block_types[0].tolist()
-    irc = connections[0].tolist()
-    index = {
-        (int(block), str(name)): i
-        for i, (block, name) in enumerate(zip(block_for_atom, structure.atom_name))
-    }
-
-    sites_for_type = {}
-
-    def metal_bond(bt, bt_ind, conn):
-        if bt_ind not in sites_for_type:
-            sites_for_type[bt_ind] = frozenset(_site_connections(bt))
-        return bt.connections[conn].name in sites_for_type[bt_ind]
-
-    orders_for_type = {}
-    bonds = []
-    for block, bt_ind in enumerate(bt_for_block):
-        if bt_ind < 0:
-            continue
-        bt = pbt.active_block_types[bt_ind]
-        if bt_ind not in orders_for_type:
-            # Only the first block of each type needs this; there are two dozen
-            # types behind hundreds of blocks.
-            orders_for_type[bt_ind] = _chemical_bond_orders(bt, pbt.chem_db)
-        for key, order in orders_for_type[bt_ind].items():
-            a, b = tuple(key)
-            i, j = index.get((block, a)), index.get((block, b))
-            if i is not None and j is not None:
-                bonds.append((i, j, order))
-        for conn, (partner, partner_conn) in enumerate(irc[block]):
-            if partner < 0 or (partner, partner_conn) <= (block, conn):
-                continue
-            other = pbt.active_block_types[bt_for_block[partner]]
-            i = index.get((block, bt.connections[conn].atom))
-            j = index.get((partner, other.connections[partner_conn].atom))
-            if i is None or j is None:
-                continue
-            if metal_bond(bt, bt_ind, conn) or metal_bond(
-                other, bt_for_block[partner], partner_conn
-            ):
-                bonds.append((i, j, "COORDINATION"))
-            else:
-                order = ChemBondType(bt.connection_bond_types[conn]).name
-                bonds.append((i, j, "SINGLE" if order == "AROMATIC" else order))
-
-    bond_array = numpy.array(
-        [
-            (i, j, int(getattr(biotite.structure.BondType, order)))
-            for i, j, order in bonds
-        ],
-        dtype=numpy.int64,
-    ).reshape(-1, 3)
-    return biotite.structure.BondList(structure.array_length(), bond_array)
-
-
-def _map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
-    """Map Biotite atom names to canonical ordering indices.
-
-    Returns (valid_atom_mask, valid_atom_inds, valid_res_inds).
-    """
-
-    atom_inds = []
-    valid = []
-    unmapped = set()
-    destinations = set()
-    for i, (resname, atname) in enumerate(zip(res_names, atom_names)):
-        mapping = co.restypes_atom_index_mapping.get(resname, {})
-        idx = mapping.get(atname, -1)
-        atom_inds.append(idx)
-        valid.append(idx >= 0)
-        if idx >= 0:
-            destination = (int(atom_res_inds[i]), idx)
-            if destination in destinations:
-                raise ValueError(
-                    f"Multiple input atoms map to canonical atom {idx} of "
-                    f"{resname} at residue index {destination[0]} ({atname}). "
-                    "Resolve alternate locations and preserve residue identifiers "
-                    "and insertion codes before constructing a pose."
-                )
-            destinations.add(destination)
-        if idx < 0 and str(elements[i]).strip().upper() not in ("H", "D"):
-            unmapped.add((int(atom_res_inds[i]), str(resname), str(atname)))
-
-    if unmapped:
-        details = ", ".join(
-            f"{resname} at residue index {res}: {name}"
-            for res, resname, name in sorted(unmapped)
-        )
-        raise ValueError(
-            "Heavy atoms are absent from the selected chemical definitions: "
-            f"{details}. Supply a matching chemical definition or correct the "
-            "input atom names; these atoms cannot be silently discarded."
-        )
-
-    valid_atom_mask = numpy.array(valid, dtype=bool)
-    atom_inds_arr = numpy.array(atom_inds, dtype=numpy.int64)
-    return (
-        valid_atom_mask,
-        atom_inds_arr[valid_atom_mask],
-        atom_res_inds[valid_atom_mask],
+    return _core_atom_array_from_pose_stack(
+        pose_stack,
+        canonical_ordering=canonical_ordering,
+        merge_fragments=merge_fragments,
+        include_virtual_atoms=include_virtual_atoms,
     )
 
 
-def _renumbered_for_cif(structure):
-    """Renumber, with a warning, the chains biotite's CIF round trip cannot carry.
-
-    biotite reads a label_seq_id of -1 as missing, and atomworks rejects numbering
-    that decreases within a chain: the first is shifted to start at 1, the second 1..N.
-    """
-    template = _template_array(structure)
-    res_id, ins_code, decreasing = _renumbered_decreasing_chains(template)
-    reasons = dict.fromkeys(decreasing, "numbering that decreases within a chain")
-    for chain in dict.fromkeys(template.chain_id.tolist()):
-        in_chain = template.chain_id == chain
-        if chain not in reasons and (res_id[in_chain] == -1).any():
-            reasons[chain] = "a residue id of -1"
-            res_id[in_chain] += 1 - res_id[in_chain].min()
-    for chain, reason in reasons.items():
-        warnings.warn(
-            f"Renumbering chain {chain} of the output AtomArray: biotite's CIF "
-            f"writer does not support {reason}"
-        )
-    if not reasons:
-        return structure
-    structure = structure.copy()
-    structure.res_id = res_id
-    structure.ins_code = ins_code
-    return structure
-
-
-def _metal_coordination_bond_mask(structure):
-    """Which bond rows are metal coordination: typed COORDINATION (CIF metalc), or from
-    a metal to another residue (PDB CONECT)."""
-    bonds = structure.bonds.as_array()
-    if not len(bonds):
-        return bonds, numpy.zeros(0, dtype=bool)
-    template = _template_array(structure)
-    is_metal = _is_metal(template)
-    residue = biotite.structure.get_residue_positions(
-        template, numpy.arange(template.array_length())
-    )
-    crosses = residue[bonds[:, 0]] != residue[bonds[:, 1]]
-    coordination = (bonds[:, 2] == biotite.structure.BondType.COORDINATION) | (
-        crosses & (is_metal[bonds[:, 0]] | is_metal[bonds[:, 1]])
-    )
-    return bonds, coordination
-
-
-def _without_metal_coordination_bonds(structure):
-    """(structure without its metal coordination bonds, which ligand preparation does
-    not read, {residue name: its atoms with a declared metal bond})."""
-    if structure.bonds is None:
-        return structure, {}
-    bonds, coordination = _metal_coordination_bond_mask(structure)
-    if not coordination.any():
-        return structure, {}
-    template = _template_array(structure)
-    is_metal = _is_metal(template)
-    bound = {}
-    for i in bonds[coordination, :2].ravel():
-        if not is_metal[i]:
-            bound.setdefault(str(template.res_name[i]), set()).add(
-                str(template.atom_name[i])
-            )
-    structure = structure.copy()
-    structure.bonds = biotite.structure.BondList(
-        template.array_length(), bonds[~coordination]
-    )
-    return structure, {name: frozenset(atoms) for name, atoms in bound.items()}
-
-
-def _metal_atom_names(chemdb=None, co=None):
-    """The metal atom of each ion residue class, by name3."""
-    if chemdb is not None:
-        return {
-            r.io_equiv_class: r.metal_sites[0].metal_atom
-            for r in chemdb.residues
-            if r.metal_sites
-        }
-    out = {}
-    for ion in _metal_table()["ions"]:
-        names = co.restypes_ordered_atom_names.get(ion["name3"])
-        if names:
-            virtual = co.restypes_virtual_atoms.get(ion["name3"], frozenset())
-            out[ion["name3"]] = next(n for n in names if n and n not in virtual)
-    return out
-
-
-def _chelated_metals(template, metal_atom):
-    """{atom: (ion, atom name)} for resolved supported metals bonded only to N/O/S of a
-    component that stays one organic molecule without them (a heme's Fe, not a cluster).
-    """
-    ion_for_element = {}
-    for ion in _metal_table()["ions"]:
-        element = ion["element"].upper()
-        ion_for_element.setdefault((element, 0), ion["name3"])
-        ion_for_element[element, ion["oxidation_state"]] = ion["name3"]
-    elements = numpy.char.upper(template.element.astype(str))
-    charge = getattr(template, "charge", numpy.zeros(len(template), dtype=int))
-    starts = biotite.structure.get_residue_starts(template, add_exclusive_stop=True)
-    bonds = template.bonds
-    moved = {}
-    for start, stop in zip(starts[:-1], starts[1:]):
-        if stop - start < 2:
-            continue
-        members = set(range(start, stop))
-        metals = [i for i in members if (elements[i], 0) in ion_for_element]
-        rest = members - set(metals)
-        if not metals or "C" not in elements[list(rest)]:
-            continue
-        # bonds to other residues are ordinary coordination; within, only N/O/S
-        partners = {i: set(bonds.get_bonds(i)[0].tolist()) & rest for i in metals}
-        if not all(partners.values()):
-            continue
-        if not all(
-            elements[j] in ("N", "O", "S") for p in partners.values() for j in p
-        ):
-            continue
-        # the remainder must be one molecule
-        seen, stack = set(), [min(rest)]
-        while stack:
-            i = stack.pop()
-            if i in seen:
-                continue
-            seen.add(i)
-            stack.extend(j for j in bonds.get_bonds(i)[0].tolist() if j in rest)
-        if seen != rest:
-            continue
-        for i in metals:
-            name3 = ion_for_element.get((elements[i], int(charge[i])))
-            if name3 in metal_atom and numpy.isfinite(template.coord[i]).all():
-                moved[i] = (name3, metal_atom[name3])
-    return moved
-
-
-# per atom: "res_id<TAB>ins_code<TAB>res_name<TAB>atom_name" of the component
-#    a split-out metal came from; empty elsewhere
-METAL_ORIGIN = "tmol_metal_origin"
-
-# input annotations a pose keeps per residue and writes back on export
-RESIDUE_ANNOTATIONS = ("hetero", "is_polymer", "chain_type")
-
-
-def _residue_annotations(structure):
-    """Per residue, the input's RESIDUE_ANNOTATIONS as one structured array."""
-    names = [
-        name
-        for name in RESIDUE_ANNOTATIONS
-        if name in structure.get_annotation_categories()
-    ]
-    if not names:
-        return None
-    starts = biotite.structure.get_residue_starts(structure)
-    values = [structure.get_annotation(name)[starts] for name in names]
-    # object strings, so poses from different inputs share one dtype
-    values = [v.astype(object) if v.dtype.kind in "US" else v for v in values]
-    return numpy.rec.fromarrays(values, names=names).view(numpy.ndarray)
-
-
-def _metal_origins(structure):
-    """Per residue, (res label, ins code, res name, atom name) a metal came from."""
-    if METAL_ORIGIN not in structure.get_annotation_categories():
-        return None
-    starts = biotite.structure.get_residue_starts(structure)
-    out = numpy.full(len(starts), None, dtype=object)
-    for r, value in enumerate(structure.get_annotation(METAL_ORIGIN)[starts]):
-        if value:
-            res_id, ins, name, atom = str(value).split("\t")
-            out[r] = (int(res_id), ins, name, atom)
-    return out if any(o is not None for o in out) else None
-
-
-def _with_peptide_tautomers(structure):
-    """Rewrite an inter-residue C=N link whose C carries a single-bonded, uncharged
-    terminal O/S as the amide (C=X, hydrogens on X dropped), as 1MRO's GL3 reads."""
-    template = _template_array(structure)
-    if template.bonds is None or template.array_length() == 0:
-        return structure
-    bonds = template.bonds.as_array()
-    elements = numpy.char.upper(template.element.astype(str))
-    residue = biotite.structure.get_residue_positions(
-        template, numpy.arange(template.array_length())
-    )
-    double = bonds[:, 2] == biotite.structure.BondType.DOUBLE
-    charge = (
-        template.charge
-        if "charge" in template.get_annotation_categories()
-        else numpy.zeros(template.array_length(), dtype=int)
-    )
-    rewrites, dropped = [], set()
-    for a, b, _ in bonds[double & (residue[bonds[:, 0]] != residue[bonds[:, 1]])]:
-        carbon, nitrogen = (a, b) if elements[a] == "C" else (b, a)
-        if elements[carbon] != "C" or elements[nitrogen] != "N":
-            continue
-        for x, order in zip(*template.bonds.get_bonds(carbon)):
-            if (
-                elements[x] not in ("O", "S")
-                or order != biotite.structure.BondType.SINGLE
-                or charge[x] != 0
-            ):
-                continue
-            partners = template.bonds.get_bonds(x)[0]
-            hydrogens = [h for h in partners if elements[h] in ("H", "D")]
-            if len(partners) - len(hydrogens) == 1:
-                rewrites.append((carbon, nitrogen, x))
-                dropped.update(hydrogens)
-                break
-    if not rewrites:
-        return structure
-    orders = {}
-    for carbon, nitrogen, x in rewrites:
-        orders[frozenset((carbon, nitrogen))] = biotite.structure.BondType.SINGLE
-        orders[frozenset((carbon, x))] = biotite.structure.BondType.DOUBLE
-    for row in bonds:
-        order = orders.get(frozenset((int(row[0]), int(row[1]))))
-        if order is not None:
-            row[2] = order
-    structure = structure.copy()
-    structure.bonds = biotite.structure.BondList(template.array_length(), bonds)
-    keep = numpy.ones(template.array_length(), dtype=bool)
-    keep[list(dropped)] = False
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        return structure[:, keep]
-    return structure[keep]
-
-
-def _with_input_chemistry_normalized(structure, metal_atom):
-    """Input chemistry as tmol models it: amide peptide links, chelated metals split."""
-    from tmol.io.details._methyl_branch_construction import (
-        _annotate_methyl_source_equivalence,
-    )
-
-    structure = _annotate_methyl_source_equivalence(structure)
-    return _with_chelated_metals_split(_with_peptide_tautomers(structure), metal_atom)
-
-
-def _with_chelated_metals_split(structure, metal_atom):
-    """Move each chelated metal into an ion residue of its own, bonded by coordination;
-    METAL_ORIGIN keeps where it sat, for export to put it back."""
-    template = _template_array(structure)
-    if template.bonds is None:
-        return structure
-    moved = _chelated_metals(template, metal_atom)
-    if not moved:
-        return structure
-    starts = biotite.structure.get_residue_starts(template, add_exclusive_stop=True)
-    structure = structure.copy()
-    template = _template_array(structure)
-    bonds = template.bonds.as_array()
-    touches = numpy.isin(bonds[:, 0], list(moved)) | numpy.isin(
-        bonds[:, 1], list(moved)
-    )
-    bonds[touches, 2] = biotite.structure.BondType.COORDINATION
-    bond_list = biotite.structure.BondList(template.array_length(), bonds)
-
-    next_id = {}
-    for chain in numpy.unique(structure.chain_id):
-        next_id[chain] = int(structure.res_id[structure.chain_id == chain].max()) + 1
-    origin = numpy.full(template.array_length(), "", dtype=object)
-    if METAL_ORIGIN in structure.get_annotation_categories():
-        origin[:] = structure.get_annotation(METAL_ORIGIN)
-    for i, (name3, atom_name) in sorted(moved.items()):
-        origin[i] = "\t".join(
-            str(a[i])
-            for a in (
-                structure.res_id,
-                structure.ins_code,
-                structure.res_name,
-                structure.atom_name,
-            )
-        )
-        chain = structure.chain_id[i]
-        structure.res_name[i] = name3
-        structure.atom_name[i] = atom_name
-        structure.res_id[i] = next_id[chain]
-        next_id[chain] += 1
-        structure.hetero[i] = True
-    structure.bonds = bond_list
-    structure.set_annotation(METAL_ORIGIN, origin.astype(str))
-    # each ion follows the component it came from, so residues stay contiguous
-    order, components = [], set()
-    for start, stop in zip(starts[:-1], starts[1:]):
-        members = range(start, stop)
-        order += [i for i in members if i not in moved]
-        order += [i for i in members if i in moved]
-        kept = [i for i in members if i not in moved]
-        if kept and len(kept) < len(members):
-            components.add(str(template.res_name[kept[0]]))
-    registry = getattr(structure, "_custom_ccd_registry", None)
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        structure = structure[:, order]
-    else:
-        structure = structure[order]
-    if registry:
-        structure._custom_ccd_registry = _without_chelated_metals(
-            registry, components, _ion_elements(metal_atom)
-        )
-    return structure
-
-
-def _ion_elements(metal_atom):
-    """Elements of the ions a chelated metal can become."""
-    return {
-        ion["element"].upper()
-        for ion in _metal_table()["ions"]
-        if ion["name3"] in metal_atom
-    }
-
-
-def _without_chelated_metals(registry, components, elements):
-    """Component templates as their split residues are: no metal, and no declared
-    stereo on its partners (a heme pyrrole N is planar without it)."""
-    out = dict(registry)
-    for name in components:
-        template = registry.get(name)
-        if template is None:
-            continue
-        is_metal = numpy.isin(
-            numpy.char.upper(template.element.astype(str)), list(elements)
-        )
-        if not is_metal.any():
-            continue
-        template = template.copy()
-        if "stereo" in template.get_annotation_categories():
-            for i in numpy.flatnonzero(is_metal):
-                for j in template.bonds.get_bonds(i)[0]:
-                    template.stereo[j] = "N"
-        out[name] = template[~is_metal]
-    return out
-
-
-def _with_metal_coordination_typed(structure):
-    """Type every metal coordination bond COORDINATION, however it was read."""
-    if structure.bonds is None:
-        return structure
-    bonds, coordination = _metal_coordination_bond_mask(structure)
-    untyped = coordination & (bonds[:, 2] != biotite.structure.BondType.COORDINATION)
-    if not untyped.any():
-        return structure
-    structure = structure.copy()
-    bonds = bonds.copy()
-    bonds[untyped, 2] = biotite.structure.BondType.COORDINATION
-    structure.bonds = biotite.structure.BondList(
-        _template_array(structure).array_length(), bonds
-    )
-    return structure
-
-
-def _metal_coordination_from_biotite(
-    array, atom_res_inds, valid_atom_mask, valid_atom_inds
-):
-    """(metal, -1, donor, donor atom) for each declared metal bond.
-
-    The site is left for detection to choose.
-    """
-    if array.bonds is None:
-        return numpy.zeros((0, 4), dtype=numpy.int64)
-    bonds = array.bonds.as_array()
-    declared = bonds[bonds[:, 2] == biotite.structure.BondType.COORDINATION]
-    if not len(declared):
-        return numpy.zeros((0, 4), dtype=numpy.int64)
-    atom_canonical_ind = numpy.full(array.array_length(), -1, dtype=numpy.int64)
-    atom_canonical_ind[valid_atom_mask] = valid_atom_inds
-    is_metal = _is_metal(array)
-    rows = []
-    for atom1, atom2, _ in declared:
-        if is_metal[atom2] and not is_metal[atom1]:
-            atom1, atom2 = atom2, atom1
-        if not is_metal[atom1] or is_metal[atom2]:
-            continue
-        metal, donor = int(atom_res_inds[atom1]), int(atom_res_inds[atom2])
-        donor_atom = int(atom_canonical_ind[atom2])
-        if metal == donor or donor_atom < 0:
-            continue
-        rows.append((metal, -1, donor, donor_atom))
-    return numpy.array(sorted(set(rows)), dtype=numpy.int64).reshape(-1, 4)
-
-
-def _template_array(structure):
-    """The single AtomArray whose bond table describes every model."""
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        return structure[0]
-    return structure
-
-
-def _bonds_for_poses(bonds, n_poses, torch_device):
-    """Prefix each bond row with its pose index."""
-    if bonds is None:
-        return None
-    if bonds.shape[0] == 0:
-        return torch.zeros(
-            (0, bonds.shape[1] + 1), dtype=torch.int64, device=torch_device
-        )
-    repeated = numpy.tile(bonds, (n_poses, 1))
-    pose_column = numpy.repeat(numpy.arange(n_poses), bonds.shape[0])
-    return torch.tensor(
-        numpy.column_stack((pose_column, repeated)),
-        dtype=torch.int64,
-        device=torch_device,
-    )
-
-
-def _covalent_bonds_from_biotite(
-    array, co, atom_res_inds, restype_for_res, valid_atom_mask, valid_atom_inds
-):
-    """Declared cross-residue bonds, including nonsequential polymer links.
-
-    Disulfides use the dedicated variant-selection channel, preserving declared
-    bonds even when the sulfur coordinates are unresolved or far apart.
-    """
-    if array.bonds is None:
-        return numpy.zeros((0, 4), dtype=numpy.int64), None, numpy.zeros(0, dtype=bool)
-
-    atom_canonical_ind = numpy.full(array.array_length(), -1, dtype=numpy.int64)
-    atom_canonical_ind[valid_atom_mask] = valid_atom_inds
-
-    cys_classes = frozenset(co.cys_inds.cys_co_aa_inds)
-    sg_atom = co.cys_inds.sg_atom_for_co_cys
-
-    tags = (
-        array.get_annotation(INFERRED_POLYMER_BOND)
-        if INFERRED_POLYMER_BOND in array.get_annotation_categories()
-        else numpy.full(array.array_length(), "", dtype=object)
-    )
-    found = []
-    disulfides = []
-    for atom1, atom2, order in array.bonds.as_array():
-        # A metal's bonds are retyped COORDINATION upstream. They are not
-        # covalent attachments, and declaring one asks for a residue type that
-        # describes an ion bonded through a named connection. The sibling scan
-        # below skips them for the same reason.
-        if order == biotite.structure.BondType.COORDINATION:
-            continue
-        res1, res2 = int(atom_res_inds[atom1]), int(atom_res_inds[atom2])
-        if res1 == res2:
-            continue
-        canonical1 = int(atom_canonical_ind[atom1])
-        canonical2 = int(atom_canonical_ind[atom2])
-        if canonical1 < 0 or canonical2 < 0:
-            continue
-        restype1, restype2 = restype_for_res[res1], restype_for_res[res2]
-        if (
-            canonical1 == sg_atom
-            and canonical2 == sg_atom
-            and restype1 in cys_classes
-            and restype2 in cys_classes
-        ):
-            disulfides.append(tuple(sorted((res1, res2))))
-            continue
-        if res1 > res2:
-            res1, canonical1, res2, canonical2 = res2, canonical2, res1, canonical1
-        inferred = bool(tags[atom1]) and tags[atom1] == tags[atom2]
-        found.append((res1, canonical1, res2, canonical2, inferred))
-
-    found = numpy.array(sorted(set(found)), dtype=numpy.int64).reshape(-1, 5)
-    return (
-        found[:, :4],
-        numpy.array(sorted(set(disulfides)), dtype=numpy.int64).reshape(-1, 2),
-        found[:, 4].astype(bool),
-    )
-
-
-def _res_names_for_structure(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-):
-    if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-        return biotite_structure[0].res_name
-    return biotite_structure.res_name
-
-
-def _validate_filtered_covalent_partners(
-    array, co, atom_res, valid_res, res_names, cut_partners=frozenset()
-):
-    """Allow sequential backbone gaps, but not a dangling chemical partner.
-
-    This runs only when a non-water residue is removed. Complete structures
-    and ordinary water filtering need no extra bond-table scan.
-
-    An unrecognized residue has no type to name its connection atoms, so the
-    retained side alone decides whether the lost bond was an ordinary polymer
-    link.
-    """
-    if array.bonds is None:
-        return
-    # A residue whose covalent bond ligand preparation already cut, because the
-    # caller passed strict_ligands=False, is a partner it was told to drop.
-    removed = (
-        ~valid_res & (res_names != "HOH") & ~numpy.isin(res_names, list(cut_partners))
-    )
-    if not numpy.any(removed):
-        return
-    bonds = array.bonds.as_array()
-    if not len(bonds):
-        return
-    ends = atom_res[bonds[:, :2]]
-    crosses = (removed[ends[:, 0]] & valid_res[ends[:, 1]]) | (
-        removed[ends[:, 1]] & valid_res[ends[:, 0]]
-    )
-    type_indices = {name: i for i, name in enumerate(co.restype_io_equiv_classes)}
-    connections = co.polymer_conn_inds
-    for first, second, order in bonds[crosses]:
-        if order == biotite.structure.BondType.COORDINATION:
-            continue
-        first_res, second_res = atom_res[[first, second]]
-        # Orient the candidate in input residue order, preserving insertion codes.
-        if first_res > second_res:
-            first, second = second, first
-            first_res, second_res = second_res, first_res
-        first_name, second_name = array.res_name[[first, second]]
-        first_type = type_indices.get(first_name)
-        second_type = type_indices.get(second_name)
-
-        def fills(index, res_type, res_name, role):
-            """Whether this side's bonded atom is its own polymer connection atom.
-
-            A residue discarded for being unrecognized has no type to answer
-            with, and places no constraint.
-            """
-            if res_type is None:
-                return True
-            atom = co.restypes_atom_index_mapping[res_name].get(
-                array.atom_name[index], -1
-            )
-            return atom >= 0 and atom == role[res_type]
-
-        up = connections.up_atom_for_co_restype
-        down = connections.down_atom_for_co_restype
-        if (
-            second_res == first_res + 1
-            and array.chain_id[first] == array.chain_id[second]
-            and (
-                (
-                    fills(first, first_type, first_name, up)
-                    and fills(second, second_type, second_name, down)
-                )
-                or (
-                    # Reordering an explicitly numbered chain does not turn
-                    # an ordinary gap into a cyclic/crosslinked attachment.
-                    # Require the source sequence direction; a backward link
-                    # in forward residue order still closes a cycle.
-                    fills(first, first_type, first_name, down)
-                    and fills(second, second_type, second_name, up)
-                    and (array.res_id[first], array.ins_code[first])
-                    > (array.res_id[second], array.ins_code[second])
-                )
-            )
-        ):
-            continue
-
-        def label(index):
-            return (
-                f"{array.res_name[index]} {array.chain_id[index]}:"
-                f"{array.res_id[index]}{array.ins_code[index]}"
-                f"/{array.atom_name[index]}"
-            )
-
-        raise ValueError(
-            "Cannot discard an incomplete or unsupported residue while retaining "
-            "its covalent partner: declared bond "
-            f"{label(first)} -- {label(second)} would be lost. "
-            "Supply the required backbone coordinates/chemical definition, or "
-            "explicitly select a complete covalent component before construction."
-        )
-
-
-def _filter_supported_atoms_and_connectivity(  # noqa: C901
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    co: CanonicalOrdering,
+def pose_stack_from_file(
+    source: StructureSource,
+    file_format: Optional[StructureFormat] = None,
     *,
-    filter_missing_mainchain: bool = True,
-    cut_partners: frozenset[str] = frozenset(),
-):
-    biotite_residues = biotite.structure.get_residues(biotite_structure)[1]
-    to_remove = {"HOH"}
-    known_residue_names = set(co.restype_io_equiv_classes)
-    for i_3lc in biotite_residues:
-        if i_3lc in to_remove:
-            continue
-        if i_3lc not in known_residue_names:
-            logger.warning("Unrecognized 3lc %s", i_3lc)
-            to_remove.add(i_3lc)
+    model: int = 1,
+    assembly_id: Optional[str] = None,
+    residue_start: Optional[int] = None,
+    residue_end: Optional[int] = None,
+    device: Optional[torch.device | str] = None,
+    **kwargs,
+) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, object]:
+    """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
 
-    res_names = _res_names_for_structure(biotite_structure)
-    biotite_residue_starts = biotite.structure.get_residue_starts(biotite_structure)
-    valid_res = numpy.array([name not in to_remove for name in res_names], dtype=bool)[
-        biotite_residue_starts
-    ]
-
-    # Filter residues missing mainchain atoms required for rotamer building.
-    # Only atoms present in every variant count as required, so an atom a terminus
-    # patch removes (the DNA 5' phosphate) does not disqualify the residue.
-    # Residues with no mainchain definition (non-polymer) are skipped.
-    n_missing_mainchain = 0
-    if filter_missing_mainchain:
-        atom_names = biotite_structure.atom_name
-        if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-            coords = biotite_structure.coord  # (n_poses, n_atoms, 3)
-        else:
-            coords = biotite_structure.coord[numpy.newaxis, :]  # (1, n_atoms, 3)
-        residue_ends = numpy.append(
-            biotite_residue_starts[1:], biotite_structure.array_length()
-        )
-        for i in range(len(valid_res)):
-            if not valid_res[i]:
-                continue
-            start, end = biotite_residue_starts[i], residue_ends[i]
-            res_name3 = biotite_structure.res_name[start]
-            required = co.restypes_required_mainchain_atoms.get(res_name3)
-            if not required:
-                continue
-            mapping = co.restypes_atom_index_mapping[res_name3]
-            resolved = numpy.isfinite(coords[:, start:end, :]).all(axis=(0, 2))
-            present = {
-                mapping[name]
-                for name in atom_names[start:end][resolved]
-                if name in mapping
-            }
-            missing = {name for name in required if mapping[name] not in present}
-            if missing:
-                logger.warning(
-                    "Residue %s %s %d is missing mainchain atoms %s; skipping",
-                    biotite_structure.chain_id[start],
-                    res_name3,
-                    biotite_structure.res_id[start],
-                    sorted(missing),
-                )
-                valid_res[i] = False
-                n_missing_mainchain += 1
-    if n_missing_mainchain and not valid_res.any():
-        # 1A1D: a CA-only trace leaves no residue with its mainchain
-        raise ValueError(
-            f"No residue remains: {n_missing_mainchain} polymer residues lack "
-            "mainchain atoms (a CA-only or P-only trace model?) and were dropped. "
-            "A PoseStack needs resolved backbones; rebuild them first or pass "
-            "complete coordinates."
-        )
-
-    atom_res = _get_all_residue_positions(biotite_structure)
-    _validate_filtered_covalent_partners(
-        _template_array(biotite_structure),
-        co,
-        atom_res,
-        valid_res,
-        biotite_residues,
-        cut_partners,
-    )
-    valid_atoms = valid_res[atom_res]
-
-    # A kept residue whose neighbor was dropped has an unknown connection on
-    # that side; the ends of the kept set are termini, so they are marked after
-    # filtering
-    lower = numpy.roll(valid_res, 1)[valid_res]
-    upper = numpy.roll(valid_res, -1)[valid_res]
-    if lower.size:
-        lower[0] = True
-        upper[-1] = True
-    not_connected = numpy.invert(numpy.column_stack((lower, upper)))
-
-    if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-        biotite_structure = biotite_structure[:, valid_atoms]
-    else:
-        biotite_structure = biotite_structure[valid_atoms]
-
-    return biotite_structure, not_connected
-
-
-def _break_polymer_gaps(
-    not_connected, bonds, inferred, coords, restypes, chain_id, co, threshold
-):
-    """Break inferred polymer links across gaps; reject contradictory supplied bonds.
-
-    Use connection atoms rather than side-chain contacts. A connection within
-    the cutoff in any pose (or unresolved) retains the shared topology.
-    Unknown bond provenance is treated as supplied, never silently discarded.
+    Pass a path, text or stream. Use ``model`` to select a PDB or CIF model,
+    ``assembly_id`` for a CIF assembly, or ``residue_start`` and
+    ``residue_end`` for a zero-based slice with an exclusive end.
+    Other keywords go to :func:`tmol.pose_stack_from_atom_array`.
     """
-    ports = co.polymer_conn_inds
-    up = numpy.asarray(ports.up_atom_for_co_restype)[restypes]
-    down = numpy.asarray(ports.down_atom_for_co_restype)[restypes]
-    coords = coords.cpu().numpy()
-    pair = numpy.arange(len(restypes) - 1)
-
-    def linked(a, b):
-        distance = coords[:, pair, a[:-1]] - coords[:, pair + 1, b[1:]]
-        distance = numpy.linalg.norm(distance, axis=-1)
-        return (a[:-1] >= 0) & (b[1:] >= 0) & ~(distance > threshold).all(axis=0)
-
-    polymer = (up >= 0) | (down >= 0)
-    gap = (chain_id[:-1] == chain_id[1:]) & polymer[:-1] & polymer[1:]
-    gap &= ~linked(up, down) & ~linked(down, up)
-    first, a, second, b = bonds.T
-    joined = ((a == up[first]) & (b == down[second])) | (
-        (a == down[first]) & (b == up[second])
-    )
-    adjacent = (second == first + 1) & (chain_id[first] == chain_id[second]) & joined
-    distance = numpy.linalg.norm(coords[:, first, a] - coords[:, second, b], axis=-1)
-    across = adjacent & (distance > threshold).all(axis=0)
-    # A graph-specified orientation takes precedence over incidental contacts
-    # between the opposite pair of ports (e.g. N1--C2 instead of C1--N2).
-    gap[first[adjacent]] = True
-    gap[first[adjacent & ~across]] = False
-    if numpy.any(across & ~inferred):
-        row = numpy.flatnonzero(across & ~inferred)[0]
-        raise ValueError(
-            "Declared polymer bond crosses a geometry gap between residue indices "
-            f"{first[row]} and {second[row]} (cutoff {threshold:g} Angstrom). "
-            "Correct the supplied connectivity/coordinates, or set "
-            "missing_density_distance_threshold=0 to retain the declared topology."
-        )
-    not_connected[:-1, 1] |= gap
-    not_connected[1:, 0] |= gap
-    return bonds[~across]
-
-
-def _orient_polymer_gap_flags(not_connected, chain_id, restypes, bonds, co):
-    """Translate input-neighbor gap flags to chemical down/up on reversed chains.
-
-    Declared adjacent polymer bonds establish direction. Non-polymer links and
-    cyclic closures do not vote; mixed directions have no single chain ordering.
-    """
-    if not len(bonds) or not numpy.any(not_connected):
-        return
-    first, a, second, b = bonds.T
-    conn = co.polymer_conn_inds
-    up = numpy.asarray(conn.up_atom_for_co_restype)[restypes]
-    down = numpy.asarray(conn.down_atom_for_co_restype)[restypes]
-    adjacent = (second == first + 1) & (chain_id[first] == chain_id[second])
-    forward = adjacent & (a == up[first]) & (b == down[second])
-    reverse = adjacent & (a == down[first]) & (b == up[second])
-    for chain in numpy.unique(chain_id[first[reverse]]):
-        if not numpy.any(forward & (chain_id[first] == chain)):
-            members = chain_id == chain
-            not_connected[members] = not_connected[members, ::-1]
-
-
-def _extract_residue_metadata(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    not_connected,
-):
-    biotite_residue_starts = biotite.structure.get_residue_starts(biotite_structure)
-
-    # Residue labels are not chain identities. Biotite's get_chain_starts also
-    # splits whenever res_id decreases, turning a reversed chain into one chain
-    # per residue. Work at residue granularity and retain explicit symmetry IDs.
-    # Author chain labels can be shared by a polymer and separate ligand
-    # entities. That must not hide the polymer's terminal boundary.
-    keys = ["chain_id"]
-    if "entity_id" in biotite_structure.get_annotation_categories():
-        keys.append("entity_id")
-    if "sym_id" in biotite_structure.get_annotation_categories():
-        keys.append("sym_id")
-    boundaries = numpy.zeros(max(0, len(biotite_residue_starts) - 1), dtype=bool)
-    for key in keys:
-        values = biotite_structure.get_annotation(key)[biotite_residue_starts]
-        boundaries |= values[1:] != values[:-1]
-    biotite_chain_id_for_res = numpy.cumsum(numpy.r_[0, boundaries])[
-        : len(biotite_residue_starts)
-    ]
-
-    if len(biotite_chain_id_for_res) > 1:
-        res_is_disconnected_from_neighbor = (
-            biotite_chain_id_for_res[1:] != biotite_chain_id_for_res[:-1]
-        )
-        not_connected[1:, 0] &= ~res_is_disconnected_from_neighbor
-        not_connected[:-1, 1] &= ~res_is_disconnected_from_neighbor
-
-    biotite_chain_labels = biotite_structure.chain_id[biotite_residue_starts]
-    biotite_insertion_codes = biotite_structure.ins_code[biotite_residue_starts]
-    biotite_residue_labels, biotite_residues = biotite.structure.get_residues(
-        biotite_structure
-    )
-    return (
-        biotite_chain_id_for_res,
-        biotite_chain_labels,
-        biotite_insertion_codes,
-        biotite_residue_labels,
-        biotite_residues,
-    )
-
-
-def _populate_canonical_coords(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    torch_device: torch.device,
-    co: CanonicalOrdering,
-    biotite_residues,
-    valid_atom_mask,
-    valid_res_inds,
-    valid_atom_inds,
-):
-    n_poses = 1
-    if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-        n_poses = biotite_structure.coord.shape[0]
-
-    tmol_coords = torch.full(
-        (n_poses, len(biotite_residues), co.max_n_canonical_atoms, 3),
-        numpy.nan,
-        dtype=torch.float32,
-        device=torch_device,
-    )
-    biotite_coords = torch.as_tensor(biotite_structure.coord, device=torch_device)
-    if biotite_coords.ndim == 2:
-        biotite_coords = biotite_coords.unsqueeze(0)
-    tmol_coords[:, valid_res_inds, valid_atom_inds] = biotite_coords[:, valid_atom_mask]
-    return tmol_coords, n_poses
-
-
-def _populate_optional_atom_metadata(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    n_poses: int,
-    n_residues: int,
-    max_n_canonical_atoms: int,
-    valid_res_inds,
-    valid_atom_inds,
-    valid_atom_mask,
-):
-    biotite_b_factors = None
-    biotite_occupancy = None
-
-    if hasattr(biotite_structure, "b_factor"):
-        b_factor = numpy.asarray(biotite_structure.b_factor)
-        biotite_b_factors = numpy.full(
-            (n_poses, n_residues, max_n_canonical_atoms),
-            DEFAULT_ATOM_B_FACTOR,
-            dtype=numpy.float32,
-        )
-        if n_poses == 1 or b_factor.ndim == 1:
-            biotite_b_factors[:, valid_res_inds, valid_atom_inds] = b_factor[
-                valid_atom_mask
-            ]
-        else:
-            for pose_ind in range(n_poses):
-                biotite_b_factors[pose_ind, valid_res_inds, valid_atom_inds] = b_factor[
-                    pose_ind
-                ][valid_atom_mask]
-
-    if hasattr(biotite_structure, "occupancy"):
-        occupancy = numpy.asarray(biotite_structure.occupancy)
-        biotite_occupancy = numpy.full(
-            (n_poses, n_residues, max_n_canonical_atoms),
-            DEFAULT_ATOM_OCCUPANCY,
-            dtype=numpy.float32,
-        )
-        if n_poses == 1 or occupancy.ndim == 1:
-            biotite_occupancy[:, valid_res_inds, valid_atom_inds] = occupancy[
-                valid_atom_mask
-            ]
-        else:
-            for pose_ind in range(n_poses):
-                biotite_occupancy[pose_ind, valid_res_inds, valid_atom_inds] = (
-                    occupancy[pose_ind][valid_atom_mask]
-                )
-    return biotite_b_factors, biotite_occupancy
-
-
-def _validate_atom37_coords(
-    atom37_coords: torch.Tensor, torch_device: torch.device
-) -> None:
-    """Validate the tensor contract shared by direct and prepared adapters."""
-    if atom37_coords.ndim != 4 or atom37_coords.shape[-2:] != (37, 3):
-        raise ValueError(
-            "atom37_coords must have shape [n_poses, n_tokens, 37, 3]; "
-            f"got {tuple(atom37_coords.shape)}"
-        )
-    if atom37_coords.dtype != torch.float32:
-        raise TypeError(
-            "atom37_coords must have dtype torch.float32; " f"got {atom37_coords.dtype}"
-        )
-    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
-
-
-def _validate_mapped_atom37_triplets(
-    source_coords: torch.Tensor,
-    mapped_token_id: torch.Tensor,
-    mapped_slot: torch.Tensor,
-) -> None:
-    """Reject mapped triplets that are neither wholly finite nor all-NaN."""
-    has_infinity = torch.isinf(source_coords).any(dim=-1)
-    nan_count = torch.isnan(source_coords).sum(dim=-1)
-    partial_nan = (nan_count > 0) & (nan_count < 3)
-    malformed = has_infinity | partial_nan
-    if not bool(torch.any(malformed)):
-        return
-
-    details = []
-    for pose, mapped_atom in (
-        torch.nonzero(malformed, as_tuple=False).cpu().tolist()[:20]
-    ):
-        reason = (
-            "contains infinity" if has_infinity[pose, mapped_atom] else "partial NaN"
-        )
-        details.append(
-            f"pose={pose} token_id={int(mapped_token_id[mapped_atom])} "
-            f"atom37_slot={int(mapped_slot[mapped_atom])} ({reason})"
-        )
-    count = int(torch.count_nonzero(malformed))
-    tail = f"; ... and {count - 20} more" if count > 20 else ""
-    raise Atom37MappingError(
-        "Malformed mapped Atom37 coordinate triplet(s): "
-        + "; ".join(details)
-        + tail
-        + ". Each mapped triplet must be wholly finite or exactly "
-        "[NaN, NaN, NaN] for a missing atom."
-    )
-
-
-def _required_mainchain_entries(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    co: CanonicalOrdering,
-) -> tuple[tuple[int, int, str], ...]:
-    """Describe canonical mainchain atoms required for pose construction."""
-    starts = biotite.structure.get_residue_starts(biotite_structure)
-    residue_names = biotite.structure.get_residues(biotite_structure)[1]
-    entries = []
-    for residue, (start, residue_name) in enumerate(zip(starts, residue_names)):
-        required = co.restypes_required_mainchain_atoms.get(residue_name)
-        if required is None:
-            required = ()
-        mapping = co.restypes_atom_index_mapping[residue_name]
-        label = (
-            f"{residue_name} {biotite_structure.chain_id[start]}:"
-            f"{biotite_structure.res_id[start]}"
-            f"{biotite_structure.ins_code[start]}"
-        )
-        entries.extend(
-            (residue, mapping[atom_name], f"{label}/{atom_name}")
-            for atom_name in required
-        )
-    return tuple(entries)
-
-
-def _validate_effective_mainchain_coords(
-    canonical_coords: torch.Tensor,
-    required_mainchain_entries: tuple[tuple[int, int, str], ...],
-) -> None:
-    """Require every pose's effective mainchain coordinates to be finite."""
-    if not required_mainchain_entries:
-        return
-
-    # Gather every (pose, entry) at once. Testing one entry at a time costs a
-    # device synchronization each, which otherwise dominates repeated replay.
-    device = canonical_coords.device
-    residues = torch.tensor(
-        [entry[0] for entry in required_mainchain_entries],
-        dtype=torch.int64,
+    return _structure_io_shared.pose_stack_from_file(
+        source,
+        file_format,
+        model=model,
+        assembly_id=assembly_id,
+        residue_start=residue_start,
+        residue_end=residue_end,
         device=device,
-    )
-    atoms = torch.tensor(
-        [entry[1] for entry in required_mainchain_entries],
-        dtype=torch.int64,
-        device=device,
-    )
-    absent = ~torch.isfinite(canonical_coords[:, residues, atoms]).all(dim=-1)
-    if not bool(absent.any()):
-        return
-
-    # Entry-major, pose-ascending: the order the per-entry loop reported.
-    missing = [
-        f"pose={pose} residue={required_mainchain_entries[entry][2]}"
-        for entry, pose in torch.nonzero(absent.t(), as_tuple=False).cpu().tolist()
-    ]
-
-    head = missing[:20]
-    tail = f"; ... and {len(missing) - 20} more" if len(missing) > 20 else ""
-    raise Atom37MappingError(
-        "Required mainchain coordinates are missing from both usable "
-        "Atom37/Biotite coordinate sources: "
-        + "; ".join(head)
-        + tail
-        + ". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "
-        "atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "
-        "are missing and never fall back to the reference."
+        _backend="torch",
+        **kwargs,
     )
 
 
-def _atom37_mapping(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    valid_atom_mask: numpy.ndarray,
-    valid_res_inds: numpy.ndarray,
-    valid_atom_inds: numpy.ndarray,
-    max_n_tokens: int | None = None,
-) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray]:
-    """Validate and return source/target indices for Atom37 routing."""
-    categories = set(biotite_structure.get_annotation_categories())
-    missing = {"token_id", "atom37_slot"} - categories
-    if missing:
-        raise Atom37MappingError(
-            "atom37 coordinate routing requires integer Biotite annotation(s): "
-            + ", ".join(sorted(missing))
-        )
-
-    token_id = numpy.asarray(biotite_structure.token_id)
-    slot = numpy.asarray(biotite_structure.atom37_slot)
-    if not numpy.issubdtype(token_id.dtype, numpy.integer):
-        raise Atom37MappingError(
-            "Biotite token_id annotation must have an integer dtype"
-        )
-    if not numpy.issubdtype(slot.dtype, numpy.integer):
-        raise Atom37MappingError(
-            "Biotite atom37_slot annotation must have an integer dtype"
-        )
-
-    token_id = token_id.astype(numpy.int64, copy=False)[valid_atom_mask]
-    slot = slot.astype(numpy.int64, copy=False)[valid_atom_mask]
-    mapped = (token_id >= 0) & (slot >= 0)
-    if numpy.any(slot[mapped] >= 37):
-        maximum = int(slot[mapped].max())
-        raise Atom37MappingError(
-            f"atom37_slot values must be less than 37; got {maximum}"
-        )
-    if not numpy.any(mapped):
-        raise Atom37MappingError("No supported Biotite atoms map to atom37_coords")
-    if max_n_tokens is not None and numpy.any(token_id[mapped] >= max_n_tokens):
-        maximum = int(token_id[mapped].max())
-        raise Atom37MappingError(
-            f"token_id {maximum} exceeds atom37_coords token count {max_n_tokens}"
-        )
-
-    source_pairs = numpy.column_stack((token_id[mapped], slot[mapped]))
-    if numpy.unique(source_pairs, axis=0).shape[0] != source_pairs.shape[0]:
-        raise Atom37MappingError(
-            "Each mapped Biotite atom must use a unique (token_id, atom37_slot) pair"
-        )
-    return (
-        token_id[mapped],
-        slot[mapped],
-        numpy.asarray(valid_res_inds)[mapped],
-        numpy.asarray(valid_atom_inds)[mapped],
+def file_from_pose_stack(
+    pose_stack: PoseStack,
+    path: Optional[Union[str, Path]] = None,
+    file_format: Optional[Literal["pdb", "cif"]] = None,
+    **kwargs,
+) -> Union[str, Path]:
+    """Write a PoseStack as PDB or CIF; return the text when path is None."""
+    return _structure_io_shared.file_from_pose_stack(
+        pose_stack, path, file_format, **kwargs
     )
 
 
-def _populate_canonical_coords_from_atom37(
-    atom37_coords: torch.Tensor,
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    torch_device: torch.device,
-    co: CanonicalOrdering,
-    biotite_residues,
-    valid_atom_mask: numpy.ndarray,
-    valid_res_inds: numpy.ndarray,
-    valid_atom_inds: numpy.ndarray,
-) -> tuple[torch.Tensor, int]:
-    """Overlay mapped atom37 coordinates on the Biotite canonical coordinates.
-
-    Mapped tensor values replace their matching Biotite atoms through one
-    differentiable indexed assignment. Wholly finite triplets are authoritative
-    and all-NaN triplets are missing; only unmapped atoms retain reference
-    coordinates. Partial-NaN and infinite mapped triplets are rejected.
-
-    Returns:
-        The canonical coordinate tensor and its pose count.
-    """
-    _validate_atom37_coords(atom37_coords, torch_device)
-    token_id, slot, mapped_res_inds, mapped_atom_inds = _atom37_mapping(
-        biotite_structure,
-        valid_atom_mask,
-        valid_res_inds,
-        valid_atom_inds,
-        atom37_coords.shape[1],
-    )
-
-    reference_coords, reference_n_poses = _populate_canonical_coords(
-        biotite_structure,
-        torch_device,
-        co,
-        biotite_residues,
-        valid_atom_mask,
-        valid_res_inds,
-        valid_atom_inds,
-    )
-    n_poses = atom37_coords.shape[0]
-    if reference_n_poses not in (1, n_poses):
-        raise ValueError(
-            f"Biotite structure has {reference_n_poses} poses but atom37_coords "
-            f"has {n_poses}"
-        )
-    if reference_n_poses == 1 and n_poses != 1:
-        reference_coords = reference_coords.expand(n_poses, -1, -1, -1).clone()
-
-    mapped_token_id = torch.as_tensor(token_id, device=torch_device)
-    mapped_slot = torch.as_tensor(slot, device=torch_device)
-    source_coords = atom37_coords[:, mapped_token_id, mapped_slot]
-    _validate_mapped_atom37_triplets(source_coords, mapped_token_id, mapped_slot)
-    mapped_res_inds = torch.as_tensor(mapped_res_inds, device=torch_device)
-    mapped_atom_inds = torch.as_tensor(mapped_atom_inds, device=torch_device)
-    reference_coords[:, mapped_res_inds, mapped_atom_inds] = source_coords
-    return reference_coords, n_poses
+# ---- Atom37 & AtomWorks tensor adapters ----
 
 
-@_validate_args
-def _normalize_input_identifiers(biotite_structure, name3_aliases):
-    """Resolve residue aliases and AtomWorks assembly instances without mutation.
-
-    An aliased residue is read as the one it names, so nothing downstream --
-    atom mapping, restype lookup, nonstandard-residue detection -- ever sees
-    the input name. Atom names follow through the target's atom aliases.
-    """
-    from atomworks.io.utils.atom_array import chain_identifier
-
-    chains = chain_identifier(biotite_structure)
-    names = biotite_structure.res_name
-    rename_residues = bool(name3_aliases) and any(
-        name in name3_aliases for name in numpy.unique(names)
-    )
-    if not rename_residues and (
-        chains is biotite_structure.chain_id
-        or numpy.array_equal(chains, biotite_structure.chain_id)
-    ):
-        return biotite_structure
-    renamed = biotite_structure.copy()
-    renamed.chain_id = chains.copy()
-    if rename_residues:
-        renamed.res_name = numpy.array([name3_aliases.get(n, n) for n in names])
-    return renamed
-
-
-def _with_input_hydrogens(biotite_structure, ph, co, chemdb, find_metal_coordination):
-    """The input with AtomWorks' protonation of residues lacking hydrogens (only
-    ``co``'s if given), seeing detected metal bonds and ``chemdb`` backbone links."""
-    biotite_structure = _with_stated_termini(biotite_structure, chemdb, co)
-    _validate_connection_hydrogens(biotite_structure, chemdb)
-    aliases = {a.name3: a.read_as for a in chemdb.name3_aliases}
-    names = None
-    if co is not None:
-        # Custom residue parameters already define their hydrogen chemistry.
-        # A same-named CCD entry may describe an entirely different ligand.
-        names = set(co.restype_io_equiv_classes) & set(
-            _canonical_ordering_for_biotite().restype_io_equiv_classes
-        )
-        names |= {alias for alias, name in aliases.items() if name in names}
-    template = _template_array(biotite_structure)
-    forms = _database_forms(chemdb)
-    if PROTONATION_VARIANT in template.get_annotation_categories() or (
-        EXPLICIT_TERMINI not in template.get_annotation_categories()
-        and not _residues_lacking_hydrogens(biotite_structure, names, forms)[1].any()
-    ):
-        return biotite_structure
-    metal_atom = _metal_atom_names(chemdb=chemdb)
-    biotite_structure = _with_input_chemistry_normalized(
-        _normalize_input_identifiers(biotite_structure, aliases), metal_atom
-    )
-    coordination = None
-    res_name = _template_array(biotite_structure).res_name
-    if find_metal_coordination and numpy.isin(res_name, list(metal_atom)).any():
-        coordination = _detected_metal_bonds(
-            biotite_structure, co or _canonical_ordering_for_biotite(), chemdb
-        )
-    backbone = {}
-    for residue in chemdb.residues:
-        connection = {c.name: c.atom for c in residue.connections}
-        up, down = backbone.get(residue.io_equiv_class, (None, None))
-        backbone[residue.io_equiv_class] = (
-            up or connection.get("up"),
-            down or connection.get("down"),
-        )
-    return _with_atomworks_hydrogens(
-        biotite_structure,
-        ph=ph,
-        residue_names=names,
-        coordination=coordination,
-        backbone=backbone,
-        forms=forms,
-    )
-
-
-def _detected_metal_bonds(biotite_structure, co, chemdb):
-    """(metal atom, donor atom) index pairs metal detection bonds in the input."""
-    from tmol.io._pose_stack_construction import _declared_metal_sites
-    from tmol.io.details._disulfide_search import _find_disulfides
-    from tmol.io.details._metal_detection import _find_metal_geometries
-
-    template = _template_array(biotite_structure)
-    known = numpy.isin(
-        template.res_name,
-        [*co.restype_io_equiv_classes, *co.name3_aliases],
-    )
-    cf = canonical_form_from_biotite(
-        biotite_structure if known.all() else template[known],
-        device=torch.device("cpu"),
-        canonical_ordering=co,
-    )
-    if not bool((cf.res_types >= 0).all()):
-        return None
-    declared, required = _declared_metal_sites(
-        cf.res_types, cf.metal_sites, cf.metal_coordination
-    )
-    _, disulfide_variants = _find_disulfides(
-        co, cf.res_types.to(torch.int32), cf.coords, cf.disulfides, True
-    )
-    _, assignments = _find_metal_geometries(
-        co,
-        chemdb,
-        cf.res_types.to(torch.int32),
-        cf.coords,
-        excluded_donor_residues=disulfide_variants != 0,
-        declared_sites=declared,
-        find_additional=True,
-        required_donors=required,
-    )
-    ins = template.ins_code
-    index = {
-        key: i
-        for i, key in enumerate(
-            zip(template.chain_id, template.res_id, ins, template.atom_name)
-        )
-    }
-    metallic = numpy.isin(
-        numpy.char.upper(template.element.astype(str)),
-        [e.upper() for e in _ion_elements(_metal_atom_names(chemdb=chemdb))],
-    )
-
-    def atom_of(pose, res, atom):
-        name = co.restypes_ordered_atom_names[
-            co.restype_io_equiv_classes[int(cf.res_types[pose, res])]
-        ][atom]
-        return index.get(
-            (
-                cf.chain_labels[pose, res],
-                int(cf.res_labels[pose, res]),
-                str(cf.residue_insertion_codes[pose, res] or ""),
-                name,
-            )
-        )
-
-    pairs = []
-    for (pose, metal), got in assignments:
-        if pose != 0:
-            continue
-        chain, res_id = cf.chain_labels[0, metal], int(cf.res_labels[0, metal])
-        metals = numpy.flatnonzero(
-            metallic & (template.chain_id == chain) & (template.res_id == res_id)
-        )
-        for res, atom in got.donor_atoms:
-            donor = atom_of(0, res, atom)
-            if donor is None or not len(metals):
-                continue
-            dist = numpy.linalg.norm(
-                template.coord[metals] - template.coord[donor], axis=-1
-            )
-            pairs.append((int(metals[numpy.argmin(dist)]), donor))
-    return numpy.array(pairs, dtype=numpy.int64).reshape(-1, 2)
-
-
-def canonical_form_from_biotite(
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    missing_density_distance_threshold: float = 2.4,
-    atom37_coords: torch.Tensor | None = None,
-    canonical_ordering: CanonicalOrdering | None = None,
+def atom37_slot_map_for_ordering(
+    canonical_ordering: CanonicalOrdering,
+    atom_names_by_slot: Mapping[str, Sequence[str]],
     *,
     device: torch.device | None = None,
-    _filter_missing_mainchain: bool = True,
-    _cut_covalent_partners: frozenset[str] = frozenset(),
+) -> torch.Tensor:
+    """Map each residue type's Atom37 slots to canonical atom indices.
+
+    Supply a sequence of atom names per residue name, in input slot order.
+    The integer result is indexed by ``[residue_type, slot]``. Empty,
+    unknown and terminus-only names map to ``-1``.
+    """
+    return torch.as_tensor(
+        _core_atom37_slot_map(canonical_ordering, atom_names_by_slot),
+        device=resolve_device(device),
+    )
+
+
+def _canonical_form_from_atom37(
+    atom37_coords: torch.Tensor,
+    res_types: torch.Tensor,
+    chain_id: torch.Tensor,
+    canonical_ordering: CanonicalOrdering,
+    *,
+    slot_map: Optional[torch.Tensor] = None,
+    disulfides: Optional[torch.Tensor] = None,
+    cyclic_bonds: Optional[torch.Tensor] = None,
+    covalent_bonds: Optional[torch.Tensor] = None,
+    res_not_connected: Optional[torch.Tensor] = None,
 ) -> CanonicalForm:
-    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
-
-    This function bridges between Biotite's data structures and tmol's internal
-    representation by converting atom and residue information from string-based
-    identifiers to tmol's canonical integer-based indexing system.
-
-    Args:
-        biotite_structure: A Biotite AtomArray (single structure) or
-            AtomArrayStack (multiple structures) containing the molecular data.
-            Must contain atom coordinates, residue names, atom names, chain IDs,
-            and optionally B-factors and occupancy values.
-        device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
-            where the resulting tensors should be allocated. ``None`` follows
-            ``atom37_coords`` when given, otherwise PyTorch's default device.
-        canonical_ordering: A CanonicalOrdering in case you want to use a
-            non-default database (and thus may need a different mapping)
-        missing_density_distance_threshold: Maximum distance in angstroms for
-            treating a polymer gap as missing density rather than a chain break.
-        atom37_coords: Optional autograd-tracked coordinate tensor
-            of shape [n_poses, n_tokens, 37, 3]. When provided, coordinates are
-            sourced from this tensor (routed by the ``token_id`` and ``atom37_slot``
-            annotations on ``biotite_structure``); all-NaN mapped triplets are
-            treated as missing while unmapped finite reference atoms remain
-            context. The geometry-based missing-density check is skipped so the
-            topology stays fixed and gradients flow. See
-            :func:`~tmol.io.pose_stack_from_atom37_and_topology`.
-
-    Returns:
-        CanonicalForm: A data structure containing:
-            - chain_id: Tensor mapping residues to chain indices
-            - res_types: Tensor mapping residues to tmol residue type indices
-            - coords: 4D tensor of atomic coordinates (poses x residues x atoms x 3)
-            - res_labels: Original residue sequence numbers from the structure
-            - residue_insertion_codes: PDB insertion codes for residues
-            - chain_labels: Original chain identifiers from the structure
-            - atom_occupancy: Optional tensor of atom occupancy values
-            - atom_b_factor: Optional tensor of atom B-factor values
-            - disulfides: Explicit cysteine sulfur bonds, including unresolved SG
-            - res_not_connected: Tensor describing whether two consecutive residues
-              should be treated as chemically bonded.
-
-    """
-    device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
-    if canonical_ordering is None:
-        canonical_ordering = _canonical_ordering_for_biotite()
-
-    biotite_structure = _normalize_input_identifiers(
-        biotite_structure, canonical_ordering.name3_aliases
-    )
-    biotite_structure = _with_input_chemistry_normalized(
-        biotite_structure, _metal_atom_names(co=canonical_ordering)
-    )
-    biotite_structure = _with_metal_coordination_typed(biotite_structure)
-    biotite_structure, not_connected = _filter_supported_atoms_and_connectivity(
-        biotite_structure,
-        canonical_ordering,
-        filter_missing_mainchain=(_filter_missing_mainchain and atom37_coords is None),
-        cut_partners=_cut_covalent_partners,
-    )
-    (
-        biotite_chain_id_for_res,
-        biotite_chain_labels,
-        biotite_insertion_codes,
-        biotite_residue_labels,
-        biotite_residues,
-    ) = _extract_residue_metadata(biotite_structure, not_connected)
-
-    atom_res_inds = _get_all_residue_positions(biotite_structure)
-    biotite_name_for_atom = biotite_structure.atom_name
-    biotite_res_name_for_atom = biotite_structure.res_name
-
-    restype_to_index = {
-        name: i for i, name in enumerate(canonical_ordering.restype_io_equiv_classes)
-    }
-    tmol_restypes = [restype_to_index[i_3lc] for i_3lc in biotite_residues]
-
-    valid_atom_mask, valid_atom_inds, valid_res_inds = _map_atoms_to_canonical(
-        canonical_ordering,
-        atom_res_inds,
-        biotite_res_name_for_atom,
-        biotite_name_for_atom,
-        biotite_structure.element,
-    )
-    # The neutral amino patch calls its first H "H1"; CCD inputs call it "H".
-    # Map that supplied coordinate into the selected terminal state's slot.
-    if PROTONATION_VARIANT in biotite_structure.get_annotation_categories():
-        from tmol.database.chemical import NEUTRAL_TERMINUS_VAR_BASE
-
-        neutral = (
-            biotite_structure.get_annotation(PROTONATION_VARIANT)
-            >= NEUTRAL_TERMINUS_VAR_BASE
-        )
-        for atom in numpy.flatnonzero(neutral & (biotite_name_for_atom == "H")):
-            mapping = canonical_ordering.restypes_atom_index_mapping[
-                biotite_res_name_for_atom[atom]
-            ]
-            residue = atom_res_inds == atom_res_inds[atom]
-            if "H1" in mapping and not numpy.any(
-                residue & (biotite_name_for_atom == "H1")
-            ):
-                valid_atom_inds[valid_atom_mask.nonzero()[0] == atom] = mapping["H1"]
-    covalent_bonds_np, disulfides_np, inferred_bonds = _covalent_bonds_from_biotite(
-        _template_array(biotite_structure),
-        canonical_ordering,
-        atom_res_inds,
-        tmol_restypes,
-        valid_atom_mask,
-        valid_atom_inds,
-    )
-    metal_coordination_np = _metal_coordination_from_biotite(
-        _template_array(biotite_structure),
-        atom_res_inds,
-        valid_atom_mask,
-        valid_atom_inds,
-    )
-    if atom37_coords is None:
-        tmol_coords, n_poses = _populate_canonical_coords(
-            biotite_structure,
-            device,
-            canonical_ordering,
-            biotite_residues,
-            valid_atom_mask,
-            valid_res_inds,
-            valid_atom_inds,
-        )
-    else:
-        tmol_coords, n_poses = _populate_canonical_coords_from_atom37(
-            atom37_coords,
-            biotite_structure,
-            device,
-            canonical_ordering,
-            biotite_residues,
-            valid_atom_mask,
-            valid_res_inds,
-            valid_atom_inds,
-        )
-        _validate_effective_mainchain_coords(
-            tmol_coords,
-            _required_mainchain_entries(biotite_structure, canonical_ordering),
-        )
-    biotite_b_factors, biotite_occupancy = _populate_optional_atom_metadata(
-        biotite_structure,
-        n_poses,
-        len(biotite_residues),
-        canonical_ordering.max_n_canonical_atoms,
-        valid_res_inds,
-        valid_atom_inds,
-        valid_atom_mask,
-    )
-
-    # Format metadata for the CanonicalForm
-    def copy_for_all_poses(dat):
-        return numpy.repeat(dat[numpy.newaxis, ...], n_poses, axis=0)
-
-    biotite_residue_labels = copy_for_all_poses(biotite_residue_labels)
-    biotite_chain_labels = copy_for_all_poses(biotite_chain_labels)
-    biotite_insertion_codes = copy_for_all_poses(biotite_insertion_codes)
-    metal_origins = _metal_origins(biotite_structure)
-    if metal_origins is not None:
-        metal_origins = copy_for_all_poses(metal_origins)
-    residue_annotations = _residue_annotations(biotite_structure)
-    if residue_annotations is not None:
-        residue_annotations = copy_for_all_poses(residue_annotations)
-    protonation_variants = None
-    if PROTONATION_VARIANT in biotite_structure.get_annotation_categories():
-        protonation_variants = torch.tensor(
-            copy_for_all_poses(
-                biotite_structure.get_annotation(PROTONATION_VARIANT)[
-                    biotite.structure.get_residue_starts(biotite_structure)
-                ]
-            ),
-            dtype=torch.int64,
-            device=device,
-        )
-
-    chain_id = (
-        torch.tensor(biotite_chain_id_for_res, dtype=torch.int32, device=device)
-        .unsqueeze(0)
-        .repeat(n_poses, 1)
-    )
-    res_types = (
-        torch.tensor(tmol_restypes, dtype=torch.int32, device=device)
-        .unsqueeze(0)
-        .repeat(n_poses, 1)
-    )
-    if EXPLICIT_TERMINI in biotite_structure.get_annotation_categories():
-        stated = biotite_structure.get_annotation(EXPLICIT_TERMINI)[
-            biotite.structure.get_residue_starts(biotite_structure)
-        ]
-        same_chain = biotite_chain_id_for_res[:-1] == biotite_chain_id_for_res[1:]
-        closed = same_chain & (((stated[:-1] & 2) != 0) | ((stated[1:] & 1) != 0))
-        not_connected[:-1, 1] |= closed
-        not_connected[1:, 0] |= closed
-    # Geometry-based missing density detection: break connections where the
-    # upper atom of residue i and lower atom of residue i+1 are too far apart.
-    # Skipped for the differentiable atom37 path: topology there is derived from
-    # chemical identity alone so it stays fixed across (possibly noisy) coordinate
-    # updates, and this check would both read a grad tensor and detach it.
-    if (
-        missing_density_distance_threshold > 0
-        and len(biotite_residues) > 1
-        and atom37_coords is None
-    ):
-        covalent_bonds_np = _break_polymer_gaps(
-            not_connected,
-            covalent_bonds_np,
-            inferred_bonds,
-            tmol_coords,
-            numpy.asarray(tmol_restypes),
-            biotite_chain_id_for_res,
-            canonical_ordering,
-            missing_density_distance_threshold,
-        )
-    _orient_polymer_gap_flags(
-        not_connected,
-        biotite_chain_id_for_res,
-        tmol_restypes,
-        covalent_bonds_np,
+    device = atom37_coords.device
+    if atom37_coords.ndim != 4 or atom37_coords.shape[-1] != 3:
+        raise ValueError("atom37_coords must have shape [pose, token, slot, 3]")
+    if tuple(res_types.shape) != tuple(atom37_coords.shape[:2]):
+        raise ValueError("res_types must match the coordinate pose and token axes")
+    routing = _prepare_atom37_routing(
+        res_types.detach().cpu().numpy(),
+        None if slot_map is None else slot_map.detach().cpu().numpy(),
+        atom37_coords.shape[2],
         canonical_ordering,
     )
-    res_not_connected = (
-        torch.tensor(not_connected, dtype=torch.bool, device=device)
-        .unsqueeze(0)
-        .repeat(n_poses, 1, 1)
+    pose, token, slot, atom = torch.as_tensor(
+        numpy.stack((*routing.source_indices, routing.target_indices[2])), device=device
+    ).unbind(0)
+    coords = torch.full(
+        (*routing.canonical_shape, 3), float("nan"), dtype=torch.float32, device=device
     )
-
-    # Return CanonicalForm with all converted data
+    coords[pose, token, atom] = atom37_coords[pose, token, slot]
     return CanonicalForm(
-        chain_id=chain_id,
-        res_types=res_types,
-        coords=tmol_coords,
-        chain_labels=biotite_chain_labels.astype(object),
-        res_labels=biotite_residue_labels,
-        residue_insertion_codes=biotite_insertion_codes.astype(object),
-        atom_occupancy=biotite_occupancy,
-        atom_b_factor=biotite_b_factors,
-        disulfides=_bonds_for_poses(disulfides_np, n_poses, device),
+        chain_id=chain_id.to(torch.int32),
+        res_types=res_types.to(torch.int32),
+        coords=coords,
+        res_labels=None,
+        residue_insertion_codes=None,
+        chain_labels=None,
+        atom_occupancy=None,
+        atom_b_factor=None,
+        disulfides=disulfides,
         res_not_connected=res_not_connected,
-        covalent_bonds=_bonds_for_poses(covalent_bonds_np, n_poses, device),
-        metal_coordination=_bonds_for_poses(metal_coordination_np, n_poses, device),
-        metal_origins=metal_origins,
-        residue_annotations=residue_annotations,
-        protonation_variants=protonation_variants,
-        methyl_branch_is_equivalent=torch.as_tensor(
-            copy_for_all_poses(
-                biotite_structure.get_annotation("tmol_equivalent_methyls")[
-                    biotite.structure.get_residue_starts(biotite_structure)
-                ]
-            ),
-            dtype=torch.bool,
-            device=device,
-        ),
+        cyclic_bonds=cyclic_bonds,
+        covalent_bonds=covalent_bonds,
     )
 
 
-@toolz.functoolz.memoize
-def _paramdb_for_biotite() -> ParameterDatabase:
-    """For Biotite, let's just get the default param DB.
-    We shouldn't need a subset since we're mapping from strings(?)"""
+def pose_stack_from_atom37(
+    atom37_coords: torch.Tensor,
+    res_types: torch.Tensor,
+    chain_id: torch.Tensor,
+    context: PoseBuildContext,
+    *,
+    slot_map: Optional[torch.Tensor] = None,
+    disulfides: Optional[torch.Tensor] = None,
+    cyclic_bonds: Optional[torch.Tensor] = None,
+    covalent_bonds: Optional[torch.Tensor] = None,
+    res_not_connected: Optional[torch.Tensor] = None,
+    optimize_hydrogens: bool = True,
+    backprop_compatible_rebuild: bool = True,
+    **kwargs: object,
+) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
+    """Build a differentiable PoseStack from Atom37 tensors alone.
 
-    return ParameterDatabase.get_default()
+    Provide coordinates shaped ``[pose, token, slot, 3]`` and ``[pose, token]``
+    arrays for ``res_types`` and ``chain_id``. Residue indices refer to
+    ``context.canonical_ordering``; use ``-1`` for padding. All inputs must
+    share the context's device.
 
-
-@toolz.functoolz.memoize
-def _restype_set_for_biotite() -> ResidueTypeSet:
-    paramdb = _paramdb_for_biotite()
-    return ResidueTypeSet.from_database(paramdb.chemical)
-
-
-@_validate_args
-@toolz.functoolz.memoize
-def _canonical_ordering_for_biotite() -> CanonicalOrdering:
-    """Construct the CanonicalOrdering object to use for Biotite.
-    This wont be used as a typical CanonicalOrdering object, since
-    we aren't mapping from int-to-int, and instead are going from
-    string-to-int.
+    Slots default to AtomWorks protein order. For other layouts, build a
+    ``slot_map`` with :func:`tmol.io.atom37_slot_map_for_ordering`. Use
+    ``covalent_bonds`` for connections outside the polymer chains.
     """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("res_types", res_types),
+        ("chain_id", chain_id),
+        ("context", context.packed_block_types.device),
+        ("slot_map", slot_map),
+        ("disulfides", disulfides),
+        ("cyclic_bonds", cyclic_bonds),
+        ("covalent_bonds", covalent_bonds),
+        ("res_not_connected", res_not_connected),
+    )
+    cf = _canonical_form_from_atom37(
+        atom37_coords,
+        res_types,
+        chain_id,
+        context.canonical_ordering,
+        slot_map=slot_map,
+        disulfides=disulfides,
+        cyclic_bonds=cyclic_bonds,
+        covalent_bonds=covalent_bonds,
+        res_not_connected=res_not_connected,
+    )
+    return _pose_stack_from_canonical_form_and_context(
+        cf,
+        context,
+        optimize_hydrogens=optimize_hydrogens,
+        backprop_compatible_rebuild=backprop_compatible_rebuild,
+        atom37_coords=atom37_coords,
+        **kwargs,
+    )
 
-    paramdb = _paramdb_for_biotite()
-    return CanonicalOrdering.from_chemdb(paramdb.chemical)
+
+@toolz.functoolz.memoize
+def _paramdb_for_atomworks() -> ParameterDatabase:
+    return atomworks_parameter_database(ParameterDatabase.get_default())
+
+
+@toolz.functoolz.memoize
+def _restype_set_for_atomworks() -> ResidueTypeSet:
+    return ResidueTypeSet.from_database(_paramdb_for_atomworks().chemical)
 
 
 @_validate_args
 @toolz.functoolz.memoize
-def _packed_block_types_for_biotite(device: torch.device) -> PackedBlockTypes:
-    """Construct the PackedBlockTypes (PBT) object that will used for Biotite.
-    We'll use the defaults since anything might show up in a Biotite AtomArray.
-    Some things may show up in the AtomArrays that are not handled by this
-    PBT, but that is work for the future.
-    """
+def _canonical_ordering_for_atomworks() -> CanonicalOrdering:
+    return CanonicalOrdering.from_chemdb(_paramdb_for_atomworks().chemical)
 
-    restype_set = _restype_set_for_biotite()
 
-    # metal-only types widen every pose packed with them; see default_packed_block_types
-    active = [
-        rt for rt in restype_set.residue_types if not _only_coordinates_a_metal(rt)
-    ]
-
+@_validate_args
+@toolz.functoolz.memoize
+def _packed_block_types_for_atomworks(device: torch.device) -> PackedBlockTypes:
+    rts = _restype_set_for_atomworks()
     return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, active, device=device
-    )
-
-
-@_validate_args
-@toolz.functoolz.memoize
-def _packed_block_types_for_biotite_with_metals(
-    device: torch.device,
-) -> PackedBlockTypes:
-    """The Biotite packed block types, plus the ions and clusters a structure's
-    metals need whether or not anything coordinates them."""
-    restype_set = _restype_set_for_biotite()
-
-    return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, restype_set.residue_types, device=device
-    )
-
-
-def _is_metal(structure) -> numpy.ndarray:
-    """Per atom, whether its element is one the metal table coordinates."""
-    metals = [ion["element"].upper() for ion in _metal_table()["ions"]]
-    return numpy.isin(
-        numpy.char.upper(numpy.asarray(structure.element, dtype=str)), metals
-    )
-
-
-def _default_pose_build_context_for(
-    structure, device: torch.device
-) -> PoseBuildContext:
-    """The process-wide context, packed wide enough for what this structure holds."""
-    return _default_pose_build_context(device, bool(_is_metal(structure).any()))
-
-
-def _restype_set_sharing_default(chemical_db) -> ResidueTypeSet:
-    """chemical_db's residue types, reusing the default set's objects (and their
-    cached annotations) where chemical_db extends the default database."""
-    try:
-        return _restype_set_for_biotite().extended(chemical_db)
-    except ValueError:
-        return ResidueTypeSet.from_database(chemical_db)
-
-
-@_validate_args
-@toolz.functoolz.memoize
-def _default_pose_build_context(
-    device: torch.device, with_metals: bool
-) -> PoseBuildContext:
-    """Return the process-wide construction context for the default database."""
-    packed = (
-        _packed_block_types_for_biotite_with_metals
-        if with_metals
-        else _packed_block_types_for_biotite
-    )
-    return PoseBuildContext(
-        canonical_ordering=_canonical_ordering_for_biotite(),
-        packed_block_types=packed(device),
-        parameter_database=_paramdb_for_biotite(),
-        restype_set=_restype_set_for_biotite(),
-    )
-
-
-def _derived_types_for_param_db(
-    param_db: ParameterDatabase, device: torch.device
-) -> tuple[CanonicalOrdering, ResidueTypeSet, PackedBlockTypes]:
-    """Build canonical ordering and packed block types from a DB."""
-    co = CanonicalOrdering.from_chemdb(param_db.chemical)
-    rts = _restype_set_sharing_default(param_db.chemical)
-    pbt = PackedBlockTypes.from_restype_list(
         rts.chem_db, rts, rts.residue_types, device=device
     )
-    return co, rts, pbt
+
+
+@toolz.functoolz.memoize
+def _build_context_for_atomworks(device: torch.device) -> PoseBuildContext:
+    return PoseBuildContext(
+        canonical_ordering=_canonical_ordering_for_atomworks(),
+        packed_block_types=_packed_block_types_for_atomworks(device),
+        parameter_database=_paramdb_for_atomworks(),
+        restype_set=_restype_set_for_atomworks(),
+    )
+
+
+@toolz.functoolz.memoize
+def _aw_2_tmol_restype_map(device: torch.device):
+    return torch.as_tensor(
+        atomworks_restype_map(_canonical_ordering_for_atomworks()), device=device
+    )
 
 
 @_validate_args
-def _biotite_from_canonical_form(
-    cf: CanonicalForm,
-    co: CanonicalOrdering | None = None,
-    include_virtual_atoms: bool = False,
-) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    """Export coordinates and chemical/author labels using a shared atom layout.
-
-    Multi-model arrays require identical residue and atom annotations. Their atom
-    layout is the union of resolved atoms; absent coordinates remain NaN. Missing
-    author labels default to internal chain IDs and one-based residue positions.
-    Virtual atoms are left out unless ``include_virtual_atoms``. This host-array
-    export detaches coordinates from autograd. A canonical form carries no
-    residue types, so the result has no bonds; atom_array_from_pose_stack adds them.
-    """
-    return _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms)[0]
-
-
-def _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms):
-    """The exported structure, and the canonical residue of each of its atoms."""
-    import biotite.structure as struc
-
-    if co is None:
-        co = _canonical_ordering_for_biotite()
-    n_poses, n_residues, max_atoms = cf.coords.shape[:3]
-    if n_poses > 1 and not _poses_have_identical_metadata(cf):
+def _canonical_form_from_atomworks(
+    coords: torch.Tensor, residue_type: torch.Tensor, chain_iid: torch.Tensor
+) -> CanonicalForm:
+    out_of_range = (residue_type != 0) & (
+        (residue_type < _ATOMWORKS_MIN_PROTEIN_IDX)
+        | (residue_type > _ATOMWORKS_MAX_PROTEIN_IDX)
+    )
+    if out_of_range.any():
+        bad = residue_type[out_of_range]
         raise ValueError(
-            "Cannot convert CanonicalForm with multiple poses to biotite structure: "
-            "poses have different metadata. Only coordinate differences are allowed "
-            "for multi-pose conversion."
+            f"residue_type must be in range [{_ATOMWORKS_MIN_PROTEIN_IDX}, "
+            f"{_ATOMWORKS_MAX_PROTEIN_IDX}] (protein only) or 0 (padding). "
+            f"Got out-of-range values: {bad.unique().tolist()}"
         )
-
-    coords = cf.coords.detach().cpu().numpy()
-    res_types = cf.res_types[0].cpu().numpy()
-    present = ~numpy.isnan(coords).any(axis=-1)
-    atom_mask = present.any(axis=0)
-    names, elements, rows, columns = [], [], [], []
-    for res_id in numpy.flatnonzero(res_types >= 0):
-        res_name = co.restype_io_equiv_classes[res_types[res_id]]
-        atom_names = co.restypes_ordered_atom_names[res_name][:max_atoms]
-        virtual = (
-            frozenset()
-            if include_virtual_atoms
-            else co.restypes_virtual_atoms.get(res_name, frozenset())
-        )
-        indices = [
-            i
-            for i in numpy.flatnonzero(atom_mask[res_id, : len(atom_names)])
-            if atom_names[i] not in virtual
-        ]
-        names.extend(atom_names[i] for i in indices)
-        elements.extend(
-            co.restypes_atom_elements[res_name][atom_names[i]] for i in indices
-        )
-        rows.extend([res_id] * len(indices))
-        columns.extend(indices)
-    rows, columns = numpy.asarray(rows, dtype=int), numpy.asarray(columns, dtype=int)
-    result = (
-        struc.AtomArray(len(rows))
-        if n_poses == 1
-        else struc.AtomArrayStack(n_poses, len(rows))
+    assert (
+        len(coords.shape) == 4
+        and len(residue_type.shape) == 2
+        and len(chain_iid.shape) == 2
     )
-    selected = coords[:, rows, columns]
-    selected[~present[:, rows, columns]] = numpy.nan
-    result.coord = selected[0] if n_poses == 1 else selected
-    result.set_annotation("atom_name", numpy.asarray(names, dtype=str))
-    result.set_annotation("element", numpy.asarray(elements, dtype=str))
-    result.set_annotation(
-        "res_name", numpy.asarray(co.restype_io_equiv_classes)[res_types[rows]]
+    assert coords.device == residue_type.device == chain_iid.device
+    return _canonical_form_from_atom37(
+        coords,
+        _aw_2_tmol_restype_map(coords.device)[residue_type],
+        chain_iid,
+        _canonical_ordering_for_atomworks(),
     )
-    chain_labels = (
-        cf.chain_labels
-        if cf.chain_labels is not None
-        else cf.chain_id.cpu().numpy().astype(str)
-    )
-    res_labels = (
-        cf.res_labels
-        if cf.res_labels is not None
-        else numpy.arange(1, n_residues + 1)[None, :]
-    )
-    result.set_annotation("chain_id", numpy.asarray(chain_labels[0, rows], dtype=str))
-    result.set_annotation("res_id", res_labels[0, rows])
-    if cf.residue_insertion_codes is not None:
-        result.set_annotation(
-            "ins_code", numpy.asarray(cf.residue_insertion_codes[0, rows], dtype=str)
-        )
-    for name, values in (
-        ("b_factor", cf.atom_b_factor),
-        ("occupancy", cf.atom_occupancy),
-    ):
-        if values is not None:
-            result.set_annotation(name, values[0, rows, columns].copy())
-    if cf.residue_annotations is not None:
-        annotations = cf.residue_annotations[0, rows]
-        for name in annotations.dtype.names:
-            values = annotations[name]
-            result.set_annotation(
-                name, values.astype(str) if values.dtype == object else values
-            )
-    return result, rows
 
 
 @_validate_args
-def _poses_have_identical_metadata(cf: CanonicalForm) -> bool:
-    """Check if all poses in the CanonicalForm have identical metadata.
+def pose_stack_from_canonical_aa_atom37(
+    coords: torch.Tensor,
+    residue_type: torch.Tensor,
+    chain_iid: torch.Tensor,
+    *,
+    optimize_hydrogens: bool = True,
+    backprop_compatible_rebuild: bool = True,
+    **kwargs,
+) -> PoseStack | tuple[PoseStack, dict]:
+    """Build a PoseStack from AtomWorks ``UNIFIED_ATOM37_ENCODING`` tensors.
 
-    Returns True if all poses have the same:
-    - chain_id
-    - res_types
-    - res_labels
-    - residue_insertion_codes
-    - chain_labels
-    - atom_occupancy and atom_b_factor
-
-    Only coordinates are allowed to differ between poses.
+    Supply ``[pose, token, 37, 3]`` coordinates, residue tokens 1–20 (0 for
+    padding) and a chain ID per token. For a custom residue ordering, use
+    :func:`tmol.io.pose_stack_from_atom37`.
     """
-    n_poses = cf.coords.size(0)
+    _check_same_device(
+        ("coords", coords), ("residue_type", residue_type), ("chain_iid", chain_iid)
+    )
+    cf = _canonical_form_from_atomworks(coords, residue_type, chain_iid)
+    return _pose_stack_from_canonical_form_and_context(
+        cf,
+        _build_context_for_atomworks(cf.coords.device),
+        optimize_hydrogens=optimize_hydrogens,
+        backprop_compatible_rebuild=backprop_compatible_rebuild,
+        atom37_coords=coords,
+        **kwargs,
+    )
 
-    if n_poses <= 1:
-        return True
 
-    if not torch.all(cf.chain_id[0] == cf.chain_id[1:]).item():
-        return False
+@_validate_args
+def pose_stack_from_atom37_and_topology(
+    atom37_coords: torch.Tensor,
+    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
+    context: PoseBuildContext,
+    *,
+    optimize_hydrogens: bool = True,
+    backprop_compatible_rebuild: bool = True,
+    **kwargs,
+) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
+    """Build a differentiable PoseStack from Atom37 coordinates and a topology.
 
-    if not torch.all(cf.res_types[0] == cf.res_types[1:]).item():
-        return False
+    The Biotite structure supplies residue identities and connectivity. Its
+    integer ``token_id`` and ``atom37_slot`` annotations select entries in the
+    ``[pose, token, 37, 3]`` tensor. Unmapped atoms use reference coordinates.
+    Each mapped triplet must be finite or entirely NaN. An all-NaN triplet
+    marks a missing atom even if the reference supplies a coordinate.
 
-    for values in (
-        cf.res_labels,
-        cf.residue_insertion_codes,
-        cf.chain_labels,
-        cf.atom_b_factor,
-        cf.atom_occupancy,
-    ):
-        if values is not None and not all(
-            numpy.array_equal(values[0], row, equal_nan=values.dtype.kind in "fc")
-            for row in values[1:]
-        ):
-            return False
-    return True
+    The default differentiable path rejects missing heavy atoms that would
+    require side-chain packing.
+    """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("context", context.packed_block_types.device),
+    )
+    return pose_stack_from_atom_array(
+        biotite_structure,
+        device=atom37_coords.device,
+        context=context,
+        missing_density_distance_threshold=0.0,
+        atom37_coords=atom37_coords,
+        optimize_hydrogens=optimize_hydrogens,
+        backprop_compatible_rebuild=backprop_compatible_rebuild,
+        **kwargs,
+    )
+
+
+def atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple:
+    """Return AtomWorks coordinates, residue tokens and chain IDs on the pose device.
+
+    Coordinates have shape ``[pose, token, 37, 3]``. Unused slots contain zeros.
+    """
+    return _core_atomworks_from_pose_stack(pose_stack)
+
+
+# ---- Sequence construction ----
+
+
+def extended_pose_stack_from_sequences(
+    seqs: str | Sequence[str],
+    context: PoseBuildContext | None = None,
+    param_db: ParameterDatabase | None = None,
+    *,
+    termini: bool = True,
+    return_context: bool = False,
+    device: Optional[torch.device] = None,
+) -> PoseStack | tuple[PoseStack, PoseBuildContext]:
+    """Build a PoseStack from sequences with ideal geometry and extended torsions.
+
+    Pass one string or a sequence of strings, one per pose. Uppercase letters
+    select amino acids, lowercase letters select DNA and ``:`` starts a new
+    chain. Use ``X[NAME]`` for an explicit residue type. Pass ``context`` or
+    ``param_db`` to supply the chemistry, and ``return_context=True`` to get
+    the context alongside the pose.
+    """
+    return _extended.extended_pose_stack_from_sequences(
+        seqs,
+        context=context,
+        param_db=param_db,
+        termini=termini,
+        return_context=return_context,
+        device=device,
+        backend="torch",
+    )

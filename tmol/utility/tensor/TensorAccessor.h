@@ -19,39 +19,12 @@
 #define AT_DEVICE
 #endif
 
-#include <stdio.h>
-#include <execinfo.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <unistd.h>
-
-inline void handler(int sig, char* file, int line) {
-  void* array[10];
-  size_t size;
-
-  // get void*'s for all entries on the stack
-  size = backtrace(array, 10);
-
-  // print out all the frames to stderr
-  fprintf(stderr, "Error: signal %d from %s line %d:\n", sig, file, line);
-  backtrace_symbols_fd(array, size, STDERR_FILENO);
-  exit(1);
-}
-
-// Boundary assertions
-#if !defined __CUDACC__
-#define BOUNDARY_ASSERT(array_ptr, index) \
-  if (index < 0) {                        \
-    handler(1, __FILE__, __LINE__);       \
-  }                                       \
-  if (index >= array_ptr->sizes_[0]) {    \
-    handler(1, __FILE__, __LINE__);       \
-  }                                       \
-                                          \
-  assert(index >= 0);                     \
-  assert(index < array_ptr->sizes_[0]);
+// Internal debug check only. Validate caller-supplied bounds at dispatch.
+#ifdef __CUDACC__
+#define TMOL_BOUNDARY_ASSERT(index)
 #else
-#define BOUNDARY_ASSERT(array_ptr, index)
+#define TMOL_BOUNDARY_ASSERT(index) \
+  assert((index) >= 0 && (index) < this->sizes_[0])
 #endif
 
 namespace tmol {
@@ -125,7 +98,7 @@ class TensorAccessor : public TensorAccessorBase<T, N, D, P> {
       : TensorAccessorBase<T, N, D, P>(data_, sizes_, strides_) {}
 
   AT_HOST_DEVICE TensorAccessor<T, N - 1, D, P> operator[](int64_t i) {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     return TensorAccessor<T, N - 1, D, P>(
         this->data_ + this->strides_[0] * i,
         this->sizes_ + 1,
@@ -134,7 +107,7 @@ class TensorAccessor : public TensorAccessorBase<T, N, D, P> {
 
   AT_HOST_DEVICE const TensorAccessor<T, N - 1, D, P> operator[](
       int64_t i) const {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     return TensorAccessor<T, N - 1, D, P>(
         this->data_ + this->strides_[0] * i,
         this->sizes_ + 1,
@@ -153,7 +126,7 @@ class TensorAccessor<T, 1, D, P> : public TensorAccessorBase<T, 1, D, P> {
       PtrType data_, const int64_t* sizes_, const int64_t* strides_)
       : TensorAccessorBase<T, 1, D, P>(data_, sizes_, strides_) {}
   AT_HOST_DEVICE T& operator[](int64_t i) const {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     return this->data_[this->strides_[0] * i];
   }
 };
@@ -227,7 +200,7 @@ class TView : public TViewBase<T, N, D, P> {
   AT_HOST_DEVICE TView() : TViewBase<T, N, D, P>() {};
 
   AT_HOST_DEVICE TensorAccessor<T, N - 1, D, P> operator[](int64_t i) {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     int64_t* new_sizes = this->sizes_ + 1;
     int64_t* new_strides = this->strides_ + 1;
     return TensorAccessor<T, N - 1, D, P>(
@@ -236,7 +209,7 @@ class TView : public TViewBase<T, N, D, P> {
 
   AT_HOST_DEVICE const TensorAccessor<T, N - 1, D, P> operator[](
       int64_t i) const {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     const int64_t* new_sizes = this->sizes_ + 1;
     const int64_t* new_strides = this->strides_ + 1;
     return TensorAccessor<T, N - 1, D, P>(
@@ -272,13 +245,15 @@ class TView<T, 1, D, P> : public TViewBase<T, 1, D, P> {
   AT_HOST_DEVICE TView() : TViewBase<T, 1, D, P>() {};
 
   AT_HOST_DEVICE T& operator[](int64_t i) {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     return this->data_[this->strides_[0] * i];
   }
   AT_HOST_DEVICE T& operator[](int64_t i) const {
-    BOUNDARY_ASSERT(this, i);
+    TMOL_BOUNDARY_ASSERT(i);
     return this->data_[this->strides_[0] * i];
   }
 };
 
 }  // namespace tmol
+
+#undef TMOL_BOUNDARY_ASSERT

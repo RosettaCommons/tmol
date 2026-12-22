@@ -1,5 +1,6 @@
-#include <tmol/utility/tensor/native.hh>
 #pragma once
+
+#include <tmol/utility/tensor/native.hh>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorPack.h>

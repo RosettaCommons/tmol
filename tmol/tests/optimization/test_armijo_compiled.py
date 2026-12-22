@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tmol.optimization._armijo_compiled import (
+from tmol.optimization._lbfgs_armijo import (
     _armijo_classify,
     _armijo_finalize,
     _armijo_start,

@@ -19,7 +19,7 @@ import os
 
 import attr
 
-from tmol.database.chemical import ChemicalDatabase
+from tmol_core.chemical import ChemicalDatabase
 from tmol.database.scoring import OmegaBBDepDatabase, RamaDatabase
 from tmol.database.scoring._omega_bbdep import OmegaBBDepMappingParams
 from tmol.database.scoring._rama import RamaMappingParams

@@ -1,14 +1,14 @@
-# Backends
+# TMol native execution backends
 
-Device-specific entry points live here, one directory per backend, mirroring the
-module path they belong to (`tmol/backends/cpu/score/ljlk/ljlk_pose_score.cpu.cpp`
-is the CPU instantiation of `tmol/score/ljlk/potentials`).
+`tmol-jax-native` supplies CPU and optional CUDA libraries for the JAX frontend.
+Install the same version of `tmol-core`, `tmol-jax` and `tmol-jax-native`.
+See the [JAX installation guide](https://rosettacommons.github.io/tmol/latest/jax.html#install)
+for build instructions.
 
-- `cpu/`, `cuda/`: explicit instantiations of the shared `*.impl.hh` code and the
-  `DeviceOperations` implementation for that device.
-- `metal/`: Metal shader entry points, host launch glue, and device operations.
-  Shared kernels, context structs, and portable view types stay with their modules.
-- Physics, parameters and Python bindings stay beside their module; a backend
-  directory holds only instantiation and launch glue, never a second copy of an
-  energy.
-- New backends (such as JAX) add their own sibling directory.
+The `torch/` and `jax/` adapters bind shared operations from `tmol/kernels/`.
+The `cpu/` and `cuda/` directories hold device implementations for individual
+modules. The `metal/` directory holds MPS dispatch and shaders.
+
+For a new operation, follow the [native kernel guide](https://rosettacommons.github.io/tmol/latest/style_guide.html#native-kernels-and-backend-architecture).
+Keep framework includes in the adapters and check that
+`scripts/build_packages.py jax-native` stages all headers needed by the standalone build.

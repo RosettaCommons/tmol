@@ -1,0 +1,71 @@
+#pragma once
+
+#include <tmol/score/common/connection.hh>
+#include <tmol/score/common/diamond_macros.hh>
+#include <tmol/score/common/launch_box_macros.hh>
+#include <tmol/utility/tensor/TensorAccessor.h>
+#include <tmol/utility/tensor/context_manager.hh>
+
+#include "params_types.hh"
+#include "potentials.hh"
+
+namespace tmol::score::disulfide::potentials {
+
+using tmol::portable::Vec;
+
+// Forward adds to zeroed pose or block-pair energies. Backward reads
+// block-pair weights from the same view and adds only to the gradients.
+template <
+    bool Backward,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename Int>
+void disulfide_pose(
+    ContextManager& mgr,
+    TView<Vec<Real, 3>, 1, D> coords,
+    TView<Int, 1, D> offsets,
+    TView<Int, 2, D> first_rot,
+    TView<Int, 2, D> block_types,
+    TView<Vec<Int, 2>, 3, D> connections,
+    TView<bool, 2, D> disulfide_conns,
+    TView<Int, 3, D> downstream,
+    TView<DisulfideGlobalParams<Real>, 1, D> params,
+    bool block_pair,
+    TView<Real, 4, D> energy,
+    TView<Vec<Real, 3>, 2, D> gradient) {
+  int const blocks = first_rot.size(1);
+  LAUNCH_BOX_32;
+  auto evaluate = [=] TMOL_DEVICE_FUNC(int index) {
+    int const pose = index / blocks, first = index % blocks;
+    int const rot1 = first_rot[pose][first], type1 = block_types[pose][first];
+    if (rot1 < 0 || type1 < 0) return;
+
+    for (int c1 = 0; c1 < disulfide_conns.size(1); ++c1) {
+      if (!disulfide_conns[type1][c1]) continue;
+      auto const partner = connections[pose][first][c1];
+      int const second = partner[0], c2 = partner[1];
+      if (second < first) continue;  // Missing or already counted.
+      int const rot2 = first_rot[pose][second],
+                type2 = block_types[pose][second];
+      if (rot2 < 0 || type2 < 0) continue;
+      auto const out = common::connection_output<Backward>(
+          energy, block_pair, pose, first, second);
+      if (out.weight == 0) continue;
+      if (!disulfide_conns[type2][c2]) return;
+      accumulate_disulfide<Real, D>(
+          coords,
+          {type1, c1, offsets[rot1]},
+          {type2, c2, offsets[rot2]},
+          downstream,
+          params,
+          gradient,
+          out.weight,
+          out.energy);
+    }
+  };
+  Ops<D>::template forall_grouped<launch_t>(
+      mgr, first_rot.size(0), blocks, evaluate);
+}
+
+}  // namespace tmol::score::disulfide::potentials

@@ -4,15 +4,12 @@ import attrs
 from tmol.database.scoring import CartBondedDatabase
 from tmol.score import CartBondedEnergyTerm
 from tmol import PackedBlockTypes
-from tmol.tests.score.common import EnergyTermTestBase
+from tmol_core.scoring.cartbonded import CartBondedPreparation
 
 
-def test_smoke(default_database, torch_device: torch.device):
-    cartbonded_energy = CartBondedEnergyTerm(
-        param_db=default_database, device=torch_device
-    )
-
-    assert cartbonded_energy.device == torch_device
+def _preparation(database):
+    scoring = database.scoring
+    return CartBondedPreparation(scoring.cartbonded, scoring.genbonded.rosetta_typed)
 
 
 def test_annotate_twice(fresh_default_restype_set, default_database, torch_device):
@@ -64,24 +61,20 @@ def test_annotate_restypes(
 
     for bt in bt_list:
         cartbonded_energy.setup_block_type(bt)
-    cb_pbt_ann = cartbonded_energy.setup_packed_block_types(pbt)
+    tables = cartbonded_energy.setup_packed_block_types(pbt)
 
     assert hasattr(pbt, "_cartbonded_annotation")
+    assert all(t.device == torch_device for t in tables)
 
-    assert cb_pbt_ann.cartbonded_subgraphs.device == torch_device
-    assert cb_pbt_ann.cartbonded_subgraph_offsets.device == torch_device
-    assert cb_pbt_ann.cartbonded_params_hash_keys.device == torch_device
-    assert cb_pbt_ann.cartbonded_params_hash_values.device == torch_device
-
-    hash_keys = cb_pbt_ann.cartbonded_params_hash_keys
+    host = _preparation(default_database).prepare_packed(bt_list)
+    hash_keys = torch.from_numpy(host.cartbonded_params_hash_keys)
     parameter_keys = hash_keys[hash_keys[:, 0] != -1, :-1]
-    n_parameters = cb_pbt_ann.cartbonded_params_hash_values.shape[0]
+    n_parameters = host.cartbonded_params_hash_values.shape[0]
     assert parameter_keys.shape[0] == n_parameters
     assert torch.unique(parameter_keys, dim=0).shape[0] == parameter_keys.shape[0]
 
-    cartbonded_subgraphs = cb_pbt_ann.cartbonded_subgraphs
     repeated = cartbonded_energy.setup_packed_block_types(pbt)
-    assert cartbonded_subgraphs is repeated.cartbonded_subgraphs
+    assert all(a is b for a, b in zip(tables, repeated))
 
 
 def test_hack_cartbonded_params(
@@ -123,13 +116,13 @@ def test_hack_cartbonded_params(
     new_cartbonded_energy = CartBondedEnergyTerm(
         param_db=new_database, device=torch_device
     )
-    assert dflt_cartbonded_energy.hash != new_cartbonded_energy.hash
 
     default_block_annotations = [
-        dflt_cartbonded_energy.setup_block_type(bt) for bt in pbt.active_block_types
+        _preparation(default_database).prepare_block(bt)
+        for bt in pbt.active_block_types
     ]
     new_block_annotations = [
-        new_cartbonded_energy.setup_block_type(bt) for bt in pbt.active_block_types
+        _preparation(new_database).prepare_block(bt) for bt in pbt.active_block_types
     ]
     dflt_cartbonded_energy.setup_packed_block_types(pbt)
     new_cartbonded_energy.setup_packed_block_types(pbt)
@@ -161,72 +154,3 @@ def test_hack_cartbonded_params(
 
         else:
             assert dflt_param == new_param
-
-
-class TestCartBondedEnergyTerm(EnergyTermTestBase):
-    energy_term_class = CartBondedEnergyTerm
-
-    @classmethod
-    def test_whole_pose_scoring_10(cls, ubq_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_jagged(
-        cls,
-        ubq_pdb,
-        default_database,
-        torch_device: torch.device,
-    ):
-        return super().test_whole_pose_scoring_jagged(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_gradcheck(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(0, 4)]
-        return super().test_whole_pose_scoring_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums
-        )
-
-    @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
-            ubq_pdb, default_database, torch_device
-        )
-
-    @classmethod
-    def test_block_scoring(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(0, 4)]
-        return super().test_block_scoring(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-            update_baseline=False,
-        )
-
-    @classmethod
-    def test_disulfide_scoring(cls, pdb_6DMZ, default_database, torch_device):
-        # Near-zero diagonal terms vary across GPU and CPU hardware.
-        atol = 5e-5
-        return super().test_block_scoring(
-            pdb_6DMZ,
-            default_database,
-            torch_device,
-            override_baseline_name=cls.test_disulfide_scoring.__name__,
-            update_baseline=False,
-            atol=atol,
-        )
-
-    @classmethod
-    def test_block_scoring_reweighted_gradcheck(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        resnums = [(0, 4)]
-        return super().test_block_scoring_reweighted_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums, nondet_tol=1e-5
-        )

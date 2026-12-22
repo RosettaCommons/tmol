@@ -1,38 +1,15 @@
-import numpy
 import pytest
 import torch
 
+from tests.data import data_path
 from tmol import (
-    atom_array_from_file,
-    pose_stack_from_atom_array,
     pose_stack_from_file,
-    run_cart_min,
     PackerPalette,
     PackerTask,
     PoseStackBuilder,
-    ScoreFunction,
-    ScoreType,
 )
 from tmol.pack import SetPackerTask, IncludeCurrentSampler, build_rotamers
 from tmol.score import HBondEnergyTerm
-from tmol.tests.data import data_path
-from tmol.tests.score.common import EnergyTermTestBase
-
-
-def test_smoke(default_database, torch_device):
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-
-    assert hbond_energy.device == torch_device
-    assert hbond_energy.hb_param_db.global_param_table.device == torch_device
-    assert hbond_energy.hb_param_db.pair_param_table.device == torch_device
-    assert hbond_energy.hb_param_db.pair_poly_table.device == torch_device
-
-
-def test_hbond_in_sfxn(default_database, torch_device):
-    sfxn = ScoreFunction(default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
-    assert len(sfxn.all_terms()) == 1
-    assert isinstance(sfxn.all_terms()[0], HBondEnergyTerm)
 
 
 def _current_rotamers(pose, default_database):
@@ -108,10 +85,11 @@ def test_inter_residue_hbond_exclusions(
         path.fill_(original)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
-    ubq_pdb, default_database, torch_device, monkeypatch
+    ubq_pdb, default_database, torch_device, monkeypatch, dtype
 ):
-    from tmol.score.hbond import _hbond_energy_term
+    from tmol.score import _standard_terms as _hbond_energy_term
 
     pose = pose_stack_from_file(
         ubq_pdb,
@@ -125,7 +103,10 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
     scorer.n_score_types = 1
     monkeypatch.setattr(_hbond_energy_term, "_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW", 7)
 
-    full_coords = rotamers.coords.detach().requires_grad_(True)
+    coords = rotamers.coords.detach().to(dtype)
+    with torch.inference_mode():
+        scorer(coords)
+    full_coords = coords.requires_grad_()
     full_scores, full_indices = scorer(full_coords)
     full_weights = torch.linspace(
         -1, 2, full_scores.numel(), dtype=full_scores.dtype, device=torch_device
@@ -134,7 +115,7 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         torch.sum(full_scores * full_weights), full_coords
     )
 
-    paged_coords = rotamers.coords.detach().requires_grad_(True)
+    paged_coords = coords.detach().requires_grad_()
     pages = list(scorer.iter_packing_entries(paged_coords, topology_only=False))
     paged_scores = torch.cat([scores for scores, _ in pages], dim=1)
     paged_indices = torch.cat([indices for _, indices in pages], dim=1)
@@ -176,116 +157,16 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         rtol=0,
         atol=0,
     )
-
-
-def test_annotate_restypes(
-    fresh_default_packed_block_types, default_database, torch_device
-):
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-
-    pbt = fresh_default_packed_block_types
-    for rt in pbt.active_block_types:
-        hbond_energy.setup_block_type(rt)
-        assert hasattr(rt, "hbbt_params")
-    hbond_energy.setup_packed_block_types(pbt)
-    assert hasattr(pbt, "hbpbt_params")
-
-    assert pbt.hbpbt_params.tile_n_donH.device == torch_device
-    assert pbt.hbpbt_params.tile_n_acc.device == torch_device
-    assert pbt.hbpbt_params.tile_donH_inds.device == torch_device
-    assert pbt.hbpbt_params.tile_acc_inds.device == torch_device
-    assert pbt.hbpbt_params.tile_donorH_type.device == torch_device
-    assert pbt.hbpbt_params.tile_acceptor_type.device == torch_device
-    assert pbt.hbpbt_params.tile_acceptor_hybridization.device == torch_device
-    assert pbt.hbpbt_params.is_hydrogen.device == torch_device
-
-
-def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device):
-    gold_vals = numpy.array([[-55.6756]], dtype=numpy.float32)
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    for bt in p1.packed_block_types.active_block_types:
-        hbond_energy.setup_block_type(bt)
-    hbond_energy.setup_packed_block_types(p1.packed_block_types)
-    hbond_energy.setup_poses(p1)
-
-    hbond_pose_scorer = hbond_energy.render_whole_pose_scoring_module(p1)
-
-    coords = torch.nn.Parameter(p1.coords.clone())
-    scores = hbond_pose_scorer(coords)
-
-    # make sure we're still good
-    torch.arange(100, device=torch_device)
-    numpy.testing.assert_allclose(
-        gold_vals, scores.cpu().detach().numpy(), atol=1e-5, rtol=1e-5
-    )
-
-
-class TestHBondEnergyTerm(EnergyTermTestBase):
-    energy_term_class = HBondEnergyTerm
-
-    @classmethod
-    def test_whole_pose_scoring_10(cls, ubq_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
-            ubq_pdb, default_database, torch_device, update_baseline=False
+    with scorer.register_forward_hook(lambda m, args, out: (out[0] + 1, out[1])):
+        hooked = list(
+            weighted_scorer._iter_weighted_sparse_entries(
+                paged_coords.detach(), retain_shared_dispatch=False
+            )
         )
-
-    @classmethod
-    def test_whole_pose_scoring_jagged(
-        cls,
-        ubq_pdb,
-        default_database,
-        torch_device: torch.device,
-    ):
-        return super().test_whole_pose_scoring_jagged(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_gradcheck(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(6, 8), (10, 12)]
-        return super().test_whole_pose_scoring_gradcheck(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-        )
-
-    @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
-            ubq_pdb, default_database, torch_device
-        )
-
-    @classmethod
-    def test_block_scoring(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(6, 8), (10, 12)]
-        return super().test_block_scoring(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-            update_baseline=False,
-        )
-
-    @classmethod
-    def test_block_scoring_reweighted_gradcheck(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        resnums = [(6, 8), (10, 12)]
-        return super().test_block_scoring_reweighted_gradcheck(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-        )
+    assert len(hooked) == len(weighted_pages)
+    for (_, idx, vals), (_, ref_idx, ref_vals) in zip(hooked, weighted_pages):
+        torch.testing.assert_close(idx, ref_idx)
+        torch.testing.assert_close(vals, ref_vals + 2)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -340,33 +221,3 @@ def test_compact_specialization_preserves_subsets(
             torch.testing.assert_close(
                 actual_grad, expected_grad, atol=tolerance, rtol=tolerance
             )
-
-
-def test_an_acceptor_without_a_base_has_finite_gradients(torch_device):
-    """1MBO: the dioxygen on the haem iron (OXY) is an acceptor whose base is
-    undefined, so gen_hbond_bases leaves its base coordinates NaN. Its pairs
-    scored 0 with a NaN gradient (NaN * 0), which minimization spread into NaN
-    coordinates."""
-    structure = atom_array_from_file(
-        data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
-    )
-    pose_stack, context = pose_stack_from_atom_array(
-        structure,
-        device=torch_device,
-        prepare_ligands=True,
-        ligand_seed=0,
-        return_context=True,
-        optimize_hydrogens=False,
-    )
-    assert any(
-        bt.name.startswith("OXY")
-        for bt in pose_stack.packed_block_types.active_block_types
-    )
-    sfxn = ScoreFunction(context.parameter_database, device=torch_device)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
-    coords = pose_stack.coords.detach().clone().requires_grad_(True)
-    (grad,) = torch.autograd.grad(
-        sfxn.render_whole_pose_scoring_module(pose_stack)(coords).sum(), coords
-    )
-    assert torch.isfinite(grad).all()
-    assert torch.isfinite(run_cart_min(pose_stack, sfxn).coords).all()

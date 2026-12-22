@@ -9,7 +9,7 @@ from typing import NamedTuple
 import attr
 import torch
 
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import select_blocks
 
 
@@ -22,7 +22,7 @@ def has_nonpolymer_connection(
     not one of its polymer (down/up) connections -- e.g. a disulfide.
 
     Flexible-sidechain docking moves chi through the fold forest, which ignores
-    non-polymer covalent bonds (``tmol/kinematics/fold_forest.py``), and the chi
+    non-polymer covalent bonds (``tmol_core/kinematics/fold_forest.py``), and the chi
     controller is built only from the block's intra-block bonds. A disulfide sulfur
     would therefore rotate independently of its partner, stretching the S-S bond,
     and the compact-pose partition would either drop the beta2016 disulfide term or
@@ -311,6 +311,53 @@ def movable_atoms(
     return MovableAtoms(
         source_blocks, tuple(offsets), atom_map, compact.max_n_pose_atoms
     )
+
+
+def live_query_atoms(
+    pose_stack, ligand_block, sidechain_blocks, extra_blocks, chosen_atoms, label
+):
+    """Return compact atom indices and the subset queried by a live grid term."""
+    if pose_stack.n_poses != 1:
+        raise ValueError(f"live {label} construction requires one pose")
+    if sidechain_blocks and chosen_atoms is None:
+        raise ValueError("sidechain_blocks require the compact movable_atoms")
+    moving = movable_atoms(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
+    if chosen_atoms is None:
+        is_query = torch.ones(
+            moving.n_atoms, dtype=torch.bool, device=pose_stack.device
+        )
+    else:
+        is_query = torch.zeros(
+            moving.n_atoms, dtype=torch.bool, device=pose_stack.device
+        )
+        chosen = torch.as_tensor(
+            list(chosen_atoms), dtype=torch.int64, device=pose_stack.device
+        )
+        is_query[chosen] = True
+
+    return moving, is_query
+
+
+def ligand_variants(pose_stack: PoseStack, ligand_block: int, atom_maps: dict):
+    """Yield each one-block pose and its local-atom to movable-slot mapping."""
+    one = select_blocks(pose_stack, [ligand_block])
+    width = one.max_n_pose_atoms
+    for index, atom_map in atom_maps.items():
+        local = atom_map.to(device=one.device, dtype=torch.int64)
+        present = local >= 0
+        slots = torch.nonzero(present).squeeze(1)
+        inverse = torch.full((width,), -1, dtype=torch.int64, device=one.device)
+        inverse[local[present]] = slots
+        coords = one.coords.clone()
+        coords[0, local[present]] = one.coords[0, slots]
+        types = torch.full_like(one.block_type_ind64, index)
+        variant = attr.evolve(
+            one,
+            coords=coords,
+            block_type_ind=types.to(torch.int32),
+            block_type_ind64=types,
+        )
+        yield index, variant, inverse
 
 
 def pose_atom_table(pose_stack: PoseStack) -> tuple[torch.Tensor, ...]:

@@ -66,8 +66,8 @@ struct lj_score {
   static def V(
       Real dist,
       Real bonded_path_length,
-      LJTypeParams<Real> i,
-      LJTypeParams<Real> j,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> tmol::portable::array<Real, 2> {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0};
@@ -116,8 +116,8 @@ struct lj_score {
   static def V_dV(
       Real dist,
       Real bonded_path_length,
-      LJTypeParams<Real> i,
-      LJTypeParams<Real> j,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> V_dV_t {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0, 0.0, 0.0};

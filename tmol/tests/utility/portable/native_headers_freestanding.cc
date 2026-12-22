@@ -1,0 +1,66 @@
+// Compile shared headers together without framework includes. The standalone
+// checks in test_portable.py also exercise include order for tmol/kernels/.
+
+#include <tmol/io/details/compiled/histidine_kernels.hh>
+#include <tmol/io/details/compiled/hydrogen_completion.hh>
+#include <tmol/io/details/compiled/leaf_atom_kernels.hh>
+#include <tmol/kernels/dlpack.hh>
+#include <tmol/kernels/lbfgs_armijo.hh>
+#include <tmol/kernels/ops.hh>
+#include <tmol/kernels/pack_dlpack.hh>
+#include <tmol/kernels/pack_ig.hh>
+#include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/plan_nonbonded.hh>
+#include <tmol/kernels/registry.hh>
+#include <tmol/kernels/rotamer_candidates.hh>
+#include <tmol/kernels/score_bonded.hh>
+#include <tmol/kernels/score_nonbonded.hh>
+#include <tmol/kernels/tensor_ref.hh>
+#include <tmol/kernels/whole_pose_plan.hh>
+#include <tmol/kinematics/compiled/host_pose_kinematics.hh>
+#include <tmol/kinematics/compiled/native_kinematics_cpu.hh>
+#include <tmol/numeric/bspline_compiled/bspline_coeffs.hh>
+#include <tmol/optimization/armijo.hh>
+#include <tmol/pack/compiled/annealer_cpu.hh>
+#include <tmol/pack/compiled/cuda_annealer_workspace.hh>
+#include <tmol/pack/compiled/interaction_graph_bounds.hh>
+#include <tmol/pack/compiled/interaction_graph_retention.hh>
+#include <tmol/pack/compiled/interaction_graph_topology.hh>
+#include <tmol/pack/rotamer/conformer_dofs.hh>
+#include <tmol/pack/rotamer/dunbrack/host_sampling.hh>
+#include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
+#include <tmol/score/backbone_torsion/potentials/backbone_torsion_pose_kernels.hh>
+#include <tmol/score/cartbonded/potentials/cartbonded_pair.hh>
+#include <tmol/score/common/bonded.hh>
+#include <tmol/score/common/diamond_macros.hh>
+#include <tmol/score/common/load_balance.hh>
+#include <tmol/score/common/pose_energy_accumulation.hh>
+#include <tmol/score/common/rotamer_dispatch.hh>
+#include <tmol/score/common/segmented_scan_workspace.hh>
+#include <tmol/score/common/sphere_overlap_preparation.hh>
+#include <tmol/score/common/tview_binder.hh>
+#include <tmol/score/common/workgroup_lane.hh>
+#include <tmol/score/constraint/potentials/constraint_topology.hh>
+#include <tmol/score/disulfide/potentials/disulfide_rotamer_kernels.hh>
+#include <tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh>
+#include <tmol/score/elec/potentials/elec.hh>
+#include <tmol/kernels/atom_pair.hh>
+#include <tmol/score/genbonded/potentials/genbonded_pair.hh>
+#include <tmol/score/hbond/potentials/native_hbond_bases.hh>
+#include <tmol/score/hbond/potentials/native_hbond_pose.hh>
+#include <tmol/score/ljlk/potentials/lj.hh>
+#include <tmol/score/ljlk/potentials/ljlk.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_kernels.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
+#include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
+#include <tmol/score/lk_ball/potentials/lk_ball.hh>
+#include <tmol/score/lk_ball/potentials/lk_ball_pose_kernels.hh>
+#include <tmol/score/metal/potentials/metal_coordination_pose_kernels.hh>
+#include <tmol/score/metal/potentials/metal_rotamer_kernels.hh>
+#include <tmol/score/na_torsion/potentials/na_rotamer_topology.hh>
+#include <tmol/score/na_torsion/potentials/na_torsion_native.hh>
+#include <tmol/score/na_torsion/potentials/na_torsion_pose_kernels.hh>
+#include <tmol/utility/portable/scan_workspace.hh>
+#include <tmol/utility/tensor/owned_host_tensor.hh>
+
+int main() { return 0; }

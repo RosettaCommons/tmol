@@ -6,23 +6,14 @@ import toolz.functoolz
 import torch
 import os
 
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 
-from typing import Optional, TYPE_CHECKING
+from typing import Optional
+from tmol_core.scoring.channels import TERM_CLASSES
 
-# Import in topological order: dependencies before dependents.
-from . import _score_types  # noqa: F401
-from . import _bonded_atom  # noqa: F401
-from . import _chemical_database  # noqa: F401
-from . import _energy_term  # noqa: F401
-from . import _atom_type_dependent_term  # noqa: F401
-from . import _bond_dependent_term  # noqa: F401
-from . import _fragment_interactions  # noqa: F401
 from ._score_function import ScoreFunction  # noqa: F401
-
-if TYPE_CHECKING:
-    pass
 
 
 def _non_memoized_beta2016(
@@ -83,19 +74,18 @@ def beta2016_score_function(
 
 
 __all__ = [
-    "BackboneTorsionEnergyTerm",
-    "CartBondedEnergyTerm",
-    "ConstraintEnergyTerm",
-    "DisulfideEnergyTerm",
-    "DunbrackEnergyTerm",
-    "ElecEnergyTerm",
-    "GenBondedEnergyTerm",
-    "HBondEnergyTerm",
-    "LJLKEnergyTerm",
-    "LKBallEnergyTerm",
-    "NaTorsionEnergyTerm",
-    "RefEnergyTerm",
+    *sorted(TERM_CLASSES.values()),
+    "TensorModule",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
+    "BoundEnergyTensors",
+    "EnergyTensorPlan",
+    "EnergyTensorStore",
+    "ScoreFunction",
     "ScoreTermFactory",
+    "ScoringTensorParameters",
+    "beta2016_score_function",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
@@ -105,35 +95,25 @@ __all__ = [
 # API names defined in modules this package does not otherwise import; they
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
-    "BackboneTorsionEnergyTerm": "tmol.score.backbone_torsion._bb_torsion_energy_term",
-    "CartBondedEnergyTerm": "tmol.score.cartbonded._cartbonded_energy_term",
-    "ConstraintEnergyTerm": "tmol.score.constraint._constraint_energy_term",
-    "DisulfideEnergyTerm": "tmol.score.disulfide._disulfide_energy_term",
-    "DunbrackEnergyTerm": "tmol.score.dunbrack._dunbrack_energy_term",
-    "ElecEnergyTerm": "tmol.score.elec._elec_energy_term",
-    "GenBondedEnergyTerm": "tmol.score.genbonded._genbonded_energy_term",
-    "HBondEnergyTerm": "tmol.score.hbond._hbond_energy_term",
-    "LJLKEnergyTerm": "tmol.score.ljlk._ljlk_energy_term",
-    "LKBallEnergyTerm": "tmol.score.lk_ball._lk_ball_energy_term",
+    **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
+    **dict.fromkeys(
+        (
+            "BoundEnergyTensors",
+            "EnergyTensorPlan",
+            "ScoringTensorParameters",
+            "TensorModule",
+            "render_leaf_atom_module",
+            "render_opt_h_module",
+            "render_scoring_module",
+        ),
+        "tmol.score._energy_tensor_plan",
+    ),
+    "EnergyTensorStore": "tmol.score._energy_tensor_store",
     "NaTorsionEnergyTerm": "tmol.score.na_torsion._na_torsion_energy_term",
-    "RefEnergyTerm": "tmol.score.ref._ref_energy_term",
-    "ScoreTermFactory": "tmol.score.terms._score_term_factory",
+    "ScoreTermFactory": "tmol.score.terms",
     "constrain_all_ca": "tmol.score.constraint._utility",
     "constrain_closest_interchain_ca_pair": "tmol.score.constraint._utility",
     "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
 }
 
-
-def __getattr__(name):
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    value = getattr(import_module(module_name), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

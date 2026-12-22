@@ -23,6 +23,23 @@
         "reports_runtime": true,
         "reports_peak_memory": true
       }
+    },
+    {
+      "id": "stretched-ligand-reference",
+      "prompt": "A prepared MOL2 contains a repaired 5 Å amide bond. Minimize the starting pose using the supplied trusted ligand reference and check convergence at a gradient tolerance of 0.001.",
+      "setup": {
+        "cwd": "TMol repository root",
+        "requires": ["working TMol installation", "starting pose", "matching reference MOL2"]
+      },
+      "expected_behavior": [
+        "Prepares the trusted reference separately and loads the original pose with its database",
+        "Checks the final bond length and reports whether the mobile gradient met the tolerance"
+      ],
+      "success_criteria": {
+        "preserves_starting_coordinates_on_load": true,
+        "checks_final_geometry": true,
+        "checks_gradient_tolerance": true
+      }
     }
   ]
 }

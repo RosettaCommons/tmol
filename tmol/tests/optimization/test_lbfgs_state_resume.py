@@ -48,11 +48,12 @@ def test_checkpoint_resume_preserves_trajectory(torch_device, dtype, lengths):
     optimizer = optimizer_for(x)
     step(x, optimizer)
     checkpoint = copy.deepcopy(optimizer.state_dict())
-    resumed_x = torch.nn.Parameter(x.detach().clone())
+    checkpoint_x = x.detach().clone()
     expected_losses = step(x, optimizer)
 
+    resumed_x = torch.nn.Parameter(checkpoint_x.clone())
     resumed = optimizer_for(resumed_x)
-    resumed.load_state_dict(checkpoint)
+    resumed.load_state_dict(copy.deepcopy(checkpoint))
     actual_losses = step(resumed_x, resumed)
     torch.testing.assert_close(resumed_x, x, atol=0, rtol=0)
     torch.testing.assert_close(actual_losses, expected_losses, atol=0, rtol=0)
@@ -62,3 +63,11 @@ def test_checkpoint_resume_preserves_trajectory(torch_device, dtype, lengths):
             torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         else:
             assert actual == expected
+
+    # Rolling back the original optimizer must also discard its later history.
+    with torch.no_grad():
+        x.copy_(checkpoint_x)
+    optimizer.load_state_dict(checkpoint)
+    replayed_losses = step(x, optimizer)
+    torch.testing.assert_close(x, resumed_x, atol=0, rtol=0)
+    torch.testing.assert_close(replayed_losses, expected_losses, atol=0, rtol=0)

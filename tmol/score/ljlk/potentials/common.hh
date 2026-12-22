@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tmol/utility/portable/math.hh>
+#include <tmol/utility/portable/metal_view.hh>
 #include "params_types.hh"
 
 namespace tmol {

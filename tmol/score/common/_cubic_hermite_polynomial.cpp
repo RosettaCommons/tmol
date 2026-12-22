@@ -1,5 +1,3 @@
-#include <pybind11/eigen.h>
-
 #include <tmol/utility/portable/pybind.h>
 
 #include <tmol/score/common/cubic_hermite_polynomial.hh>
@@ -84,9 +82,4 @@ void bind(pybind11::module& m) {
       "dp0"_a);
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-  using namespace pybind11::literals;
-
-  // bind<float>(m);
-  bind<double>(m);
-}
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { bind<double>(m); }

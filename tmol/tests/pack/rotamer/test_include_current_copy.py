@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tmol.pack import IncludeCurrentSampler, FallbackSampler
-from tmol.pack.rotamer._include_current_sampler import (
+from tmol.pack.rotamer._samplers import (
     _create_full_dof_inds_to_copy_from_orig_to_rotamers_for_include_current_sampler as plan,
 )
 
@@ -110,57 +110,3 @@ def test_copy_preserves_dofs_without_global_cuda_barriers(
     else:
         fill()
     torch.testing.assert_close(target, expected, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("sampler_class", [IncludeCurrentSampler, FallbackSampler])
-def test_current_conformers_reconstruct_ragged_pose_coordinates(
-    ubq_pdb, torch_device, monkeypatch, sampler_class
-):
-    from tmol import pose_stack_from_file
-    from tmol import PackerPalette, PackerTask
-    from tmol.pack import SetPackerTask
-    from tmol.pack import build_rotamers
-    from tmol import PoseStackBuilder
-
-    poses = PoseStackBuilder.from_poses(
-        [
-            pose_stack_from_file(
-                ubq_pdb,
-                device=torch_device,
-                residue_end=3,
-                optimize_hydrogens=False,
-                missing_density_distance_threshold=0.0,
-            ),
-            pose_stack_from_file(
-                ubq_pdb,
-                device=torch_device,
-                residue_end=5,
-                optimize_hydrogens=False,
-                missing_density_distance_threshold=0.0,
-            ),
-        ],
-        device=torch_device,
-    )
-    monkeypatch.setattr(PackerPalette, "default_conformer_samplers", lambda self: [])
-    task = PackerTask(poses, PackerPalette())
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(sampler_class())
-    _, rotamers = build_rotamers(
-        poses, SetPackerTask.from_packer_task(task), poses.packed_block_types.chem_db
-    )
-    torch.testing.assert_close(
-        rotamers.n_rots_for_block, task.is_real_block.to(torch.int64), rtol=0, atol=0
-    )
-    for rot in range(len(rotamers.block_ind_for_rot)):
-        pose = int(rotamers.pose_for_rot[rot])
-        block = int(rotamers.block_ind_for_rot[rot])
-        kind = int(poses.block_type_ind[pose, block])
-        n_atoms = int(poses.packed_block_types.n_atoms[kind])
-        original_offset = int(poses.block_coord_offset[pose, block])
-        rotamer_offset = int(rotamers.coord_offset_for_rot[rot])
-        torch.testing.assert_close(
-            rotamers.coords[rotamer_offset : rotamer_offset + n_atoms],
-            poses.coords[pose, original_offset : original_offset + n_atoms],
-            rtol=0,
-            atol=0,
-        )

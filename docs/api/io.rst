@@ -60,6 +60,10 @@ Write with :func:`tmol.file_from_pose_stack` or
 :func:`tmol.file_from_atom_array`, which produce PDB or CIF and return the
 text when no path is given.
 
+For repeated scoring with fixed atom identities, use
+:func:`tmol.score.render_leaf_atom_module` to rebuild coordinates from heavy
+atoms and propagate gradients through the resulting hydrogen positions.
+
 .. automodule:: tmol.io
    :members:
    :imported-members:

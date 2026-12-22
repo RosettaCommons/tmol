@@ -1,0 +1,40 @@
+// The registry selects the parameter layout and potential for each entry.
+// Pose kernels walk the compact neighbors. Rotamers use the grid index.
+#include <tmol/backends/metal/score/common/mps_entry.hh>
+#include <tmol/backends/metal/score/common/device_operations.mps.impl.hh>
+#include <tmol/backends/metal/score/common/mps_ctx_builder.hh>
+#include <tmol/score/common/launch_box_macros.hh>
+#include <tmol/score/common/atom_pair_ctx.hh>
+
+using namespace tmol::score::common;
+LAUNCH_BOX_32
+
+#define TMOL_PAIR_ENTRY(NAME, POT, LAYOUT, MODE, RANK)                    \
+  kernel void NAME(                                                      \
+      device const int64_t* meta [[buffer(0)]],                          \
+      TMOL_MPS_BIND_20,                                                  \
+      uint cta [[threadgroup_position_in_grid]],                         \
+      uint tid [[thread_position_in_threadgroup]],                       \
+      uint n_threads [[threads_per_threadgroup]]) {                      \
+    using Ctx = AtomPairCtx<LAYOUT, tmol::portable::MetalView, float, RANK>; \
+    static_assert(Ctx::n_views == 20, "atom-pair buffer count");         \
+    device void* ptrs[20] = {TMOL_MPS_PTRS_20};                         \
+    threadgroup AtomPairSharedMem<float, launch_t> shared;                 \
+    threadgroup float scratch[(launch_t::sm_ptx::nt + 31) / 32];         \
+    Ctx ctx = mps_build_ctx<Ctx>(ptrs, meta);                            \
+    int work = int(cta);                                                  \
+    if (!Ctx::is_rotamer) {                                              \
+      TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(pair, ctx.block_neighbors, cta); \
+      work = pair;                                                       \
+    }                                                                    \
+    WorkgroupLane<tmol::Device::MPS> lane(tid, n_threads, scratch);       \
+    evaluate_atom_pair_block<                                            \
+        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS, POT>( \
+        ctx, shared, work, 0, lane);                                     \
+  }
+
+#define TMOL_PAIR_ENTRIES(name, type, id, layout)                            \
+  TMOL_PAIR_ENTRY(name##_eval_energies_by_block_f32, type, layout, Energy, 4) \
+  TMOL_PAIR_ENTRY(name##_eval_energies_f32, type, layout, EnergyAndDerivatives, 4) \
+  TMOL_PAIR_ENTRY(name##_eval_rotamer_energies_by_block_f32, type, layout, Energy, 2)
+TMOL_PAIR_SCORES(TMOL_PAIR_ENTRIES)

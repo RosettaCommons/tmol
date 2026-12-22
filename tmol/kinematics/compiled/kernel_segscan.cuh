@@ -27,8 +27,8 @@ struct cta_lbs_segscan_t {
   };
 
   // Values must be stored in storage.values on entry.
-  template <typename op_t, typename output_it>
-  MGPU_DEVICE void segscan(
+  template <bool WriteCarry = true, typename op_t, typename write_fn_t>
+  MGPU_DEVICE void segscan_write(
       mgpu::merge_range_t merge_range,
       mgpu::lbs_placement_t placement,
       mgpu::array_t<bool, vt + 1> p,
@@ -36,7 +36,7 @@ struct cta_lbs_segscan_t {
       int cta,
       type_t init,
       op_t op,
-      output_it output,
+      write_fn_t write_out,
       type_t* carry_out_values,
       int* carry_out_codes,
       storage_t& storage,
@@ -65,12 +65,17 @@ struct cta_lbs_segscan_t {
       }
     });
 
-    // is there a segment transition in this range?
-    bool segment_has_head_flag = __syncthreads_or(has_head_flag);
+    bool segment_has_head_flag = false;
+    if constexpr (WriteCarry) {
+      // is there a segment transition in this range?
+      segment_has_head_flag = __syncthreads_or(has_head_flag);
 
-    // find the first segment start in this cta
-    stopindex = reduce_t().reduce(
-        tid, stopindex, storage.reduce, nt, mgpu::minimum_t<int>(), false);
+      // find the first segment start in this cta
+      stopindex = reduce_t().reduce(
+          tid, stopindex, storage.reduce, nt, mgpu::minimum_t<int>(), false);
+    } else {
+      __syncthreads();
+    }
 
     // compute the carry-in for this thread
     bool has_carry_out = p[vt - 1];
@@ -89,36 +94,65 @@ struct cta_lbs_segscan_t {
 
     mgpu::iterate<vt>([&](int i) {
       if (p[i]) {
+        type_t val;
         if (type == mgpu::scan_type_inc) {
-          output[cur_item] = carry_in ? op(result.scan, x[i]) : x[i];
+          val = carry_in ? op(result.scan, x[i]) : x[i];
         } else {
-          output[cur_item] =
-              i == 0 ? result.scan
-                     : (carry_in ? op(result.scan, x[i - 1]) : x[i - 1]);
+          val = i == 0 ? result.scan
+                       : (carry_in ? op(result.scan, x[i - 1]) : x[i - 1]);
         }
+        write_out(cur_item, val);
         cur_item++;
       } else {
         carry_in = false;
       }
     });
 
-    // store the carryout of this scan (thread nt-1)
-    if (tid == nt - 1) {
-      // p[vt-1] checks if the current node (the last of the cta)
-      //   is a segment node.  If so, no carryout.
-      if (p[vt - 1]) {
-        // Note the carry out doesn't depend on the scan type!
-        carry_out_values[cta] =
-            carry_in ? op(result.scan, x[vt - 1]) : x[vt - 1];
-      } else {
-        carry_out_values[cta] = init;
+    if constexpr (WriteCarry) {
+      // store the carryout of this scan (thread nt-1)
+      if (tid == nt - 1) {
+        if (p[vt - 1]) {
+          carry_out_values[cta] =
+              carry_in ? op(result.scan, x[vt - 1]) : x[vt - 1];
+        } else {
+          carry_out_values[cta] = init;
+        }
+      }
+
+      // store when the first input scan stops
+      if (tid == 0) {
+        carry_out_codes[cta] = (stopindex << 1) + segment_has_head_flag;
       }
     }
+  }
 
-    // store when the first input scan stops
-    if (tid == 0) {
-      carry_out_codes[cta] = (stopindex << 1) + segment_has_head_flag;
-    }
+  template <typename op_t, typename output_it>
+  MGPU_DEVICE void segscan(
+      mgpu::merge_range_t merge_range,
+      mgpu::lbs_placement_t placement,
+      mgpu::array_t<bool, vt + 1> p,
+      int tid,
+      int cta,
+      type_t init,
+      op_t op,
+      output_it output,
+      type_t* carry_out_values,
+      int* carry_out_codes,
+      storage_t& storage,
+      mgpu::scan_type_t type = mgpu::scan_type_inc) {
+    segscan_write<true>(
+        merge_range,
+        placement,
+        p,
+        tid,
+        cta,
+        init,
+        op,
+        [&](int idx, type_t val) { output[idx] = val; },
+        carry_out_values,
+        carry_out_codes,
+        storage,
+        type);
   }
 };
 
@@ -393,6 +427,114 @@ void kernel_segscan(
   mgpu::cta_launch<launch_t>(k_finalsweep, num_ctas - 1, context);
   nvtx_range_pop();
   // std::cout << std::flush;
+}
+
+struct single_cta_partitions_t {
+  int count;
+  MGPU_DEVICE int operator[](int i) const { return i ? count : 0; }
+};
+
+// Segmented scan with single-CTA fast path: when count + num_segments fits in
+// one CTA, skips load_balance_partitions and invokes single_cta_out directly
+// after __syncthreads(), returning true so callers skip their unindex launch.
+template <
+    typename launch_arg_t = mgpu::empty_t,
+    mgpu::scan_type_t scan_type = mgpu::scan_type_inc,
+    typename func_t,
+    typename segments_it,
+    typename output_it,
+    typename single_out_t,
+    typename op_t,
+    typename type_t>
+bool kernel_segscan_fused(
+    func_t f,
+    int count,
+    segments_it segments,
+    int num_segments,
+    output_it output,
+    single_out_t single_cta_out,
+    type_t* carry_out_data,
+    int* codes_data,
+    int* mp_data,
+    op_t op,
+    type_t init,
+    mgpu::context_t& context) {
+  typedef typename mgpu::conditional_typedef_t<
+      launch_arg_t,
+      mgpu::launch_box_t<
+          mgpu::arch_20_cta<128, 11, 8>,
+          mgpu::arch_35_cta<128, 7, 5>,
+          mgpu::arch_52_cta<128, 11, 8> > >::type_t launch_t;
+  NVTXRange _function(__FUNCTION__);
+
+  mgpu::cta_dim_t cta_dim = launch_t::cta_dim(context);
+  int num_ctas = cta_dim.num_ctas(count + num_segments);
+  if (num_ctas == 1) {
+    single_cta_partitions_t parts{count};
+    auto k_single = [=] MGPU_DEVICE(int tid, int cta) {
+      typedef typename launch_t::sm_ptx params_t;
+      enum { nt = params_t::nt, vt = params_t::vt, vt0 = params_t::vt0 };
+      typedef mgpu::cta_load_balance_t<nt, vt> load_balance_t;
+      typedef cta_lbs_segscan_t<nt, vt, type_t> lbs_segscan_t;
+
+      __shared__ union {
+        typename load_balance_t::storage_t lbs;
+        typename lbs_segscan_t::storage_t mysegscan;
+        type_t values[nt * vt + 1];
+      } shared;
+
+      auto lbs = load_balance_t().load_balance(
+          count, segments, num_segments, tid, cta, parts, shared.lbs);
+
+      mgpu::array_t<type_t, vt> strided_values;
+      mgpu::strided_iterate<nt, vt, vt0>(
+          [&](int i, int j) {
+            int index = lbs.merge_range.a_begin + j;
+            int seg = lbs.segments[i];
+            int rank = lbs.ranks[i];
+            strided_values[i] = f(index, seg, rank);
+          },
+          tid,
+          lbs.merge_range.a_count());
+
+      mgpu::reg_to_shared_strided<nt, vt>(
+          strided_values, tid, shared.mysegscan.values);
+
+      mgpu::array_t<bool, vt + 1> merge_bits;
+      mgpu::iterate<vt + 1>(
+          [&](int i) { merge_bits[i] = 0 != ((1 << i) & lbs.merge_flags); });
+
+      cta_lbs_segscan_t<nt, vt, type_t>().template segscan_write<false>(
+          lbs.merge_range,
+          lbs.placement,
+          merge_bits,
+          tid,
+          cta,
+          init,
+          op,
+          single_cta_out,
+          nullptr,
+          nullptr,
+          shared.mysegscan,
+          scan_type);
+    };
+    mgpu::cta_launch<launch_t>(k_single, 1, context);
+    return true;
+  }
+
+  kernel_segscan<launch_arg_t, scan_type>(
+      f,
+      count,
+      segments,
+      num_segments,
+      output,
+      carry_out_data,
+      codes_data,
+      mp_data,
+      op,
+      init,
+      context);
+  return false;
 }
 
 }  // namespace kinematics

@@ -1,11 +1,11 @@
 import pytest
 import torch
-from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
+from tmol._load_ext import _load_bridge
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize(
-    "shape", [(1, 1), (3, 17), (4, 127), (5, 128), (2, 129), (2, 256)]
+    "shape", [(1, 1), (1, 180), (3, 17), (4, 127), (5, 128), (2, 129), (2, 256)]
 )
 def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
     n_poses, n_blocks = shape
@@ -29,15 +29,17 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
     try:
         for threads in (1, 4):
             torch.set_num_threads(threads)
-            (neighbors,) = _build_compact_block_neighbors(
+            (neighbors,) = _load_bridge().build_compact_block_neighbors(
                 coords.reshape(-1, 3),
-                offsets,
-                types,
-                block_ids,
-                pose_ids,
-                rotamer_types,
-                atom_counts,
-                torch.empty((0, 0), dtype=torch.int32),
+                [
+                    offsets,
+                    types,
+                    block_ids,
+                    pose_ids,
+                    rotamer_types,
+                    atom_counts,
+                    torch.empty((0, 0), dtype=torch.int32),
+                ],
                 6.0,
             )
             assert int(neighbors[0]) == expected.numel()
@@ -46,3 +48,43 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
             )
     finally:
         torch.set_num_threads(original_threads)
+
+
+def test_compact_neighbors_use_block_mapping_and_radii(torch_device):
+    # Block centers are 0, 4, 9 and radii are 1. With reach 3, only (0, 1)
+    # overlaps off the diagonal. The distance for (1, 2) is exactly the cutoff.
+    def indices(values):
+        return torch.tensor(values, dtype=torch.int32, device=torch_device)
+
+    coords = torch.zeros((6, 3), device=torch_device)
+    coords[:, 0] = coords.new_tensor([8, 10, -1, 1, 3, 5])
+    (neighbors,) = _load_bridge().build_compact_block_neighbors(
+        coords,
+        [
+            indices([0, 2, 4]),
+            indices([[0, 0, 0]]),
+            indices([2, 0, 1]),
+            indices([0, 0, 0]),
+            indices([0, 0, 0]),
+            indices([2]),
+            indices([[1, 1, 1]]),
+        ],
+        3.0,
+    )
+    count, *candidates = neighbors.cpu().tolist()
+    assert sorted(candidates[:count]) == [0, 1, 3, 5]
+
+
+def test_neighbor_ops_reject_missing_inputs():
+    bridge = _load_bridge()
+    coords = torch.empty((0, 3))
+    with pytest.raises(RuntimeError, match="rotamer_spheres expects"):
+        bridge.rotamer_spheres(coords, [])
+    with pytest.raises(RuntimeError, match="rotamer_dispatch_page expects"):
+        bridge.rotamer_dispatch_page(coords, [], 6.0, 0, 0)
+    with pytest.raises(RuntimeError, match="ljlk_elec_weighted_rotamer_scores expects"):
+        bridge.ljlk_elec_weighted_rotamer_scores(
+            coords, [], 6.0, torch.ones(4), coords, coords
+        )
+    with pytest.raises(RuntimeError, match="hydrogen-bond base inputs"):
+        bridge.hbond_base_indices(0, [])

@@ -1,22 +1,5 @@
 #pragma once
 
-// The state an LK-ball kernel body reads.
-//
-// These fields were previously captured implicitly by `[=]` on a device
-// lambda. A lambda closure has nowhere to live in Metal, whose kernel entry
-// points are `kernel void` functions compiled by a separate toolchain, so the
-// body takes this struct explicitly instead and can be invoked from any
-// backend.
-//
-// Templated on the view so the field list is declared exactly once: the host
-// and CUDA builds instantiate it with TView, and a Metal translation unit --
-// which cannot include the torch tensor layer at all -- instantiates it with
-// tmol::portable::MetalView. The host binds it to TView in the dispatch header.
-//
-// Only the forward energy kernel is covered. LK-ball computes derivatives in
-// a separate `backward` dispatch rather than inside the forward pass, so
-// unlike elec and ljlk there is one kernel family here, not two.
-
 #include <tmol/score/lk_ball/potentials/params_types.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>
@@ -32,8 +15,16 @@ template <
     template <typename, int> class View,
     typename Real,
     typename Int,
-    int OutRank>
+    int OutRank,
+    typename GradReal = Real,
+    typename EnergyReal = Real>
 struct LKBallCtxT {
+  using Scalar = Real;
+  using Gradient = GradReal;
+  using Energy = EnergyReal;
+  // Pose output is [term, pose, block, block], sparse output is [term, pair].
+  enum { is_rotamer = OutRank == 2 };
+
   // Coordinates, the attached waters, and the block indexing that locates them
   View<Vec<Real, 3>, 1> rot_coords;
   View<Vec<Real, 3>, 2> water_coords;
@@ -67,20 +58,20 @@ struct LKBallCtxT {
   View<LKBallGlobalParams<Real>, 1> global_params;
 
   // Output
-  View<Real, OutRank> output;
+  View<EnergyReal, OutRank> output;
 
   // Backward pass only: the upstream weights and the two derivative
   // accumulators. Left unbound by the forward entries, which never read them.
   View<Real, 4> dTdV;
-  View<Vec<Real, 3>, 1> dV_d_pose_coords;
-  View<Vec<Real, 3>, 2> dV_d_water_coords;
+  View<Vec<GradReal, 3>, 1> dV_d_pose_coords;
+  View<Vec<GradReal, 3>, 2> dV_d_water_coords;
 
   // Enumerate the views in a fixed order, applying f to each.
   //
   // One ordering, two uses. The host walks it to bind each view's buffer and
   // to record its shape; the Metal entry walks the same order to rebuild the
-  // views. See the comment in elec_ctx.hh for why the list lives in exactly
-  // one place.
+  // views. See the comment in atom_pair_ctx.hh for why the list lives in
+  // exactly one place.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
     f(rot_coords);

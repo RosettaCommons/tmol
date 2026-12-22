@@ -9,8 +9,8 @@ import numpy
 import yaml
 from yaml import safe_load
 
-from tmol.chemical._ideal_coords import _normalize
-from tmol.database.chemical import _ideal_distances
+from tmol_core.chemical.ideal_coords import _normalize
+from tmol_core.chemical import _ideal_distances
 
 CHEM_DIR = os.path.join(
     os.path.dirname(__file__), "..", "..", "database", "default", "chemical"

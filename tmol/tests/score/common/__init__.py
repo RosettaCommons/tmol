@@ -1,10 +1,29 @@
-from ._uaid_util import resolve_uaids  # noqa: F401
-from .test_energy_term import (  # noqa: F401 - shared test utilities
-    DummyEnergyTerm,
-    EnergyTermBaseTester,
-    EnergyTermTestBase,
-    assert_allclose,
-    get_notallclose_msg,
-    print_table,
-    pose_stack_from_pdb_and_resnums,
-)
+import gc
+
+import torch
+
+
+def cuda_score_peaks(scorer, tracked):
+    """Warm both inputs and compare peak allocation under the caller's grad mode."""
+    device = tracked.device
+
+    def measure(coords):
+        torch.cuda.synchronize(device)
+        before = torch.cuda.memory_allocated(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        result = scorer(coords)
+        torch.cuda.synchronize(device)
+        return result, torch.cuda.max_memory_allocated(device) - before
+
+    detached = tracked.detach()
+    scorer(detached)
+    scorer(tracked)
+    # Cyclic garbage can release CUDA tensors between the baseline and peak.
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return measure(detached), measure(tracked)
+    finally:
+        if enabled:
+            gc.enable()
