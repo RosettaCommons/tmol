@@ -125,22 +125,6 @@ def rotamer_score_inputs(rot, groups):
 RADIAL_TABLES = slice(3, -1)
 
 
-def ljlk_tables(pbt, atom_types, paths, ligand_typed, params):
-    """Palette order shared by Torch, JAX and portable radial scores."""
-    return atom_types, pbt.n_conn, pbt.conn_atom, paths, ligand_typed, params
-
-
-def elec_tables(pbt, elec):
-    return (
-        elec.charges,
-        pbt.n_conn,
-        pbt.conn_atom,
-        elec.inter,
-        elec.intra,
-        elec.all_ligand_typed,
-    )
-
-
 def fused_radial_tables(lj, elec):
     """Both palettes include a final global row and share connection tables."""
     charges, _, _, inter, intra, _, globals_ = elec

@@ -8,6 +8,8 @@ from .channels import _TERMS
 
 def _header(terms):
     groups = {}
+    includes = {}
+    checks = {}
 
     def add(group, *fields):
         row = ", ".join(map(str, fields))
@@ -21,16 +23,24 @@ def _header(terms):
             raise ValueError(f"{key} needs a native kernel")
         layout = spec.pair_layout
         kernel = term.kernel
+        if spec.family == "atom_pair":
+            # A term's potential lives in its own directory; its layout's
+            # tables live in the layout's directory.
+            kernel = f"tmol::score::{key}::potentials::{kernel}"
+            pair = f"tmol::score::{layout}::potentials::AtomPairLayout"
+            includes[f"tmol/score/{layout}/potentials/atom_pair_layout.hh"] = None
+            includes[f"tmol/score/{key}/potentials/{key}.hh"] = None
+            group = "CHARGE_PAIR" if spec.charged else "ATOM_PAIR"
+            add(group, key, kernel, op, pair)
+            add("PAIR", key, kernel, op, pair)
+            checks[f"{pair}::charged == {str(spec.charged).lower()}"] = None
+            continue
         if layout:
             kernel = f"tmol::score::{layout}::potentials::{kernel}"
         if spec.family == "lk_ball":
             add("WATER_PAIR", key, kernel)
             continue
-        if spec.family == "atom_pair":
-            charged = spec.charged
-            add("CHARGE_PAIR" if charged else "ATOM_PAIR", key, kernel, op)
-            add("PAIR", key, kernel, op, "true" if charged else "false")
-        elif spec.family == "hbond":
+        if spec.family == "hbond":
             add("HBOND", key, kernel, op)
         else:
             add("EXACT", key, op)
@@ -42,8 +52,10 @@ def _header(terms):
                 add("TORSION", key, kernel, op)
 
     lines = ["#pragma once", "// Generated from tmol_core/scoring/channels.py"]
+    lines += [f"#include <{path}>" for path in includes]
     for group, rows in groups.items():
         lines.append(f"#define TMOL_{group}_SCORES(V) " + " \\\n  ".join(rows))
+    lines += [f'static_assert({c}, "registry charge policy");' for c in checks]
     return "\n".join(lines) + "\n"
 
 

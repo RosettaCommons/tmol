@@ -78,22 +78,19 @@ class CartBondedPackedData(Generic[_Array]):
         )
 
 
-class CartBondedPalette(PalettePreparation):
+class CartBondedPreparation(AtomNames, PalettePreparation):
+    def setup_native(self, database):
+        db = database.scoring
+        CartBondedPreparation.__init__(self, db.cartbonded, db.genbonded.rosetta_typed)
+
     def prepare_native(self, pbt):
-        db = self.param_db.scoring
-        prep = self._prepared(
-            "resolver",
-            lambda: CartBondedPreparation(db.cartbonded, db.genbonded.rosetta_typed),
-        )
         packed = self._prepared(
             "packed",
-            lambda: prep.prepare_packed(pbt.active_block_types),
+            lambda: self.prepare_packed(pbt.active_block_types),
             *pbt.scoring_sources,
         )
         return packed.native_arrays()
 
-
-class CartBondedPreparation(AtomNames):
     def __init__(self, cart_database, rosetta_typed):
         self.cart_database = cart_database
         self.rosetta_typed = frozenset(rosetta_typed)

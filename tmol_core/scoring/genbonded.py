@@ -76,30 +76,30 @@ def _impropers(neighbors):
     ]
 
 
-class GenBondedPalette(PalettePreparation):
+class GenBondedPreparation(PalettePreparation):
+    """Preparation scoped to one chemical and generic-bonded database pair."""
+
+    # Without a gradient request, evaluate values only.
+    value_only_without_gradient = True
+
     def applies(self, types, indices):
-        return has_generic_atoms(
-            types, indices, self.param_db.scoring.genbonded.rosetta_typed
+        return has_generic_atoms(types, indices, self.gen_database.rosetta_typed)
+
+    def setup_native(self, database):
+        GenBondedPreparation.__init__(
+            self, database.chemical, database.scoring.genbonded
         )
 
     def prepare_native(self, pbt):
-        db = self.param_db
-        prep = self._prepared(
-            "resolver", lambda: GenBondedPreparation(db.chemical, db.scoring.genbonded)
-        )
         packed = self._prepared(
             "packed",
-            lambda: prep.prepare_packed(
+            lambda: self.prepare_packed(
                 pbt.active_block_types, max_n_conn=pbt.max_n_conn
             ),
             *pbt.scoring_sources,
             settings=(pbt.max_n_conn,),
         )
-        return (*packed, *self._prepared("inter_tables", prep.inter_tables))
-
-
-class GenBondedPreparation:
-    """Preparation scoped to one chemical and generic-bonded database pair."""
+        return (*packed, *self._prepared("inter_tables", self.inter_tables))
 
     def __init__(self, chemical_database, genbonded_database):
         self.gen_database = genbonded_database

@@ -8,6 +8,10 @@
 // include the torch tensor layer -- with tmol::portable::MetalView.
 
 #include <tmol/score/common/atom_pair_ctx.hh>
+#include <tmol/score/elec/potentials/atom_pair_layout.hh>
+#include <tmol/score/elec/potentials/elec.hh>
+#include <tmol/score/ljlk/potentials/atom_pair_layout.hh>
+#include <tmol/score/ljlk/potentials/ljlk.hh>
 
 namespace tmol {
 namespace score {
@@ -34,8 +38,8 @@ struct LJLKElecCtxT {
   View<Int, 1> block_type_n_interblock_bonds;
   View<Int, 2> block_type_atoms_forming_chemical_bonds;
   View<Int, 1> block_type_all_atoms_ligand_typed;
-  common::AtomPairTables<false, View, Real> ljlk;
-  common::AtomPairTables<true, View, Real> elec;
+  AtomPairLayout::Tables<View, Real> ljlk;
+  elec::potentials::AtomPairLayout::Tables<View, Real> elec;
 
   // Optional weights (ljatr, ljrep, lk, elec) and pose or pair energies.
   View<Real, 1> score_weights;

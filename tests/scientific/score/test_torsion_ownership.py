@@ -116,10 +116,13 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
 
 def test_no_bond_is_constrained_twice(default_database, default_restype_set, backend):
     """No rotatable bond is scored by two terms at once."""
+    scoring = default_database.scoring
+    cartbonded = CartBondedPreparation(
+        scoring.cartbonded, scoring.genbonded.rosetta_typed
+    )
     if backend.framework == "torch":
-        from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
+        from tmol.score import DunbrackEnergyTerm
 
-        cartbonded = CartBondedEnergyTerm(default_database, device=backend.device)
         term = DunbrackEnergyTerm(default_database, device=backend.device)
 
         def dunbrack(bt):
@@ -127,10 +130,6 @@ def test_no_bond_is_constrained_twice(default_database, default_restype_set, bac
             return bt.dunbrack_attrs
 
     else:
-        scoring = default_database.scoring
-        cartbonded = CartBondedPreparation(
-            scoring.cartbonded, scoring.genbonded.rosetta_typed
-        )
         tables = backend.dunbrack_tables(default_database)
 
         def dunbrack(bt):
@@ -209,14 +208,9 @@ def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, api, ba
         a.name: a.element for a in default_database.chemical.atom_types
     }
     rosetta_typed = default_database.scoring.genbonded.rosetta_typed
-    if backend.framework == "torch":
-        from tmol.score import GenBondedEnergyTerm
-
-        genbonded = GenBondedEnergyTerm(default_database, device=backend.device)
-    else:
-        genbonded = GenBondedPreparation(
-            default_database.chemical, default_database.scoring.genbonded
-        )
+    genbonded = GenBondedPreparation(
+        default_database.chemical, default_database.scoring.genbonded
+    )
 
     exercised = []
     for path in sorted(data_path("ncaa_fixtures").glob("na_*.cif")):

@@ -27,6 +27,8 @@ struct ElecGlobalParams {
   Real high_score;
   Real high_deriv;
 };
+template <typename Real>
+Real tensor_lane(ElecGlobalParams<Real>);
 
 }  // namespace potentials
 }  // namespace elec

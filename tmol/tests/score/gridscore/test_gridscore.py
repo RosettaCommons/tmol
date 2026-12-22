@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from tmol.score.elec._params import ElecParamResolver
+from tmol.score import ElecEnergyTerm
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore.grid import (
     GridGeometry,
@@ -257,9 +257,7 @@ def test_cdk2_grid_matches_independent_pair_sums(tmp_path):
     ljlk_params = LJLKParamResolver.from_database(
         param_db.chemical, param_db.scoring.ljlk, torch.device("cpu")
     )
-    elec_params = ElecParamResolver.from_database(
-        param_db.scoring.elec, torch.device("cpu")
-    )
+    elec_params = ElecEnergyTerm(param_db, device=torch.device("cpu"))
     receptor_params = [
         ljlk_params.type_params[ljlk_params.atom_type_index.get_loc(receptor_type_name)]
         for receptor_type_name in receptor_type_names

@@ -710,7 +710,7 @@ def test_score_term_device(backend, default_database, short_pose, device, name):
         if name == "disulfide":
             assert term.global_params.a_mu.device == device
         elif name == "elec":
-            assert term.param_resolver.device == device
+            assert term.global_params.elec_max_dis.device == device
         elif name == "hbond":
             assert term.hb_param_db.global_param_table.device == device
             assert term.hb_param_db.pair_param_table.device == device

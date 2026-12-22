@@ -570,16 +570,16 @@ ffi::Error run_sampling(
   TMOL_JAX_REACH_STAGE(                                                        \
       tmol_rotamer_##name##_precise,                                           \
       RotamerNonbondedStage<tmol::kernels::__VA_ARGS__, true>);
-#define TMOL_JAX_TYPED_PAIR(name, type, id)             \
-  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, false>) \
-  TMOL_JAX_REACH_STAGE(                                 \
-      tmol_rotamer_##name,                              \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, false>>);
-#define TMOL_JAX_CHARGED_PAIR(name, type, id)                      \
-  TMOL_JAX_REACH_KERNEL(                                           \
-      tmol_##name,                                                 \
-      NonbondedKernel<tmol::kernels::AtomPairKernel<type, true>>); \
-  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, true>)
+#define TMOL_JAX_TYPED_PAIR(name, type, id, layout)      \
+  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, layout>) \
+  TMOL_JAX_REACH_STAGE(                                  \
+      tmol_rotamer_##name,                               \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, layout>>);
+#define TMOL_JAX_CHARGED_PAIR(name, type, id, layout)                \
+  TMOL_JAX_REACH_KERNEL(                                             \
+      tmol_##name,                                                   \
+      NonbondedKernel<tmol::kernels::AtomPairKernel<type, layout>>); \
+  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, layout>)
 TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PAIR)
 TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PAIR)
 TMOL_JAX_PAIR_POSE(nonbonded, FusedPairKernel<false>)

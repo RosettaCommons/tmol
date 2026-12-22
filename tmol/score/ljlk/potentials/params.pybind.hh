@@ -4,7 +4,8 @@
 #include <pybind11/pybind11.h>
 #include <tmol/utility/tensor/pybind.h>
 
-#include "params.hh"
+#include <tmol/utility/tensor/TensorUtil.h>
+#include "params_types.hh"
 
 namespace pybind11 {
 namespace detail {

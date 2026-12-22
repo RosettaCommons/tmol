@@ -618,14 +618,13 @@ def build_grid(
         raise ValueError("at least one probe atom type is required")
 
     ljlk_term, elec_term = _setup_scoring_parameters(pose_stack, param_db)
-    unknown = [
-        name for name in atom_type_names if name not in ljlk_term.atom_type_index
-    ]
+    # Type parameter rows follow the scoring database's atom type order.
+    type_rows = {atom.name: i for i, atom in enumerate(param_db.chemical.atom_types)}
+    unknown = [name for name in atom_type_names if name not in type_rows]
     if unknown:
         raise ValueError(f"unknown probe atom types: {unknown}")
     probe_atom_type_indices = torch.tensor(
-        [ljlk_term.atom_type_index.get_loc(name) for name in atom_type_names],
-        dtype=torch.int64,
+        [type_rows[name] for name in atom_type_names], dtype=torch.int64
     )
 
     receptor_waters = None

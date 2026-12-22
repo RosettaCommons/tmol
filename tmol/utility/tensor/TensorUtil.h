@@ -4,6 +4,8 @@
 #include <tmol/utility/tensor/native.hh>
 
 #include <array>
+#include <type_traits>
+#include <utility>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
 
@@ -25,7 +27,7 @@ inline bool operator==(const native::DeviceType& lhs, const tmol::Device& rhs) {
   return rhs == lhs;
 };
 
-template <typename ToT>
+template <typename ToT, typename = void>
 struct enable_tensor_view {
   static const bool enabled = false;
 };
@@ -65,6 +67,24 @@ struct PackedTensorView : enable_tensor_view<T> {
   static constexpr int nconsumed_dims = 1;
   static constexpr int consumed_dims(int i) {
     return i == 0 ? sizeof(Record<T>) / sizeof(Primitive) : 0;
+  }
+};
+
+// A record with a "Real tensor_lane(Record<Real>);" declaration views as one
+// trailing dimension of Real.
+template <typename T>
+struct enable_tensor_view<
+    T,
+    std::void_t<decltype(tensor_lane(std::declval<T>()))>> {
+  using PrimitiveType = decltype(tensor_lane(std::declval<T>()));
+  static_assert(sizeof(T) % sizeof(PrimitiveType) == 0);
+  static const bool enabled = enable_tensor_view<PrimitiveType>::enabled;
+  static tmol::native::ScalarType scalar_type() {
+    return enable_tensor_view<PrimitiveType>::scalar_type();
+  }
+  static constexpr int nconsumed_dims = 1;
+  static constexpr int consumed_dims(int i) {
+    return i == 0 ? sizeof(T) / sizeof(PrimitiveType) : 0;
   }
 };
 

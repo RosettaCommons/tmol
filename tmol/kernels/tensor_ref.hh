@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/tview_binder.hh>
@@ -127,7 +128,7 @@ TView<T, Rank, D, P> contiguous_view(void* data, const int64_t (&shape)[Rank]) {
   return TView<T, Rank, D, P>(static_cast<T*>(data), shape, strides);
 }
 
-template <typename T>
+template <typename T, typename = void>
 struct ElemSpec;
 
 template <typename T, DType Type>
@@ -165,6 +166,20 @@ struct ElemSpec<tmol::UnresolvedAtomID<int32_t>> {
   static constexpr DType dtype = DType::I32;
   static constexpr int lanes = 3;
   static constexpr size_t align = alignof(int32_t);
+};
+
+// A record of N scalars declares "Real tensor_lane(Record<Real>);" beside it;
+// argument-dependent lookup finds it and it is never defined.
+template <typename T>
+using TensorLane = decltype(tensor_lane(std::declval<T>()));
+
+template <typename T>
+struct ElemSpec<T, std::void_t<TensorLane<T>>> {
+  using Lane = TensorLane<T>;
+  static_assert(sizeof(T) % sizeof(Lane) == 0);
+  static constexpr DType dtype = ElemSpec<Lane>::dtype;
+  static constexpr int lanes = sizeof(T) / sizeof(Lane);
+  static constexpr size_t align = alignof(Lane);
 };
 
 #define TMOL_KERNEL_ELEM(TYPE, SCALAR, LANES)                \
