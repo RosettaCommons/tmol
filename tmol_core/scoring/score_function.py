@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 from collections.abc import Sequence
 from enum import Enum
-from typing import TYPE_CHECKING, Any, SupportsFloat
+from typing import TYPE_CHECKING, Any, Self, SupportsFloat
 
 from tmol_core._yaml import _safe_load
 from .channels import FUSED_PAIR_TERMS, TERM_CHANNELS, ScoreTerm, coerce_score_type
@@ -114,6 +115,17 @@ class ScoreTermLifecycle:
     @property
     def param_db(self) -> ParameterDatabase:
         return self._param_db
+
+    def clone(self) -> Self:
+        """Copy the score configuration while sharing immutable prepared data."""
+        cloned = self._clone_weights()
+        cloned.set_options(copy.deepcopy(self.term_options))
+        for term in self.all_terms():
+            other = copy.copy(term)
+            if hasattr(term, "_preparations"):
+                other._preparations = term._preparations.copy()
+            cloned._add_term(self._term_score_types(term)[0], other)
+        return cloned
 
     def _load_weights(self, path):
         data = load_score_function_record(

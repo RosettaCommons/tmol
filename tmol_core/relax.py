@@ -191,29 +191,25 @@ def fast_relax(
         packer_palette = PackerPalette()
 
     ps = pose_stack
+    # Ramps can change both weights and active terms. Keep acceptance and
+    # concurrent callers on the original objective throughout.
+    stage_sfxn = sfxn.clone()
     for _ in range(num_repeats):
-        try:
-            for pack_frac, min_frac, cst_frac, min_rtol in steps:
-                ps = relax_pack_min_step(
-                    execution=execution,
-                    pose_stack=ps,
-                    sfxn=sfxn,
-                    packer_palette=packer_palette,
-                    fa_rep_pack_weight=pack_frac * fa_rep_start,
-                    fa_rep_min_weight=min_frac * fa_rep_start,
-                    cst_weight=cst_frac * constraint_weight_start,
-                    task_operations=task_operations,
-                    minimizer=minimizer,
-                    min_rtol=min_rtol,
-                    verbose=verbose,
-                    release_between_stages=release_between_stages,
-                )
-        finally:
-            # Acceptance must use the original objective, even after a ramp.
-            sfxn.set_weight(score_type.fa_ljrep, fa_rep_start)
-            if use_constraints:
-                sfxn.set_weight(score_type.constraint, constraint_weight_start)
-
+        for pack_frac, min_frac, cst_frac, min_rtol in steps:
+            ps = relax_pack_min_step(
+                execution=execution,
+                pose_stack=ps,
+                sfxn=stage_sfxn,
+                packer_palette=packer_palette,
+                fa_rep_pack_weight=pack_frac * fa_rep_start,
+                fa_rep_min_weight=min_frac * fa_rep_start,
+                cst_weight=cst_frac * constraint_weight_start,
+                task_operations=task_operations,
+                minimizer=minimizer,
+                min_rtol=min_rtol,
+                verbose=verbose,
+                release_between_stages=release_between_stages,
+            )
         best_ps, best_score = accept_best(sfxn, best_ps, best_score, ps, verbose)
         ps = best_ps.clone_sharing_topology()
     return ps

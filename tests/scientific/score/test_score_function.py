@@ -111,6 +111,16 @@ def test_zero_weight_does_not_construct_energy_term(api, score_function):
     assert score_function.all_terms() == []
 
 
+def test_clone_has_independent_weights_and_term_membership(api, score_function):
+    channel = api.ScoreType.constraint
+    score_function.set_weight(channel, 1.0)
+    clone = score_function.clone()
+    clone.set_weight(channel, 0.0)
+    assert clone.all_terms() == []
+    assert len(score_function.all_terms()) == 1
+    assert score_function.get_weight(channel) == 1
+
+
 def test_zero_weight_removes_term_only_after_last_subterm(api, score_function):
     st = api.ScoreType
     score_function.set_weight(st.fa_ljatr, 1.0)
