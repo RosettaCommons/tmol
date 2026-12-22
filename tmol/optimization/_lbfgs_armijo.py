@@ -61,11 +61,6 @@ def _armijo_finalize(status, derphi0, accepted, start, searching, minstep):
     )
 
 
-def _lbfgs_two_loop(grad, dirs, stps):
-    """Compact L-BFGS search direction ``-H_k @ grad`` (Byrd-Nocedal-Schnabel 1994)."""
-    return _lbfgs_two_loop_impl(grad, dirs, stps)
-
-
 class _TorchCompactLBFGS:
     float64 = staticmethod(torch.Tensor.double)
     cast = staticmethod(torch.Tensor.to)
@@ -84,10 +79,11 @@ class _TorchCompactLBFGS:
         return matrix
 
 
-def _lbfgs_two_loop_impl(grad, dirs, stps, history_start=0, double_scratch=None):
+def _lbfgs_two_loop(grad, dirs, stps, history_start=0, double_scratch=None):
+    """Compact L-BFGS search direction ``-H_k @ grad`` (Byrd-Nocedal-Schnabel 1994)."""
     if grad.device.type == "mps":
         dev = grad.device
-        return _lbfgs_two_loop_impl(
+        return _lbfgs_two_loop(
             grad.cpu(), dirs.cpu(), stps.cpu(), history_start, double_scratch
         ).to(dev)
     promoted_history = None
@@ -731,7 +727,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             return ctx.d.copy_(self._unpad(d_pad))
         return ctx.d.copy_(
             self._unpad(
-                _lbfgs_two_loop_impl(
+                _lbfgs_two_loop(
                     grad_pad,
                     old_dirs_view,
                     old_stps_view,

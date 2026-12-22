@@ -57,10 +57,10 @@ void launch_armijo_classify(
   LAUNCH_BOX_128;
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_segments, [=] TMOL_DEVICE_FUNC(int i) {
-        bool const linear =
-            phi[i] <= phi0[i] + alpha[i] * sigma_increase * derphi0[i];
-        bool const sufficient =
-            phi[i] <= phi0[i] + alpha[i] * sigma_decrease * derphi0[i];
+        // Adding a small decrease to a large energy can round it away.
+        Real const delta = phi[i] - phi0[i];
+        bool const linear = delta <= alpha[i] * sigma_increase * derphi0[i];
+        bool const sufficient = delta <= alpha[i] * sigma_decrease * derphi0[i];
         bool const took = searching[i] && (linear || sufficient);
 
         accepted[i] = took ? alpha[i] : Real(0);
@@ -140,7 +140,7 @@ void launch_armijo_update(
           status_i = LS_DONE;
         } else if (status_i == LS_BACKTRACK) {
           bool const armijo =
-              phi_trial[i] <= phi0[i] + trial[i] * sigma_decrease * derphi0[i];
+              phi_trial[i] - phi0[i] <= trial[i] * sigma_decrease * derphi0[i];
           if (armijo) {
             accepted_i = trial[i];
             phi_accepted_i = phi_trial[i];

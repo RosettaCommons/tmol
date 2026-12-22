@@ -217,7 +217,7 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
             if small_grad is not None:
                 energy_converged &= small_grad
             newly_converged |= energy_converged
-        ctx.converged |= newly_converged
+        ctx.converged |= newly_converged & ~ctx.stalled
         return self._count_true(self._inactive(ctx))
 
     def _check_segment_convergence(self, ctx, n_iter):

@@ -45,8 +45,9 @@ def _armijo_start(searching, alpha0):
 def _armijo_classify(searching, alpha, phi, phi0, derphi0, sigma_inc, sigma_dec):
     s_inc = jnp.asarray(sigma_inc, alpha.dtype)
     s_dec = jnp.asarray(sigma_dec, alpha.dtype)
-    linear = phi <= phi0 + alpha * s_inc * derphi0
-    sufficient = phi <= phi0 + alpha * s_dec * derphi0
+    delta = phi - phi0
+    linear = delta <= alpha * s_inc * derphi0
+    sufficient = delta <= alpha * s_dec * derphi0
     took = searching & (linear | sufficient)
     accepted = jnp.where(took, alpha, jnp.zeros_like(alpha))
     phi_accepted = jnp.where(took, phi, phi0)
@@ -85,7 +86,7 @@ def _armijo_update(
     is_inc = status == 1
     is_bt = status == 2
     inc_take = is_inc & (phi_trial < phi)
-    armijo = phi_trial <= phi0 + trial * s_dec * derphi0
+    armijo = phi_trial - phi0 <= trial * s_dec * derphi0
     bt_below = is_bt & (~armijo) & (trial < ms)
     bt_take = is_bt & (armijo | ((trial < ms) & (phi_trial < phi0)))
     bt_fail = bt_below & (~(phi_trial < phi0))
@@ -274,7 +275,7 @@ def _update_convergence(
     e_conv = small_steps >= patience
     if small_g is not None:
         e_conv &= small_g
-    converged = converged | newly | e_conv
+    converged = converged | ((newly | e_conv) & ~stalled)
     return converged, small_steps, (converged | stalled).sum()
 
 

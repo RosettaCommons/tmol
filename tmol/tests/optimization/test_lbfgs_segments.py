@@ -102,8 +102,6 @@ def test_lbfgs_two_loop_benchmark(benchmark, dtype):
 
 @pytest.mark.parametrize("layout", ["single", "batched", "broadcast"])
 def test_double_scratch_matches_fresh_promotion(layout, torch_device):
-    from tmol.optimization._lbfgs_armijo import _lbfgs_two_loop_impl
-
     torch.manual_seed(29)
     batch = 1 if layout == "single" else 3
     history_batch = 1 if layout == "broadcast" else batch
@@ -117,8 +115,8 @@ def test_double_scratch_matches_fresh_promotion(layout, torch_device):
     )
     # Growing and wrapped histories reuse the same buffers.
     for count, start in ((3, 0), (5, 0), (8, 2)):
-        expected = _lbfgs_two_loop_impl(grad, directions[:count], steps[:count], start)
-        actual = _lbfgs_two_loop_impl(
+        expected = _lbfgs_two_loop(grad, directions[:count], steps[:count], start)
+        actual = _lbfgs_two_loop(
             grad, directions[:count], steps[:count], start, scratch
         )
         assert torch.equal(actual, expected)
