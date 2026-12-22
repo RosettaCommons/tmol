@@ -209,12 +209,15 @@ def _resolve_relative(package: str, level: int, module: str | None) -> str:
     return ".".join(parts + ([module] if module else []))
 
 
-def _string_list(node: ast.AST) -> list[str] | None:
-    if isinstance(node, (ast.List, ast.Tuple)) and all(
-        isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
-    ):
-        return [e.value for e in node.elts]
-    return None
+def _string_list(node: ast.AST) -> list[str]:
+    """Keep literal exports even when a registry supplies other names."""
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    return [
+        e.value
+        for e in node.elts
+        if isinstance(e, ast.Constant) and isinstance(e.value, str)
+    ]
 
 
 def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]]:
@@ -226,14 +229,14 @@ def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
-            exported = _string_list(node.value) or []
+            exported = _string_list(node.value)
         elif (
             isinstance(node, ast.AugAssign)
             and isinstance(node.target, ast.Name)
             and node.target.id == "__all__"
             and isinstance(node.op, ast.Add)
         ):
-            exported += _string_list(node.value) or []
+            exported += _string_list(node.value)
         elif isinstance(node, ast.ImportFrom):
             module = (
                 _resolve_relative(package, node.level, node.module)
@@ -304,7 +307,7 @@ def _find_definition(root: Path, module: str, name: str, depth: int = 0):
 
 
 def _exported_definitions(root: Path):
-    """Yield (exported name, file, definition) without importing TMol."""
+    """Yield (package, exported name, file, definition) without importing TMol."""
     for init_file in sorted(root.glob("tmol/**/__init__.py")):
         rel = init_file.relative_to(root)
         if EXCLUDED_DIRS & set(rel.parts):
@@ -315,13 +318,13 @@ def _exported_definitions(root: Path):
             if found is None:
                 continue
             path, node = found
-            yield name, path, node
+            yield package, name, path, node
 
 
 def public_definitions(root: Path):
     """Yield (file, node) for every public def/class, each source object once."""
     seen = set()
-    for _, path, node in _exported_definitions(root):
+    for _, _, path, node in _exported_definitions(root):
         key = (path, node.lineno)
         if key not in seen:
             seen.add(key)
@@ -1093,7 +1096,13 @@ def _generated_constructor(path, node, root):
     for source, parent in reversed(_class_mro(path, node, root)):
         parent_config = _record_options(source, parent)
         if parent_config is not None:
-            fields.update(_record_fields(source, parent, parent_config))
+            own = _record_fields(source, parent, parent_config)
+            if not parent_config[0]:
+                # attrs moves a redeclared field to its new place; a
+                # dataclass keeps it where the base declared it.
+                for name in own:
+                    fields.pop(name, None)
+            fields.update(own)
 
     arguments = ast.arguments(
         posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]
@@ -1372,7 +1381,7 @@ def collect_violations(root: Path, extended: bool = False) -> list[Violation]:
     _CLASS_INDEX.pop(root, None)
     _parse_source.cache_clear()
     violations = list(_check_dictionary_defaults(root))
-    for name, path, node in _exported_definitions(root):
+    for _, name, path, node in _exported_definitions(root):
         if name != node.name:
             for rule, detail, hint in _name_rules(name, "exported name"):
                 violations.append(

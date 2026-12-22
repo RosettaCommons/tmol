@@ -45,6 +45,7 @@ scores = scorer(pose.coords)  # One weighted total per pose, in TMol score units
 
 Read [the development skill](skills/tmol-develop/SKILL.md) before implementation
 work; it covers native builds, focused CPU/CUDA tests, and matched benchmarks.
+Include a migration entry for each breaking public signature change.
 Follow the [style guide](docs/style_guide.md) for public names and signatures;
 `python scripts/check_api_style.py` checks it.
 Use the [kernel and backend guide](docs/style_guide.md#native-kernels-and-backend-architecture)
