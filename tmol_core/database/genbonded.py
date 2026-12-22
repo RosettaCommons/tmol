@@ -95,9 +95,9 @@ class GenBondedDatabase:
                       specific to most generic.  e.g. {"CS": ["CS", "C*", "X"]}
 
     rosetta_typed  -- the atom types the Rosetta terms score directly.  Their
-                      hierarchies exist only so a dihedral that straddles the
-                      boundary can be looked up; a dihedral whose two central
-                      atoms are both of this kind is left to those terms.
+                      hierarchies support generic lookup across a boundary.
+                      Two such central atoms normally exclude generic scoring,
+                      except for unclaimed local rotations at conjugate links.
 
     torsions       -- ordered list of torsion entries (most-specific first so
                       that a linear scan finds the best match quickly).

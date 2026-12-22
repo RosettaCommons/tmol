@@ -694,6 +694,11 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     # twice or replace a connection already supplied by another patch.
     if {c.name for c in variant.add_connections} & {c.name for c in res.connections}:
         return [], []
+    # Source atom names are resolved across all variants of one name3.
+    # A patch cannot reclaim an alias as a different physical atom (e.g.
+    # an internal nucleotide mapping OP3 to OP2 and a terminal OP3).
+    if {a.name for a in variant.add_atoms} & {a.alt_name for a in res.atom_aliases}:
+        return [], []
     assert len(modded) + len(deleted) > 0, (
         "Patch " + variant.name + " does not modify any atoms!"
     )
@@ -862,12 +867,23 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     return newreses, newmarked
 
 
+def _donor_patch_order(variant):
+    # Metal donors arrive on demand, possibly from earlier poses. Apply them
+    # in atom order after the ordinary patches, whose relative order matters.
+    if variant.add_connections:
+        first = variant.add_connections[0]
+        if not first.kinematic and first.name.startswith("metal_"):
+            return first.name
+    return ""
+
+
 def _patch_residue(res, variants, graph_builder):
     """Return res plus every variant form of it."""
     # resolve against the unpatched residue
     #   BY DESIGN ... a patch can never be made conditional on another
     #   patch having been applied
     applicable = [v for v in variants if v.applies_to.matches(res)]
+    applicable.sort(key=_donor_patch_order)
 
     resvariants, resvariantnames, marked_atoms = [res], [""], [[]]
     done = False

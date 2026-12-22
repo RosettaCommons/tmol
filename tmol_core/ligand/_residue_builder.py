@@ -26,6 +26,7 @@ from tmol_core.ligand._atom_typing import (
     AtomTypeAssignment,
     RosettaTypingState,
 )
+from tmol_core.ligand._chemistry_tables import AMIDE_N_TYPES, PLANAR_N_TYPES
 from tmol_core.ligand._chi_topology import _build_chi_topology
 from tmol_core.chemical.icoor_tree import (
     _build_atom_tree,
@@ -95,10 +96,6 @@ def _fragment_joins(
     return joins
 
 
-_AMIDE_N_TYPES = {"Nad", "Nad3"}
-_GUANIDINIUM_N_TYPES = {"Ngu1", "Ngu2"}
-_PLANAR_N_TYPES = _AMIDE_N_TYPES | _GUANIDINIUM_N_TYPES
-
 # Rosetta convention: rings larger than this are treated as
 # non-cyclic for the purposes of the bond's is_in_ring flag.
 _MAX_RING_SIZE_TREATED_AS_RING = 8
@@ -129,9 +126,9 @@ def _is_planar_resonance_bond(
     C is the resonance partner (a carbonyl C for amide; a multi-N C for
     guanidinium); methylene tethers etc. stay SINGLE.
     """
-    if type_a in _PLANAR_N_TYPES and atom_b.GetAtomicNum() == 6:
+    if type_a in PLANAR_N_TYPES and atom_b.GetAtomicNum() == 6:
         n_atom, c_atom, n_type = atom_a, atom_b, type_a
-    elif type_b in _PLANAR_N_TYPES and atom_a.GetAtomicNum() == 6:
+    elif type_b in PLANAR_N_TYPES and atom_a.GetAtomicNum() == 6:
         n_atom, c_atom, n_type = atom_b, atom_a, type_b
     else:
         return False
@@ -139,7 +136,7 @@ def _is_planar_resonance_bond(
     other_neighbors = (
         nbr for nbr in c_atom.GetNeighbors() if nbr.GetIdx() != n_atom.GetIdx()
     )
-    if n_type in _AMIDE_N_TYPES:
+    if n_type in AMIDE_N_TYPES:
         # C must have a C=O carbonyl on its other side.
         return any(
             b.GetBondType() == Chem.BondType.DOUBLE

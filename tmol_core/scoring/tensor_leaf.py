@@ -225,13 +225,18 @@ def place_context_frames(coords, frames, xp, *, in_place=True):
     return coords
 
 
-def hydrogen_positions(coords, frames, xp):
+def hydrogen_positions(coords, frames, xp, *, sqrt=None):
     """Place lone hydrogens opposite their parents' bonded neighbors."""
     pose, target, parent_idx, distance, neighbors = frames
     parent = coords[pose, parent_idx]
 
+    # Match the XYZ reduction order across backends. Even one ULP in the norm
+    # can change a distant hydrogen's rounded position and its neighbors' forces.
+    sqrt = xp.sqrt if sqrt is None else sqrt
+
     def norm(v):
-        return xp.linalg.norm(v, 2, -1, True)
+        squares = v * v
+        return sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
 
     def directions(indices, valid):
         vec = coords[pose[:, None], indices] - parent[:, None]

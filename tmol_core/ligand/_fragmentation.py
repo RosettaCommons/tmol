@@ -17,7 +17,7 @@ import numpy as np
 
 from tmol_core.chemical.ideal_coords import full_ideal_coords as _full_ideal_coords
 from tmol_core.chemical import Connection, Icoor, RawResidueType
-from tmol_core.chemical.restypes import _bond_type
+from tmol_core.chemical.bond_orders import _bond_type_name
 from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol_core.ligand._registry import LigandPreparation
 
@@ -109,13 +109,6 @@ def _fragment_ids_from_atom_array(atom_array: struc.AtomArray) -> np.ndarray | N
     if np.unique(fragment_ids).size <= 1:
         return None
     return fragment_ids
-
-
-def _bond_type_name(bond: tuple) -> str:
-    if len(bond) <= 2:
-        return "SINGLE"
-    value = bond[2]
-    return _bond_type(value.upper() if isinstance(value, str) else value).name
 
 
 def _angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
@@ -411,12 +404,9 @@ def _build_ligand_fragment_definition(  # noqa: C901
         # A cut through a ring leaves a connection whose bond is still a ring
         # bond; only the residue it belonged to has been split.
         in_ring = bool(bond[3]) if len(bond) > 3 else False
-        conn_a = FragmentConnection(
-            fa, fb, name_a, name_b, a, b, _bond_type_name(bond), in_ring
-        )
-        conn_b = FragmentConnection(
-            fb, fa, name_b, name_a, b, a, _bond_type_name(bond), in_ring
-        )
+        order = _bond_type_name(bond)
+        conn_a = FragmentConnection(fa, fb, name_a, name_b, a, b, order, in_ring)
+        conn_b = FragmentConnection(fb, fa, name_b, name_a, b, a, order, in_ring)
         connections_by_fragment[fa].append(conn_a)
         connections_by_fragment[fb].append(conn_b)
         directed_connections.extend((conn_a, conn_b))

@@ -11,6 +11,7 @@ from tmol_core.database.context import _inject_residue_params
 from tmol_core.ligand import load_params_file, write_params_file
 from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.ligand._local_conjugate_params import (
+    _correct_bonds,
     _generate_conjugate_parameters,
     _install_conjugate_parameters as install,
 )
@@ -312,3 +313,33 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
             array, device=device, param_db=corrected
         )
         score_and_minimize(pose, context)
+
+
+@pytest.mark.parametrize("conjugate_input", ["nglycan"], indirect=True)
+def test_attaching_glycan_preserves_n_acetyl_resonance(conjugate_input):
+    _, array, database = conjugate_input
+    result = _generate_conjugate_parameters(array, database)
+    sugars = [
+        row.residue_type
+        for row in result.residues
+        if row.residue_type.base_name == "NAG"
+    ]
+    assert sugars
+    for sugar in sugars:
+        orders = {frozenset((a, b)): order for a, b, order, *_ in sugar.bonds}
+        assert orders[frozenset(("N2", "C7"))] == "AROMATIC"
+        assert orders[frozenset(("N2", "C2"))] == "SINGLE"
+
+
+@pytest.mark.parametrize("order, changed", [("AROMATIC", {"C", "N"}), (1, set())])
+def test_localization_only_flags_a_change_in_chemistry(order, changed):
+    from types import SimpleNamespace
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles("CNC")
+    rt = SimpleNamespace(bonds=(("C", "N", order, False),))
+    bonds, changes = _correct_bonds(
+        rt, mol, {"C": 0, "N": 1}, {0: "CS3", 1: "Nam"}, roots=set()
+    )
+    assert bonds == (("C", "N", "SINGLE", False),)
+    assert changes == changed

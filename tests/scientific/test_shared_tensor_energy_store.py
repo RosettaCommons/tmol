@@ -969,3 +969,37 @@ def test_portable_archives(tmp_path, pytestconfig):
             _compare(plan, reference[0], rtol=1e-5, atol=1e-8)
             _compare(stages, reference[1], atol=1e-4)
             _compare(batch, reference[2], rtol=1e-5, atol=1e-8)
+
+
+@pytest.mark.cross_backend
+def test_hydrogen_direction_rounding_matches_between_cpu_frontends():
+    """A rounded coordinate can cross a float32 boundary far from the origin."""
+    torch = pytest.importorskip("torch")
+    jax = pytest.importorskip("jax")
+    from tmol.io.details._tensor_leaf_atoms import _hydrogen_sqrt
+    from tmol_core.scoring.tensor_leaf import hydrogen_positions
+    from tmol_jax.score.tensor_energy import _place_hydrogens_jax
+
+    n = 4096
+    rng = np.random.default_rng(459)
+    xyz = rng.uniform(30, 160, (1, n * 5, 3)).astype(np.float32)
+    parent = np.arange(n, dtype=np.int32)
+    neighbors = parent[:, None] + n * np.arange(1, 4, dtype=np.int32)
+    xyz[0, neighbors] = xyz[0, parent, None] + rng.normal(size=(n, 3, 3))
+    frames = (
+        np.zeros_like(parent),
+        parent + 4 * n,
+        parent,
+        np.full((n, 1), 1.09, np.float32),
+        ((neighbors, np.ones_like(neighbors, dtype=bool)),),
+    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        actual = _place_hydrogens_jax(
+            jax.device_put(xyz), jax.tree.map(jax.device_put, frames)
+        )
+    ref = torch.from_numpy(xyz.copy())
+    pose, target, placed = hydrogen_positions(
+        ref, jax.tree.map(torch.from_numpy, frames), torch, sqrt=_hydrogen_sqrt
+    )
+    ref[pose, target] = placed
+    np.testing.assert_array_equal(np.asarray(actual), ref.numpy())

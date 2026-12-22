@@ -150,6 +150,23 @@ def test_backend_registry_and_caches(monkeypatch):
     assert ref() is None and len(lru) == 0
 
 
+@pytest.mark.parametrize("base, prefix", [("ASP", "OD"), ("RG", "OP")])
+def test_metal_donor_order_is_independent_of_palette_history(chemistry, base, prefix):
+    from tmol_core.chemical.metal_donors import _metal_donor_patch
+
+    left = _metal_donor_patch(base, prefix + "1")
+    right = _metal_donor_patch(base, prefix + "2")
+
+    def forms(db):
+        return {r.name: r.connections for r in db.residues if r.base_name == base}
+
+    together = chemistry.with_variants_applied((left, right))
+    cached = chemistry.with_variants_applied((right,))
+    incremental = cached.with_variants_applied((left,))
+    assert f"{base}:{left.display_name}:{right.display_name}" in forms(together)
+    assert forms(together) == forms(incremental)
+
+
 def test_chemical_and_scoring_host_contracts(chemistry):
     scoring = load_scoring_parameters(
         str(ROOT / "tmol/database/default/scoring"),

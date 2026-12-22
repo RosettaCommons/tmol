@@ -11,6 +11,7 @@ import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
 from tmol.score._energy_term import EnergyTerm, _score_bridge
+from tmol.score._mps_offload import OffloadedWholePoseScoringModule
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -471,6 +472,16 @@ class TensorModule(BaseTensorModule):
     @staticmethod
     @torch.no_grad()
     def _prepare_scorer(scorer, pose, parameters, *, share_block_types=False):
+        if type(scorer) is OffloadedWholePoseScoringModule:
+            if any(
+                part.weights.requires_grad or part._has_trainable_term_parameters
+                for part in (scorer.host, scorer.gpu)
+                if part is not None
+            ):
+                raise ValueError("Cannot export trainable score parameters")
+            # The CPU scorer owns the original term order, weights and topology.
+            # Its fallback check guards against edits visible only on Metal.
+            scorer = scorer._cpu_fallback()
         if isinstance(scorer, ScoreFunction):
             scorer = scorer.render_whole_pose_scoring_module(
                 pose, _allow_mps_offload=False

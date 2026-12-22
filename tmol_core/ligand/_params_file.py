@@ -53,8 +53,11 @@ from tmol_core.chemical import (
     VariantType,
     _normalize_bond_tuples,
 )
+from tmol_core.chemical.bond_orders import _order_name
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.database.cartbonded import CartRes, ConnectionCartRes
 from tmol_core.database.elec import PartialCharges
+from tmol_core.ligand._chemistry_tables import PLANAR_N_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +208,37 @@ def _element_metadata(chem, residues):
             "A params bundle with atom_type_elements must define a residue"
         )
     return elements
+
+
+def _warn_legacy_conjugate_bonds(path, residues):
+    """Old and new bundles share a schema. Check the saved lookup types."""
+    for rt in residues:
+        roots = {
+            c.atom for c in rt.connections if c.name.startswith(CONJUGATION_PREFIX)
+        }
+        if not roots:
+            continue
+        types = {a.name: a.genbonded_type or a.atom_type for a in rt.atoms}
+        for carbon, nitrogen, order, in_ring in rt.bonds:
+            if (
+                in_ring
+                or {carbon, nitrogen}.isdisjoint(roots)
+                or _order_name(order) != "SINGLE"
+            ):
+                continue
+            if types.get(nitrogen) == "CDp":
+                carbon, nitrogen = nitrogen, carbon
+            if types.get(carbon) == "CDp" and types.get(nitrogen) in PLANAR_N_TYPES:
+                logger.warning(
+                    "%s stores %s %s–%s as a single bond. This can give incorrect "
+                    "conjugate torsion energies. Regenerate the .tmol file from "
+                    "the original structure to use resonance-aware parameters.",
+                    path,
+                    rt.name,
+                    carbon,
+                    nitrogen,
+                )
+                return
 
 
 def load_params_file(path: str | Path) -> list["LigandPreparation"]:
@@ -383,6 +417,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
                 baseline_sha256=replacement_baselines.get(rt.name),
             )
         )
+    _warn_legacy_conjugate_bonds(path, residues)
     return preps
 
 

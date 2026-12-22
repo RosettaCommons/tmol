@@ -22,6 +22,8 @@ from rdkit import Chem
 
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import AtomAlias
+from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.io.protonation_input import (
     PROTONATION_VARIANT,
@@ -675,6 +677,8 @@ def _prepare_polymer_residue(
             "match no supported backbone"
         )
 
+    # Keep track of measured atoms through renaming and reference completion.
+    observed = atom_array.atom_name[np.isfinite(atom_array.coord).all(axis=1)]
     # CCD geometry uses source names before backbone renaming or cap donation.
     resolved = _with_resolved_coordinates(atom_array, str(atom_array.res_name[0]))
     atom_array = atom_array if resolved is None else resolved
@@ -719,7 +723,10 @@ def _prepare_polymer_residue(
         )
     atom_array = resolved
 
-    capped, cap_names = _cap_residue(atom_array, profile)
+    observed = {backbone_renames_to_canonical.get(n, n) for n in observed}
+    capped, cap_names = _cap_residue(
+        atom_array, profile, rebuilt=set(atom_array.atom_name) - observed
+    )
     # the capped molecule is built here, so its completeness is not in doubt
     detected = _detect_nonstandard_residues(capped, canonical_ordering)
     if not detected:
@@ -935,13 +942,8 @@ def _patches_with_charges(residue_type, generated, variant_charges, patched):
 
 
 def _ideal_coords_by_name(residue_type) -> dict:
-    """Conformer positions by atom name, rebuilt from the residue's icoors."""
-    import cattr
-    from tmol_core.chemical.restypes import RefinedResidueType
-
-    refined = cattr.structure(cattr.unstructure(residue_type), RefinedResidueType)
-    xyz = refined.compute_ideal_coords()
-    return {ic.name: np.asarray(xyz[i]) for i, ic in enumerate(refined.icoors)}
+    """Retain the single precision used for polymer geometry."""
+    return full_ideal_coords(residue_type, dtype=np.float32)
 
 
 def _cif_heavy_atom_names(ligand_info: NonStandardResidueInfo) -> set[str]:
@@ -1264,7 +1266,7 @@ def _canonical_conjugation_sites(atom_array, chemical_database):
         (r.io_equiv_class, c.atom)
         for r in chemical_database.residues
         for c in r.connections
-        if c.name.startswith("conj_")
+        if c.name.startswith(CONJUGATION_PREFIX)
     }
     disulfides = {
         (r.io_equiv_class, c.atom)

@@ -366,3 +366,33 @@ def test_contradictory_bonded_bundle_rejected(
         _inject_ligand_preparations(default_database, preps)
     with pytest.raises(ValueError, match="Conflicting bonded parameters"):
         write_params_file(preps, tmp_path / "conflict.tmol")
+
+
+@pytest.mark.parametrize("single", ["SINGLE", 1])
+def test_legacy_conjugate_warns_once_and_preserves_saved_bonds(
+    tmp_path, caplog, api, single
+):
+    array = api.atom_array_from_file(
+        data_path("covalent_fixtures", "nglycan_tree_1ax2.cif")
+    )
+    path = tmp_path / "glycan.tmol"
+    api.ligand.prepare_ligands(array, seed=20250828, params_output=str(path))
+    load_params_file(path)
+    assert "Regenerate the .tmol file" not in caplog.text
+
+    # Older preparations stored the same single bond in each terminal variant.
+    raw = yaml.safe_load(path.read_text())
+    for rt in raw["chemical"]["residues"]:
+        if rt["base_name"] != "ASN":
+            continue
+        for bond in rt["bonds"]:
+            if set(bond[:2]) == {"CG", "ND2"}:
+                assert bond[2] == "AROMATIC"
+                bond[:3] = ["ND2", "CG", single]
+    path.write_text(yaml.safe_dump(raw))
+    loaded = load_params_file(path)
+    load_params_file(path)
+    assert caplog.text.count("Regenerate the .tmol file") == 1
+    assert str(path) in caplog.text
+    assert "CG–ND2" in caplog.text
+    assert any(("ND2", "CG", single, False) in p.residue_type.bonds for p in loaded)
