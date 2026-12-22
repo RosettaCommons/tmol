@@ -318,10 +318,16 @@ jobs:
         id: release_notes
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_SHA: ${{ needs.verify_release_version.outputs.source_sha }}
         run: |
-          notes="docs/release_notes/$RELEASE_VERSION.md"
-          if [ -f "$notes" ]; then
-            echo "path=$notes" >> "$GITHUB_OUTPUT"
+          # Recovery uses current tools, but the release text belongs to the tag.
+          if ! git cat-file -e "$SOURCE_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
+          fi
+          notes="$SOURCE_SHA:docs/release_notes/$RELEASE_VERSION.md"
+          if git cat-file -e "$notes" 2>/dev/null; then
+            git show "$notes" > "$RUNNER_TEMP/release-notes.md"
+            echo "path=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_OUTPUT"
             echo "generate=false" >> "$GITHUB_OUTPUT"
           else
             echo "generate=true" >> "$GITHUB_OUTPUT"

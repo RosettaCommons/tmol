@@ -286,6 +286,38 @@ def test_manual_release_rejects_wrong_event_or_candidate_id(
         verify_release_source.main()
 
 
+@pytest.mark.parametrize("has_notes", [True, False])
+def test_release_notes_ignore_the_workflow_checkout(
+    release_checkout, monkeypatch, has_notes
+):
+    remote, checkout, sha, output = release_checkout
+    notes = Path("docs/release_notes/9.9.9.md")
+    if has_notes:
+        # This commit is absent from the workflow checkout until the step fetches it.
+        (remote / notes).parent.mkdir(parents=True)
+        (remote / notes).write_text("tagged notes")
+        git(remote, "add", str(notes))
+        git(remote, "commit", "-m", "Include release notes")
+        sha = git(remote, "rev-parse", "HEAD")
+    notes.parent.mkdir(parents=True)
+    notes.write_text("later edits on master")
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())["jobs"]
+    selection = next(
+        s for s in jobs["upload"]["steps"] if s.get("id") == "release_notes"
+    )
+    monkeypatch.setenv("SOURCE_SHA", sha)
+    monkeypatch.setenv("RELEASE_VERSION", "9.9.9")
+    monkeypatch.setenv("RUNNER_TEMP", str(checkout))
+    subprocess.run(["bash", "-eu", "-c", selection["run"]], check=True)
+    if has_notes:
+        rendered = checkout / "release-notes.md"
+        assert output.read_text() == f"path={rendered}\ngenerate=false\n"
+        assert rendered.read_text() == "tagged notes"
+    else:
+        assert output.read_text() == "generate=true\n"
+
+
 def test_all_release_builds_checkout_verified_source():
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())
