@@ -124,10 +124,9 @@ the slow checks omitted by default.
 
 ## Containers
 
-Use a base image that meets the [build requirements](#local-setup). These
-recipes install development dependencies. Inside the container, run the
-local setup commands from `/tmol_host` starting with `python -m pip install`.
-This builds the matching `tmol-core` from the mounted checkout.
+Both recipes use the PyTorch 2.15 CUDA 13.2 development image. They install
+the build and test dependencies, leaving TMol itself in your checkout.
+Run the commands for your container engine from the repository root.
 
 Docker:
 
@@ -142,6 +141,20 @@ Apptainer:
 apptainer build tmol-dev.sif containers/apptainer/tmol-dev.def
 apptainer shell --nv --bind "$PWD:/tmol_host" --pwd /tmol_host tmol-dev.sif
 ```
+
+Inside either container, use a writable environment that can see the image's
+dependencies. In `/tmol_host`, run
+
+```bash
+uv venv --seed --system-site-packages --python /usr/bin/python build/container-venv
+source build/container-venv/bin/activate
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+  -Ccmake.define.TMOL_BUILD_TESTS=ON -Ccmake.define.TMOL_ENABLE_CUDA=ON
+```
+
+To build for CPU only, set `TMOL_ENABLE_CUDA=OFF` in the last command.
+For later sessions, activate the same environment from `/tmol_host`.
 
 ## CI
 
