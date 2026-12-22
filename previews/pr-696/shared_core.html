@@ -606,14 +606,14 @@ indices in weight tensors. Terms can reuse a kernel with different parameters.
 Give each term its own key, class name and public channels.</p>
 <section id="radial-atom-pairs">
 <h4>Radial atom pairs<a class="headerlink" href="#radial-atom-pairs" title="Link to this heading">#</a></h4>
-<p>For example, implement a new solvation function beside <code class="docutils literal notranslate"><span class="pre">LJLKPotential</span></code>
-in <code class="docutils literal notranslate"><span class="pre">tmol/score/ljlk/potentials/ljlk.hh</span></code> and add this row to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
+<p>For example, define <code class="docutils literal notranslate"><span class="pre">SolPotential</span></code> in <code class="docutils literal notranslate"><span class="pre">tmol/score/sol/potentials/sol.hh</span></code>
+under <code class="docutils literal notranslate"><span class="pre">tmol::score::sol::potentials</span></code> and add this row to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="s2">"sol"</span><span class="p">:</span> <span class="n">TermSpec</span><span class="p">(</span><span class="s2">"SolEnergyTerm"</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">,),</span> <span class="n">LJLK_PAIR</span><span class="p">,</span> <span class="n">kernel</span><span class="o">=</span><span class="s2">"SolPotential"</span><span class="p">),</span>
 </pre></div>
 </div>
-<p>The layout selects the existing chemistry, parameter tables, neighbor search
-and C++ namespace. Use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> for partial charges and electrostatic
-bond paths, with the potential in <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec.hh</span></code>.</p>
+<p>The term key determines the potential’s header and C++ namespace.
+The layout selects the chemistry, parameter tables and neighbor search.
+Use <code class="docutils literal notranslate"><span class="pre">CHARGE_PAIR</span></code> for partial charges and electrostatic bond paths.</p>
 <p>List one name in <code class="docutils literal notranslate"><span class="pre">channels</span></code> for each output, in kernel order. Implement
 <code class="docutils literal notranslate"><span class="pre">evaluate&lt;Derivatives,</span> <span class="pre">Real&gt;(distance,</span> <span class="pre">separation,</span> <span class="pre">first,</span> <span class="pre">second,</span> <span class="pre">globals)</span></code>
 with the layout’s atom parameters. Return an <code class="docutils literal notranslate"><span class="pre">AtomPairResult</span></code> with
@@ -651,7 +651,7 @@ sparse rotamers.</p>
 <code class="docutils literal notranslate"><span class="pre">tmol::kernels</span></code> and <code class="docutils literal notranslate"><span class="pre">native</span></code> to a <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> with the family and
 preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example, generic
 bonded scoring pairs <code class="docutils literal notranslate"><span class="pre">kernel=&quot;GenBonded&quot;</span></code> with
-<code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>. Connection terms
+<code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPreparation&quot;)</span></code>. Connection terms
 use their term key for the pose symbol unless <code class="docutils literal notranslate"><span class="pre">pose_name</span></code> overrides it.</p>
 <p>For bonded terms, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns a tuple of host arrays.
 The adapters supply the connection paths. The native type declares the
