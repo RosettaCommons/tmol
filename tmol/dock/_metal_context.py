@@ -3,6 +3,7 @@
 import torch
 
 from tmol_core.chemical import _metal_table
+from tmol_core.io.metal_detection import metal_site_geometries
 from tmol.io._pose_stack_construction import _without_metal_coordination
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.gridscore.grid import compute_grid_geometry
@@ -19,13 +20,10 @@ def _max_metal_donor_distance() -> float:
 
 def _metal_blocks(pose_stack: PoseStack) -> list[int]:
     """Blocks whose type declares metal coordination sites."""
-    pbt = pose_stack.packed_block_types
-    blocks = []
-    for block in range(pose_stack.max_n_blocks):
-        index = int(pose_stack.block_type_ind64[0, block])
-        if index >= 0 and pbt.active_block_types[index].metal_sites:
-            blocks.append(block)
-    return blocks
+    sites = metal_site_geometries(
+        pose_stack.packed_block_types, pose_stack.block_type_ind[:1].cpu().numpy()
+    )
+    return [block for _, block in sites]
 
 
 def _has_open_site(pose_stack: PoseStack, block: int, ligand_block: int) -> bool:

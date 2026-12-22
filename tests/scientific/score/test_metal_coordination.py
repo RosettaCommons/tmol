@@ -390,6 +390,7 @@ def test_beta2016_includes_metal_coordination(api, device):
 
 def test_pose_without_metals_is_zero(ubiquitin, backend, default_database):
     pose = ubiquitin()
+    assert backend.api().redetect_metal_coordination(pose) is pose
     if backend.framework == "torch":
         from tests.scientific.execution import setup_torch_term
 
