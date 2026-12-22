@@ -39,6 +39,7 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 array = atom_array_from_file("modified_polymer.cif")
 pose, context = pose_stack_from_atom_array(
     array, device=torch.device("cpu"), prepare_ligands=True,
+    ligand_seed=17, packer_seed=19,
     ligand_params_output="modified.tmol", return_context=True,
 )
 ```
