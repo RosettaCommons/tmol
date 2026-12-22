@@ -991,7 +991,8 @@ def test_hydrogen_direction_rounding_matches_between_cpu_frontends():
         parent + 4 * n,
         parent,
         np.full((n, 1), 1.09, np.float32),
-        ((neighbors, np.ones_like(neighbors, dtype=bool)),),
+        neighbors,
+        np.ones_like(neighbors, dtype=bool),
     )
     with jax.default_device(jax.devices("cpu")[0]):
         actual = _place_hydrogens_jax(
