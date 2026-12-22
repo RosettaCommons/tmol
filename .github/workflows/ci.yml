@@ -40,14 +40,16 @@ jobs:
 
       - name: lint
         run: |
-          python -m pip install pre-commit
+          python -m pip install pre-commit pytest
           pre-commit run --all-files --show-diff-on-failure
 
       - name: Enforce every checked API style rule
         run: python scripts/check_api_style.py
 
       - name: Check that public signatures stay compatible with the snapshot
-        run: python scripts/check_api_signatures.py
+        run: |
+          python -m pytest -o addopts= scripts/test_check_api_signatures.py
+          python scripts/check_api_signatures.py
 
       - name: Check that breaking signature changes have migration entries
         if: github.event_name == 'pull_request'
@@ -69,7 +71,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip pytest packaging build scikit-build-core pyyaml 'cmake>=3.24,<4' ninja
       - name: Test index installs, ABI constraints, hashes and source metadata
-        run: python -m pytest -o addopts= scripts/test_release_artifacts.py scripts/test_release_matrix.py scripts/test_native_packages.py scripts/test_ci_workflows.py scripts/test_pypi_sdist.py scripts/test_cuda13_arm64_metadata.py scripts/test_release_source.py scripts/test_publish_scheduling.py scripts/test_compare_benchmark.py scripts/test_check_api_style.py scripts/test_check_api_signatures.py .github/scripts/test_colab_release_config.py -v
+        run: python -m pytest -o addopts= scripts/test_release_artifacts.py scripts/test_release_matrix.py scripts/test_native_packages.py scripts/test_ci_workflows.py scripts/test_pypi_sdist.py scripts/test_cuda13_arm64_metadata.py scripts/test_release_source.py scripts/test_publish_scheduling.py scripts/test_compare_benchmark.py scripts/test_check_api_style.py .github/scripts/test_colab_release_config.py -v
 
   cpu:
     name: pytest (cpu, ${{ matrix.platform }})
