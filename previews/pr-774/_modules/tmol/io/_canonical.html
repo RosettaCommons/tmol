@@ -1,0 +1,1237 @@
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../../../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>tmol.io._canonical &#8212; TMol</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/custom.css?v=adb9cd23" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
+
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
+    <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script>let toggleHintShow = 'show code';</script>
+    <script>let toggleHintHide = 'hide code';</script>
+    <script>let toggleOpenOnPrint = 'true';</script>
+    <script src="../../../_static/togglebutton.js?v=b8b12719"></script>
+    <script>var togglebuttonSelector = '#Setup .nbinput, .nbinput.collapse-code';</script>
+    <script>DOCUMENTATION_OPTIONS.pagename = '_modules/tmol/io/_canonical';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../../../_static/tmol-explorers.js?v=089c5f52"></script>
+    <script async="async" defer="defer" src="https://scripts.simpleanalyticscdn.com/latest.js"></script>
+    <script src="../../../_static/page_feedback.js?v=8b09ebf1"></script>
+    <link rel="canonical" href="https://rosettacommons.github.io/tmol/latest/_modules/tmol/io/_canonical.html" />
+    <link rel="icon" href="../../../_static/favicon.ico"/>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" />
+  
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="1.1.0" />
+  
+    
+    <script src="../../../_static/searchtools.js"></script>
+    <script src="../../../_static/language_data.js"></script>
+    <script src="../../../searchindex.js"></script>
+  
+  
+  <link rel="icon" type="image/svg+xml" sizes="any" href="../../../_static/brand/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="../../../_static/brand/apple-touch-icon.png">
+
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../../../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../../../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../../../_static/tmol-logo-light.svg" class="logo__image only-light" alt="TMol documentation — Home"/>
+    <img src="../../../_static/tmol-logo-dark.svg" class="logo__image only-dark pst-js-only" alt="TMol documentation — Home"/>
+  
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../terminology.html">
+    Glossary
+  </a>
+</li>
+
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar hide-on-wide">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../terminology.html">
+    Glossary
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="../../../index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    
+    <li class="breadcrumb-item"><a href="../../index.html" class="nav-link">Module code</a></li>
+    
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">tmol.io._canonical</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+</div>
+</div>
+              
+              
+  
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <h1>Source code for tmol.io._canonical</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Torch canonical form, ordering, PDB record I/O, chain deduction, and deconstruction."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">os</span><span class="w"> </span><span class="kn">import</span> <span class="n">path</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">List</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">toolz.functoolz</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResidueTypeSet</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">GEOMETRY_NAMES</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.pdb_info</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_ATOM_B_FACTOR</span><span class="p">,</span> <span class="n">DEFAULT_ATOM_OCCUPANCY</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical</span><span class="w"> </span><span class="kn">import</span> <span class="n">declared_metal_connections</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+    <span class="n">CanonicalOrdering</span> <span class="k">as</span> <span class="n">CoreCanonicalOrdering</span><span class="p">,</span>
+    <span class="n">HisSpecialCaseIndices</span><span class="p">,</span>
+    <span class="n">only_coordinates_a_metal</span> <span class="k">as</span> <span class="n">_only_coordinates_a_metal</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.chain_deduction</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">chain_indices_for_pose</span> <span class="k">as</span> <span class="n">_chain_inds_for_pose_stack</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.pdb_writing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ATOM_RECORD_DTYPE</span> <span class="k">as</span> <span class="n">atom_record_dtype</span><span class="p">,</span>
+    <span class="n">format_atom_name</span> <span class="k">as</span> <span class="n">_format_atomn</span><span class="p">,</span>
+    <span class="n">structured_atom_records</span><span class="p">,</span>
+<span class="p">)</span>
+
+
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">slots</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">CanonicalForm</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Structure batch in canonical residue and atom ordering."""</span>
+
+    <span class="n">chain_id</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">res_types</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">coords</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:,</span> <span class="mi">3</span><span class="p">]</span>
+    <span class="n">res_labels</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">int</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">residue_insertion_codes</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">object</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">chain_labels</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="nb">object</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">atom_occupancy</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]]</span>
+    <span class="n">atom_b_factor</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]]</span>
+    <span class="n">disulfides</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="mi">3</span><span class="p">]]</span>
+    <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">2</span><span class="p">]]</span>
+    <span class="n">cyclic_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="mi">3</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">covalent_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="mi">5</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">metal_sites</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="mi">3</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">metal_coordination</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="mi">5</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">metal_origins</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="nb">object</span><span class="p">][:,</span> <span class="p">:]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">residue_annotations</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">protonation_variants</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">methyl_branch_is_equivalent</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]]</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">iter</span><span class="p">(</span><span class="n">attr</span><span class="o">.</span><span class="n">astuple</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">as_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">asdict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">recurse</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"res_ins_codes"</span><span class="p">]</span> <span class="o">=</span> <span class="n">values</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"residue_insertion_codes"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">values</span>
+
+
+<div class="viewcode-block" id="CanonicalOrdering">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.CanonicalOrdering">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">CanonicalOrdering</span><span class="p">(</span><span class="n">CoreCanonicalOrdering</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Map residue and atom names to indices for structure input and output.</span>
+
+<span class="sd">    ``restype_io_equiv_classes`` lists the residue names in index order.</span>
+<span class="sd">    Each entry groups variants, such as internal and terminal forms, that</span>
+<span class="sd">    share a name. ``restypes_ordered_atom_names[name]`` lists the atom slots</span>
+<span class="sd">    across those variants. ``restypes_atom_index_mapping[name]`` also accepts</span>
+<span class="sd">    atom name aliases. Use the same ordering for input coordinates and the</span>
+<span class="sd">    context that builds the pose.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">create_src_2_tmol_mappings</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">src_aa_name3s</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">src_atom_names_for_name3s</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">arrays</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">create_src_2_tmol_mappings</span><span class="p">(</span>
+            <span class="n">src_aa_name3s</span><span class="p">,</span> <span class="n">src_atom_names_for_name3s</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">array</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">)</span></div>
+
+
+
+<span class="nd">@_validate_args</span>
+<span class="nd">@toolz</span><span class="o">.</span><span class="n">functoolz</span><span class="o">.</span><span class="n">memoize</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_default_canonical_ordering</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">CanonicalOrdering</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">CanonicalOrdering</span><span class="o">.</span><span class="n">from_chemdb</span><span class="p">(</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
+
+
+<span class="nd">@_validate_args</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_default_packed_block_types</span><span class="p">(</span><span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">_memoized_packed_block_types</span><span class="p">(</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">))</span>
+
+
+<span class="nd">@toolz</span><span class="o">.</span><span class="n">functoolz</span><span class="o">.</span><span class="n">memoize</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_memoized_packed_block_types</span><span class="p">(</span><span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackedBlockTypes</span><span class="p">:</span>
+    <span class="n">restype_set</span> <span class="o">=</span> <span class="n">ResidueTypeSet</span><span class="o">.</span><span class="n">get_default</span><span class="p">()</span>
+    <span class="n">active</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">rt</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">_only_coordinates_a_metal</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+    <span class="p">]</span>
+    <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
+        <span class="n">chem_db</span><span class="o">=</span><span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span>
+        <span class="n">restype_set</span><span class="o">=</span><span class="n">restype_set</span><span class="p">,</span>
+        <span class="n">active_block_types</span><span class="o">=</span><span class="n">active</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="c1"># ---- Legacy PDB parsing &amp; writing ----</span>
+
+<span class="n">_atom_record_format</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s2">"ATOM  </span><span class="si">{atomi:5d}</span><span class="s2"> </span><span class="si">{atomn:^4}{location:^1}{resn:3s}</span><span class="s2"> </span><span class="si">{chain:1}{resi:4d}{insert:1s}</span><span class="s2">   "</span>
+    <span class="s2">"</span><span class="si">{x:8.3f}{y:8.3f}{z:8.3f}{occupancy:6.2f}{b:6.2f}</span><span class="se">\n</span><span class="s2">"</span>
+<span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_parse_pdb</span><span class="p">(</span><span class="n">pdb_lines</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">:</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">pdb_lines</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="n">pdb_lines</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="nb">open</span><span class="p">(</span><span class="n">pdb_lines</span><span class="p">)</span><span class="o">.</span><span class="n">readlines</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">pdb_lines</span><span class="p">)</span>
+            <span class="k">else</span> <span class="n">pdb_lines</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+        <span class="p">)</span>
+    <span class="n">model_name</span> <span class="o">=</span> <span class="s2">""</span>
+    <span class="n">atom_lines</span><span class="p">,</span> <span class="n">chain_breaks</span><span class="p">,</span> <span class="n">model_breaks</span><span class="p">,</span> <span class="n">model_names</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">pdb_lines</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">line</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"MODEL"</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">model_breaks</span><span class="p">:</span>
+                <span class="n">model_breaks</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="k">if</span> <span class="n">chain_breaks</span><span class="p">:</span>
+                <span class="n">chain_breaks</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">model_name</span> <span class="o">=</span> <span class="n">line</span><span class="p">[</span><span class="mi">6</span><span class="p">:]</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+        <span class="k">elif</span> <span class="n">line</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"TER"</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">chain_breaks</span><span class="p">:</span>
+                <span class="n">chain_breaks</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">elif</span> <span class="n">line</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"ATOM  "</span><span class="p">):</span>
+            <span class="n">atom_lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">line</span><span class="p">)</span>
+            <span class="n">chain_breaks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+            <span class="n">model_names</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">model_name</span><span class="p">)</span>
+            <span class="n">model_breaks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">entries</span> <span class="o">=</span> <span class="n">_parse_atom_lines</span><span class="p">(</span><span class="n">atom_lines</span><span class="p">)</span>
+    <span class="n">chain_breaks</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">chain_breaks</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="n">chain_breaks</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">][</span><span class="n">entries</span><span class="p">[</span><span class="s2">"chain"</span><span class="p">][:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">entries</span><span class="p">[</span><span class="s2">"chain"</span><span class="p">][</span><span class="mi">1</span><span class="p">:]]</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">model_breaks</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">model_breaks</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_seg_idx</span><span class="p">(</span><span class="n">flags</span><span class="p">):</span>
+        <span class="n">starts</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">flags</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+        <span class="n">starts</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span> <span class="o">=</span> <span class="n">flags</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">starts</span><span class="p">)</span>
+
+    <span class="n">entries</span><span class="p">[</span><span class="s2">"model"</span><span class="p">]</span> <span class="o">=</span> <span class="n">model_names</span>
+    <span class="n">entries</span><span class="p">[</span><span class="s2">"modeli"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_seg_idx</span><span class="p">(</span><span class="n">model_breaks</span><span class="p">)</span>
+    <span class="n">entries</span><span class="p">[</span><span class="s2">"chaini"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_seg_idx</span><span class="p">(</span><span class="n">chain_breaks</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span><span class="n">entries</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_parse_atom_lines</span><span class="p">(</span><span class="n">lines</span><span class="p">):</span>
+    <span class="n">results</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">lines</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">atom_record_dtype</span><span class="p">)</span>
+    <span class="n">specs</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="p">(</span><span class="s2">"record_name"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="mi">6</span><span class="p">],</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"atomi"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">6</span><span class="p">:</span><span class="mi">11</span><span class="p">]),</span> <span class="nb">int</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"atomn"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">12</span><span class="p">:</span><span class="mi">16</span><span class="p">]),</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"location"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">16</span><span class="p">:</span><span class="mi">17</span><span class="p">]),</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"resn"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">17</span><span class="p">:</span><span class="mi">20</span><span class="p">]),</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"chain"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">21</span><span class="p">:</span><span class="mi">22</span><span class="p">]),</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"resi"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">22</span><span class="p">:</span><span class="mi">26</span><span class="p">]),</span> <span class="nb">int</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"insert"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">str</span><span class="o">.</span><span class="n">strip</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">26</span><span class="p">:</span><span class="mi">27</span><span class="p">]),</span> <span class="nb">str</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"x"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">30</span><span class="p">:</span><span class="mi">38</span><span class="p">]),</span> <span class="nb">float</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"y"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">38</span><span class="p">:</span><span class="mi">46</span><span class="p">]),</span> <span class="nb">float</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"z"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">46</span><span class="p">:</span><span class="mi">54</span><span class="p">]),</span> <span class="nb">float</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"occupancy"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">54</span><span class="p">:</span><span class="mi">60</span><span class="p">]),</span> <span class="nb">float</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"b"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">s</span><span class="p">:</span> <span class="nb">float</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">60</span><span class="p">:</span><span class="mi">66</span><span class="p">]),</span> <span class="nb">float</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">field</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="n">otype</span> <span class="ow">in</span> <span class="n">specs</span><span class="p">:</span>
+        <span class="n">results</span><span class="p">[</span><span class="n">field</span><span class="p">]</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">vectorize</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">otypes</span><span class="o">=</span><span class="p">[</span><span class="n">otype</span><span class="p">])(</span><span class="n">lines</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">results</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_to_atom_lines</span><span class="p">(</span><span class="n">atom_records</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">atom_records</span><span class="p">:</span>
+        <span class="k">yield</span> <span class="n">_atom_record_format</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+            <span class="n">atomi</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"atomi"</span><span class="p">],</span>
+            <span class="n">atomn</span><span class="o">=</span><span class="n">_format_atomn</span><span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="s2">"atomn"</span><span class="p">]),</span>
+            <span class="n">location</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"location"</span><span class="p">],</span>
+            <span class="n">resn</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"resn"</span><span class="p">],</span>
+            <span class="n">chain</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"chain"</span><span class="p">],</span>
+            <span class="n">resi</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"resi"</span><span class="p">],</span>
+            <span class="n">insert</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"insert"</span><span class="p">],</span>
+            <span class="n">x</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"x"</span><span class="p">],</span>
+            <span class="n">y</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"y"</span><span class="p">],</span>
+            <span class="n">z</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"z"</span><span class="p">],</span>
+            <span class="n">occupancy</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"occupancy"</span><span class="p">],</span>
+            <span class="n">b</span><span class="o">=</span><span class="n">r</span><span class="p">[</span><span class="s2">"b"</span><span class="p">],</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_to_pdb_lines</span><span class="p">(</span><span class="n">atom_records</span><span class="p">):</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">atom_records</span><span class="p">,</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">):</span>
+        <span class="n">atom_records</span> <span class="o">=</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span><span class="n">atom_records</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">model_name</span><span class="p">,</span> <span class="n">records</span> <span class="ow">in</span> <span class="n">atom_records</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"model"</span><span class="p">):</span>
+        <span class="k">yield</span> <span class="sa">f</span><span class="s2">"MODEL </span><span class="si">{</span><span class="n">model_name</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span>
+        <span class="k">yield from</span> <span class="n">_to_atom_lines</span><span class="p">(</span><span class="n">r</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">records</span><span class="o">.</span><span class="n">iterrows</span><span class="p">())</span>
+        <span class="k">yield</span> <span class="s2">"TER</span><span class="se">\n</span><span class="s2">"</span>
+        <span class="k">yield</span> <span class="s2">"ENDMDL</span><span class="se">\n</span><span class="s2">"</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_to_pdb</span><span class="p">(</span><span class="n">atom_records</span><span class="p">):</span>
+    <span class="k">return</span> <span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_to_pdb_lines</span><span class="p">(</span><span class="n">atom_records</span><span class="p">))</span>
+
+
+<span class="nd">@_validate_args</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form_from_pdb</span><span class="p">(</span>
+    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span>
+    <span class="n">pdb_lines_or_fname</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">List</span><span class="p">],</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">residue_start</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">residue_end</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">2</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.alternates</span><span class="w"> </span><span class="kn">import</span> <span class="n">_records_with_one_alternate</span>
+
+    <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_records_with_one_alternate</span><span class="p">(</span><span class="n">_parse_pdb</span><span class="p">(</span><span class="n">pdb_lines_or_fname</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">residue_start</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">residue_end</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_select_atom_records_res_subset</span><span class="p">(</span>
+            <span class="n">atom_records</span><span class="p">,</span> <span class="n">residue_start</span><span class="p">,</span> <span class="n">residue_end</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_canonical_form_from_atom_records</span><span class="p">(</span>
+        <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">atom_records</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">res_not_connected</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_select_atom_records_res_subset</span><span class="p">(</span>
+    <span class="n">atom_records</span><span class="p">:</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span>
+    <span class="n">residue_start</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+    <span class="n">residue_end</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">starts</span><span class="p">,</span> <span class="n">last_res</span> <span class="o">=</span> <span class="p">[],</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">atom_records</span><span class="o">.</span><span class="n">iterrows</span><span class="p">():</span>
+        <span class="n">cur</span> <span class="o">=</span> <span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">"modeli"</span><span class="p">],</span> <span class="n">row</span><span class="p">[</span><span class="s2">"chaini"</span><span class="p">],</span> <span class="n">row</span><span class="p">[</span><span class="s2">"resi"</span><span class="p">])</span>
+        <span class="k">if</span> <span class="n">cur</span> <span class="o">!=</span> <span class="n">last_res</span><span class="p">:</span>
+            <span class="n">starts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">i</span><span class="p">)</span>
+            <span class="n">last_res</span> <span class="o">=</span> <span class="n">cur</span>
+    <span class="n">starts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">begin</span> <span class="o">=</span> <span class="n">starts</span><span class="p">[</span><span class="mi">0</span> <span class="k">if</span> <span class="n">residue_start</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">residue_start</span><span class="p">]</span>
+    <span class="n">end</span> <span class="o">=</span> <span class="n">starts</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">starts</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">residue_end</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">residue_end</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">atom_records</span><span class="o">.</span><span class="n">iloc</span><span class="p">[</span><span class="n">begin</span><span class="p">:</span><span class="n">end</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form_from_atom_records</span><span class="p">(</span>  <span class="c1"># noqa: C901</span>
+    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span>
+    <span class="n">atom_records</span><span class="p">:</span> <span class="n">pandas</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+    <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">max_n_atoms</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">max_n_canonical_atoms</span>
+    <span class="n">models</span> <span class="o">=</span> <span class="p">{</span><span class="n">key</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">key</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">atom_records</span><span class="o">.</span><span class="n">modeli</span><span class="o">.</span><span class="n">unique</span><span class="p">())}</span>
+    <span class="n">residues</span> <span class="o">=</span> <span class="p">[{}</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">models</span><span class="p">]</span>
+    <span class="n">chains</span> <span class="o">=</span> <span class="p">[{}</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">models</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">atom_records</span><span class="o">.</span><span class="n">itertuples</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="n">m</span> <span class="o">=</span> <span class="n">models</span><span class="p">[</span><span class="n">row</span><span class="o">.</span><span class="n">modeli</span><span class="p">]</span>
+        <span class="n">residues</span><span class="p">[</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">setdefault</span><span class="p">((</span><span class="n">row</span><span class="o">.</span><span class="n">chain</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">resi</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">insert</span><span class="p">),</span> <span class="nb">len</span><span class="p">(</span><span class="n">residues</span><span class="p">[</span><span class="n">m</span><span class="p">]))</span>
+        <span class="n">chains</span><span class="p">[</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">row</span><span class="o">.</span><span class="n">chaini</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chains</span><span class="p">[</span><span class="n">m</span><span class="p">]))</span>
+    <span class="n">n_models</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">models</span><span class="p">)</span>
+    <span class="n">n_res</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">len</span><span class="p">,</span> <span class="n">residues</span><span class="p">),</span> <span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_models</span><span class="p">,</span> <span class="n">n_res</span><span class="p">)</span>
+    <span class="n">atom_shape</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">)</span>
+    <span class="n">chain_id</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+    <span class="n">res_types</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="o">*</span><span class="n">atom_shape</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">numpy</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+    <span class="n">res_labels</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">int</span><span class="p">)</span>
+    <span class="n">res_ins_codes</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">object</span><span class="p">)</span>
+    <span class="n">chain_labels</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">object</span><span class="p">)</span>
+    <span class="n">atom_occupancy</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">atom_shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+    <span class="n">atom_b_factor</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">atom_shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restype_io_equiv_classes</span><span class="p">)</span>
+    <span class="p">}</span>
+    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">atom_records</span><span class="o">.</span><span class="n">itertuples</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="n">m</span> <span class="o">=</span> <span class="n">models</span><span class="p">[</span><span class="n">row</span><span class="o">.</span><span class="n">modeli</span><span class="p">]</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="n">residues</span><span class="p">[</span><span class="n">m</span><span class="p">][</span><span class="n">row</span><span class="o">.</span><span class="n">chain</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">resi</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">insert</span><span class="p">]</span>
+        <span class="n">pos</span> <span class="o">=</span> <span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">r</span><span class="p">)</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">resolve_name3</span><span class="p">(</span><span class="n">row</span><span class="o">.</span><span class="n">resn</span><span class="p">)</span>
+        <span class="n">res_types</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">=</span> <span class="n">types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">chain_id</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">=</span> <span class="n">chains</span><span class="p">[</span><span class="n">m</span><span class="p">][</span><span class="n">row</span><span class="o">.</span><span class="n">chaini</span><span class="p">]</span>
+        <span class="n">chain_labels</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">chain</span>
+        <span class="n">res_labels</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">resi</span>
+        <span class="n">res_ins_codes</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">insert</span>
+        <span class="k">if</span> <span class="n">res_types</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">index</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+            <span class="n">row</span><span class="o">.</span><span class="n">atomn</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">coords</span><span class="p">[</span><span class="n">m</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">row</span><span class="o">.</span><span class="n">x</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">y</span><span class="p">,</span> <span class="n">row</span><span class="o">.</span><span class="n">z</span><span class="p">)</span>
+            <span class="n">atom_occupancy</span><span class="p">[</span><span class="n">m</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">occupancy</span>
+            <span class="n">atom_b_factor</span><span class="p">[</span><span class="n">m</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">b</span>
+    <span class="k">if</span> <span class="n">res_not_connected</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">res_not_connected</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="n">n_models</span><span class="p">,</span> <span class="n">n_res</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">CanonicalForm</span><span class="p">(</span>
+        <span class="n">chain_id</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">chain_id</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+        <span class="n">res_types</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">res_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+        <span class="n">coords</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+        <span class="n">res_labels</span><span class="o">=</span><span class="n">res_labels</span><span class="p">,</span>
+        <span class="n">residue_insertion_codes</span><span class="o">=</span><span class="n">res_ins_codes</span><span class="p">,</span>
+        <span class="n">chain_labels</span><span class="o">=</span><span class="n">chain_labels</span><span class="p">,</span>
+        <span class="n">atom_occupancy</span><span class="o">=</span><span class="n">atom_occupancy</span><span class="p">,</span>
+        <span class="n">atom_b_factor</span><span class="o">=</span><span class="n">atom_b_factor</span><span class="p">,</span>
+        <span class="n">res_not_connected</span><span class="o">=</span><span class="n">res_not_connected</span><span class="p">,</span>
+        <span class="n">disulfides</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="nd">@_validate_args</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_write_pose_stack_pdb</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">fname_out</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">merge_fragments</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
+<span class="p">):</span>
+    <span class="n">atom_records</span> <span class="o">=</span> <span class="n">_atom_records_from_pose_stack</span><span class="p">(</span>
+        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">merge_fragments</span><span class="o">=</span><span class="n">merge_fragments</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
+    <span class="p">)</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">fname_out</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">fid</span><span class="p">:</span>
+        <span class="n">fid</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">_to_pdb</span><span class="p">(</span><span class="n">atom_records</span><span class="p">))</span>
+
+
+<span class="nd">@_validate_args</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_atom_records_from_pose_stack</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">merge_fragments</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NDArray</span><span class="p">[</span><span class="n">atom_record_dtype</span><span class="p">][:]:</span>
+    <span class="k">return</span> <span class="n">_atom_records_from_coords</span><span class="p">(</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">chain_id64</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_labels</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_insertion_codes</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">chain_labels</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">atom_occupancy</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">atom_b_factor</span><span class="p">,</span>
+        <span class="n">split_block_mapping</span><span class="o">=</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"split_block_mapping"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+        <span class="n">merge_fragments</span><span class="o">=</span><span class="n">merge_fragments</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="nd">@_validate_args</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_atom_records_from_coords</span><span class="p">(</span>
+    <span class="n">pbt</span><span class="p">:</span> <span class="s2">"PackedBlockTypes"</span><span class="p">,</span>
+    <span class="n">chain_ind_for_block</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:],</span>
+    <span class="n">block_types64</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:],</span>
+    <span class="n">pose_like_coords</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="mi">3</span><span class="p">],</span>
+    <span class="n">block_coord_offset</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:],</span>
+    <span class="n">residue_labels</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="nb">int</span><span class="p">][:,</span> <span class="p">:]],</span>
+    <span class="n">residue_insertion_codes</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="nb">object</span><span class="p">][:,</span> <span class="p">:]],</span>
+    <span class="n">chain_labels</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">NDArray</span><span class="p">[</span><span class="nb">object</span><span class="p">][:,</span> <span class="p">:]],</span>
+    <span class="n">atom_occupancy</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:],</span>
+    <span class="n">atom_b_factor</span><span class="p">:</span> <span class="n">NDArray</span><span class="p">[</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:],</span>
+    <span class="n">split_block_mapping</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">merge_fragments</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NDArray</span><span class="p">[</span><span class="n">atom_record_dtype</span><span class="p">][:]:</span>
+    <span class="k">return</span> <span class="n">structured_atom_records</span><span class="p">(</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">,</span>
+        <span class="n">chain_ind_for_block</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">block_types64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">pose_like_coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">block_coord_offset</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">residue_labels</span><span class="p">,</span>
+        <span class="n">residue_insertion_codes</span><span class="p">,</span>
+        <span class="n">chain_labels</span><span class="p">,</span>
+        <span class="n">atom_occupancy</span><span class="p">,</span>
+        <span class="n">atom_b_factor</span><span class="p">,</span>
+        <span class="n">split_block_mapping</span><span class="o">=</span><span class="n">split_block_mapping</span><span class="p">,</span>
+        <span class="n">merge_fragments</span><span class="o">=</span><span class="n">merge_fragments</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="c1"># ---- Chain deduction &amp; PoseStack deconstruction ----</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types_w_termini_types</span><span class="p">(</span>
+    <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
+<span class="p">):</span>
+    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"is_term_bt"</span><span class="p">):</span>
+        <span class="k">return</span>
+    <span class="n">is_term_bt</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">bt</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">patch</span> <span class="ow">in</span> <span class="n">bt</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">partition</span><span class="p">(</span><span class="s2">":"</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">patch</span> <span class="ow">in</span> <span class="n">co</span><span class="o">.</span><span class="n">down_termini_patches</span><span class="p">:</span>
+                <span class="n">is_term_bt</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="k">if</span> <span class="n">patch</span> <span class="ow">in</span> <span class="n">co</span><span class="o">.</span><span class="n">up_termini_patches</span><span class="p">:</span>
+                <span class="n">is_term_bt</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">pbt</span><span class="o">.</span><span class="n">is_term_bt</span> <span class="o">=</span> <span class="n">is_term_bt</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_declared_connections</span><span class="p">(</span><span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+    <span class="n">bt_inds</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="n">irc</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">can_atom</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="n">conn</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">io_equiv_class</span><span class="p">][</span>
+            <span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">[</span><span class="n">conn</span><span class="p">]</span><span class="o">.</span><span class="n">atom</span>
+        <span class="p">]</span>
+
+    <span class="n">block_types</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
+    <span class="n">structural</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="p">{</span>
+            <span class="n">bt</span><span class="o">.</span><span class="n">up_connection_ind</span><span class="p">,</span>
+            <span class="n">bt</span><span class="o">.</span><span class="n">down_connection_ind</span><span class="p">,</span>
+            <span class="n">bt</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dslf"</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">),</span>
+        <span class="p">}</span>
+        <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">block_types</span>
+    <span class="p">]</span>
+    <span class="n">sites</span><span class="p">,</span> <span class="n">coordination</span><span class="p">,</span> <span class="n">bonds</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">pose</span><span class="p">,</span> <span class="n">res</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="o">*</span><span class="n">numpy</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">bt_inds</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)):</span>
+        <span class="n">pose</span><span class="p">,</span> <span class="n">res</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">res</span><span class="p">)</span>
+        <span class="n">type_index</span> <span class="o">=</span> <span class="n">bt_inds</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">res</span><span class="p">]</span>
+        <span class="n">bt</span> <span class="o">=</span> <span class="n">block_types</span><span class="p">[</span><span class="n">type_index</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">bt</span><span class="o">.</span><span class="n">metal_sites</span><span class="p">:</span>
+            <span class="n">sites</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">pose</span><span class="p">,</span> <span class="n">res</span><span class="p">,</span> <span class="n">GEOMETRY_NAMES</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">metal_sites</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">geometry</span><span class="p">)))</span>
+            <span class="n">coordination</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span>
+                <span class="n">declared_metal_connections</span><span class="p">(</span><span class="n">co</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">bt_inds</span><span class="p">,</span> <span class="n">irc</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">res</span><span class="p">)</span>
+            <span class="p">)</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">bt</span><span class="o">.</span><span class="n">is_ligand_fragment</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">for</span> <span class="n">conn</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">connections</span><span class="p">)):</span>
+            <span class="n">partner</span><span class="p">,</span> <span class="n">p_conn</span> <span class="o">=</span> <span class="n">irc</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">res</span><span class="p">,</span> <span class="n">conn</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">conn</span> <span class="ow">in</span> <span class="n">structural</span><span class="p">[</span><span class="n">type_index</span><span class="p">]</span> <span class="ow">or</span> <span class="n">partner</span> <span class="o">&lt;=</span> <span class="n">res</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">other</span> <span class="o">=</span> <span class="n">block_types</span><span class="p">[</span><span class="n">bt_inds</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">partner</span><span class="p">]]</span>
+            <span class="k">if</span> <span class="n">other</span><span class="o">.</span><span class="n">metal_sites</span> <span class="ow">or</span> <span class="n">other</span><span class="o">.</span><span class="n">is_ligand_fragment</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">bonds</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">res</span><span class="p">,</span> <span class="n">can_atom</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="n">conn</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">partner</span><span class="p">),</span> <span class="n">can_atom</span><span class="p">(</span><span class="n">other</span><span class="p">,</span> <span class="n">p_conn</span><span class="p">))</span>
+            <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_rows</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">width</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">values</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">view</span><span class="p">(</span>
+            <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">width</span>
+        <span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">_rows</span><span class="p">(</span><span class="n">sites</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">_rows</span><span class="p">(</span><span class="n">coordination</span><span class="p">,</span> <span class="mi">5</span><span class="p">),</span> <span class="n">_rows</span><span class="p">(</span><span class="n">bonds</span><span class="p">,</span> <span class="mi">5</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_determine_res_not_connected_from_pose_stack</span><span class="p">(</span>
+    <span class="n">co</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">,</span> <span class="n">is_real_block</span><span class="p">,</span> <span class="n">real_bt_inds64</span>
+<span class="p">):</span>
+    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+    <span class="n">_annotate_packed_block_types_w_termini_types</span><span class="p">(</span><span class="n">co</span><span class="p">,</span> <span class="n">pbt</span><span class="p">)</span>
+    <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">)</span>
+    <span class="n">is_first</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">is_last</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">step</span> <span class="o">=</span> <span class="n">chain_id</span><span class="p">[:,</span> <span class="p">:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">chain_id</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span>
+    <span class="n">is_first</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:],</span> <span class="n">is_first</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">step</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="n">is_last</span><span class="p">[:,</span> <span class="p">:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">is_last</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">step</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="n">res_arange</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">max_n_res</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span>
+        <span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="p">)</span>
+    <span class="n">res_not_connected</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">axis</span><span class="p">,</span> <span class="p">(</span><span class="n">conn_table</span><span class="p">,</span> <span class="n">is_edge</span><span class="p">,</span> <span class="n">neighbor_ind</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span>
+        <span class="p">(</span>
+            <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">down_conn_inds</span><span class="p">,</span> <span class="n">is_first</span><span class="p">,</span> <span class="n">res_arange</span> <span class="o">-</span> <span class="mi">1</span><span class="p">),</span>
+            <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">up_conn_inds</span><span class="p">,</span> <span class="n">is_last</span><span class="p">,</span> <span class="n">res_arange</span> <span class="o">+</span> <span class="mi">1</span><span class="p">),</span>
+        <span class="p">)</span>
+    <span class="p">):</span>
+        <span class="n">conn</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">conn</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">conn_table</span><span class="p">[</span><span class="n">real_bt_inds64</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">has_conn</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">has_conn</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">conn</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="n">disconnected</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">has_conn</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">disconnected</span><span class="p">[</span><span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">[</span><span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span><span class="p">,</span> <span class="n">conn</span><span class="p">[</span><span class="n">has_conn</span><span class="p">],</span> <span class="mi">0</span><span class="p">]</span>
+            <span class="o">!=</span> <span class="n">neighbor_ind</span><span class="p">[</span><span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="n">res_not_connected</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">axis</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="o">~</span><span class="n">is_edge</span> <span class="o">&amp;</span> <span class="n">disconnected</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">is_edge</span> <span class="o">&amp;</span> <span class="n">has_conn</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">res_not_connected</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form_from_pose_stack</span><span class="p">(</span>
+    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">chain_id</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">):</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">_annotate_packed_block_types_w_canonical_res_order</span><span class="p">,</span>
+    <span class="p">)</span>
+
+    <span class="n">pbt</span><span class="p">,</span> <span class="n">co</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">canonical_ordering</span>
+    <span class="n">_annotate_packed_block_types_w_canonical_res_order</span><span class="p">(</span><span class="n">co</span><span class="p">,</span> <span class="n">pbt</span><span class="p">)</span>
+    <span class="n">can_ann</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">canonical_ordering_annotation</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span>
+    <span class="n">max_can</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">max_n_canonical_atoms</span>
+
+    <span class="n">cf_res_types</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+    <span class="p">)</span>
+    <span class="n">is_real_block</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="n">real_bt64</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="n">cf_res_types</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">can_ann</span><span class="o">.</span><span class="n">bt_ind_to_canonical_io_equiv_class_ind</span><span class="p">[</span>
+        <span class="n">real_bt64</span>
+    <span class="p">]</span>
+
+    <span class="n">block_atom_is_real</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+    <span class="p">)</span>
+    <span class="n">block_atom_is_real</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">atom_is_real</span><span class="p">[</span><span class="n">real_bt64</span><span class="p">]</span>
+    <span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">block_atom_is_real</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">can_inds_bt</span> <span class="o">=</span> <span class="n">can_ann</span><span class="o">.</span><span class="n">bt_canonical_atom_ind_map</span><span class="p">[</span><span class="n">real_bt64</span><span class="p">]</span>
+    <span class="n">real_can_inds</span> <span class="o">=</span> <span class="n">can_inds_bt</span><span class="p">[</span><span class="n">can_inds_bt</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+
+    <span class="n">expanded_coords</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">expand_coords</span><span class="p">()</span>
+    <span class="n">real_atoms</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="n">nz_p_np</span><span class="p">,</span> <span class="n">nz_r_np</span><span class="p">,</span> <span class="n">can_np</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">nz_p</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">nz_r</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">real_can_inds</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+    <span class="p">)</span>
+    <span class="n">expanded_b</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">,</span> <span class="n">max_can</span><span class="p">),</span> <span class="n">DEFAULT_ATOM_B_FACTOR</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span>
+    <span class="p">)</span>
+    <span class="n">expanded_b</span><span class="p">[</span><span class="n">nz_p_np</span><span class="p">,</span> <span class="n">nz_r_np</span><span class="p">,</span> <span class="n">can_np</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">atom_b_factor</span><span class="p">[</span><span class="n">real_atoms</span><span class="p">]</span>
+    <span class="n">expanded_occ</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">,</span> <span class="n">max_can</span><span class="p">),</span> <span class="n">DEFAULT_ATOM_OCCUPANCY</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span>
+    <span class="p">)</span>
+    <span class="n">expanded_occ</span><span class="p">[</span><span class="n">nz_p_np</span><span class="p">,</span> <span class="n">nz_r_np</span><span class="p">,</span> <span class="n">can_np</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">atom_occupancy</span><span class="p">[</span>
+        <span class="n">real_atoms</span>
+    <span class="p">]</span>
+
+    <span class="n">cf_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">,</span> <span class="n">max_can</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+    <span class="p">)</span>
+    <span class="n">cf_coords</span><span class="p">[</span><span class="n">nz_p</span><span class="p">,</span> <span class="n">nz_r</span><span class="p">,</span> <span class="n">real_can_inds</span><span class="p">]</span> <span class="o">=</span> <span class="n">expanded_coords</span><span class="p">[</span><span class="n">block_atom_is_real</span><span class="p">]</span>
+
+    <span class="n">dslf_conn</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">dslf_conn</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">canonical_dslf_conn_ind</span><span class="p">[</span><span class="n">real_bt64</span><span class="p">]</span>
+    <span class="n">has_dslf</span> <span class="o">=</span> <span class="n">dslf_conn</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="n">dp</span><span class="p">,</span> <span class="n">dr</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">has_dslf</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">dpartner</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">[</span><span class="n">dp</span><span class="p">,</span> <span class="n">dr</span><span class="p">,</span> <span class="n">dslf_conn</span><span class="p">[</span><span class="n">has_dslf</span><span class="p">],</span> <span class="mi">0</span><span class="p">]</span>
+    <span class="n">drows</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">dp</span><span class="p">,</span> <span class="n">dr</span><span class="p">,</span> <span class="n">dpartner</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">disulfides</span> <span class="o">=</span> <span class="n">drows</span><span class="p">[</span><span class="n">drows</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">drows</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]]</span>
+
+    <span class="n">up_conn</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">up_conn</span><span class="p">[</span><span class="n">is_real_block</span><span class="p">]</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">up_conn_inds</span><span class="p">[</span><span class="n">real_bt64</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="n">has_up</span> <span class="o">=</span> <span class="n">up_conn</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+    <span class="n">up_p</span><span class="p">,</span> <span class="n">up_r</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">has_up</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">up_partner</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">[</span>
+        <span class="n">up_p</span><span class="p">,</span> <span class="n">up_r</span><span class="p">,</span> <span class="n">up_conn</span><span class="p">[</span><span class="n">has_up</span><span class="p">],</span> <span class="mi">0</span>
+    <span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="n">is_closure</span> <span class="o">=</span> <span class="p">(</span><span class="n">up_partner</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">up_partner</span> <span class="o">!=</span> <span class="n">up_r</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">cyclic_bonds</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">up_p</span><span class="p">[</span><span class="n">is_closure</span><span class="p">],</span> <span class="n">up_r</span><span class="p">[</span><span class="n">is_closure</span><span class="p">],</span> <span class="n">up_partner</span><span class="p">[</span><span class="n">is_closure</span><span class="p">]),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
+    <span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">chain_id</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">chain_id</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
+            <span class="n">_chain_inds_for_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">chain_id</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_res</span><span class="p">)</span>
+
+    <span class="n">res_not_connected</span> <span class="o">=</span> <span class="n">_determine_res_not_connected_from_pose_stack</span><span class="p">(</span>
+        <span class="n">co</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">,</span> <span class="n">is_real_block</span><span class="p">,</span> <span class="n">real_bt64</span>
+    <span class="p">)</span>
+    <span class="n">metal_sites</span><span class="p">,</span> <span class="n">metal_coordination</span><span class="p">,</span> <span class="n">covalent_bonds</span> <span class="o">=</span> <span class="n">_declared_connections</span><span class="p">(</span>
+        <span class="n">co</span><span class="p">,</span> <span class="n">pose_stack</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">CanonicalForm</span><span class="p">(</span>
+        <span class="n">chain_id</span><span class="o">=</span><span class="n">chain_id</span><span class="p">,</span>
+        <span class="n">res_types</span><span class="o">=</span><span class="n">cf_res_types</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
+        <span class="n">coords</span><span class="o">=</span><span class="n">cf_coords</span><span class="p">,</span>
+        <span class="n">res_labels</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_labels</span><span class="p">,</span>
+        <span class="n">residue_insertion_codes</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_insertion_codes</span><span class="p">,</span>
+        <span class="n">chain_labels</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">chain_labels</span><span class="p">,</span>
+        <span class="n">atom_occupancy</span><span class="o">=</span><span class="n">expanded_occ</span><span class="p">,</span>
+        <span class="n">atom_b_factor</span><span class="o">=</span><span class="n">expanded_b</span><span class="p">,</span>
+        <span class="n">res_not_connected</span><span class="o">=</span><span class="n">res_not_connected</span><span class="p">,</span>
+        <span class="n">disulfides</span><span class="o">=</span><span class="n">disulfides</span><span class="p">,</span>
+        <span class="n">cyclic_bonds</span><span class="o">=</span><span class="n">cyclic_bonds</span><span class="p">,</span>
+        <span class="n">covalent_bonds</span><span class="o">=</span><span class="n">covalent_bonds</span><span class="p">,</span>
+        <span class="n">metal_sites</span><span class="o">=</span><span class="n">metal_sites</span><span class="p">,</span>
+        <span class="n">metal_coordination</span><span class="o">=</span><span class="n">metal_coordination</span><span class="p">,</span>
+        <span class="n">metal_origins</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">metal_origins</span><span class="p">,</span>
+        <span class="n">residue_annotations</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_annotations</span><span class="p">,</span>
+    <span class="p">)</span>
+</pre></div>
+
+                </article>
+              
+  <div class="page-feedback d-print-none" data-source="inline">
+    
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-inline">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-inline" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+  </div>
+  <dialog class="page-feedback-popup" data-source="popup" aria-label="Page feedback">
+    <div class="page-feedback-popup-body">
+      <button type="button" class="page-feedback-popup-close" aria-label="Close" title="Close">&times;</button>
+      
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-popup">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-popup" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+    </div>
+  </dialog>
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="copyright">
+    
+      © Copyright 2018-2026, Institute for Protein Design.
+      <br/>
+    
+  </p>
+</div>
+      
+        <div class="footer-item">
+
+  <p class="sphinx-version">
+    Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 9.1.1.
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>
