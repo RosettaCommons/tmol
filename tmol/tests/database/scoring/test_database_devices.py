@@ -154,7 +154,7 @@ def test_cuda_tagged_libraries_are_remapped_to_cpu(
 def test_scoring_database_ignores_forced_unsafe_torch_load(monkeypatch):
     """RF-style process settings must not disable legacy pickle aliases."""
     monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    scoring = tmol.database.scoring.ScoringDatabase.from_file(SCORING_DIR)
+    scoring = tmol.database.scoring.ScoringDatabase.from_file()
     assert scoring.dun.rotameric_libraries
     assert scoring.rama.rama_tables
     assert scoring.omega_bbdep.bbdep_omega_lookup

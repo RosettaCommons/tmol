@@ -38,7 +38,7 @@ case "$device" in
 esac
 
 "$py" -m pip install --upgrade pip
-"$py" -m pip install pytest 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
+"$py" -m pip install coverage pytest 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
 "$builder" -m pip install build 'setuptools>=77' wheel
 "$builder" scripts/build_packages.py jax-native --outdir "$native" "$@"
 "$builder" scripts/check_native_abi.py "$native"/tmol_jax_native-*.whl
@@ -61,11 +61,17 @@ export JAX_ENABLE_X64=true
 version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
 (
   cd "$destination"
-  "$py" -I -m pytest --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
+  COVERAGE_FILE="$work/.coverage" "$py" -I -m coverage run --source=tmol_core,tmol_jax \
+    -m pytest --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
   "$py" -I "$root/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
     --device "$device" --expect-no-torch --manifest "$work/release.json"
 )
+
+# Remap installed wheel paths only after the isolated tests have finished.
+export COVERAGE_FILE="$root/.coverage.jax-$device"
+"$py" -I -m coverage combine "$work/.coverage"
+"$py" -I -m coverage xml -o "$root/coverage.jax-$device.xml"
 
 if [[ $device == cuda ]]; then
   "$builder" -I scripts/benchmark_scoring.py torch-cuda --save-reference "$work/scoring.npz"

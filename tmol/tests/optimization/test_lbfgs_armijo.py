@@ -356,6 +356,35 @@ def test_short_run_allocates_only_reachable_history():
     assert optimizer.state[x]["old_stps_mat"].shape[0] == 2
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_short_steps_preserve_reachable_history(torch_device, resume):
+    def run(schedule):
+        x = torch.nn.Parameter(
+            torch.tensor([3.0, -2.0, 1.0], dtype=torch.float64, device=torch_device)
+        )
+        weights = x.new_tensor([0.25, 1.5, 3.0])
+        opt = LBFGS_Armijo([x], history_size=8, fixed_iterations=True)
+
+        def closure():
+            opt.zero_grad()
+            loss = (weights * x.square()).sum()
+            loss.backward()
+            return loss
+
+        for i, steps in enumerate(schedule):
+            if resume and i:
+                state = opt.state_dict()
+                opt = LBFGS_Armijo([x])
+                opt.load_state_dict(state)
+            opt.param_groups[0]["max_iter"] = steps
+            opt.step(closure)
+        return x.detach()
+
+    expected = run([6])
+    torch.testing.assert_close(run([2, 4]), expected)
+    torch.testing.assert_close(run([2, 2, 2]), expected)
+
+
 def test_reset_reuses_scratch_and_restarts_trajectory():
     initial = torch.tensor([3.0, -2.0])
     x = torch.nn.Parameter(initial.clone())

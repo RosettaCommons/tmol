@@ -6,7 +6,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
-#include <tmol/score/common/device_operations_fwd.hh>
+#include <tmol/score/common/device_operations.hh>
 #include <tmol/score/common/sphere_overlap.impl.hh>
 
 namespace tmol::torch_bridge {

@@ -170,13 +170,16 @@ class SegmentedLBFGSSetup:
 
         x, flat_grad = self._setup_vectors(param)
 
+        # Only iterations after the first can contribute a curvature pair.
+        capacity = min(
+            group["history_size"], max(1, state["n_iter"] + group["max_iter"] - 1)
+        )
+
         # Preallocate on first call. `d` and `x_backup` must have stable
         # tensor identity so linefn (defined once in step) can capture them.
         if state.get("d") is None:
             state["d"] = self._empty_like(x)
             state["x_backup"] = self._empty_like(x)
-            # Only iterations after the first can contribute a curvature pair.
-            capacity = min(group["history_size"], max(1, group["max_iter"] - 1))
             hist_shape = (capacity, self._n_segments, self._segment_size)
             if not self._segments_are_dense:
                 state["grad_pad"] = self._allocate(hist_shape[1:], x, "real", zero=True)
@@ -190,6 +193,19 @@ class SegmentedLBFGSSetup:
             for key in ("converged", "stalled", "needs_reset", "was_reset"):
                 state[key] = self._allocate((self._n_segments,), x, "bool", zero=True)
             state["any_was_reset"] = False
+        elif capacity > state["old_dirs_mat"].shape[0]:
+            # Continued steps and restored checkpoints can reach more rows.
+            # Unroll the previous ring before appending the new empty slots.
+            from tmol_core.runtime import backend_for_array
+
+            backend = backend_for_array(x)
+            start = state["history_start"]
+            for key in ("old_dirs_mat", "old_stps_mat"):
+                rows = state[key]
+                shape = (capacity - len(rows), *rows.shape[1:])
+                extra = self._allocate(shape, x, "real", zero=True)
+                state[key] = backend.concatenate((rows[start:], rows[:start], extra))
+            state["history_start"] = 0
         # consecutive small iterations per segment; old state dictionaries lack it
         if state.get("small_steps") is None:
             state["small_steps"] = self._allocate(

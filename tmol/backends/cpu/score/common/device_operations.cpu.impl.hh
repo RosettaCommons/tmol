@@ -7,7 +7,7 @@ error_this_should_not_be_compiled();  // nvcc should not include this file
 #include <tmol/backends/torch/host_parallel.hh>
 #include <tmol/kernels/ops.hh>
 #include <tmol/score/common/device_operations.hh>
-#include <tmol/utility/tensor/native.hh>
+#include <tmol/utility/tensor/TensorPack.h>
 
 namespace tmol::score::common {
 

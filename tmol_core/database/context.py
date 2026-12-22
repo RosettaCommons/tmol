@@ -7,6 +7,7 @@ adapter. Chemistry patching, subset identity and parameter invalidation live her
 from __future__ import annotations
 
 import os
+from threading import Lock
 import attr
 from typing import Mapping, Optional
 
@@ -26,6 +27,16 @@ class ParameterDatabase:
     """
 
     _dunbrack_attribute = "dun"
+    _default_lock = Lock()
+
+    @classmethod
+    def get_default(cls) -> "ParameterDatabase":
+        """Load one read-only database per frontend, even on concurrent first use."""
+        if cls.__dict__.get("_default") is None:
+            with cls._default_lock:
+                if cls.__dict__.get("_default") is None:
+                    cls._default = cls._load_default()
+        return cls._default
 
     scoring: object = attr.ib()
     chemical: PatchedChemicalDatabase = attr.ib()

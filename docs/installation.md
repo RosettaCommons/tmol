@@ -33,10 +33,12 @@ packages.
 
 For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.
 
-Pip selects the wheel for your Python version and platform. Wheel installation
-needs no compiler or local CUDA toolkit (`nvcc`). Add `--only-binary=:all:` to
-an install command if you want it to fail rather than build any dependency
-from source when a compatible wheel is unavailable.
+TMol wheels include compiled kernels and need no local CUDA toolkit (`nvcc`).
+A dependency such as BioTraj can still need a C compiler if it has no wheel
+for your platform and Python version. To check before installing, run
+`python -m pip install --dry-run --only-binary=:all: tmol` in a fresh
+environment. If pip reports a missing BioTraj wheel, use a Python version
+with a compatible wheel or install a C compiler and allow source builds.
 
 ## CPU-only PyTorch
 
@@ -200,6 +202,21 @@ An older driver can expose the GPU to PyTorch but fail when TMol launches a
 kernel, for example with `device kernel image is invalid`. Update the driver
 or use a compatible system. Compatibility-library recovery on older drivers
 has not been verified.
+
+### CUDA subprocess aborts after backward
+
+If a short-lived Python process computes a valid CUDA gradient and then
+aborts during interpreter shutdown, see [issue #756](https://github.com/RosettaCommons/tmol/issues/756).
+A PyTorch autograd worker can still be releasing tensors as Python exits.
+In the child process, run the backward pass on the calling thread with
+[PyTorch’s multithreading context](https://docs.pytorch.org/docs/main/generated/torch.autograd.grad_mode.set_multithreading_enabled.html).
+
+```python
+with torch.autograd.set_multithreading_enabled(False):
+    loss.backward()
+```
+
+This leaves the tensors on CUDA. Keep checking the child’s exit status.
 
 ### Linux ARM64 dependency metadata
 

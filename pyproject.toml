@@ -46,8 +46,6 @@ dependencies = [
     "requests>=2.33",
     # Numba selects its compatible llvmlite version.
     "numba>=0.56",
-    # AST manipulation for runtime call-argument validation
-    "astor>=0.8",
     # Structure I/O
     "biotite==2.0.0",
     # AtomWorks 3.1 requires exactly Biotite 2.0.0 at import time.
@@ -169,6 +167,10 @@ filterwarnings = [
 ext = ".cpp,.hh,.h,.cu,.py,.yaml"
 
 # Coverage settings ------------------------------------------------------------
+[tool.coverage.paths]
+tmol_core = ["tmol_core", "*/site-packages/tmol_core"]
+tmol_jax = ["tmol_jax", "*/site-packages/tmol_jax"]
+
 # The offline fixture-generation script is excluded from coverage measurement. Keep this list in sync with the
 # `ignore:` block in codecov.yml.
 [tool.coverage.run]

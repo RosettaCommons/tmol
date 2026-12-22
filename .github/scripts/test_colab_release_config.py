@@ -54,28 +54,42 @@ def test_colab_uses_a_released_version_and_current_tutorials():
         encoding="utf-8"
     )
     assert 'TUTORIAL_REF = "master"' in smoke_source
-    for notebook_path in sorted((ROOT / "docs/tutorial").glob("[0-9][0-9]_*.ipynb")):
-        notebook = notebook_path.read_text(encoding="utf-8")
-        assert "install_tutorial_source" not in notebook
+
+
+def test_colab_setup_cells_reuse_one_download(monkeypatch):
+    calls = []
+    module = SimpleNamespace(
+        __all__=["setup"],
+        setup=lambda: (None, None),
+        setup_colab=lambda fixtures=None: calls.append(fixtures),
+    )
+
+    def download(url, path):
+        assert url.endswith("/master/docs/tutorial/notebook_setup.py")
+        assert path == "notebook_setup.py"
+        assert "notebook_setup" not in sys.modules
+        monkeypatch.setitem(sys.modules, "notebook_setup", module)
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    monkeypatch.setitem(sys.modules, "google.colab", SimpleNamespace())
+    monkeypatch.delitem(sys.modules, "notebook_setup", raising=False)
+    monkeypatch.setattr("urllib.request.urlretrieve", download)
+    for path in [*_tutorial_notebooks(), ROOT / "docs/model_input_example.ipynb"]:
+        source = path.read_text(encoding="utf-8")
+        assert "install_tutorial_source" not in source
         assert (
-            f"/RosettaCommons/tmol/blob/master/docs/tutorial/{notebook_path.name}"
-            in notebook
+            f"/RosettaCommons/tmol/blob/master/{path.relative_to(ROOT).as_posix()}"
+            in source
         )
-        assert "master/docs/tutorial/notebook_setup.py" in notebook
-        assert "kdidi/sphinx-docs-refactor" not in notebook
-
-
-def test_colab_pip_install_constrains_active_torch(monkeypatch):
-    module = _load_colab_setup()
-
-    def check_call(command):
-        constraint = Path(command[command.index("--constraint") + 1])
-        assert constraint.read_text(encoding="utf-8") == "torch==2.11.0+cu128\n"
-        assert command[-1] == "numpy>=1.24"
-        assert "--only-binary=:all:" in command
-
-    monkeypatch.setattr(module.subprocess, "check_call", check_call)
-    module._pip_install(["numpy>=1.24"], "2.11.0+cu128")
+        cells = json.loads(source)["cells"]
+        setup = next(cell for cell in cells if cell["cell_type"] == "code")
+        exec("".join(setup["source"]), {})
+        fixtures = calls.pop()
+        if path.parent.name == "tutorial":
+            assert fixtures is None
+        else:
+            used = re.findall(r'repo / "(tmol/tests/data/[^"]+)"', _notebook_code(path))
+            assert sorted(fixtures) == sorted(used)
 
 
 @pytest.mark.parametrize(
@@ -99,13 +113,13 @@ def test_colab_selects_cuda_major_and_preserves_torch(
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     calls = []
-    monkeypatch.setattr(
-        module, "_pip_install", lambda reqs, version: calls.append((reqs, version))
-    )
+    monkeypatch.setattr(module.subprocess, "check_call", calls.append)
     module.setup_colab([])
-    assert len(calls) == 1
-    assert calls[0][0][0] == f"tmol[{extra}]=={module.TMOL_RELEASE}"
-    assert calls[0][1] == torch_version
+    module.setup_colab([])
+    (command,) = calls
+    assert "--only-binary=:all:" in command
+    assert f"torch=={torch_version}" in command
+    assert f"tmol[{extra}]=={module.TMOL_RELEASE}" in command
 
 
 @pytest.mark.parametrize(
@@ -123,7 +137,7 @@ def test_colab_rejects_unsupported_runtime_before_install(
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(
-        module, "_pip_install", lambda *args: pytest.fail("must not install")
+        module.subprocess, "check_call", lambda *args: pytest.fail("must not install")
     )
     with pytest.raises(RuntimeError, match="PyTorch"):
         module.setup_colab([])
@@ -193,7 +207,7 @@ def test_notebook_setup_exports_resolve_to_real_tmol_names():
 def test_tutorials_use_the_shared_setup_and_do_not_import_test_data():
     for path in _tutorial_notebooks():
         code = _notebook_code(path)
-        assert "from notebook_setup import *" in code, path.name
+        assert code.index("setup_colab()") < code.index("from notebook_setup import *")
         assert "device, param_db = setup()" in code, path.name
         assert "tmol.tests" not in code, path.name
         ast.parse(code)
@@ -226,7 +240,7 @@ def test_colab_rejects_old_python_before_install(monkeypatch):
     module = _load_colab_setup()
     monkeypatch.setattr(module.sys, "version_info", (3, 11))
     monkeypatch.setattr(
-        module, "_pip_install", lambda *args: pytest.fail("must not install")
+        module.subprocess, "check_call", lambda *args: pytest.fail("must not install")
     )
     with pytest.raises(RuntimeError, match="Python 3.12"):
         module.setup_colab([])

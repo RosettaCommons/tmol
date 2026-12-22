@@ -39,6 +39,15 @@ def test_cpu_ci_runs_on_hosted_runners_without_requesting_gpu():
     assert "inputs.gpu" in check and "= success" in check
 
 
+def test_only_master_and_same_repository_previews_can_publish_docs():
+    deploy = workflow("docs.yml")["jobs"]["deploy"]["if"]
+    assert "github.ref == 'refs/heads/master'" in deploy
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in deploy
+    )
+    assert "workflow_dispatch" not in deploy
+
+
 def test_pr_wheel_checks_do_not_request_gpu_but_releases_require_it():
     smoke = workflow("wheel-smoke.yml")
     assert smoke["jobs"]["test-gpu"]["if"] == (

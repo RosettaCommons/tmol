@@ -225,15 +225,15 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         return (ctx,)
 
     def to(self, device: Device) -> Self:
-        """This PackedBlockTypes on ``device``, repacked if not there already."""
-        dev = self._backend().resolve_device(device)
+        """Move the packed arrays without rebuilding the palette or its index."""
+        b = self._backend()
+        dev = b.resolve_device(device)
         if dev == self.device:
             return self
-        return type(self).from_restype_list(
-            self.chem_db,
-            self.restype_set if self._restype_context is not None else None,
-            self.active_block_types,
+        return attrs.evolve(
+            self,
             device=dev,
+            **{name: b.to_device(getattr(self, name), dev) for name in _ARRAY_FIELDS},
         )
 
     @classmethod

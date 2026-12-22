@@ -81,7 +81,9 @@ import torch
 from tmol import PoseStackBuilder, beta2016_score_function, pose_stack_from_file
 
 device = torch.device(sys.argv[1])
-with torch.device(device):
+# This child exits right after backward. Keep it on the calling thread so
+# a CUDA autograd worker cannot race Python shutdown while releasing tensors.
+with torch.device(device), torch.autograd.set_multithreading_enabled(False):
     score_function = beta2016_score_function()
     pose_stack = pose_stack_from_file(
         sys.stdin.read(), residue_end=4, optimize_hydrogens=False

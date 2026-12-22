@@ -51,10 +51,10 @@ class ScoringDatabase:
     ref: RefDatabase
 
     @classmethod
-    def from_file(
-        cls, path: str | os.PathLike[str] = os.path.dirname(__file__)
-    ) -> "ScoringDatabase":
-        """Load all scoring-term databases rooted at ``path``."""
+    def from_file(cls, path: str | os.PathLike[str] | None = None) -> "ScoringDatabase":
+        """Load the bundled scoring parameters or a custom scoring directory."""
+        if path is None:
+            path = os.path.join(os.path.dirname(__file__), "..", "default", "scoring")
 
         return cls(
             **load_scoring_parameters(

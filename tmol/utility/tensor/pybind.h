@@ -7,8 +7,6 @@
 #include <pybind11/pybind11.h>
 
 #include <tmol/utility/portable/pybind.h>
-#include <Eigen/Core>
-#include <Eigen/Geometry>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorCollection.h>
@@ -33,17 +31,8 @@ struct device_name<tmol::Device::CUDA> {
 };
 
 template <typename T, int M, int N>
-struct npy_format_descriptor_name<Eigen::Matrix<T, M, N>> {
-  static constexpr auto name = npy_format_descriptor_name<T>::name + _("[")
-                               + _<M>() + _(", ") + _<N>() + _("]");
-};
-
-template <typename T, int N>
-struct npy_format_descriptor_name<Eigen::AlignedBox<T, N>> {
-  static constexpr auto name = _("AlignedBox(")
-                               + npy_format_descriptor_name<T>::name + _("[")
-                               + _<N * 2>() + _("])");
-};
+struct npy_format_descriptor_name<Eigen::Matrix<T, M, N>>
+    : npy_format_descriptor_name<tmol::portable::Mat<T, M, N>> {};
 
 template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
 struct handle_type_name<tmol::TView<T, N, D, P>> {
@@ -53,59 +42,14 @@ struct handle_type_name<tmol::TView<T, N, D, P>> {
 };
 
 template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
-struct handle_type_name<tmol::TPack<T, N, D, P>> {
-  static constexpr auto name =
-      _("torch.Tensor[") + npy_format_descriptor_name<T>::name + _(", ")
-      + _<N>() + _(", ") + device_name<D>::name + _("]");
-};
+struct handle_type_name<tmol::TPack<T, N, D, P>>
+    : handle_type_name<tmol::TView<T, N, D, P>> {};
 
 template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
 struct handle_type_name<tmol::TCollection<T, N, D, P>> {
   static constexpr auto name =
       _("torch.TensorCollection[") + npy_format_descriptor_name<T>::name
       + _(", ") + _<N>() + _(", ") + device_name<D>::name + _("]");
-};
-
-template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
-struct type_caster<tmol::TView<T, N, D, P>> {
- public:
-  typedef tmol::TView<T, N, D, P> ViewType;
-  PYBIND11_TYPE_CASTER(ViewType, handle_type_name<ViewType>::name);
-
-  bool load(handle src, bool convert) {
-    nvtx_range_function();
-
-    using pybind11::print;
-
-    type_caster<tmol::native::Tensor> conv;
-
-    if (!conv.load(src, convert)) {
-#ifdef DEBUG
-      print("Error casting to tensor: ", src);
-#endif
-      return false;
-    }
-
-    try {
-      value = tmol::view_tensor<T, N, D, P>(conv);
-      return true;
-    } catch (tmol::native::Error err) {
-#ifdef DEBUG
-
-      print(
-          "Error casting to TView:",
-          "\ntype:\n",
-          type_id<ViewType>(),
-          "\nvalue:\n",
-          src,
-          "\nerror:\n",
-          err.what());
-#endif
-      return false;
-    }
-  }
-
-  // C++ -> Python cast operation not supported.
 };
 
 template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
@@ -116,8 +60,6 @@ struct type_caster<tmol::TPack<T, N, D, P>> {
 
   bool load(handle src, bool convert) {
     nvtx_range_function();
-
-    using pybind11::print;
 
     type_caster<tmol::native::Tensor> conv;
 
@@ -131,15 +73,9 @@ struct type_caster<tmol::TPack<T, N, D, P>> {
     try {
       value = tmol::TPack<T, N, D, P>(conv);
       return true;
-    } catch (tmol::native::Error err) {
+    } catch (tmol::native::Error const& err) {
 #ifdef DEBUG
-      print("err.what()");
-      print(err.what());
-      print(
-          "Error casting to TPack type: ",
-          type_id<PackType>(),
-          " value: ",
-          src);
+      print("Error casting to", type_id<PackType>(), src, err.what());
 #endif
       return false;
     }
@@ -150,8 +86,21 @@ struct type_caster<tmol::TPack<T, N, D, P>> {
 
     return type_caster<tmol::native::Tensor>::cast(src.tensor, policy, parent);
   }
+};
 
-  // C++ -> Python cast operation not supported.
+// A view borrows the tensor held by the pack for the duration of the call.
+template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>
+struct type_caster<tmol::TView<T, N, D, P>> {
+  using View = tmol::TView<T, N, D, P>;
+  using Pack = tmol::TPack<T, N, D, P>;
+  PYBIND11_TYPE_CASTER(View, handle_type_name<View>::name);
+  type_caster<Pack> pack;
+
+  bool load(handle src, bool convert) {
+    if (!pack.load(src, convert)) return false;
+    value = static_cast<Pack&>(pack).view;
+    return true;
+  }
 };
 
 template <typename T, size_t N, tmol::Device D, tmol::PtrTag P>

@@ -29,7 +29,7 @@ jobs:
           ref: ${{ inputs.source-ref }}
           submodules: recursive
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python-version }}
 
@@ -90,7 +90,7 @@ jobs:
           echo "PYTHON_TAG=${python_tag}" >> "$GITHUB_ENV"
 
       - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-${{ env.PYTHON_TAG }}-cpu-arm64
           path: dist/*.whl

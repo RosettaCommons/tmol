@@ -179,13 +179,6 @@ def _load(name, sources, **kwargs):
     return torch.utils.cpp_extension.load(name, sources, **kwargs)
 
 
-@wraps(torch.utils.cpp_extension.load_inline)
-def _load_inline(name, sources, **kwargs):
-    """Jit-compile torch cpp_extension with tmol paths."""
-    kwargs = _augment_kwargs(name, sources, **kwargs)
-    return torch.utils.cpp_extension.load_inline(name, sources, **kwargs)
-
-
 def _relpaths(src_path, paths):
     """Resolve sources relative to the calling module's ``__file__``."""
     if isinstance(paths, str | bytes):

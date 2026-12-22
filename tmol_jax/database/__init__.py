@@ -23,22 +23,16 @@ class ParameterDatabase(_ParameterDatabase):
     """Shared context operations with Torch-free table loading and storage."""
 
     _backend = "jax"
-    _default = None
     _dunbrack_attribute = "dunbrack"
     _load_scoring = staticmethod(ScoringDatabase.from_file)
     _with_mirrored_libraries = staticmethod(_with_mirrored_libraries)
 
     @classmethod
-    def get_default(cls) -> "ParameterDatabase":
-        if cls.__dict__.get("_default") is None:
-            path = str(default_directory())
-            if "TMOL_JAX_DATABASE" in os.environ:
-                cls._default = cls.from_file(path)
-            else:
-                cls._default = cls._from_file_with_chemical(
-                    path, default_patched_chemical_database()
-                )
-        return cls._default
+    def _load_default(cls):
+        path = str(default_directory())
+        if "TMOL_JAX_DATABASE" in os.environ:
+            return cls.from_file(path)
+        return cls._from_file_with_chemical(path, default_patched_chemical_database())
 
 
 __all__ = [

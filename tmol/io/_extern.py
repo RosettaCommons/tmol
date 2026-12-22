@@ -1,15 +1,10 @@
 import requests
 
 
-def _fetch_pdb(pdbid):
-    """Download a PDB-format structure from the RCSB Protein Data Bank."""
-    return requests.get(
-        "https://files.rcsb.org/download/%s.pdb" % str.upper(pdbid)
-    ).text
-
-
 def fetch_cif(pdbid: str) -> str:
-    """Download a CIF-format structure from the RCSB Protein Data Bank."""
-    return requests.get(
-        "https://files.rcsb.org/download/%s.cif" % str.upper(pdbid)
-    ).text
+    """Download a CIF structure from the RCSB PDB, raising on HTTP errors."""
+    response = requests.get(
+        f"https://files.rcsb.org/download/{pdbid.upper()}.cif", timeout=30
+    )
+    response.raise_for_status()
+    return response.text
