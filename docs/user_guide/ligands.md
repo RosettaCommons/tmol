@@ -100,7 +100,8 @@ angles and internal coordinates.
 
 - `geometry="optimize"` (default) relaxes a copy of the supplied or generated
   conformer with MMFF94 or UFF. This avoids treating a stretched bond as its
-  own target.
+  own target. UFF holds five-coordinate centers and their bonded neighbors
+  fixed to preserve trigonal-bipyramidal geometry.
 - `geometry="keep"` uses the supplied coordinates. Choose this for a trusted
   reference. If protonation changes which hydrogens are present, TMol rebuilds
   them on the input heavy atoms.

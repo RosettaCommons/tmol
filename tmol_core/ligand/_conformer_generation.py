@@ -115,13 +115,10 @@ def _tb_neighbors(atom: Chem.Atom) -> tuple[int, ...] | None:
 def _embed_ligand(
     rd: Chem.Mol, smiles: str, *, seed: Optional[int] = None, execution=None
 ):
-    """Distance-geometry coordinates for rd and the atoms a force-field cleanup must hold.
+    """Return distance-geometry coordinates for rd in an (n, 3) array.
 
     rd carries hydrogens and stereo tags in the final atom order; smiles shares
     that order and supplies the double-bond stereo rd may have lost.
-
-    Returns:
-        (coords, frozen_atoms): an (n, 3) array and a tuple of atom indices.
     """
     if execution is None:
         from tmol_core.ligand.execution import current_conformer_execution
@@ -133,8 +130,7 @@ def _embed_ligand(
         )
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
     with execution.flush_denormals():
-        coords = _embed_coordinates(targets, seed=seed, execution=execution)
-    return coords, targets["frozen_atoms"]
+        return _embed_coordinates(targets, seed=seed, execution=execution)
 
 
 # Geometry targets (ideal distances / angles / chirality)
@@ -195,14 +191,13 @@ def _mmff_bonds_angles(rd: Chem.Mol, props):
                 p = props.GetMMFFAngleBendParams(rd, nb[m], v, nb[o])
                 if p and p[2] > 0:
                     angles.append((nb[m], v, nb[o], p[2]))
-    return bonds, angles, ()
+    return bonds, angles
 
 
 def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
     """MMFF-free ideals: covalent-radius bonds, hybridization angles. Degree-5
     centers retain declared trigonal-bipyramidal stereo, otherwise choosing the
-    most electronegative substituents axial. They are frozen during cleanup.
-    Returns (bonds, angles, frozen_atoms)."""
+    most electronegative substituents axial."""
     pt = Chem.GetPeriodicTable()
     bonds = []
     for b in rd.GetBonds():
@@ -214,7 +209,6 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
         )
         bonds.append((i, j, r0))
     angles = []
-    frozen = set()
     for a in rd.GetAtoms():
         v = a.GetIdx()
         nb = [x.GetIdx() for x in a.GetNeighbors()]
@@ -234,13 +228,12 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
             for m in range(len(equatorial)):
                 for o in range(m + 1, len(equatorial)):
                     angles.append((equatorial[m], v, equatorial[o], 120.0))
-            frozen.update([v] + nb)
         elif len(nb) < 5:
             th = _HYB_ANGLE.get(a.GetHybridization(), 109.5)
             for m in range(len(nb)):
                 for o in range(m + 1, len(nb)):
                     angles.append((nb[m], v, nb[o], th))
-    return bonds, angles, tuple(sorted(frozen))
+    return bonds, angles
 
 
 def _planar_systems(rd: Chem.Mol, bonds):  # noqa: C901
@@ -386,9 +379,9 @@ def _geometry_targets(rd: Chem.Mol, double_bond_stereo: Optional[dict] = None) -
     elements = [a.GetAtomicNum() for a in rd.GetAtoms()]
     props = AllChem.MMFFGetMoleculeProperties(rd)
     if props is not None:
-        bonds, angles, frozen = _mmff_bonds_angles(rd, props)
+        bonds, angles = _mmff_bonds_angles(rd, props)
     else:
-        bonds, angles, frozen = _fallback_bonds_angles(rd, elements)
+        bonds, angles = _fallback_bonds_angles(rd, elements)
     components, sets = _planar_systems(rd, bonds)
     double_bonds = _double_bond_torsions(rd, double_bond_stereo or {})
     # each double bond, and each single bond typing marks conjugated, is flat with
@@ -412,7 +405,6 @@ def _geometry_targets(rd: Chem.Mol, double_bond_stereo: Optional[dict] = None) -
         planar_sets=sets,
         chirals=_chiral_volume_targets(rd),
         double_bonds=double_bonds,
-        frozen_atoms=frozen,
     )
 
 

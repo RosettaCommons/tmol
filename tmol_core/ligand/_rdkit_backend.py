@@ -85,7 +85,7 @@ def _smiles_to_mol(smiles: str) -> Chem.Mol:
 
 # Conformer generation
 def _forcefield(mol: Chem.Mol):
-    """(force field, atoms it cannot type): MMFF94 where it types mol, else UFF.
+    """Return MMFF94 or UFF and the centers whose coordination must stay fixed.
 
     UFF leaves out the terms of atoms it cannot type (e.g. the octahedral S of
     SF5); None if it types no atom or cannot be set up without them.
@@ -101,30 +101,29 @@ def _forcefield(mol: Chem.Mol):
     if len(untyped) == mol.GetNumAtoms():
         return None, untyped
     try:
-        return AllChem.UFFGetMoleculeForceField(mol), untyped
+        ff = AllChem.UFFGetMoleculeForceField(mol)
     except RuntimeError:
         return None, untyped
-
-
-def _forcefield_minimize(mol: Chem.Mol, *, steps: int, frozen=()) -> None:
-    """In-place minimize of mol's conformer with frozen atoms held fixed.
-
-    Atoms the force field cannot type are held too, with their bonded
-    neighbors, so their built geometry stands.
-    """
-    ff, untyped = _forcefield(mol)
-    if ff is None:
-        raise ValueError("no force field could minimize the ligand")
-    held = set(untyped)
-    for i in untyped:
-        held.update(n.GetIdx() for n in mol.GetAtomWithIdx(i).GetNeighbors())
     if untyped:
         logger.warning(
             "no force field types atoms %s; holding them and their neighbors at "
             "their built positions",
             sorted(i + 1 for i in untyped),
         )
-    for i in held | {int(i) for i in frozen}:
+    # UFF can distort trigonal-bipyramidal stereochemistry. Protect the same
+    # coordination shells during embedding cleanup and reference relaxation.
+    return ff, untyped | {a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 5}
+
+
+def _forcefield_minimize(mol: Chem.Mol, *, steps: int) -> None:
+    """Minimize in place while holding fixed centers and their bonded neighbors."""
+    ff, centers = _forcefield(mol)
+    if ff is None:
+        raise ValueError("no force field could minimize the ligand")
+    held = set(centers)
+    for i in centers:
+        held.update(n.GetIdx() for n in mol.GetAtomWithIdx(i).GetNeighbors())
+    for i in held:
         ff.AddFixedPoint(i)
     ff.Initialize()
     ff.Minimize(maxIts=steps)
@@ -146,11 +145,11 @@ def _generate_coordinates(
         else conformer_execution
     )
     mol = _smiles_to_mol(smiles)
-    coords, frozen = _embed_ligand(mol, smiles, seed=seed, execution=execution)
+    coords = _embed_ligand(mol, smiles, seed=seed, execution=execution)
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.SetPositions(np.asarray(coords, dtype=np.float64))
     mol.AddConformer(conformer, assignId=True)
-    _forcefield_minimize(mol, steps=MINIMIZE_STEPS, frozen=frozen)
+    _forcefield_minimize(mol, steps=MINIMIZE_STEPS)
     positions = mol.GetConformer().GetPositions()
     positions.setflags(write=False)
     return positions
