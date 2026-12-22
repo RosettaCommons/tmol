@@ -809,6 +809,9 @@ def test_random_cif_completion_and_relax(
 
 def test_partial_sugar_rings_construct_score_and_minimize(build_context, build_pose):
     """Partial MAN sugar rings rebuild with ideal distances, chirality, and finite min."""
+    from rdkit import Chem
+    from tmol_core.ligand._conjugate_model import _capped_conjugate_models
+
     array = atom_array_from_file(DATA / "partial_sugar_rings_2msb.cif.zst")
     sugars = [
         r for r in struc.residue_iter(array) if r.res_name[0] in ("NAG", "BMA", "MAN")
@@ -834,6 +837,26 @@ def test_partial_sugar_rings_construct_score_and_minimize(build_context, build_p
     array = array[~metal & (array.res_name != "HOH")]
     supplied = array.coord.copy()
     context = build_context(array, prepare_ligands=True, ligand_seed=20260909)
+    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    last_man = max(
+        i for i in range(len(starts) - 1) if array.res_name[starts[i]] == "MAN"
+    )
+    start, stop = starts[last_man : last_man + 2]
+    centers = {
+        i
+        for i in range(start, stop)
+        if array.atom_name[i] in ("C1", "C2", "C3", "C4", "C5")
+    }
+    assigned = set()
+    for model in _capped_conjugate_models(array, context.parameter_database.chemical):
+        for local, source_index in enumerate(model.source_atom_indices):
+            if source_index in centers:
+                assert (
+                    model.molecule.GetAtomWithIdx(local).GetChiralTag()
+                    != Chem.ChiralType.CHI_UNSPECIFIED
+                )
+                assigned.add(source_index)
+    assert assigned == centers
     assert template.equal_annotations(template_before)
     np.testing.assert_array_equal(template.coord, template_before.coord)
 
