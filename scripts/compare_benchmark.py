@@ -105,7 +105,7 @@ def run(command, *, cwd, env, log):
 
 def environment(directory):
     """Share installed dependencies, but not another checkout's editable hooks."""
-    venv.EnvBuilder(with_pip=True).create(directory)
+    venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(directory)
     python = directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     purelib = subprocess.check_output(
         [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],

@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import build_packages  # noqa: E402
 from build_packages import copy_sources, source_identity, stage_native  # noqa: E402
 from check_pure_artifacts import _REQUIRED, check_dependencies, check_pure  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
@@ -108,6 +109,26 @@ def test_stage_sources_only_copies_requested_inputs(tmp_path):
         (src / "nested" / name).touch()
     copy_sources(src, dst, ".hh")
     assert list((dst / "nested").iterdir()) == [dst / "nested/kernel.hh"]
+
+
+def test_check_export_reports_differences_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    def export(source, destination):
+        (destination / "data.npz").write_bytes(b"current")
+
+    monkeypatch.setattr(build_packages, "export_parameters", export)
+    monkeypatch.setattr(
+        sys, "argv", ["build_packages.py", "check-export", "--outdir", str(tmp_path)]
+    )
+    export(None, tmp_path)
+    build_packages.main()
+    (tmp_path / "data.npz").write_bytes(b"old")
+    (tmp_path / "extra.yaml").touch()
+    with pytest.raises(SystemExit):
+        build_packages.main()
+    assert "data.npz, extra.yaml" in capsys.readouterr().err
+    assert (tmp_path / "data.npz").read_bytes() == b"old"
 
 
 def test_native_license_files_and_metadata(tmp_path):

@@ -50,7 +50,16 @@ export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 ```
 
 `TMOL_JAX_DATABASE` overrides the tables in the wheel. After switching
-branches or editing the database, rerun the export and restart Python.
+branches or editing the database, compare the override with a fresh export.
+
+```sh
+python scripts/build_packages.py check-export --outdir "$TMOL_JAX_DATABASE"
+```
+
+The check lists files that differ byte for byte and leaves your tables intact.
+To pick up changes, rerun the export, restart Python and rebuild any saved
+plans or stores that should use the new parameters. You can keep a custom
+override even when it differs.
 To use the installed wheel's tables again, run `unset TMOL_JAX_DATABASE`
 before starting Python outside the checkout.
 
