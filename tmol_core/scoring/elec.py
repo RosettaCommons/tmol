@@ -207,39 +207,28 @@ def elec_global_columns(parameters):
     )
 
 
-def native_elec_global_parameters(parameters):
+def native_elec_global_parameters(columns, dtype=np.float32):
     """Pack dielectric and cutoff-spline constants in native field order."""
-    D, D0, S, min_dis, max_dis = map(float, elec_global_columns(parameters))
+    D, D0, S, min_dis, max_dis = map(float, columns)
 
     def eps(dist):
         return D - 0.5 * (D - D0) * (2 + 2 * dist * S + dist * dist * S * S) * math.exp(
             -dist * S
         )
 
-    def deps(dist):
-        return 0.5 * (D - D0) * dist * dist * S * S * S * math.exp(-dist * S)
-
-    eps_at_cutoff = eps(max_dis)
-    cutoff_offset = 322.0637 / (max_dis * eps_at_cutoff)
+    cutoff_offset = 322.0637 / (max_dis * eps(max_dis))
     min_score = 322.0637 / (min_dis * eps(min_dis)) - cutoff_offset
 
-    low_end = min_dis + 0.25
-    low_eps = eps(low_end)
-    low_score = 322.0637 / (low_end * low_eps) - cutoff_offset
-    low_deriv = (
-        -322.0637
-        * (low_eps + low_end * deps(low_end))
-        / (low_end * low_end * low_eps * low_eps)
-    )
-
-    high_start = max_dis - 1.0
-    high_eps = eps(high_start)
-    high_score = 322.0637 / (high_start * high_eps) - cutoff_offset
-    high_deriv = (
-        -322.0637
-        * (high_eps + high_start * deps(high_start))
-        / (high_start * high_start * high_eps * high_eps)
-    )
+    def endpoint(dist):
+        dielectric = eps(dist)
+        slope = 0.5 * (D - D0) * dist * dist * S * S * S * math.exp(-dist * S)
+        score = 322.0637 / (dist * dielectric) - cutoff_offset
+        derivative = (
+            -322.0637
+            * (dielectric + dist * slope)
+            / (dist * dist * dielectric * dielectric)
+        )
+        return score, derivative
 
     return np.asarray(
         [
@@ -250,12 +239,10 @@ def native_elec_global_parameters(parameters):
             max_dis,
             cutoff_offset,
             min_score,
-            low_score,
-            low_deriv,
-            high_score,
-            high_deriv,
+            *endpoint(min_dis + 0.25),
+            *endpoint(max_dis - 1.0),
         ],
-        dtype=np.float32,
+        dtype=dtype,
     )[None, :]
 
 
@@ -382,4 +369,5 @@ class ElecPreparation(AtomPairPreparation):
     def parameter_tables(self, sets, palette, xp):
         # Spline constants come from the double-precision database record.
         record = self.param_db.scoring.elec.global_parameters
-        return {"globals": xp.asarray(native_elec_global_parameters(record))}
+        columns = elec_global_columns(record)
+        return {"globals": xp.asarray(native_elec_global_parameters(columns))}

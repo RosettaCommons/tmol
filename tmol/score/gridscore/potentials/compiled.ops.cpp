@@ -8,7 +8,6 @@
 #include <limits>
 #include <vector>
 
-#include <tmol/score/elec/potentials/potentials.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/device_operations.hh>
 #include <tmol/score/gridscore/potentials/grid_build.hh>
@@ -16,7 +15,6 @@
 #include <tmol/score/gridscore/potentials/grid_score.hh>
 #include <tmol/score/gridscore/potentials/live_hbond.hh>
 #include <tmol/score/gridscore/potentials/live_lk_ball.hh>
-#include <tmol/score/ljlk/potentials/lj.hh>
 #include <tmol/utility/function_dispatch/aten.hh>
 #include <tmol/utility/tensor/TensorCast.h>
 #include <tmol/utility/tensor/context_manager.hh>
@@ -27,9 +25,7 @@ namespace gridscore {
 namespace potentials {
 
 using tmol::native::Tensor;
-using tmol::score::elec::potentials::deps_ddist;
 using tmol::score::elec::potentials::ElecGlobalParams;
-using tmol::score::elec::potentials::eps;
 using tmol::score::ljlk::potentials::LJGlobalParams;
 
 ContextManager interpolation_context;
@@ -83,36 +79,10 @@ T const* host_values(Tensor const& values, int count, char const* name) {
   return values.data_ptr<T>();
 }
 
-template <typename Real>
-ElecGlobalParams<Real> load_elec_global_params(double const* g) {
-  // Derived constants are computed in double and narrowed once.
-  double const D = g[0], D0 = g[1], S = g[2], min_dis = g[3], max_dis = g[4];
-  double const cutoff_offset =
-      322.0637 / (max_dis * eps<double>(max_dis, D, D0, S));
-  double const low_end = min_dis + 0.25;
-  double const low_eps = eps<double>(low_end, D, D0, S);
-  double const high_start = max_dis - 1.0;
-  double const high_eps = eps<double>(high_start, D, D0, S);
-  return ElecGlobalParams<Real>{
-      Real(D),
-      Real(D0),
-      Real(S),
-      Real(min_dis),
-      Real(max_dis),
-      Real(cutoff_offset),
-      Real(
-          322.0637 / (min_dis * eps<double>(min_dis, D, D0, S))
-          - cutoff_offset),
-      Real(322.0637 / (low_end * low_eps) - cutoff_offset),
-      Real(
-          -322.0637
-          * (low_eps + low_end * deps_ddist<double>(low_end, D, D0, S))
-          / (low_end * low_end * low_eps * low_eps)),
-      Real(322.0637 / (high_start * high_eps) - cutoff_offset),
-      Real(
-          -322.0637
-          * (high_eps + high_start * deps_ddist<double>(high_start, D, D0, S))
-          / (high_start * high_start * high_eps * high_eps))};
+template <typename Params>
+Params host_parameter(TView<Params, 1, tmol::Device::CPU> values) {
+  TORCH_CHECK(values.size(0) == 1, "expected one row of global parameters");
+  return values[0];
 }
 
 }  // namespace
@@ -161,10 +131,6 @@ std::vector<Tensor> build_grid(
   TORCH_CHECK(
       n_voxels <= (std::numeric_limits<int32_t>::max() - 1) / n_probes,
       "grid dimensions must fit 32-bit work indices");
-  auto const* lj =
-      host_values<double>(ljlk_global_params, 5, "ljlk_global_params");
-  auto const* electrostatics =
-      host_values<double>(elec_global_params, 5, "elec_global_params");
   auto const* weights =
       host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
@@ -192,13 +158,8 @@ std::vector<Tensor> build_grid(
             TCAST(receptor_waters),
             TCAST(probe_atom_types),
             TCAST(ljlk_type_params),
-            LJGlobalParams<Real>{
-                Real(lj[0]),
-                Real(lj[1]),
-                Real(lj[2]),
-                Real(lj[3]),
-                Real(lj[4])},
-            load_elec_global_params<Real>(electrostatics),
+            host_parameter<LJGlobalParams<Real>>(TCAST(ljlk_global_params)),
+            host_parameter<ElecGlobalParams<Real>>(TCAST(elec_global_params)),
             GridBuildLKWeights<Real>{
                 Real(weights[0]),
                 Real(weights[1]),

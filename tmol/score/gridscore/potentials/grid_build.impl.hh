@@ -20,27 +20,6 @@ namespace grid_build_detail {
 using tmol::score::ljlk::potentials::LJGlobalParams;
 using tmol::score::ljlk::potentials::LJLKTypeParams;
 
-// Grid type rows carry the raw well depth and no LK factors; the shared pair
-// potentials consume the derived form.
-template <tmol::Device D, typename Real>
-TMOL_HOST_DEVICE_FUNC LJLKTypeParams<Real> type_row(
-    TView<Real, 2, D> const& rows, int64_t type) {
-  return LJLKTypeParams<Real>{
-      rows[type][0],
-      std::sqrt(rows[type][1]),
-      rows[type][2],
-      rows[type][3],
-      rows[type][4],
-      rows[type][5],
-      rows[type][6],
-      rows[type][7],
-      rows[type][8],
-      rows[type][9],
-      Real(0),  // is_hydrogen is unused by the grid pair potentials
-      -rows[type][2] / (2 * Real(5.56832799683) * rows[type][3]),
-      1 / (rows[type][3] * rows[type][3])};
-}
-
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real ramp_fraction(Real delta, Real width) {
   if (delta < 0) return 1;
@@ -174,7 +153,7 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
     TView<Real, 1, D> receptor_charges,
     TView<Real, 3, D> receptor_waters,
     TView<Int, 1, D> probe_types,
-    TView<Real, 2, D> type_params,
+    TView<tmol::score::ljlk::potentials::LJLKTypeParams<Real>, 1, D> type_params,
     tmol::score::ljlk::potentials::LJGlobalParams<Real> lj_global,
     tmol::score::elec::potentials::ElecGlobalParams<Real> elec_global,
     GridBuildLKWeights<Real> lk_weights,
@@ -307,7 +286,7 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
     LJLKTypeParams<Real> probes[tile_size];
     PairSums<Real> sums[tile_size] = {};
     for (Int p = 0; p < count; ++p) {
-      probes[p] = type_row<D, Real>(type_params, probe_types[first + p]);
+      probes[p] = type_params[probe_types[first + p]];
     }
     Real elec_sum = 0;
     for_neighbors<D, Real, Int>(
@@ -333,8 +312,7 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
                 elec_global);
           }
           if (dist2 > lj_max2) return;
-          auto const receptor =
-              type_row<D, Real>(type_params, receptor_types[atom]);
+          auto const receptor = type_params[receptor_types[atom]];
           bool const has_waters =
               build_lk_ball && has_water<D, Real>(receptor_waters, atom);
           for (Int p = 0; p < count; ++p) {
