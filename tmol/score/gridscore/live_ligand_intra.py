@@ -148,12 +148,16 @@ class LiveLigandIntraData:
             base = self.score_function.weights_tensor()[rep]
             self._weights[rep] = base * float(scale)
 
+    def _topology_fits(self, n_poses: int) -> bool:
+        if self._pose_topology is None:
+            return True
+        rows = self._pose_topology[0].shape[0]
+        return rows > 0 and n_poses % rows == 0
+
     def _apply_topology(self, pose_stack: PoseStack) -> None:
         ref = self.ligand_pose_stack
         types, connections = self._pose_topology or (ref.block_type_ind64, None)
         rows = types.shape[0]
-        if not rows or pose_stack.n_poses % rows:
-            raise ValueError("per-pose ligand topology does not divide the batch")
         # Broadcast over repeats without allocating a tiled copy. Both integer
         # widths are used by rendered terms, including captured CUDA kernels.
         if connections is None:
@@ -177,8 +181,10 @@ class LiveLigandIntraData:
             "_pose_topology",
             None if block_types is None else (block_types, connections),
         )
+        # Other batch sizes can still be held by captured CUDA graphs.
         for stack, _, _ in self._scorer_cache.values():
-            self._apply_topology(stack)
+            if self._topology_fits(stack.n_poses):
+                self._apply_topology(stack)
 
     def to(
         self,
@@ -308,6 +314,8 @@ def _render_intra(data: LiveLigandIntraData, n_poses: int, block_pairs: bool):
 
 
 def _intra_scorer(data, n_poses, *, block_pairs=False):
+    if not data._topology_fits(n_poses):
+        raise ValueError("per-pose ligand topology does not divide the batch")
     key = (n_poses, block_pairs)
     cached = data._scorer_cache.get(key)
     if cached is None:

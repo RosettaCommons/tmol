@@ -92,8 +92,15 @@ def test_clearing_intra_topology_restores_cached_batches(
     data.set_pose_topology(
         variant.block_type_ind64, variant.inter_residue_connections64
     )
-    for n in (1, 2):
-        assert not torch.allclose(evaluate(n)[0], before[0])
+    changed = evaluate(1)
+    assert not torch.allclose(changed[0], before[0])
+    data.set_pose_topology(
+        torch.cat((reference.block_type_ind64, variant.block_type_ind64)), None
+    )
+    with pytest.raises(ValueError, match="does not divide"):
+        evaluate(1)
+    expected = tuple(torch.cat(pair) for pair in zip(before, changed))
+    torch.testing.assert_close(evaluate(2), expected)
     data.set_pose_topology(None, None)
     for n in (1, 2):
         torch.testing.assert_close(
