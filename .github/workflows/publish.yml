@@ -446,25 +446,23 @@ jobs:
         run: |
           python -m venv /tmp/tmol-public
           /tmp/tmol-public/bin/pip install --upgrade pip
+          version=$RELEASE_VERSION
+          set --
           if [ "$RUNNER_OS" = Linux ]; then
             /tmp/tmol-public/bin/pip install 'torch==2.14.*' --index-url https://download.pytorch.org/whl/cpu
-          fi
-          version=$RELEASE_VERSION
-          ops=()
-          if [ "$RUNNER_OS" = Linux ]; then
-            ops=("tmol-ops-cu12==$version" "tmol-ops-cu13==$version")
+            set -- "tmol-ops-cu12==$version" "tmol-ops-cu13==$version"
           fi
           # PyPI mirrors can list different subsets just after publication.
           # Retry only wheel discovery. Install and smoke-test exactly once.
           for attempt in {1..7}; do
             /tmp/tmol-public/bin/pip install --dry-run --no-deps --no-cache-dir \
-              --only-binary=:all: --index-url https://pypi.org/simple "tmol==$version" "tmol-core==$version" "${ops[@]}" && break
+              --only-binary=:all: --index-url https://pypi.org/simple "tmol==$version" "tmol-core==$version" "$@" && break
             if [ "$attempt" = 7 ]; then exit 1; fi
             sleep 30
           done
-          if [ "$RUNNER_OS" = Linux ]; then
+          if (( $# )); then
             /tmp/tmol-public/bin/pip download --no-deps --only-binary=:all: \
-              "${ops[@]}" --dest /tmp/tmol-public-ops
+              "$@" --dest /tmp/tmol-public-ops
           fi
           /tmp/tmol-public/bin/pip install --no-cache-dir --only-binary=tmol "tmol==$version" --index-url https://pypi.org/simple
           /tmp/tmol-public/bin/pip check
