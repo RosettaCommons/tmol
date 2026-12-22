@@ -15,8 +15,8 @@ Produce a verified TMol installation using the least expensive path compatible
 with the user's Python, PyTorch, platform, and device. Run commands from the TMol
 repository root only when building a checkout.
 
-This workflow requires Python 3.12+ and PyTorch 2.11+. Source or JIT builds need
-a C++ compiler; only CUDA source or JIT builds need `nvcc`.
+Use Python 3.12+ and PyTorch 2.11+ at runtime. Source builds require PyTorch
+2.14+ headers. Source and JIT builds need a C++ compiler; CUDA builds need `nvcc`.
 
 ## Select the installation path
 
@@ -38,14 +38,15 @@ constructing a versioned wheel URL.
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install -e ".[dev]"
+python -m pip install build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install dist/core/tmol_core-*.whl -e ".[dev]"
 ```
 
-CPU-only:
+For a CPU build without development dependencies, use this final command.
 
 ```bash
-TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install -e . \
-  -Ccmake.define.TMOL_ENABLE_CUDA=OFF
+python -m pip install dist/core/tmol_core-*.whl -e .
 ```
 
 For an existing PyTorch environment, install the small build dependencies and

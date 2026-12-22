@@ -47,7 +47,7 @@ logging.getLogger("atomworks.constants").addFilter(
 for _name in (
     "torch.utils.cpp_extension",
     "tmol.io._pose_stack_from_biotite",
-    "tmol.ligand._polymer_profile",
+    "tmol_core.ligand._polymer_profile",
 ):
     logging.getLogger(_name).addFilter(lambda record: record.levelno >= logging.ERROR)
 for _message in (

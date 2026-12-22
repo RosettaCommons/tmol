@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -198,5 +199,35 @@ def _mark_tagged_cells(app: Sphinx, doctree: nodes.document, docname: str) -> No
             node["classes"].append("collapse-code")
 
 
+def _viewcode_backlinks(app, pagename, templatename, context, doctree):
+    """Link each shared implementation back to its documented public name."""
+    if not pagename.startswith("_modules/"):
+        return
+
+    # Sphinx uses one import prefix per source file (sphinx-doc/sphinx#6651).
+    # Keep the destination page and match the full class/member name there.
+    anchors = {}
+    for _, _, _, doc, anchor, _ in app.env.get_domain("py").get_objects():
+        uri = app.builder.get_relative_uri(pagename, doc)
+        anchors.setdefault(uri, set()).add(anchor)
+
+    def public_link(match):
+        prefix, name, uri, target = match.groups()
+        ids = anchors.get(uri, ())
+        if target not in ids:
+            found = [i for i in ids if i.endswith("." + name)]
+            if len(found) == 1:
+                return prefix + found[0]
+        return match[0]
+
+    context["body"] = re.sub(
+        r'(<div class="viewcode-block" id="([^"]+)">\s*'
+        r'<a class="viewcode-back" href="([^"#]+)#)([^"]+)',
+        public_link,
+        context["body"],
+    )
+
+
 def setup(app: Sphinx) -> None:
     app.connect("doctree-resolved", _mark_tagged_cells)
+    app.connect("html-page-context", _viewcode_backlinks)

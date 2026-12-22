@@ -38,14 +38,27 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 
 array = atom_array_from_file("modified_polymer.cif")
 pose, context = pose_stack_from_atom_array(
-    array, device=torch.device("cuda"), prepare_ligands=True, return_context=True
+    array, device=torch.device("cpu"), prepare_ligands=True,
+    ligand_params_output="modified.tmol", return_context=True,
 )
 ```
 
-`context.parameter_database` carries the generated chemistry, and
-{func}`tmol.ligand.write_params_file` persists it as `.tmol` so a later run reads
-it back instead of regenerating. Reuse the context across structures that share
+`context.parameter_database` carries the generated chemistry. On a later
+run, replace `ligand_params_output` with `ligand_params_files=["modified.tmol"]`
+to reuse the saved parameters. Reuse the context across structures that share
 the same components; see [Reuse a prepared context](#reuse-a-prepared-context).
+
+For a covalent attachment, the `gen_torsions` term scores torsions with three atoms
+in the residue and one in its partner when a generic parameter matches
+and no backbone, Dunbrack, or nucleic acid torsion already scores that
+rotation. For example, in glycosylated Asn the CG–ND2 bond has amide
+resonance. Preparation uses the aromatic bond class for torsion lookup,
+so the potential favors a planar amide.
+
+Older `.tmol` files can store this bond as `SINGLE`. TMol warns when it
+recognizes an affected attachment and preserves the stored parameters.
+To update them, prepare the original structure again without passing the
+old file in `params_files`, then save the new parameters.
 
 A prepared polymer residue records which backbone it was recognized as in
 `properties.polymer.backbone_type`: `alpha_aa`, `nonstandard_aa`, `dna`, `rna`,
@@ -76,17 +89,60 @@ is not mutated.
 
 MOL2 and CIF input use their bond tables to derive chemistry; source heavy-atom
 names are retained. CIF and SMILES preparation apply pH-dependent protonation
-(default pH 7.4), generate conformers and calculate MMFF94 charges.
+(default pH 7.4) and generate conformers. TMol applies generated charges by
+atom index, using MMFF94 and warning when it falls back to EEM.
 
-MOL2 preparation and `write_params_from_mol2()` share three modes:
+For both `prepare_ligand_from_mol2()` and `write_params_from_mol2()`,
+`mode` selects the protonation state and partial charges.
 
-- `mode="auto"` (default): preserve complete inputs with supported, finite,
-  charge-conserving partial charges; otherwise run the preparation pipeline.
+- `mode="auto"` (default): preserve complete inputs with explicit hydrogens
+  and finite partial charges from a supported charge model; otherwise run
+  the preparation pipeline.
 - `mode="keep"`: require prepared input and preserve its protonation and charges.
 - `mode="regenerate"`: always run pH-dependent preparation, including for
   neutralized phosphate inputs with explicit hydrogens and valid partial charges.
 
+Check the net charge and protonation state before reusing input charges.
+The reader can accept partial charges that do not sum to the formal charge.
 A MOL2 charge-model label alone does not establish the intended protonation pH.
+
+### Choose a reference for minimization
+
+`geometry` independently selects the reference for equilibrium bond lengths,
+angles and internal coordinates.
+
+- `geometry="optimize"` (default) relaxes a copy of the supplied or generated
+  conformer with MMFF94 or UFF. This avoids treating a stretched bond as its
+  own target. UFF holds five-coordinate centers and their bonded neighbors
+  fixed to preserve trigonal-bipyramidal geometry.
+- `geometry="keep"` uses the supplied coordinates. Choose this for a trusted
+  reference. If protonation changes which hydrogens are present, TMol rebuilds
+  them on the input heavy atoms.
+
+For example, to keep the supplied charges while relaxing the reference, use
+`mode="keep"` with the default `geometry="optimize"`. To keep the input
+coordinates while assigning new charges at the requested pH, use
+`mode="regenerate", geometry="keep"`.
+
+To preserve both, prepare a trusted reference once and load each starting pose
+with the same residue name, atom names and chemistry. Use `tmol_jax` in place
+of `tmol` for JAX.
+
+```python
+from tmol import pose_stack_from_file
+from tmol.ligand import prepare_ligand_from_mol2
+
+param_db, _ = prepare_ligand_from_mol2(
+    "reference.mol2", res_name="L_1", mode="keep", geometry="keep"
+)
+pose = pose_stack_from_file("start.pdb", param_db=param_db)
+```
+
+Preparation and parameter export require finite ligand reference coordinates,
+covalent bond lengths within 50% of the sum of the two covalent radii, and
+bond angles of at least 40°. These checks catch gross errors. Always verify
+the bond table after editing connectivity. The starting pose can be distorted
+and is unaffected by reference optimization.
 
 <span id="loading-complexes"></span>
 
@@ -186,7 +242,10 @@ param_db, co = prepare_ligands(
 )
 ```
 
-The same prepared files can be passed through IO:
+If you already have a `LigandPreparation` or a list of them, pass it to
+{func}`tmol.ligand.write_params_file` to write the same format.
+
+To load the saved parameters when building a pose:
 
 ```python
 pose_stack, context = pose_stack_from_atom_array(
@@ -202,15 +261,16 @@ pose_stack, context = pose_stack_from_atom_array(
 
 ## Prepare from SMILES
 
-The ligand-prep script writes a TMol `.tmol` parameter bundle:
+From the root of a TMol checkout, this example writes `ethanol.tmol`:
 
 ```bash
-python scripts/ligand_prep/smiles_to_params.py "<SMILES>" <out_prefix> \
-    --res-name L_1 --ph 7.4
+python scripts/ligand_prep/smiles_to_params.py 'CCO' ethanol --seed 17
 ```
 
-Useful flags include `--no-protonate`, `--heavy-chi-samples`, and
-`--seed` for a reproducible conformer.
+The first argument is the SMILES string. The second is the output path
+without the `.tmol` extension. The default residue name is `L_1`. Use
+`--res-name` to match your structure and `--seed` for a reproducible conformer.
+See `--help` for `--ph`, `--no-protonate` and `--heavy-chi-samples`.
 
 `.tmol` is TMol's YAML parameter format. Its optional `chemical`, `elec`, and
 `cartbonded` sections must be mappings or `null`; omitted and `null` sections
@@ -247,9 +307,14 @@ part of the intended scoring convention.
 `LigandPreparationError` rather than silently disappearing. Pass
 `strict_ligands=False` only when dropping unprepared ligands is acceptable.
 
-If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in
-the active `CanonicalOrdering`. Usually this means the ligand was not prepared
-or was skipped under lenient preparation.
+If pose construction warns about omitted unrecognized residues or logs
+`Unrecognized 3lc <NAME> (omitted ...)`, the residue code was not in the active
+`CanonicalOrdering` and was dropped under the default `unknown_residues="drop"`
+policy. Usually this means the ligand was not prepared (`prepare_ligands=False`)
+or was skipped under lenient preparation (`strict_ligands=False`). Pass
+`prepare_ligands=True` (or supply parameters via `ligand_params_files=` /
+`param_db=`) to retain it, or pass `unknown_residues="raise"` to reject
+unrecognized residues with a `ValueError`.
 
 If a ligand appears to score as zero, make sure the score function was built
 from the ligand-extended database:

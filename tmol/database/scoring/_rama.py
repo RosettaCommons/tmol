@@ -4,17 +4,9 @@ import torch
 from typing import Tuple
 
 from tmol.types._torch import Tensor
+from tmol_core.database.library_records import RamaMappingParams
 
-from ._content_hash import _content_hash
-
-
-@attr.s(auto_attribs=True, frozen=True, slots=True)
-class RamaMappingParams:
-    table_id: str
-    res_middle: str
-    res_upper: str = "_"
-    invert_phi: bool = False
-    invert_psi: bool = False
+from ._content_hash import _content_hash, _load_legacy_torch_archive
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -34,18 +26,14 @@ class RamaDatabase:
 
     @classmethod
     def from_file(cls, fname: str) -> "RamaDatabase":
-        _OLD = "tmol.database.scoring.rama"
-        with torch.serialization.safe_globals(
-            [
-                RamaDatabase,
-                (RamaDatabase, f"{_OLD}.RamaDatabase"),
-                RamaTables,
-                (RamaTables, f"{_OLD}.RamaTables"),
-                RamaMappingParams,
-                (RamaMappingParams, f"{_OLD}.RamaMappingParams"),
-            ]
-        ):
-            db = torch.load(fname, map_location="cpu", mmap=True, weights_only=True)
+        db = _load_legacy_torch_archive(
+            fname,
+            "tmol.database.scoring.rama",
+            (RamaDatabase, RamaTables, RamaMappingParams),
+            extra=(
+                (RamaMappingParams, "tmol.database.scoring._rama.RamaMappingParams"),
+            ),
+        )
         return attr.evolve(db, uniq_id=db.content_id())
 
     def content_id(self) -> str:

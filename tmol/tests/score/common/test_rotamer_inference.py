@@ -1,7 +1,5 @@
 """Rotamer scoring avoids derivative storage when it is not needed."""
 
-import gc
-
 import pytest
 import torch
 
@@ -17,6 +15,8 @@ from tmol.score import (
     HBondEnergyTerm,
     LJLKEnergyTerm,
 )
+
+from . import cuda_score_peaks
 
 pytestmark = requires_cuda
 
@@ -61,32 +61,14 @@ def test_rotamer_forward_avoids_unused_gradient_storage(
     term.setup_poses(pose)
     scorer = term.render_rotamer_scoring_module(pose, rotamers)
     tracked = rotamers.coords.to(dtype).detach().requires_grad_(True)
-    detached = tracked.detach()
-
-    def allocation(coords):
-        torch.cuda.synchronize(torch_device)
-        before = torch.cuda.memory_allocated(torch_device)
-        torch.cuda.reset_peak_memory_stats(torch_device)
-        result = scorer(coords)
-        torch.cuda.synchronize(torch_device)
-        return result, torch.cuda.max_memory_allocated(torch_device) - before
-
-    scorer(detached)
-    scorer(tracked)
-    gc.collect()
-    gc_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        (inferred, inferred_indices), inference_peak = allocation(detached)
-        (scored, scored_indices), gradient_peak = allocation(tracked)
-    finally:
-        if gc_enabled:
-            gc.enable()
-    torch.testing.assert_close(inferred, scored)
-    torch.testing.assert_close(inferred_indices, scored_indices, rtol=0, atol=0)
+    (inferred, inference_peak), (scored, gradient_peak) = cuda_score_peaks(
+        scorer, tracked
+    )
+    torch.testing.assert_close(inferred[0], scored[0])
+    torch.testing.assert_close(inferred[1], scored[1], rtol=0, atol=0)
     if term_class is HBondEnergyTerm:
         assert inference_peak < gradient_peak, (inference_peak, gradient_peak)
     else:
         assert gradient_peak <= inference_peak, (inference_peak, gradient_peak)
-    (gradient,) = torch.autograd.grad(scored.sum(), tracked)
+    (gradient,) = torch.autograd.grad(scored[0].sum(), tracked)
     assert torch.isfinite(gradient).all()

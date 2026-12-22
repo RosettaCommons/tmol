@@ -1,12 +1,36 @@
 #pragma once
 
 #include <tmol/utility/portable/metal_view.hh>
-#include <tmol/utility/portable/math.hh>
+#include <tmol/score/common/diamond_macros.hh>
+#include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/matrix.hh>
 
 namespace tmol {
 namespace score {
 namespace common {
+
+// CPU coordinates are already contiguous. GPU lanes stage the same
+// coordinate range once in their shared tile.
+template <
+    template <Device> class Dispatch,
+    Device D,
+    int nt,
+    class Real,
+    class Coords>
+TMOL_DEVICE_FUNC TMOL_SHARED_PTR(Real) load_tile_coords(
+    TMOL_SHARED_PTR(Real) buffer,
+    TMOL_THREAD Coords const& coords,
+    int offset,
+    int count,
+    WorkgroupLane<D> lane) {
+  auto source = reinterpret_cast<TMOL_DEVICE_PTR(Real)>(&coords[offset]);
+#if !TMOL_PORTABLE_METAL
+  if constexpr (D == Device::CPU) return source;
+#endif
+  Dispatch<D>::template copy_contiguous_data<nt, 3>(
+      buffer, source, count * 3, lane);
+  return buffer;
+}
 
 // The vector type is a parameter so a caller can ask for a specific
 // spelling; it defaults to the portable vector.

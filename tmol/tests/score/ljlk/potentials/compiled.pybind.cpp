@@ -18,7 +18,7 @@ void bind_potentials(pybind11::module& m) {
 
   m.def(
       "lj_sigma",
-      &lj_sigma<Real, LJTypeParams<Real>, LJGlobalParams<Real>>,
+      &lj_sigma<Real, LJLKTypeParams<Real>, LJGlobalParams<Real>>,
       "i_params"_a,
       "j_params"_a,
       "global_params"_a);
@@ -46,8 +46,8 @@ void bind_potentials(pybind11::module& m) {
       "lj_score_V_dV",
       [](Real dist,
          Real bonded_path_length,
-         LJTypeParams<Real> i,
-         LJTypeParams<Real> j,
+         LJLKTypeParams<Real> i,
+         LJLKTypeParams<Real> j,
          LJGlobalParams<Real> global) {
         return lj_score<Real>::V_dV(dist, bonded_path_length, i, j, global)
             .astuple();
@@ -99,8 +99,8 @@ void bind_potentials(pybind11::module& m) {
       "lk_isotropic_score_V_dV",
       [](Real dist,
          Real bonded_path_length,
-         LKTypeParams<Real> i,
-         LKTypeParams<Real> j,
+         LJLKTypeParams<Real> i,
+         LJLKTypeParams<Real> j,
          LJGlobalParams<Real> global) {
         return lk_isotropic_score<Real>::V_dV(
                    dist, bonded_path_length, i, j, global)

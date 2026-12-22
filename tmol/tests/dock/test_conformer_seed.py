@@ -10,21 +10,17 @@ import tmol.dock.ga as ga_module
 from tmol.dock import ExactBackend, GASchedule
 from tmol.dock.conformer_seed import generate_conformer_library
 from tmol.dock.ga import run_docking
-from tmol.tests.data import data_path
 from tmol.tests.dock.test_ga import _TranslationImprovingBackend
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
-    _load_cdk2_pose,
-)
+from tests.scientific.ligand.interface import PLI_DATA_DIR
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
-PLI_DATA_DIR = data_path("protein_ligand_test")
 CDK2_MOL2 = PLI_DATA_DIR / "cdk2.lig.mol2"
 
 
 @pytest.fixture(scope="module")
 def cdk2_conformer_library():
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     block_type = reference.block_type(0, ligand_block)
     return generate_conformer_library(
         CDK2_MOL2,
@@ -39,8 +35,8 @@ def cdk2_conformer_library():
 def test_conformer_library_is_deterministic_and_identity_mapped(
     cdk2_conformer_library,
 ):
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     repeated = generate_conformer_library(
         CDK2_MOL2,
         reference.block_type(0, ligand_block),
@@ -68,8 +64,8 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
     monkeypatch,
     cdk2_conformer_library,
 ):
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     calls = []
 
     def cached_library(*args, **kwargs):
@@ -118,8 +114,8 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
 
 
 def test_failed_conformer_generation_falls_back_byte_identically(monkeypatch, caplog):
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     schedule = GASchedule(
         generations=1,
         npool=3,
@@ -157,8 +153,8 @@ def test_atom_mapping_falls_back_to_graph_match_for_symmetric_ligand():
 
     from tmol.dock.conformer_seed import _block_atom_mapping, _mapping_is_valid
 
-    reference, _ = _load_cdk2_pose()
-    block_type = reference.block_type(0, _ligand_block(reference))
+    reference, _ = load_target_pose()
+    block_type = reference.block_type(0, find_ligand_block(reference))
     pbt = reference.packed_block_types
     mol = Chem.MolFromMol2File(str(CDK2_MOL2), removeHs=False)
     n_atoms = mol.GetNumAtoms()

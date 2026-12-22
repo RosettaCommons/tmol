@@ -27,21 +27,21 @@ from tmol.optimization._minimizers import (
     KinematicMinimizer,
     run_cart_min,
 )
-from tmol.kinematics._move_map import CartesianMoveMap
+from tmol.kinematics._kinematics import CartesianMoveMap
 from tmol.relax._fast_relax import (
     CartesianRelaxMinimizer,
     default_relax_task_operation,
     fast_relax,
 )
-from tmol.io._metal_coordination import redetect_metal_coordination
+from tmol.io._pose_stack_construction import redetect_metal_coordination
 from tmol.pose._constraint_set import ConstraintSet
 
-from tmol.pose._pose_stack import PoseStack
-from tmol.pose._pose_stack_builder import PoseStackBuilder
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.pose.builder import PoseStackBuilder
 from tmol.pose import repeat_pose_stack, select_blocks, select_poses
 from tmol.database import ParameterDatabase
 from tmol.score import beta2016_score_function
-from tmol.score.constraint._constraint_energy_term import ConstraintEnergyTerm
+from tmol.score._standard_terms import ConstraintEnergyTerm
 from tmol.score._score_types import ScoreType
 from tmol.score.gridscore._movable import movable_pose_stack
 

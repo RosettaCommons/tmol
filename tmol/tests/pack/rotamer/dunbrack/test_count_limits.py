@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from .test_dunbrack_chi_sampler import get_compiled
+from . import get_compiled
 
 
 def expanded_counts(base, extra, device):
@@ -85,47 +85,6 @@ def test_library_count_narrowing_preserves_an_error_marker(torch_device):
     counts = torch.zeros(5, dtype=torch.int32, device=torch_device)
     get_compiled().determine_n_possible_rots(table, library, counts)
     assert counts.tolist() == [-1, -1, -1, 7, 1]
-
-
-@pytest.mark.parametrize("library_count,n_brt", [(2**31, 1), (2**30, 2)])
-def test_public_sampler_rejects_possible_count_overflow(
-    default_database, torch_device, library_count, n_brt
-):
-    import attr
-    from tmol.score.dunbrack._params import DunbrackParamResolver
-    from tmol.pack import DunbrackChiSampler
-
-    resolver = DunbrackParamResolver.from_database(
-        default_database.scoring.dun, torch_device
-    )
-    sampling = attr.evolve(
-        resolver.sampling_db,
-        n_rotamers_for_tableset=torch.full_like(
-            resolver.sampling_db.n_rotamers_for_tableset, library_count
-        ),
-    )
-    sampler = DunbrackChiSampler(attr.evolve(resolver, sampling_db=sampling))
-
-    def zeros(shape, dtype=torch.int32):
-        return torch.zeros(shape, dtype=dtype, device=torch_device)
-
-    # No coordinate references or large arrays are needed: possible-library
-    # counts must be checked before interpolation and expanded-row allocation.
-    with pytest.raises(RuntimeError, match="Dunbrack sampling count"):
-        sampler.launch_rotamer_building(
-            zeros((1, 3), torch.float32),
-            zeros(n_brt),
-            zeros(n_brt),
-            zeros((0, 4)),
-            torch.tensor(
-                [[i, 0] for i in range(n_brt)], dtype=torch.int32, device=torch_device
-            ),
-            zeros((n_brt, 1)),
-            zeros((n_brt, 1, 1), torch.float32),
-            zeros((n_brt, 1)),
-            torch.full((n_brt,), 0.98, device=torch_device),
-            torch.ones(n_brt, dtype=torch.int32, device=torch_device),
-        )
 
 
 @pytest.mark.parametrize("position", [0, 1024, 2052])

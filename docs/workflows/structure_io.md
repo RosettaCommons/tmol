@@ -77,6 +77,37 @@ Supplied coordinates remain unchanged. This reconstructs the selected chemical
 type; it does not add hydrogens to a different graph or infer protonation.
 An unanchored component remains unresolved and normal missing-atom checks apply.
 
+### Unrecognized residues
+
+PyTorch and JAX use the same policy for files, atom arrays and canonical forms.
+`io.prepare_atom37_pose_builder()` checks the topology once, when you create
+the builder. Water (`HOH`, `WAT`, `DOD`) is omitted silently. For other residue
+codes absent from the active `CanonicalOrdering`, choose a policy by keyword:
+
+- `unknown_residues="drop"` (default): omit unrecognized residues, emit a
+  `UserWarning` listing every omitted residue code and location
+  (`<name> (<chain>:<res_id><ins_code>)`), and log `Unrecognized 3lc <NAME>
+  (omitted ...)`. Raise `ValueError` if no supported residues remain or if
+  dropping a residue would leave a dangling covalent partner. A gap in a
+  sequential polymer backbone is allowed.
+- `unknown_residues="raise"`: raise `ValueError` naming every unrecognized
+  residue and location instead of omitting them.
+
+To retain ligands, pass `prepare_ligands=True` to `pose_stack_from_file()` or
+`pose_stack_from_atom_array()`, or supply parameters via `ligand_params_files=`
+or `param_db=`. Reuse the resulting `context` with the Atom37 builder and
+`context.canonical_ordering` with the canonical readers.
+
+### Explicit polymer gaps
+
+Pass `res_not_connected` to `pose_stack_from_file` or
+`pose_stack_from_atom_array` to override the inferred gap flags. Use a
+boolean array on the pose device with shape `[poses, residues, 2]`. The last
+axis selects the lower and upper polymer connections. For a gap between
+residues `i` and `i + 1` in a forward chain, set `mask[p, i, 1]` and
+`mask[p, i + 1, 0]` to true for pose `p`. Other bonds, such as side-chain
+crosslinks, stay intact.
+
 ### Reuse prepared ligand parameters
 
 Pass `ligand_params_output="prepared.tmol"` with `prepare_ligands=True` to

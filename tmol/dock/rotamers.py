@@ -25,9 +25,9 @@ from tmol.pack import (
     NaChiRotamerSampler,
     create_dunbrack_sampler_from_database,
 )
-from tmol.pack._packer_task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol.pack.rotamer._build_rotamers import build_rotamers
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 
 
 @dataclass(frozen=True)

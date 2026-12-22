@@ -1,20 +1,20 @@
 import attr
-import cattr
-
 import pandas
-import numpy
-
 import torch
-
 
 from tmol.types._torch import Tensor
 from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import LJLKDatabase
-from tmol.database._patched_chemdb import PatchedChemicalDatabase
+from tmol_core.chemical.patching import PatchedChemicalDatabase
 
 from .._chemical_database import AtomTypeParamResolver
+from tmol_core.scoring.ljlk import (
+    LJLK_FIELDS,
+    ljlk_type_parameters,
+    validate_block_type,
+)
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -84,18 +84,7 @@ class LJLKParamResolver(ValidateAttrs):
 
     def validate_block_type(self, block_type):
         """Require finite parameters only for atom types used by this block."""
-        if not self.invalid_type_parameters:
-            return
-        invalid = [
-            f"{atom.name} ({atom.atom_type}): {', '.join(fields)}"
-            for atom in block_type.atoms
-            if (fields := self.invalid_type_parameters.get(atom.atom_type))
-        ]
-        if invalid:
-            raise ValueError(
-                f"Residue {block_type.name} has missing or non-finite LJLK parameters: "
-                + "; ".join(invalid)
-            )
+        validate_block_type(block_type, self.invalid_type_parameters)
 
     @classmethod
     @_validate_args
@@ -116,75 +105,34 @@ class LJLKParamResolver(ValidateAttrs):
     def from_param_resolver(
         cls, atom_type_resolver: AtomTypeParamResolver, ljlk_database: LJLKDatabase
     ):
-        # Reference existing atom type index from atom_type_resolver
-        atom_type_index = atom_type_resolver.index
-        device = atom_type_resolver.device
+        host = ljlk_type_parameters(atom_type_resolver.index, ljlk_database)
+        return cls._from_host(atom_type_resolver, ljlk_database, host)
 
-        # Convert float entries into 1-d tensors
-        def at_least_1d(t):
-            if t.dim() == 0:
-                return t.expand((1,))
-            return t
-
+    @classmethod
+    def _from_host(cls, atom_types, database, host):
+        device = atom_types.device
         global_params = LJLKGlobalParams(
             **{
-                n: at_least_1d(torch.tensor(v, device=device))
-                for n, v in cattr.unstructure(ljlk_database.global_parameters).items()
+                name: torch.tensor(
+                    getattr(database.global_parameters, name), device=device
+                ).reshape(-1)
+                for name in attr.fields_dict(LJLKGlobalParams)
             }
         )
-
-        # Pack the tuple of type parameters into a dataframe and reindex via
-        # the param resolver type index. This appends a "nan" row at the end of
-        # the frame for the invalid/None entry added above.
-        fields = ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
-        param_records = (
-            pandas.DataFrame.from_records(
-                cattr.unstructure(ljlk_database.atom_type_parameters),
-                columns=("name", *fields),
-            )
-            .set_index("name")
-            .reindex(index=atom_type_index)
-        )
-
-        # Check the representation used by the kernels, before any device copy.
-        # Unused chemical types may lack parameters; the trailing None row is
-        # deliberately NaN for low-level padded lookups.
-        with numpy.errstate(over="ignore"):
-            values = param_records[list(fields)].to_numpy(dtype=numpy.float32)
-        finite = numpy.isfinite(values)
-        invalid_type_parameters = {
-            name: tuple(field for field, valid in zip(fields, finite[i]) if not valid)
-            for i in numpy.flatnonzero(~finite.all(axis=1))
-            if (name := atom_type_index[i]) is not None
-        }
-
-        # Rosetta's Etable::initialize_carbontypes_to_linearize_fasol
-        is_carbon_lk = torch.tensor(
-            atom_type_index.isin(("CH1", "CH2", "CH3", "Caro")),
-            dtype=torch.bool,
-            device=device,
-        )
-
-        # Convert the param record dataframe into typed TensorGroup
         type_params = LJLKTypeParams(
-            # Reference parameters from atom_type_resolver
-            is_acceptor=atom_type_resolver.params.is_acceptor,
-            acceptor_hybridization=atom_type_resolver.params.acceptor_hybridization,
-            is_donor=atom_type_resolver.params.is_donor,
-            is_hydroxyl=atom_type_resolver.params.is_hydroxyl,
-            is_polarh=atom_type_resolver.params.is_polarh,
+            **attr.asdict(atom_types.params, recurse=False),
             **{
-                name: torch.tensor(values[:, i], dtype=torch.float32, device=device)
-                for i, name in enumerate(fields)
+                name: torch.tensor(
+                    host.values[:, i], dtype=torch.float32, device=device
+                )
+                for i, name in enumerate(LJLK_FIELDS)
             },
-            is_hydrogen=atom_type_resolver.params.is_hydrogen,
-            is_carbon_lk=is_carbon_lk,
+            is_carbon_lk=torch.from_numpy(host.is_carbon_lk).to(device),
         )
-
         return cls(
-            atom_type_index=atom_type_index,
+            atom_type_index=atom_types.index,
             global_params=global_params,
             type_params=type_params,
             device=device,
-            invalid_type_parameters=invalid_type_parameters,
+            invalid_type_parameters=host.invalid_type_parameters,
         )

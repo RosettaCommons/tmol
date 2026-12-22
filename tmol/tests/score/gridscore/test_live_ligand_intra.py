@@ -13,18 +13,14 @@ from tmol.score.gridscore.live_ligand_intra import (
     score_ligand_intra,
     score_ligand_intra_with_gradients,
 )
-from tmol.tests.ligand.test_ligand_receptor_perterm_baseline import (
-    _GOLDEN_PER_TERM,
-    _TARGETS,
-    _TERM_ORDER,
-)
-from tmol.tests.score.gridscore.test_gridscore import _load_target_pose
-from tmol.tests.score.gridscore.test_live_terms import (
-    _ligand_block,
-    _ligand_coords,
-)
 from tmol.pose import repeat_pose_stack
 from tmol.tests.dock.test_finalization import _flexible_sidechains
+from tests.scientific.ligand.interface import GOLDEN_PER_TERM, TERM_ORDER
+from tmol.tests.ligand.complexes import (
+    find_ligand_block,
+    ligand_coordinates,
+    load_target_pose,
+)
 
 _BASE_INTRA_TERMS = (
     "fa_ljatr",
@@ -44,8 +40,8 @@ _CART_INTRA_TERMS = (
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
-    reference, param_db = _load_target_pose("cdk2")
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose("cdk2")
+    ligand_block = find_ligand_block(reference)
     data = build_live_ligand_intra_data(
         reference,
         ligand_block,
@@ -63,7 +59,8 @@ def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
         energy, gradient = score_ligand_intra_with_gradients(data, coords)
-    for displacement in (0.0, 0.01):
+    for displacement, scale in ((0.0, 1.0), (0.01, 0.1), (0.0, 0.0)):
+        data.set_rep_scale(scale)
         coords[:, 0, 0].add_(displacement)
         expected = score_ligand_intra_with_gradients(data, coords)
         graph.replay()
@@ -74,7 +71,7 @@ def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
 
 
 def _perturbed_ligand_coords(pose_stack, ligand_block: int) -> torch.Tensor:
-    base = _ligand_coords(pose_stack, ligand_block)[0]
+    base = ligand_coordinates(pose_stack, ligand_block)[0]
     atom = torch.arange(base.shape[0], dtype=base.dtype)[:, None]
     axes = torch.arange(3, dtype=base.dtype)[None, :]
     delta = 0.035 * torch.sin(0.7 * atom + 1.3 * axes)
@@ -107,15 +104,15 @@ def _full_complex_ligand_intra_oracle(
     term_order = tuple(
         score_type.name for score_type in score_function.all_score_types()
     )
-    assert term_order == _TERM_ORDER
+    assert term_order == TERM_ORDER
     term_indices = [term_order.index(term) for term in terms]
     return per_term[term_indices, :, ligand_block, ligand_block].sum(dim=0)
 
 
-@pytest.mark.parametrize("target", _TARGETS)
+@pytest.mark.parametrize("target", GOLDEN_PER_TERM)
 def test_full_live_ligand_intra_matches_exact_oracle_native_and_perturbed(target):
-    pose_stack, param_db = _load_target_pose(target)
-    ligand_block = _ligand_block(pose_stack)
+    pose_stack, param_db = load_target_pose(target)
+    ligand_block = find_ligand_block(pose_stack)
     data = build_live_ligand_intra_data(pose_stack, ligand_block, param_db)
     ligand_coords = _perturbed_ligand_coords(pose_stack, ligand_block)
     # All five committed ligand parameter files contain bonds explicitly marked
@@ -137,7 +134,7 @@ def test_full_live_ligand_intra_matches_exact_oracle_native_and_perturbed(target
         terms,
     )
     golden_native = sum(
-        _GOLDEN_PER_TERM[target]["ligand_intra"][_TERM_ORDER.index(term)]
+        GOLDEN_PER_TERM[target]["ligand_intra"][TERM_ORDER.index(term)]
         for term in terms
     )
     oracle_error = torch.max(torch.abs(actual - expected))
@@ -159,14 +156,11 @@ def test_full_live_ligand_intra_matches_exact_oracle_native_and_perturbed(target
 def test_flexible_intra_whole_pose_matches_block_pair_definition():
     """The whole-pose evaluation equals the block-pair one at every ramp step.
 
-    The block-pair energy weights intra-block (diagonal) pairs with the search
-    profile's softened weights; the whole-pose path reaches the same energy by
-    correcting each movable block alone. Only the ligand and the sidechain chi
-    atoms move, as in docking. Scoring must also leave the shared beta2016
-    weights untouched.
+    Only the ligand and the sidechain chi atoms move, as in docking.
+    The ramp must leave both the configured and shared beta2016 weights intact.
     """
-    reference, param_db = _load_target_pose("cdk2")
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose("cdk2")
+    ligand_block = find_ligand_block(reference)
     data = build_live_ligand_intra_data(
         reference,
         ligand_block,
@@ -178,6 +172,7 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
     assert context
     shared = beta2016_score_function(device=pose.device, param_db=param_db)
     shared_before = shared.weights_tensor().clone()
+    configured = data.score_function.weights_tensor().clone()
 
     # Move the ligand and every sidechain atom past CB; hold backbones and
     # context fixed.
@@ -196,7 +191,7 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         coords.shape, generator=generator, dtype=coords.dtype
     ) * moving[None, :, None].to(coords.dtype)
 
-    for scale in (1.0, 0.1, 0.02):
+    for scale in (1.0, 0.1, 0.02, 0.0, 1.0):
         data.set_rep_scale(scale)
         with torch.enable_grad():
             leaf = coords.detach().requires_grad_(True)
@@ -207,4 +202,5 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         torch.testing.assert_close(
             grad[:, moving], expected_grad[:, moving], atol=1e-5, rtol=1e-6
         )
+        torch.testing.assert_close(data.score_function.weights_tensor(), configured)
     torch.testing.assert_close(shared.weights_tensor(), shared_before)

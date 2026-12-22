@@ -4,17 +4,9 @@ import torch
 from typing import Tuple
 
 from tmol.types._torch import Tensor
+from tmol_core.database.library_records import OmegaBBDepMappingParams
 
-from ._content_hash import _content_hash
-
-
-@attr.s(auto_attribs=True, frozen=True, slots=True)
-class OmegaBBDepMappingParams:
-    table_id: str
-    res_middle: str
-    res_upper: str = "_"
-    invert_phi: bool = False
-    invert_psi: bool = False
+from ._content_hash import _content_hash, _load_legacy_torch_archive
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -35,18 +27,17 @@ class OmegaBBDepDatabase:
 
     @classmethod
     def from_file(cls, fname: str) -> "OmegaBBDepDatabase":
-        _OLD = "tmol.database.scoring.omega_bbdep"
-        with torch.serialization.safe_globals(
-            [
-                OmegaBBDepDatabase,
-                (OmegaBBDepDatabase, f"{_OLD}.OmegaBBDepDatabase"),
-                OmegaBBDepMappingParams,
-                (OmegaBBDepMappingParams, f"{_OLD}.OmegaBBDepMappingParams"),
-                OmegaBBDepTables,
-                (OmegaBBDepTables, f"{_OLD}.OmegaBBDepTables"),
-            ]
-        ):
-            db = torch.load(fname, map_location="cpu", mmap=True, weights_only=True)
+        db = _load_legacy_torch_archive(
+            fname,
+            "tmol.database.scoring.omega_bbdep",
+            (OmegaBBDepDatabase, OmegaBBDepMappingParams, OmegaBBDepTables),
+            extra=(
+                (
+                    OmegaBBDepMappingParams,
+                    "tmol.database.scoring._omega_bbdep.OmegaBBDepMappingParams",
+                ),
+            ),
+        )
         return attr.evolve(db, uniq_id=db.content_id())
 
     def content_id(self) -> str:

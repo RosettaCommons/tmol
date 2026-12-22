@@ -1,0 +1,567 @@
+"""Generic-bonded chemistry, parameter matching, and native input preparation.
+
+All arrays are host NumPy arrays. Frontends own device transfer and annotation
+lifetimes; this object owns lookup caches for exactly the supplied databases.
+"""
+
+import math
+from functools import cached_property
+from itertools import permutations
+from typing import Any, List, NamedTuple
+import numpy
+
+from tmol_core.scoring.atom_ids import AtomNames
+from tmol_core.scoring.channels import PalettePreparation
+from tmol_core.chemical.restypes import BondType, RefinedResidueType
+from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
+from tmol_core.scoring.dunbrack import (
+    prepare_dunbrack_lookup,
+    _libraries,
+    _library_nchi,
+)
+from tmol_core.scoring.dunbrack_topology import dunbrack_scoring_table_indices
+from tmol_core.database.genbonded import _bond_btidx
+from tmol_core.scoring.hash_util import _make_hashtable_keys_values, _add_to_hashtable
+from tmol_core.scoring.na_torsion import _scored_torsion_bonds
+from tmol_core.scoring.torsion_ownership import (
+    _omega_connection,
+    proper_torsions,
+)
+
+MAX_HIER_DEPTH = 5
+
+
+def _linear_centers(block_type: RefinedResidueType) -> frozenset:
+    """Acyclic two-coordinate atoms with a triple bond or two double bonds (the
+    terminal alkyne of 7E9I A:101 J0C).
+
+    Ring atoms are excluded: they cannot be linear, and aromatic rings may be
+    written with every bond DOUBLE (MOL2 input: DUD ada ZINC02169852).
+    """
+    orders = {}
+    for (a, b), order in block_type.bond_to_type.items():
+        ring = block_type.bond_to_ringness.get((a, b), False)
+        orders.setdefault(int(a), []).append(None if ring else int(order))
+    # Cutting a ligand at or next to a triple bond leaves one neighbour
+    # across a connection. The endpoint is still two-coordinate.
+    for atom, order, ring in zip(
+        block_type.ordered_connection_atoms,
+        block_type.connection_bond_types,
+        block_type.connection_bond_in_ring,
+    ):
+        orders.setdefault(int(atom), []).append(None if ring else int(order))
+    return frozenset(
+        a
+        for a, o in orders.items()
+        if len(o) == 2
+        and None not in o
+        and (BondType.TRIPLE in o or o.count(BondType.DOUBLE) == 2)
+    )
+
+
+_OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
+_OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
+
+
+class GenBondedPackedData(NamedTuple):
+    """Host arrays in native kernel order."""
+
+    intra_subgraphs: numpy.ndarray
+    intra_subgraph_offsets: numpy.ndarray
+    intra_params: numpy.ndarray
+    atom_type_hierarchy: numpy.ndarray
+    atom_is_rosetta: numpy.ndarray
+    connection_bond_bins: numpy.ndarray
+    conn_scored_elsewhere: numpy.ndarray
+    source_atom_index: numpy.ndarray
+    source_block_type_index: numpy.ndarray
+
+
+def _generic_block(block, rosetta_typed):
+    return any(atom.atom_type not in rosetta_typed for atom in block.atoms)
+
+
+def _has_conjugation(block):
+    return any(c.name.startswith(CONJUGATION_PREFIX) for c in block.connections)
+
+
+def has_generic_atoms(types, indices, rosetta_typed):
+    """Generic atoms and covalent conjugates can own generic torsions."""
+    return any(
+        _generic_block(types[i], rosetta_typed) or _has_conjugation(types[i])
+        for i in numpy.unique(indices[indices >= 0])
+    )
+
+
+def _neighbors(bonds):
+    neighbors = {}
+    for a, b in bonds.tolist():
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+    return neighbors
+
+
+def _impropers(neighbors):
+    return [
+        (center, *sorted(adjacent))
+        for center, adjacent in neighbors.items()
+        if len(adjacent) == 3
+    ]
+
+
+class GenBondedPreparation(AtomNames, PalettePreparation):
+    """Preparation scoped to one chemical and generic-bonded database pair."""
+
+    # Without a gradient request, evaluate values only.
+    value_only_without_gradient = True
+
+    def applies(self, types, indices):
+        return has_generic_atoms(types, indices, self.gen_database.rosetta_typed)
+
+    def setup_native(self, database):
+        GenBondedPreparation.__init__(
+            self, database.chemical, database.scoring.genbonded, database.scoring.dun
+        )
+
+    def prepare_native(self, pbt):
+        packed = self._prepared(
+            "packed",
+            lambda: self.prepare_packed(
+                pbt.active_block_types, max_n_conn=pbt.max_n_conn
+            ),
+            *pbt.scoring_sources,
+            settings=(pbt.max_n_conn,),
+        )
+        return (*packed, *self._prepared("inter_tables", self.inter_tables))
+
+    def __init__(self, chemical_database, genbonded_database, dunbrack_database=None):
+        self._dunbrack_database = dunbrack_database
+        self.gen_database = genbonded_database
+        self._type_to_idx = self.gen_database.make_type_to_idx()
+        self._all_type_names = list(self._type_to_idx)
+        self._torsion_params_cache = {}
+        self._improper_params_cache = {}
+        self._element_for_atom_type = {
+            at.name: at.element for at in chemical_database.atom_types
+        }
+
+    @staticmethod
+    def _calculate_offset(k1, k2, k3, k4):
+        """Match Rosetta's GenTorsionParams::calculate_offset().
+
+        If more than one of k1,k2,k3 is non-zero, scan energy at 5-degree
+        intervals and return the negative of the minimum so the potential
+        is zero at its lowest point. Only invoked when the database offset
+        is zero (non-zero database offsets override this entirely).
+        """
+        nk_nonzero = sum(1 for k in (k1, k2, k3) if abs(k) > 1e-6)
+        if nk_nonzero <= 1:
+            return 0.0
+        c1, c2, c3, c4 = _OFFSET_COS
+        e = k1 * c1 + k2 * c2 + k3 * c3 + k4 * c4
+        shift = 0.0
+        if k1 < 0:
+            shift += -2.0 * k1
+        if k2 < 0:
+            shift += -2.0 * k2
+        if k3 < 0:
+            shift += -2.0 * k3
+        if k4 < 0:
+            shift += -2.0 * k4
+        return -float(e.min() + shift)
+
+    def _torsion_row(self, entry):
+        """Use the same minimum-energy offset for intra- and inter-block torsions."""
+        terms = entry.k1, entry.k2, entry.k3, entry.k4
+        offset = entry.offset
+        if abs(offset) < 1e-6:
+            offset = self._calculate_offset(*terms)
+        return (*terms, offset)
+
+    def find_torsion_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
+        """Return each four-atom path once, in local atom indices."""
+        return proper_torsions(_neighbors(bonds))
+
+    def find_improper_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
+        """Return each center followed by its three neighbors in index order."""
+        return _impropers(_neighbors(bonds))
+
+    def get_atom_chem_type(self, block_type: RefinedResidueType, atom_idx: int) -> str:
+        """Return the generic lookup reference, independently of ownership."""
+        atom = block_type.atoms[atom_idx]
+        return atom.atom_type if atom.genbonded_type is None else atom.genbonded_type
+
+    def _validate_generic_references(self, block_type):
+        for atom in block_type.atoms:
+            reference = atom.genbonded_type
+            if reference is None:
+                continue
+            if (
+                reference not in self.gen_database.atom_hierarchy
+                or reference not in self._element_for_atom_type
+                or self._element_for_atom_type[reference]
+                != self._element_for_atom_type[atom.atom_type]
+            ):
+                raise ValueError(
+                    f"{block_type.name} atom {atom.name}: invalid genbonded_type "
+                    f"{reference!r} for atom type {atom.atom_type!r}"
+                )
+
+    def resolve_torsion_params(
+        self, block_type: RefinedResidueType, torsions: Any
+    ) -> tuple[list, numpy.ndarray]:
+        """For each torsion tuple (i,j,k,l), look up its genbonded parameters.
+
+        Returns (kept_torsions, params) where::
+
+          kept_torsions : filtered list of (i,j,k,l) tuples that had a DB match
+          params        : numpy float32 array of shape (N_kept, 5):
+                          columns [k1, k2, k3, k4, offset]
+
+        Skip fully Rosetta-typed axes and any rotation scored by a named
+        torsion, even when a covalent attachment changes one atom's type.
+        A dihedral through a linear centre is undefined.
+
+        Torsions with no matching database entry are dropped from the output.
+        The central bond (j,k) bond type is looked up from block_type.bond_to_type
+        and passed to find_torsion_params for bond-aware matching.
+        """
+        kept = []
+        rows = []
+        cache = self._torsion_params_cache
+        rosetta_typed = self.gen_database.rosetta_typed
+        if all(atom.atom_type in rosetta_typed for atom in block_type.atoms):
+            return [], numpy.zeros((0, 5), dtype=numpy.float32)
+        claimed = self._claimed_local_bonds(block_type)
+        linear = _linear_centers(block_type)
+
+        for i, j, k, last in torsions:
+            if (
+                block_type.atoms[j].atom_type in rosetta_typed
+                and block_type.atoms[k].atom_type in rosetta_typed
+            ):
+                continue
+            if j in linear or k in linear or frozenset((j, k)) in claimed:
+                continue
+
+            t1 = self.get_atom_chem_type(block_type, i)
+            t2 = self.get_atom_chem_type(block_type, j)
+            t3 = self.get_atom_chem_type(block_type, k)
+            t4 = self.get_atom_chem_type(block_type, last)
+            bond_type_int = block_type.bond_to_type.get(
+                (int(j), int(k)), int(BondType.SINGLE)
+            )
+            is_ring = block_type.bond_to_ringness.get((int(j), int(k)), False)
+
+            # find_torsion_params tries both forward and reversed directions
+            # internally and returns the most specific match.
+            key = (t1, t2, t3, t4, bond_type_int, is_ring)
+            try:
+                entry = cache[key]
+            except KeyError:
+                entry = self.gen_database.find_torsion_params(*key)
+                cache[key] = entry
+            if entry is not None:
+                kept.append((i, j, k, last))
+                rows.append(self._torsion_row(entry))
+
+        return kept, numpy.asarray(rows, dtype=numpy.float32).reshape(-1, 5)
+
+    def resolve_improper_params(
+        self, block_type: RefinedResidueType, impropers: Any
+    ) -> tuple[list, numpy.ndarray]:
+        """For each improper tuple (center, n1, n2, n3), look up parameters.
+
+        Returns (kept_impropers, params) where:
+          kept_impropers : filtered list of tuples that had a DB match
+          params         : numpy float32 array of shape (N_kept, 2): [k, delta]
+
+        Impropers with no matching database entry are dropped.
+
+        A Rosetta-typed center belongs to the Rosetta terms even when it has
+        an explicit generic lookup reference for neighboring interactions.
+        """
+        kept = []
+        rows = []
+        cache = self._improper_params_cache
+
+        for quad in impropers:
+            center, n1, n2, n3 = quad
+            if block_type.atoms[center].atom_type in self.gen_database.rosetta_typed:
+                continue
+            tc = self.get_atom_chem_type(block_type, center)
+            t1 = self.get_atom_chem_type(block_type, n1)
+            t2 = self.get_atom_chem_type(block_type, n2)
+            t3 = self.get_atom_chem_type(block_type, n3)
+
+            key = (tc, t1, t2, t3)
+            try:
+                entry = cache[key]
+            except KeyError:
+                entry = self.gen_database.find_improper_params(*key)
+                cache[key] = entry
+            if entry is not None:
+                kept.append(quad)
+                rows.append([entry.k, entry.delta])
+
+        return kept, numpy.asarray(rows, dtype=numpy.float32).reshape(-1, 2)
+
+    def atom_hierarchy_indices(self, atom_type: str) -> List[int]:
+        """Return a list of up to MAX_HIER_DEPTH type indices for *atom_type*.
+
+        The list goes from most specific to most generic.  Padded with -1 to
+        reach MAX_HIER_DEPTH elements.
+        """
+        hierarchy = self.gen_database.hierarchy_for(atom_type)
+        if len(hierarchy) > MAX_HIER_DEPTH:
+            # Silently dropping the most generic levels makes a torsion that
+            # only matches there score zero between blocks while scoring
+            # normally within one. The kernels carry GB_MAX_HIER_DEPTH entries;
+            # say so rather than truncate.
+            raise ValueError(
+                f"{atom_type}: generic-bonded hierarchy is {len(hierarchy)} deep, "
+                f"but the scoring kernels carry {MAX_HIER_DEPTH}. Raise "
+                "MAX_HIER_DEPTH and GB_MAX_HIER_DEPTH together, or shorten the "
+                "chain in scoring/genbonded.yaml"
+            )
+        indices = [self._type_to_idx.get(ht, -1) for ht in hierarchy]
+        return indices + [-1] * (MAX_HIER_DEPTH - len(indices))
+
+    def prepare_block(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
+        """Pack tagged local torsions and the lookup hierarchy for inter-block bonds."""
+        self._validate_generic_references(block_type)
+        hierarchy = numpy.empty(
+            (len(block_type.atoms), MAX_HIER_DEPTH), dtype=numpy.int32
+        )
+        for i in range(len(block_type.atoms)):
+            hierarchy[i] = self.atom_hierarchy_indices(
+                self.get_atom_chem_type(block_type, i)
+            )
+
+        # Canonical blocks still supply the hierarchy for mixed connections.
+        if not _generic_block(block_type, self.gen_database.rosetta_typed):
+            return (
+                numpy.empty((0, 5), dtype=numpy.int32),
+                numpy.empty((0, 5), dtype=numpy.float32),
+                hierarchy,
+            )
+        neighbors = _neighbors(block_type.bond_indices)
+        proper, proper_params = self.resolve_torsion_params(
+            block_type, proper_torsions(neighbors)
+        )
+        improper, improper_params = self.resolve_improper_params(
+            block_type, _impropers(neighbors)
+        )
+
+        # Tag 0 stores a proper torsion (k1..k4, offset). Tag 1 stores
+        # a center and its three neighbors with parameters (k, delta).
+        n = len(proper)
+        shape = (n + len(improper), 5)
+        graphs = numpy.empty(shape, dtype=numpy.int32)
+        graphs[:n, 0] = 0
+        graphs[n:, 0] = 1
+        if n:
+            graphs[:n, 1:] = proper
+        if improper:
+            graphs[n:, 1:] = improper
+        params = numpy.zeros(shape, dtype=numpy.float32)
+        params[:n] = proper_params
+        params[n:, :2] = improper_params
+        return graphs, params, hierarchy
+
+    @cached_property
+    def _dunbrack_lookup(self):
+        dun = self._dunbrack_database
+        return prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))
+
+    def _claimed_local_bonds(self, block):
+        """Exclude scored rotations, but allow extra chis used only for sampling."""
+        bonds = set(_scored_torsion_bonds(block, self._element_for_atom_type))
+        names = ["phi", "psi"] if block.rama_reference is not None else []
+        if self._dunbrack_database is not None:
+            lookup, counts = self._dunbrack_lookup
+            table, _, _ = dunbrack_scoring_table_indices(block, lookup)
+            if table >= 0:
+                names.extend(f"chi{i}" for i in range(1, counts[table] + 1))
+        for name in names:
+            torsion = block.torsion_to_uaids.get(name)
+            if torsion is not None:
+                bonds.add(frozenset((torsion[1][0], torsion[2][0])))
+        return bonds
+
+    def _prepare_connection_torsions(self, block, is_rosetta, bins, excluded):
+        """Fill one block's bond bins and exclusions for torsions crossing a link."""
+        linear = _linear_centers(block)
+        omega = _omega_connection(block)
+        claimed = None
+        all_rosetta = is_rosetta.all()
+        for conn, paths in enumerate(block.atom_paths_from_conn):
+            # A 2+2 torsion rotates about the link. Either end can exclude it.
+            excluded[conn] = (
+                conn == omega or block.ordered_connection_atoms[conn] in linear
+            )
+            bins[conn, 0] = _bond_btidx(
+                int(block.connection_bond_types[conn]),
+                bool(block.connection_bond_in_ring[conn]),
+            )
+
+            # In a 3+1 torsion the axis is local. A Cartesian row cannot name
+            # a conjugate partner, but named torsions can still own the axis.
+            conjugate = block.connections[conn].name.startswith(CONJUGATION_PREFIX)
+            if all_rosetta and not conjugate:
+                continue
+            # Most standard residues only need the connection bin above.
+            if claimed is None:
+                claimed = self._claimed_local_bonds(block)
+            for path, (a, b, c) in enumerate(paths):
+                if c < 0 or (not conjugate and is_rosetta[a] and is_rosetta[b]):
+                    continue
+                if a in linear or b in linear or frozenset((a, b)) in claimed:
+                    continue
+                bond = (int(a), int(b))
+                bins[conn, path + 1] = _bond_btidx(
+                    block.bond_to_type[bond], block.bond_to_ringness[bond]
+                )
+
+    def prepare_packed(
+        self, block_types: Any, block_values: Any = None, *, max_n_conn=0
+    ) -> GenBondedPackedData:
+        """Pack native term arrays without attaching annotations to residues."""
+        if block_values is None:
+            block_values = [self.prepare_block(bt) for bt in block_types]
+        count = len(block_types)
+        if len(block_values) != count:
+            raise ValueError("Expected one generic bonded annotation per block type")
+        # Native views require nonzero strides even for an empty table.
+        rows = max(1, sum(len(graphs) for graphs, _, _ in block_values))
+        width = max(1, max((len(h) for _, _, h in block_values), default=0))
+        ports = max(
+            1, max_n_conn, max((len(bt.connections) for bt in block_types), default=0)
+        )
+        intra_subgraphs = numpy.full((rows, 5), -1, dtype=numpy.int32)
+        intra_offsets = numpy.empty(count, dtype=numpy.int32)
+        intra_params = numpy.zeros((rows, 5), dtype=numpy.float32)
+        atom_hier = numpy.full((count, width, MAX_HIER_DEPTH), -1, dtype=numpy.int32)
+        atom_is_rosetta = numpy.zeros((count, width), dtype=numpy.int32)
+        # Slot zero is the connection. Each later slot describes a local axis.
+        conn_bond_bins = numpy.zeros(
+            (count, ports, MAX_PATHS_FROM_CONNECTION + 1), dtype=numpy.int32
+        )
+        conn_scored_elsewhere = numpy.zeros((count, ports), dtype=numpy.int32)
+        source_atom_index = numpy.full((count, width), -1, dtype=numpy.int32)
+        source_block_type_index = numpy.empty(count, dtype=numpy.int32)
+
+        rosetta_typed = self.gen_database.rosetta_typed
+        by_name = {bt.name: i for i, bt in enumerate(block_types)}
+        bases = {bt.name: bt for bt in block_types if bt.name == bt.base_name}
+        offset = 0
+        for i, (bt, values) in enumerate(zip(block_types, block_values, strict=True)):
+            graphs, parameters, hierarchy = values
+            intra_offsets[i] = offset
+            if len(graphs):
+                stop = offset + len(graphs)
+                intra_subgraphs[offset:stop] = graphs
+                intra_params[offset:stop] = parameters
+                offset = stop
+            atom_hier[i, : len(hierarchy)] = hierarchy
+
+            # Fragments retain the atom indices of their unsplit residue.
+            source = bases.get(bt.base_name, bt) if bt.is_ligand_fragment else bt
+            source_block_type_index[i] = by_name[source.name]
+            # Physical types determine ownership independently of lookup types.
+            for j, atom in enumerate(bt.atoms):
+                source_atom_index[i, j] = source.atom_to_idx.get(atom.name, j)
+                atom_is_rosetta[i, j] = atom.atom_type in rosetta_typed
+            if bt.connections:
+                self._prepare_connection_torsions(
+                    bt,
+                    atom_is_rosetta[i, : len(bt.atoms)],
+                    conn_bond_bins[i],
+                    conn_scored_elsewhere[i],
+                )
+
+        return GenBondedPackedData(
+            intra_subgraphs,
+            intra_offsets,
+            intra_params,
+            atom_hier,
+            atom_is_rosetta,
+            conn_bond_bins,
+            conn_scored_elsewhere,
+            source_atom_index,
+            source_block_type_index,
+        )
+
+    def inter_tables(self) -> tuple[numpy.ndarray, ...]:
+        """Database-wide tables, shared without retaining their database owner."""
+        # The CPU index owns bond coverage, reversed matches, and precedence.
+        # Values sorted by that priority let native lookup compare integer ranks.
+        index = self.gen_database._torsion_index
+        ranked = sorted(
+            {
+                (priority, entry)
+                for bucket in index.values()
+                for priority, _, entry in bucket
+            },
+            key=lambda row: row[0],
+        )
+        ranks = {}
+        for rank, (_, entry) in enumerate(ranked):
+            ranks.setdefault(entry, rank)
+        keys = {}
+        for types, bucket in index.items():
+            encoded = tuple(self._type_to_idx[t] for t in types)
+            for _, bins, entry in bucket:
+                for bond_bin in bins:
+                    key = (*encoded, bond_bin)
+                    keys.setdefault(key, ranks[entry])
+        SCALE = 2
+        type_to_idx = self._type_to_idx
+        hash_keys = numpy.full((max(len(keys) * SCALE, 2), 6), -1, dtype=numpy.int32)
+        hash_values = numpy.zeros((max(len(ranked), 1), 5), dtype=numpy.float32)
+        for rank, (_, entry) in enumerate(ranked):
+            hash_values[rank] = self._torsion_row(entry)
+        for key, rank in keys.items():
+            _add_to_hashtable(hash_keys, hash_values, rank, key, hash_values[rank])
+
+        # Inter-block impropers are keyed by center type followed by an ordered
+        # permutation of the three neighbor types. Store all six permutations;
+        # the kernel can then use the same hierarchy walk as proper torsions
+        # without special-casing unordered neighbors.
+        n_improper_entries = len(self.gen_database.impropers) * 6
+        if n_improper_entries:
+            improper_hash_keys, improper_hash_values = _make_hashtable_keys_values(
+                n_improper_entries, SCALE, key_len=5, value_len=5
+            )
+            improper_val_idx = 0
+            for entry in self.gen_database.impropers:
+                center, n1, n2, n3 = entry.atoms
+                if any(
+                    atom_type not in type_to_idx for atom_type in (center, n1, n2, n3)
+                ):
+                    continue
+                for neighbors in permutations((n1, n2, n3)):
+                    key = (
+                        type_to_idx[center],
+                        *(type_to_idx[neighbor] for neighbor in neighbors),
+                    )
+                    values = (entry.k, entry.delta, 0.0, 0.0, 0.0)
+                    _add_to_hashtable(
+                        improper_hash_keys,
+                        improper_hash_values,
+                        improper_val_idx,
+                        key,
+                        values,
+                    )
+                    improper_val_idx += 1
+        else:
+            improper_hash_keys = numpy.full((2, 5), -1, dtype=numpy.int32)
+            improper_hash_values = numpy.zeros((1, 5), dtype=numpy.float32)
+
+        return hash_keys, hash_values, improper_hash_keys, improper_hash_values

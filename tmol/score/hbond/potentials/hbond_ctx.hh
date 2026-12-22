@@ -51,8 +51,15 @@ template <
     typename PolyReal,
     int OutRank,
     int DispRank,
-    int DerivRank = 2>
+    int DerivRank = 2,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 struct HBondCtxT {
+  using Scalar = Real;
+  using Index = Int;
+  enum { is_rotamer = OutRank == 2 };
+  using Energy = EnergyReal;
+  using Gradient = GradReal;
   // Coordinates and the rotamer/block indexing that locates them
   View<Vec<Real, 3>, 1> rot_coords;
   View<Int, 1> rot_coord_offset;
@@ -84,17 +91,16 @@ struct HBondCtxT {
   View<HBondPolynomials<PolyReal>, 2> pair_polynomials;
   View<HBondGlobalParams<Real>, 1> global_params;
 
-  // Derived-atom coordinates and source-atom indices, from the pre-pass
-  View<Vec<Real, 3>, 2> derived_coords;
+  // Source atoms for the donor and acceptor bases
   View<Int, 2> derived_atom_inds;
 
   // Work-item mapping
   View<Int, DispRank> dispatch_indices;
 
   // Outputs
-  View<Real, OutRank> output;
+  View<EnergyReal, OutRank> output;
   View<Real, OutRank> dTdV;
-  View<Vec<Real, 3>, DerivRank> dV_dcoords;
+  View<Vec<GradReal, 3>, DerivRank> dV_dcoords;
 
   // Enumerate the views in a fixed order, applying f to each.
   //
@@ -132,7 +138,6 @@ struct HBondCtxT {
     f(pair_params);
     f(pair_polynomials);
     f(global_params);
-    f(derived_coords);
     f(derived_atom_inds);
     f(dispatch_indices);
     f(output);
@@ -144,7 +149,7 @@ struct HBondCtxT {
   // bindings in the Metal entry points so that adding a field without adding
   // it to visit_views is caught at build time rather than silently left
   // unbound.
-  enum { n_views = 27 };
+  enum { n_views = 26 };
 
   // Launch scalars in the order the host writes and the shader reads.
   template <typename F>
@@ -166,6 +171,10 @@ struct HBondCtxT {
   // in the block-pair upper triangle, and a precomputed neighbor list -- when
   // one was supplied -- replaces the per-pair neighbor test.
   int max_n_upper_triangle_inds = {};
+#if !TMOL_PORTABLE_METAL
+  // Optional device scalar weight for fused multi-term accumulation.
+  const Real* score_weight = nullptr;
+#endif
 };
 
 }  // namespace potentials

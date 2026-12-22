@@ -1,20 +1,9 @@
 #pragma once
 
-// The state the two ported sphere-overlap kernels read.
-//
-// These fields were previously captured implicitly by `[=]` on device
-// lambdas. A lambda closure has nowhere to live in Metal, whose kernel entry
-// points are `kernel void` functions compiled by a separate toolchain, so the
-// bodies take these structs explicitly instead and can be invoked from any
-// backend.
-//
-// Templated on the view so each field list is declared exactly once: the host
-// and CUDA builds instantiate with TView, and a Metal translation unit --
-// which cannot include the torch tensor layer at all -- instantiates with
-// tmol::portable::MetalView.
+// The host binds each field to a TView and Metal uses the same field order
+// with MetalView. Each sphere context selects its own output row.
 
-#include <tmol/backends/metal/score/common/mps_layout.hh>
-#include <tmol/utility/portable/device.hh>
+#include <tmol/utility/portable/qualifiers.hh>
 #include <tmol/utility/portable/matrix.hh>
 
 namespace tmol {
@@ -34,6 +23,10 @@ struct BlockSpheresCtxT {
   View<Int, 1> block_type_ind_for_rot;
   View<Int, 1> block_type_n_atoms;
   View<Real, 3> block_spheres;
+
+  TMOL_HOST_DEVICE_FUNC auto sphere(int rot) const {
+    return block_spheres[pose_ind_for_rot[rot]][block_ind_for_rot[rot]];
+  }
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
@@ -105,6 +98,8 @@ struct RotSpheresCtxT {
   View<Int, 1> block_type_n_atoms;
   View<Real, 2> rot_spheres;
 
+  TMOL_HOST_DEVICE_FUNC auto sphere(int rot) const { return rot_spheres[rot]; }
+
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
     f(rot_coords);
@@ -145,9 +140,9 @@ struct BlockSpheresFromRotCtxT {
   int max_n_blocks = {};
 };
 
-// Counting and filling the rotamer-pair list. One thread per candidate block
-// pair in both passes, so the two share a context; the fill pass additionally
-// reads the exclusive scan of the counts.
+// Counting and filling the rotamer-pair list. Each candidate block pair
+// uses one CUDA warp or one scalar worker. The fill pass also reads the
+// exclusive scan of the counts.
 template <template <typename, int> class View, typename Real, typename Int>
 struct RotPairListCtxT {
   View<Int, 2> pose_stack_block_type;

@@ -8,9 +8,14 @@ For build requirements and platform support, see {doc}`installation
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e ".[dev]"
+python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+  -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
+
+After editing `tmol_core/` or switching branches,
+[refresh the core wheel](../installation.md#refresh-the-core-wheel).
 
 Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
 in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API and
@@ -91,42 +96,51 @@ same thread behavior as the CMake-built extension. `OMP_NUM_THREADS` and
 
 ## Tests
 
+Write a [shared scientific test](../shared_core.md#writing-a-shared-test)
+in `tests/scientific/` to exercise each selected frontend and device.
+Keep framework-independent checks in `tests/core/`, PyTorch internals in
+`tmol/tests/` and packaging checks in `tests/release/`.
+
 ```bash
-# All tests
-pytest tmol/tests/ -v
+# Run shared tests on both CPUs or select one frontend across devices
+pytest tests/core tests/scientific --backend torch-cpu,jax-cpu
+pytest tests/core tests/scientific --backend torch
+pytest tests/core tests/scientific --backend jax
 
-# Specific file
-pytest tmol/tests/score/test_score_function.py -v
+# Inspect the cases generated for one module
+pytest tests/scientific/test_scoring_and_ad.py --collect-only -q
 
-# Skip CUDA-parametrized cases
-pytest tmol/tests/ -v -k "not cuda"
-
-# Coverage
-pytest tmol/tests/ --cov=./tmol --junitxml=results.xml
+# Include PyTorch internals and collect coverage from all three packages
+pytest tests tmol/tests --cov=tmol --cov=tmol_core --cov=tmol_jax --junitxml=results.xml
 
 # Benchmarks
 pytest --benchmark-enable --benchmark-only --benchmark-max-time=.1
 ```
 
-Ligand charge generation is intentionally strict. Partial charges come from the
-SMILES to mol2 step (MMFF94, or EEM where MMFF94 cannot type the molecule)
-and are applied by atom index. There is no charge-mode switch.
+The `--backend` option selects scientific tests. PyTorch internals use
+their own device fixtures. A JAX-only run excludes `tmol/tests/` from
+repository discovery. Use `-rs` for skip reasons and `-m slow` to select
+the slow checks omitted by default.
 
 ## Containers
+
+Use a base image that meets the [build requirements](#local-setup). These
+recipes install development dependencies. Inside the container, run the
+local setup commands from `/tmol_host` starting with `python -m pip install`.
+This builds the matching `tmol-core` from the mounted checkout.
 
 Docker:
 
 ```bash
 docker build -t tmol-dev -f containers/docker/tmol-dev.Dockerfile .
-docker run --gpus all -it -v "$(pwd):/tmol_host" -w /tmol_host tmol-dev bash
-python -m pip install --no-build-isolation -e .
+docker run --gpus all -it -v "$PWD:/tmol_host" --entrypoint bash tmol-dev
 ```
 
 Apptainer:
 
 ```bash
 apptainer build tmol-dev.sif containers/apptainer/tmol-dev.def
-apptainer run --nv --bind "$(pwd):/tmol_host" tmol-dev.sif
+apptainer shell --nv --bind "$PWD:/tmol_host" --pwd /tmol_host tmol-dev.sif
 ```
 
 ## CI
@@ -170,23 +184,25 @@ can differ from releases before this refactor.
 Versioned wheel and sdist publication happens from `v*` tags. The tag version
 must match `[project].version` in `pyproject.toml`.
 
-`scripts/release_matrix.py` defines 21 wheels: 9 CPU/API wheels and 12 CUDA
+`scripts/release_matrix.py` defines 21 native wheels: 9 CPU/API wheels and 12 CUDA
 operator wheels across Python 3.12–3.14 and supported platforms. CUDA builds
 use a toolkit floor of 12.8 or 13.0, independent of the build-time Torch minor.
-All three project versions and the extras/dependencies must agree.
+The source build also produces one platform-independent `tmol-core` wheel
+and its source distribution. All install checks and publication use the same
+core wheel. Recovery requires the original run's `core-dist`, `sdist` and
+native wheel artifacts. Keep the root, CUDA and JAX versions and dependency
+pins in sync; the core package takes its version from the root project.
 
-CI audits each wheel for unstable PyTorch C++ imports and tests the **same
+CI audits native wheels for unstable PyTorch C++ imports and tests the **same
 binary** against PyTorch 2.11 and 2.14 where CUDA availability permits. It also
 checks native scoring/gradients, actual pip resolution through staging indexes,
-source metadata, wheel contents, and RECORD hashes before publication. All
-three distributions go to PyPI without renaming wheels or adding local versions.
-The existing `PYPI_API_TOKEN` repository secret must cover `tmol-ops-cu12` and
-`tmol-ops-cu13` as well as `tmol`. For the first upload, an account-scoped token
-can create both new projects; a token scoped only to `tmol` cannot. The workflow
-uploads both CUDA distributions before the base release, so missing project
-access stops publication before new base extras become visible. No separate
-package index or user-side build is needed. Publication remains gated on the
-complete wheel matrix and CPU/GPU installation checks.
+source metadata, wheel contents, and RECORD hashes before publication.
+
+The `PYPI_API_TOKEN` repository secret must cover `tmol-core`, `tmol-ops-cu12`,
+`tmol-ops-cu13` and `tmol`, including permission to create any new project
+on its first upload. The workflow publishes the core and both CUDA distributions
+before `tmol` so all pinned dependencies are available. For JAX packages,
+follow the [source build instructions](../jax.md).
 
 ## Code style
 

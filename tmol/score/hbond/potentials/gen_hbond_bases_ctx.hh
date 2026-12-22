@@ -17,16 +17,16 @@ namespace potentials {
 
 using tmol::portable::Vec;
 
-template <template <typename, int> class View, typename Real, typename Int>
+template <template <typename, int> class View>
 struct HBondBasesCtxT {
+  using Int = int32_t;
   // The bond walk constructs a RotamerCentricIndexedBonds, which is itself
   // templated on the view, so the body needs a name for it that does not
   // depend on knowing which backend it was instantiated for.
   template <typename T, int N>
   using ViewT = View<T, N>;
 
-  // Coordinates and the rotamer/block indexing that locates them
-  View<Vec<Real, 3>, 1> rot_coords;
+  // Rotamer and block indices
   View<Int, 1> rot_coord_offset;
   View<Int, 2> first_rot_for_block;
   View<Int, 2> first_rot_block_type;
@@ -58,9 +58,6 @@ struct HBondBasesCtxT {
   //   [atom][0] : D  (donor heavy) for donor H atoms
   //   [atom][1] : B  (acceptor base) for acceptor atoms
   //   [atom][2] : B0 (acceptor base 2) for acceptor atoms
-  // derived_atom_inds mirrors the layout, holding the source atom's global
-  // pose-atom index (-1 if unused).
-  View<Vec<Real, 3>, 2> derived_coords;
   View<Int, 2> derived_atom_inds;
 
   // One ordering, two uses: the host walks it to bind each tensor's buffer and
@@ -69,7 +66,6 @@ struct HBondBasesCtxT {
   // drift produce wrong coordinates rather than a build error.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
-    f(rot_coords);
     f(rot_coord_offset);
     f(first_rot_for_block);
     f(first_rot_block_type);
@@ -89,11 +85,10 @@ struct HBondBasesCtxT {
     f(block_type_tile_donH_inds);
     f(block_type_tile_acc_inds);
     f(block_type_tile_hybridization);
-    f(derived_coords);
     f(derived_atom_inds);
   }
 
-  enum { n_views = 22 };
+  enum { n_views = 20 };
 
   // This kernel's launch shape is just the rotamer count, which the dispatch
   // grid already carries, so there are no scalar slots.

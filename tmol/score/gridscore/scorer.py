@@ -16,6 +16,7 @@ import torch
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
+from ._common import _AnalyticScore
 from .grid import (
     GRID_LK_BALL_FADE,
     GRID_LK_BALL_WATER_DISTANCE,
@@ -80,19 +81,6 @@ def interpolate_grid(
     """
     values, penalties = _Interpolation.apply(coefficients, indices, grid_indices)
     return (values, penalties) if penalty else values
-
-
-class _Score(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, coords, scorer):
-        energies, gradients = scorer.value_and_grad(coords)
-        ctx.save_for_backward(gradients)
-        return energies
-
-    @staticmethod
-    def backward(ctx, grad_energies):
-        (gradients,) = ctx.saved_tensors
-        return gradients * grad_energies[:, None, None], None
 
 
 class GridScorer:
@@ -236,13 +224,7 @@ class GridScorer:
             return
         data = self.live_lk_ball
         rows = self._type_table.shape[0]
-        tables = (
-            data.ligand_polar_atoms,
-            data.ligand_water_kinds,
-            data.ligand_water_atoms,
-            data.ligand_water_params,
-            data.ligand_water_is_ring,
-        )
+        tables = tuple(getattr(data, name) for name in data._water_fields)
         lk_rows = tables[0].shape[0]
         if rows == 1 and lk_rows > 1:
             # Construction order: the grid tables take their per-pose rows from
@@ -250,8 +232,9 @@ class GridScorer:
             return
         if rows % lk_rows:
             raise ValueError("LK-ball tables and grid tables disagree on rows")
-        spread = torch.arange(rows, device=self.device) % lk_rows
-        tables = tuple(t[spread] for t in tables)
+        if rows != lk_rows:
+            spread = torch.arange(rows, device=self.device) % lk_rows
+            tables = tuple(t[spread] for t in tables)
         # Each polar atom's column in the grid-atom tables, then its type there.
         polar = tables[0]
         position = self._grid_slot_of[polar.clamp(min=0)]
@@ -264,7 +247,7 @@ class GridScorer:
             types.shape
         ):
             self._polar_type_table = types.contiguous()
-            self._lk_tables = tuple(t.contiguous() for t in tables)
+            self._lk_tables = tuple(t.clone() for t in tables)
             return
         self._polar_type_table.copy_(types)
         for buffer, t in zip(self._lk_tables, tables):
@@ -635,7 +618,7 @@ class GridScorer:
             unweighted = module(
                 packed.contiguous(), sum_terms=False, apply_weights=False
             )
-        weights = _intra_pair_weights(data, packed.device, packed.dtype)
+        weights = _intra_pair_weights(data, packed)
         return (weights[:, None, None, None] * unweighted).sum(dim=0)
 
     def _live_terms(self, coords: torch.Tensor, need_gradient=True) -> list:
@@ -669,5 +652,5 @@ class GridScorer:
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
         """Per-pose energy, differentiable with respect to ``coords``."""
         if torch.is_grad_enabled() and coords.requires_grad:
-            return _Score.apply(coords, self)
+            return _AnalyticScore.apply(coords, self.value_and_grad)
         return self._score(coords, need_gradient=False)[0]

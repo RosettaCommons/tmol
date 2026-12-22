@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <tmol/score/elec/potentials/potentials.hh>
+#include <tmol/score/common/counting.hh>
 #include <tmol/score/common/device_operations.hh>
 #include <tmol/score/gridscore/potentials/grid_build.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_pose_score.hh>
@@ -41,6 +42,53 @@ using tmol::score::ljlk::potentials::lk_isotropic_score;
 ContextManager interpolation_context;
 
 namespace {
+
+struct LiveInputs {
+  tmol::native::Device device;
+  tmol::native::ScalarType dtype;
+
+  explicit LiveInputs(Tensor const& ligand_coords)
+      : device(ligand_coords.device()), dtype(ligand_coords.scalar_type()) {
+    TORCH_CHECK(
+        ligand_coords.dim() == 3 && ligand_coords.size(2) == 3
+            && ligand_coords.size(0) > 0 && ligand_coords.size(1) > 0,
+        "ligand_coords must have shape [n_poses, n_atoms, 3]");
+    TORCH_CHECK(
+        ligand_coords.is_contiguous(), "ligand_coords must be contiguous");
+  }
+
+  void real(Tensor const& value, char const* name) const {
+    TORCH_CHECK(
+        value.scalar_type() == dtype, name, " must match coordinate dtype");
+    check(value, name);
+  }
+
+  void indices(Tensor const& value, char const* name) const {
+    TORCH_CHECK(
+        value.scalar_type() == tmol::native::ScalarType::Long,
+        name,
+        " must be int64");
+    check(value, name);
+  }
+
+  void check(Tensor const& value, char const* name) const {
+    TORCH_CHECK(
+        value.device() == device, name, " must match coordinate device");
+    TORCH_CHECK(value.is_contiguous(), name, " must be contiguous");
+  }
+};
+
+template <typename T>
+T const* host_values(Tensor const& values, int count, char const* name) {
+  TORCH_CHECK(
+      values.device().is_cpu() && values.is_contiguous()
+          && values.numel() == count,
+      name,
+      " must contain ",
+      count,
+      " contiguous CPU values");
+  return values.data_ptr<T>();
+}
 
 template <typename Real>
 ElecGlobalParams<Real> load_elec_global_params(double const* g) {
@@ -109,14 +157,23 @@ std::vector<Tensor> build_grid(
   TORCH_CHECK(
       std::isfinite(voxel_spacing) && voxel_spacing > 0,
       "voxel_spacing must be finite and positive");
-  int64_t const* dims_ptr = dims.data_ptr<int64_t>();
+  int64_t const* dims_ptr = host_values<int64_t>(dims, 3, "dims");
   int64_t const nx = dims_ptr[0], ny = dims_ptr[1], nz = dims_ptr[2];
-  int64_t const n_voxels = nx * ny * nz;
   int64_t const n_probes = probe_atom_types.size(0);
+  TORCH_CHECK(nx > 0 && ny > 0 && nz > 0, "grid dimensions must be positive");
+  int64_t const n_voxels = common::checked_count_product(
+      common::checked_count_product(nx, ny, "grid dimensions"),
+      nz,
+      "grid dimensions");
   TORCH_CHECK(
-      nx > 0 && ny > 0 && nz > 0
-          && n_probes * n_voxels < std::numeric_limits<int32_t>::max(),
-      "grid dimensions must be positive and fit 32-bit work indices");
+      n_voxels <= (std::numeric_limits<int32_t>::max() - 1) / n_probes,
+      "grid dimensions must fit 32-bit work indices");
+  auto const* lj =
+      host_values<double>(ljlk_global_params, 5, "ljlk_global_params");
+  auto const* electrostatics =
+      host_values<double>(elec_global_params, 5, "elec_global_params");
+  auto const* weights =
+      host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
   auto options = receptor_coords.options();
   int64_t const lk_probes = build_lk_ball ? n_probes : 0;
@@ -130,8 +187,6 @@ std::vector<Tensor> build_grid(
   Tensor lk_bridge = tmol::native::empty({lk_probes, lk_voxels}, options);
   if (!build_lk_ball) receptor_waters = tmol::native::empty({1, 4, 3}, options);
 
-  double const* lj = ljlk_global_params.data_ptr<double>();
-  double const* weights = lk_ball_weights.data_ptr<double>();
   TMOL_DISPATCH_FLOATING_DEVICE(
       options, "build_grid", ([&] {
         using Real = scalar_t;
@@ -150,8 +205,7 @@ std::vector<Tensor> build_grid(
                 Real(lj[2]),
                 Real(lj[3]),
                 Real(lj[4])},
-            load_elec_global_params<Real>(
-                elec_global_params.data_ptr<double>()),
+            load_elec_global_params<Real>(electrostatics),
             GridBuildLKWeights<Real>{
                 Real(weights[0]),
                 Real(weights[1]),
@@ -263,51 +317,31 @@ std::tuple<Tensor, Tensor> live_hbond(
     Tensor pair_params,
     Tensor pair_polynomials,
     Tensor global_params) {
-  auto const device = ligand_coords.device();
-  auto const dtype = ligand_coords.scalar_type();
-  auto check_real = [&](Tensor const& value, char const* name) {
-    TORCH_CHECK(
-        value.device() == device, name, " must match coordinate device");
-    TORCH_CHECK(
-        value.scalar_type() == dtype, name, " must match coordinate dtype");
-    TORCH_CHECK(value.is_contiguous(), name, " must be contiguous");
-  };
-  auto check_int = [&](Tensor const& value, char const* name) {
-    TORCH_CHECK(
-        value.device() == device, name, " must match coordinate device");
-    TORCH_CHECK(
-        value.scalar_type() == tmol::native::ScalarType::Long,
-        name,
-        " must be int64");
-    TORCH_CHECK(value.is_contiguous(), name, " must be contiguous");
-  };
-  check_real(ligand_coords, "ligand_coords");
-  check_real(receptor_donors, "receptor_donors");
-  check_real(receptor_acceptors, "receptor_acceptors");
-  check_real(cell_origin, "cell_origin");
-  check_real(pair_params, "pair_params");
-  check_real(global_params, "global_params");
+  LiveInputs inputs(ligand_coords);
+  inputs.real(receptor_donors, "receptor_donors");
+  inputs.real(receptor_acceptors, "receptor_acceptors");
+  inputs.real(cell_origin, "cell_origin");
+  inputs.real(pair_params, "pair_params");
+  inputs.real(global_params, "global_params");
   TORCH_CHECK(
-      pair_polynomials.device() == device
+      pair_polynomials.device() == inputs.device
           && pair_polynomials.scalar_type() == tmol::native::kFloat64
           && pair_polynomials.is_contiguous(),
       "pair_polynomials must be contiguous float64 on the coordinate device");
-  check_int(ligand_donor_atoms, "ligand_donor_atoms");
-  check_int(ligand_donor_types, "ligand_donor_types");
-  check_int(ligand_acceptor_atoms, "ligand_acceptor_atoms");
-  check_int(ligand_acceptor_types, "ligand_acceptor_types");
-  check_int(receptor_donor_types, "receptor_donor_types");
-  check_int(receptor_acceptor_types, "receptor_acceptor_types");
-  check_int(cell_dims, "cell_dims");
-  check_int(receptor_donor_cell_offsets, "receptor_donor_cell_offsets");
-  check_int(receptor_donor_cell_indices, "receptor_donor_cell_indices");
-  check_int(receptor_acceptor_cell_offsets, "receptor_acceptor_cell_offsets");
-  check_int(receptor_acceptor_cell_indices, "receptor_acceptor_cell_indices");
+  inputs.indices(ligand_donor_atoms, "ligand_donor_atoms");
+  inputs.indices(ligand_donor_types, "ligand_donor_types");
+  inputs.indices(ligand_acceptor_atoms, "ligand_acceptor_atoms");
+  inputs.indices(ligand_acceptor_types, "ligand_acceptor_types");
+  inputs.indices(receptor_donor_types, "receptor_donor_types");
+  inputs.indices(receptor_acceptor_types, "receptor_acceptor_types");
+  inputs.indices(cell_dims, "cell_dims");
+  inputs.indices(receptor_donor_cell_offsets, "receptor_donor_cell_offsets");
+  inputs.indices(receptor_donor_cell_indices, "receptor_donor_cell_indices");
+  inputs.indices(
+      receptor_acceptor_cell_offsets, "receptor_acceptor_cell_offsets");
+  inputs.indices(
+      receptor_acceptor_cell_indices, "receptor_acceptor_cell_indices");
 
-  TORCH_CHECK(
-      ligand_coords.dim() == 3 && ligand_coords.size(2) == 3
-          && ligand_coords.size(0) > 0 && ligand_coords.size(1) > 0,
-      "ligand_coords must have shape [n_poses, n_atoms, 3]");
   TORCH_CHECK(
       ligand_donor_atoms.dim() == 3 && ligand_donor_atoms.size(2) == 2
           && ligand_donor_types.dim() == 2
@@ -425,49 +459,27 @@ std::tuple<Tensor, Tensor> live_lk_ball(
     Tensor receptor_polar_cell_indices,
     Tensor global_params,
     bool use_cell_list) {
-  auto const device = ligand_coords.device();
-  auto const dtype = ligand_coords.scalar_type();
-  auto check_real = [&](Tensor const& value, char const* name) {
-    TORCH_CHECK(
-        value.device() == device, name, " must match coordinate device");
-    TORCH_CHECK(
-        value.scalar_type() == dtype, name, " must match coordinate dtype");
-    TORCH_CHECK(value.is_contiguous(), name, " must be contiguous");
-  };
-  auto check_int = [&](Tensor const& value, char const* name) {
-    TORCH_CHECK(
-        value.device() == device, name, " must match coordinate device");
-    TORCH_CHECK(
-        value.scalar_type() == tmol::native::ScalarType::Long,
-        name,
-        " must be int64");
-    TORCH_CHECK(value.is_contiguous(), name, " must be contiguous");
-  };
-  check_real(ligand_coords, "ligand_coords");
-  check_real(ligand_atom_params, "ligand_atom_params");
-  check_real(ligand_water_params, "ligand_water_params");
-  check_real(receptor_coords, "receptor_coords");
-  check_real(receptor_params, "receptor_params");
-  check_real(receptor_waters, "receptor_waters");
-  check_real(cell_origin, "cell_origin");
-  check_real(global_params, "global_params");
-  check_int(ligand_heavy_atoms, "ligand_heavy_atoms");
-  check_int(ligand_polar_atoms, "ligand_polar_atoms");
-  check_int(ligand_atom_to_polar, "ligand_atom_to_polar");
-  check_int(ligand_water_kinds, "ligand_water_kinds");
-  check_int(ligand_water_atoms, "ligand_water_atoms");
-  check_int(ligand_water_is_ring, "ligand_water_is_ring");
-  check_int(receptor_polar_atoms, "receptor_polar_atoms");
-  check_int(cell_dims, "cell_dims");
-  check_int(receptor_cell_offsets, "receptor_cell_offsets");
-  check_int(receptor_cell_indices, "receptor_cell_indices");
-  check_int(receptor_polar_cell_offsets, "receptor_polar_cell_offsets");
-  check_int(receptor_polar_cell_indices, "receptor_polar_cell_indices");
+  LiveInputs inputs(ligand_coords);
+  inputs.real(ligand_atom_params, "ligand_atom_params");
+  inputs.real(ligand_water_params, "ligand_water_params");
+  inputs.real(receptor_coords, "receptor_coords");
+  inputs.real(receptor_params, "receptor_params");
+  inputs.real(receptor_waters, "receptor_waters");
+  inputs.real(cell_origin, "cell_origin");
+  inputs.real(global_params, "global_params");
+  inputs.indices(ligand_heavy_atoms, "ligand_heavy_atoms");
+  inputs.indices(ligand_polar_atoms, "ligand_polar_atoms");
+  inputs.indices(ligand_atom_to_polar, "ligand_atom_to_polar");
+  inputs.indices(ligand_water_kinds, "ligand_water_kinds");
+  inputs.indices(ligand_water_atoms, "ligand_water_atoms");
+  inputs.indices(ligand_water_is_ring, "ligand_water_is_ring");
+  inputs.indices(receptor_polar_atoms, "receptor_polar_atoms");
+  inputs.indices(cell_dims, "cell_dims");
+  inputs.indices(receptor_cell_offsets, "receptor_cell_offsets");
+  inputs.indices(receptor_cell_indices, "receptor_cell_indices");
+  inputs.indices(receptor_polar_cell_offsets, "receptor_polar_cell_offsets");
+  inputs.indices(receptor_polar_cell_indices, "receptor_polar_cell_indices");
 
-  TORCH_CHECK(
-      ligand_coords.dim() == 3 && ligand_coords.size(2) == 3
-          && ligand_coords.size(0) > 0 && ligand_coords.size(1) > 0,
-      "ligand_coords must have shape [n_poses, n_atoms, 3]");
   int64_t const n_atoms = ligand_coords.size(1);
   // Ligand tables are [table pose, ...]; batch pose p reads row p % rows.
   int64_t const n_tables = ligand_atom_params.size(0);

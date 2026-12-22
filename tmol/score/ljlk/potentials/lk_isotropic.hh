@@ -86,6 +86,22 @@ struct f_desolv {
 };
 
 template <typename Real>
+struct lk_close_range {
+  Real minimum, lower, upper;
+
+  TMOL_HOST_DEVICE_FUNC lk_close_range(Real sigma, bool carbon_pair) {
+    minimum = sigma * .89;
+    if (carbon_pair) minimum = tmol::portable::math::fmax(minimum, Real(4.2));
+    // close-spline knots lie on etable bins spaced 1/20 A^2 apart
+    Real const n = tmol::portable::math::floor(Real(20) * minimum * minimum);
+    lower = tmol::portable::math::sqrt(
+        tmol::portable::math::fmax(Real(0), n - 29) / 20);
+    upper = tmol::portable::math::sqrt(
+        tmol::portable::math::fmin(n + 21, Real(405)) / 20);
+  }
+};
+
+template <typename Real>
 struct lk_isotropic_pair {
   struct V_dV_t {
     Real V;
@@ -134,41 +150,34 @@ struct lk_isotropic_pair {
       return weight * lk;
     }
 
-    Real d_min = lj_sigma_ij * .89;
-    if (is_cc_pair)
-      d_min = tmol::portable::math::fmax(
-          d_min, Real(4.2));  // C-C modifypot flatten
-
-    // close-spline knots lie on etable bins spaced 1/20 A^2 apart
-    Real const n = tmol::portable::math::floor(Real(20) * d_min * d_min);
-    Real cpoly_close_dmin = tmol::portable::math::sqrt(
-        tmol::portable::math::fmax(Real(0), n - 29) / 20);
-    Real cpoly_close_dmax = tmol::portable::math::sqrt(
-        tmol::portable::math::fmin(n + 21, Real(405)) / 20);
-
-    if (dist > cpoly_close_dmax) {
+    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
+    if (dist > close.upper) {
       lk = f_desolv<Real>::V_precomputed(
           dist, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
-    } else if (dist > cpoly_close_dmin) {
+    } else if (dist > close.lower) {
       auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
-          cpoly_close_dmax,
-          lj_radius_i,
-          lk_coeff_i,
-          lk_inv_lambda2_i,
-          lk_volume_j);
+          close.upper, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
 
       lk = interpolate<Real>(
           dist,
-          cpoly_close_dmin,
+          close.lower,
           f_desolv<Real>::V_precomputed(
-              d_min, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j),
+              close.minimum,
+              lj_radius_i,
+              lk_coeff_i,
+              lk_inv_lambda2_i,
+              lk_volume_j),
           0.0,
-          cpoly_close_dmax,
+          close.upper,
           f_desolv_at_dmax.V,
           f_desolv_at_dmax.dV_ddist);
     } else {
       lk = f_desolv<Real>::V_precomputed(
-          d_min, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
+          close.minimum,
+          lj_radius_i,
+          lk_coeff_i,
+          lk_inv_lambda2_i,
+          lk_volume_j);
     }
 
     return weight * lk;
@@ -187,18 +196,7 @@ struct lk_isotropic_pair {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0};
     }
-    Real d_min = lj_sigma_ij * .89;
-    if (is_cc_pair)
-      d_min = tmol::portable::math::fmax(
-          d_min, Real(4.2));  // C-C modifypot flatten
-
-    // close-spline knots lie on etable bins spaced 1/20 A^2 apart
-    Real const n = tmol::portable::math::floor(Real(20) * d_min * d_min);
-    Real cpoly_close_dmin = tmol::portable::math::sqrt(
-        tmol::portable::math::fmax(Real(0), n - 29) / 20);
-    Real cpoly_close_dmax = tmol::portable::math::sqrt(
-        tmol::portable::math::fmin(n + 21, Real(405)) / 20);
-
+    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
     Real cpoly_far_dmax = max_dis;
     Real cpoly_far_dmin = max_dis - Real(1.5);
 
@@ -206,26 +204,30 @@ struct lk_isotropic_pair {
 
     Real lk, d_lk_d_dist;
 
-    if (dist < cpoly_close_dmin) {
+    if (dist < close.lower) {
       lk = f_desolv<Real>::V_precomputed(
-          d_min, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
-      d_lk_d_dist = 0;
-
-    } else if (dist < cpoly_close_dmax) {
-      auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
-          cpoly_close_dmax,
+          close.minimum,
           lj_radius_i,
           lk_coeff_i,
           lk_inv_lambda2_i,
           lk_volume_j);
+      d_lk_d_dist = 0;
+
+    } else if (dist < close.upper) {
+      auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
+          close.upper, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
 
       tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
           dist,
-          cpoly_close_dmin,
+          close.lower,
           f_desolv<Real>::V_precomputed(
-              d_min, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j),
+              close.minimum,
+              lj_radius_i,
+              lk_coeff_i,
+              lk_inv_lambda2_i,
+              lk_volume_j),
           0.0,
-          cpoly_close_dmax,
+          close.upper,
           f_desolv_at_dmax.V,
           f_desolv_at_dmax.dV_ddist);
 
@@ -261,18 +263,13 @@ struct lk_isotropic_pair {
 
 template <typename Real>
 struct lk_isotropic_score {
-  struct V_dV_t {
-    Real V;
-    Real dV_ddist;
-
-    def astuple() { return make_tuple(V, dV_ddist); }
-  };
+  using V_dV_t = typename lk_isotropic_pair<Real>::V_dV_t;
 
   static def V(
       Real dist,
       Real bonded_path_length,
-      LKTypeParams<Real> i,
-      LKTypeParams<Real> j,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> Real {
     if (bonded_path_length < Real(4)) {
       return 0.0;
@@ -318,60 +315,57 @@ struct lk_isotropic_score {
     Real lj_sigma_ij = lj_sigma<Real>(i, j, global);
 
     bool is_cc_pair = i.is_carbon_lk && j.is_carbon_lk;
-    Real d_min = lj_sigma_ij * .89;
-    if (is_cc_pair)
-      d_min = tmol::portable::math::fmax(
-          d_min, Real(4.2));  // C-C modifypot flatten
-
-    // close-spline knots lie on etable bins spaced 1/20 A^2 apart
-    Real const n = tmol::portable::math::floor(Real(20) * d_min * d_min);
-    Real cpoly_close_dmin = tmol::portable::math::sqrt(
-        tmol::portable::math::fmax(Real(0), n - 29) / 20);
-    Real cpoly_close_dmax = tmol::portable::math::sqrt(
-        tmol::portable::math::fmin(n + 21, Real(405)) / 20);
-
-    if (dist > cpoly_close_dmax) {
+    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
+    if (dist > close.upper) {
       lk = f_desolv<Real>::V_precomputed(
                dist, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume)
            + f_desolv<Real>::V_precomputed(
                dist, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
-    } else if (dist > cpoly_close_dmin) {
+    } else if (dist > close.lower) {
       auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
-          cpoly_close_dmax,
-          i.lj_radius,
-          i.lk_coeff,
-          i.lk_inv_lambda2,
-          j.lk_volume);
+          close.upper, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
       lk = interpolate<Real>(
           dist,
-          cpoly_close_dmin,
+          close.lower,
           f_desolv<Real>::V_precomputed(
-              d_min, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume),
+              close.minimum,
+              i.lj_radius,
+              i.lk_coeff,
+              i.lk_inv_lambda2,
+              j.lk_volume),
           0.0,
-          cpoly_close_dmax,
+          close.upper,
           f_desolv_at_dmax.V,
           f_desolv_at_dmax.dV_ddist);
       f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
-          cpoly_close_dmax,
-          j.lj_radius,
-          j.lk_coeff,
-          j.lk_inv_lambda2,
-          i.lk_volume);
+          close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
       lk += interpolate<Real>(
           dist,
-          cpoly_close_dmin,
+          close.lower,
           f_desolv<Real>::V_precomputed(
-              d_min, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume),
+              close.minimum,
+              j.lj_radius,
+              j.lk_coeff,
+              j.lk_inv_lambda2,
+              i.lk_volume),
           0.0,
-          cpoly_close_dmax,
+          close.upper,
           f_desolv_at_dmax.V,
           f_desolv_at_dmax.dV_ddist);
 
     } else {
       lk = f_desolv<Real>::V_precomputed(
-               d_min, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume)
+               close.minimum,
+               i.lj_radius,
+               i.lk_coeff,
+               i.lk_inv_lambda2,
+               j.lk_volume)
            + f_desolv<Real>::V_precomputed(
-               d_min, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
+               close.minimum,
+               j.lj_radius,
+               j.lk_coeff,
+               j.lk_inv_lambda2,
+               i.lk_volume);
     }
     return weight * lk;
   }
@@ -379,8 +373,8 @@ struct lk_isotropic_score {
   static def V_dV(
       Real dist,
       Real bonded_path_length,
-      LKTypeParams<Real> i,
-      LKTypeParams<Real> j,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
+      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> V_dV_t {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0};

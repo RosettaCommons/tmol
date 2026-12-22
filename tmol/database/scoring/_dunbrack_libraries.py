@@ -1,10 +1,12 @@
 import attr
 import cattr
-import torch
 import yaml
 from typing import Tuple, Optional
 
 from tmol.types._torch import Tensor
+from tmol_core.database.library_records import DunMappingParams
+
+from ._content_hash import _load_legacy_torch_archive
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -65,12 +67,6 @@ class SemiRotamericAADunbrackLibrary:
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
-class DunMappingParams:
-    dun_table_name: str
-    residue_name: str
-
-
-@attr.s(auto_attribs=True, slots=True, frozen=True)
 class DunbrackRotamerLibrary:
     dun_lookup: Tuple[DunMappingParams, ...]
     rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...]
@@ -81,27 +77,23 @@ class DunbrackRotamerLibrary:
         cls, fname: str, lookup: Optional[str] = None
     ) -> "DunbrackRotamerLibrary":
         """Load the libraries; a lookup yaml, if given, replaces the stored lookup."""
-        _OLD = "tmol.database.scoring.dunbrack_libraries"
-        with torch.serialization.safe_globals(
-            [
+        library = _load_legacy_torch_archive(
+            fname,
+            "tmol.database.scoring.dunbrack_libraries",
+            (
                 DunbrackRotamerLibrary,
-                (DunbrackRotamerLibrary, f"{_OLD}.DunbrackRotamerLibrary"),
                 DunMappingParams,
-                (DunMappingParams, f"{_OLD}.DunMappingParams"),
                 SemiRotamericAADunbrackLibrary,
-                (
-                    SemiRotamericAADunbrackLibrary,
-                    f"{_OLD}.SemiRotamericAADunbrackLibrary",
-                ),
                 RotamericAADunbrackLibrary,
-                (RotamericAADunbrackLibrary, f"{_OLD}.RotamericAADunbrackLibrary"),
                 RotamericDataForAA,
-                (RotamericDataForAA, f"{_OLD}.RotamericDataForAA"),
-            ]
-        ):
-            library = torch.load(
-                fname, map_location="cpu", mmap=True, weights_only=True
-            )
+            ),
+            extra=(
+                (
+                    DunMappingParams,
+                    "tmol.database.scoring._dunbrack_libraries.DunMappingParams",
+                ),
+            ),
+        )
         # Older binary records predate this field. These are newly loaded,
         # owned objects; no source file or previously shared record is changed.
         for entry in (*library.rotameric_libraries, *library.semi_rotameric_libraries):

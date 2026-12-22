@@ -12,11 +12,8 @@ from tmol.score.gridscore.grid import (
     probe_atom_types_from_name3,
 )
 from tmol.score.gridscore.potentials.compiled import grid_score_atoms
-from tmol.tests.ligand.test_protein_ligand_ddg import LIGAND_RES_NAME
-from tmol.tests.score.gridscore.test_gridscore import (
-    _ligand_scoring_inputs,
-    _load_cdk2_pose,
-)
+from tests.scientific.ligand.interface import LIGAND_RES_NAME
+from tmol.tests.ligand.complexes import ligand_scoring_inputs, load_target_pose
 
 
 @pytest.fixture
@@ -28,12 +25,12 @@ def offload(monkeypatch):
 
 @pytest.fixture(scope="module")
 def cdk2_case():
-    pose_stack, param_db = _load_cdk2_pose()
+    pose_stack, param_db = load_target_pose()
     probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     grids = build_grid(
         pose_stack, probe_names, param_db, ligand_name3=LIGAND_RES_NAME
     ).to(torch.device("cpu"), dtype=torch.float32)
-    base_coords, atom_types, charges = _ligand_scoring_inputs(pose_stack)
+    base_coords, atom_types, charges = ligand_scoring_inputs(pose_stack)
     generator = torch.Generator().manual_seed(0)
     base = base_coords.to(torch.float32)
     coords = base[None] + 1.0 * torch.randn((64, *base.shape), generator=generator)

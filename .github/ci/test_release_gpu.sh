@@ -17,6 +17,6 @@ for backend in cu12 cu13; do
   esac
   "$bootstrap/env/bin/python" scripts/test_package_install.py \
     --wheel wheels/tmol_ops_${backend}-*.whl --base-wheel base-wheel/*.whl \
-    --torch-version 2.11.0 \
+    --core-wheel core-dist/tmol_core-*.whl --torch-version 2.11.0 \
     --torch-index "https://download.pytorch.org/whl/$torch_cuda" --device cuda
 done

@@ -1,0 +1,417 @@
+// Shared WholePosePlan metadata and nonbonded runners.
+// Compiled in nonbonded_cuda.cu (--use_fast_math) on CUDA and directly on CPU.
+#pragma once
+
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+#include <tmol/kernels/nonbonded_tables.hh>
+#include <tmol/kernels/ops.hh>
+#include <tmol/kernels/registry.hh>
+#include <tmol/kernels/tensor_ref.hh>
+#include <tmol/score/common/sphere_overlap_dispatch.hh>
+#include <tmol/kernels/atom_pair.hh>
+#include <tmol/score/hbond/potentials/native_hbond_bases.hh>
+#include <tmol/score/hbond/potentials/native_hbond_pose.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_pose_kernels.hh>
+#include <tmol/score/lk_ball/potentials/native_lk_ball_score_water.hh>
+
+namespace tmol::kernels {
+
+template <>
+struct IsDualPoly<score::hbond::potentials::HBondPolynomials<double>>
+    : std::true_type {};
+
+enum PlanTermBit : uint64_t {
+  PLAN_LJLK_ELEC = 1ULL << 0,
+  PLAN_LK_BALL = 1ULL << 1,
+  PLAN_HBOND = 1ULL << 2,
+  PLAN_CARTBONDED = 1ULL << 3,
+  PLAN_DUNBRACK = 1ULL << 4,
+  PLAN_BACKBONE = 1ULL << 5,
+  PLAN_GENBONDED = 1ULL << 6,
+};
+
+enum PlanFlagBit : uint64_t {
+  PLAN_HAS_MOVABLE = 1ULL << 0,
+  PLAN_HAS_REF = 1ULL << 1,
+  PLAN_HAS_OFFSET = 1ULL << 2,
+  PLAN_HAS_ATOM_PATHS = 1ULL << 3,
+  PLAN_HAS_DOWNSTREAM = 1ULL << 4,
+};
+
+// Canonical weight vector layout (length 21):
+// [0..3]  fa_ljatr, fa_ljrep, fa_lk, fa_elec
+// [4]     hbond
+// [5..8]  lk_ball_iso, lk_ball, lk_ball_bridge, lk_ball_bridge_uncpl
+// [9..13] cart_lengths, cart_angles, cart_torsions, cart_impropers, cart_hxyl
+// [14..16] dunbrack_rot, dunbrack_rotdev, dunbrack_semi
+// [17..18] rama, omega
+// [19]    genbonded
+// [20]    ref
+inline constexpr int kPlanWeightCount = 21;
+
+// Keep operand offsets identical for workspace queries and execution.
+// Slots 0 through 10 are mandatory. Zero denotes an absent optional group.
+struct PlanLayout {
+  size_t movable, ref, offset, paths, downstream;
+  size_t ljlk, lk, hb, cart, dun, backbone, gen;
+  int64_t dun_dihedrals;
+};
+
+inline PlanLayout plan_layout(TensorSpan a, uint64_t terms, uint64_t flags) {
+  size_t cursor = 11;
+  auto take = [&](uint64_t enabled, size_t count = 1) -> size_t {
+    return enabled ? std::exchange(cursor, cursor + count) : 0;
+  };
+  PlanLayout layout{
+      take(flags & PLAN_HAS_MOVABLE),
+      take(flags & PLAN_HAS_REF),
+      take(flags & PLAN_HAS_OFFSET),
+      take(flags & PLAN_HAS_ATOM_PATHS),
+      take(flags & PLAN_HAS_DOWNSTREAM),
+      take(terms & PLAN_LJLK_ELEC, 11),
+      take(terms & PLAN_LK_BALL, 24),
+      take(terms & PLAN_HBOND, 18),
+      take(terms & PLAN_CARTBONDED, 15),
+      take(terms & PLAN_DUNBRACK, 30),
+      take(terms & PLAN_BACKBONE, 10),
+      take(terms & PLAN_GENBONDED, 13),
+      0};
+  check(a.size() == cursor, "WholePosePlan operand count mismatch");
+  if (layout.dun) {
+    auto const& table = a[layout.dun + 19];
+    check(table.ndim >= 2, "WholePosePlan Dunbrack table rank");
+    layout.dun_dihedrals = table.shape[1];
+  }
+  return layout;
+}
+
+template <Device D, typename Real>
+struct PlanHeader : WholePoseViews<D, Real> {
+  using I = int32_t;
+  int64_t rots, natoms, types, slots;
+  TView<Real, 1, D> weights;
+  TView<I, 1, D> block_ind, pose_ind, type_ind, type_n_atoms;
+  TView<I, 4, D> near_blocks;
+  TView<int8_t, 5, D> bondsep;
+  TView<Real, 1, D> ref_energies, frozen_offset;
+  TView<Vec<I, 3>, 3, D> atom_paths;
+  TView<I, 3, D> atom_downstream;
+  PlanLayout layout;
+};
+
+template <Device D, typename Real>
+PlanHeader<D, Real> bind_plan_header(
+    TensorSpan a, uint64_t term_mask, uint64_t flags) {
+  using I = int32_t;
+  check(a.size() >= 11, "WholePosePlan requires at least 11 header operands");
+  Views<D> in{a};
+  PlanHeader<D, Real> h{};
+  h.layout = plan_layout(a, term_mask, flags);
+  auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
+  h.poses = coords.size(0);
+  h.atoms = coords.size(1);
+  h.weights = in.template v<Real, 1>(1, {kPlanWeightCount});
+  h.block_offset = in.template v<I, 2>(3, {h.poses, -1});
+  h.blocks = h.block_offset.size(1);
+  h.block_type = in.template v<I, 2>(4, {h.poses, h.blocks});
+  h.rots = score::common::checked_dispatch_product(
+      h.poses, h.blocks, "WholePosePlan blocks");
+  h.natoms = score::common::checked_dispatch_product(
+      h.poses, h.atoms, "WholePosePlan atoms");
+  h.xyz = contiguous_view<Vec<Real, 3>, 1, D>(a[0].data, {h.natoms});
+  h.coord_offset = in.template v<I, 1>(2, {h.rots});
+  h.conns = in.template v<Vec<I, 2>, 3>(5, {h.poses, h.blocks, -1});
+  h.ports = h.conns.size(2);
+  h.block_ind = in.template v<I, 1>(6, {h.rots});
+  h.pose_ind = in.template v<I, 1>(7, {h.rots});
+  h.type_ind = contiguous_view<I, 1, D>(a[4].data, {h.rots});
+  h.near_blocks = in.template v<I, 4>(8, {h.poses, h.blocks, -1, 2});
+  h.slots = h.near_blocks.size(2);
+  h.bondsep = in.template v<int8_t, 5>(
+      9, {h.poses, h.blocks, h.slots, h.ports, h.ports});
+  h.type_n_atoms = in.template v<I, 1>(10, {-1});
+  h.types = h.type_n_atoms.size(0);
+
+  auto const& layout = h.layout;
+  if (layout.movable)
+    h.movable = in.template v<I, 2>(layout.movable, {h.poses, h.blocks});
+  if (layout.ref)
+    h.ref_energies = in.template v<Real, 1>(layout.ref, {h.poses});
+  if (layout.offset)
+    h.frozen_offset = in.template v<Real, 1>(layout.offset, {h.poses});
+  if (layout.paths)
+    h.atom_paths =
+        in.template v<Vec<I, 3>, 3>(layout.paths, {h.types, h.ports, 13});
+  if (layout.downstream)
+    h.atom_downstream =
+        in.template v<I, 3>(layout.downstream, {h.types, h.ports, -1});
+
+  if (term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED))
+    check(
+        (flags & PLAN_HAS_ATOM_PATHS) != 0,
+        "WholePosePlan requires PLAN_HAS_ATOM_PATHS for bonded terms");
+  if (term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE))
+    check(
+        (flags & PLAN_HAS_DOWNSTREAM) != 0,
+        "WholePosePlan requires PLAN_HAS_DOWNSTREAM for dunbrack/backbone");
+  return h;
+}
+
+template <class Score, class Header>
+void bind_pair_inputs(Score& c, const Header& h) {
+  c.rot_coords = h.xyz;
+  c.rot_coord_offset = h.coord_offset;
+  c.rot_offset_for_block = h.block_offset;
+  c.max_n_blocks = h.blocks;
+  c.block_ind_for_rot = h.block_ind;
+  c.block_type_ind_for_rot = h.type_ind;
+  c.pose_stack_near_blocks = h.near_blocks;
+  c.pose_stack_inter_block_bondsep = h.bondsep;
+  c.block_type_n_atoms = h.type_n_atoms;
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename GradReal>
+void plan_run_ljlk_elec_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    TView<int32_t, 1, D> neighbors,
+    double* accum_energy,
+    TView<Vec<GradReal, 3>, 2, D> accum_grad,
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
+  using I = int32_t;
+  FusedPairContext<D, Real> c{};
+  bind_pair_inputs(c, h);
+  bind_fused_tables<D, Real>(c, Views<D>{a}.tail(h.layout.ljlk));
+  c.score_weights =
+      contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()), {4});
+  ContextManager ctx;
+  FusedPairKernel<true>::pose<Ops, D>(
+      ctx,
+      c,
+      neighbors,
+      I(h.rots),
+      deriv,
+      accum_grad,
+      accum_energy,
+      h.movable.size(0) == 0,
+      shard);
+}
+
+// A weight is shared by every pose. Only the channel index advances.
+template <Device D, typename Real>
+TView<Real, 4, D> lk_ball_weights(const Real* weights, int64_t poses) {
+  int64_t shape[] = {4, poses, 1, 1}, strides[] = {1, 0, 0, 0};
+  return {const_cast<Real*>(weights), shape, strides};
+}
+
+template <typename Real, typename AccumReal>
+struct PlanLKBallScratch {
+  Real* waters;
+  AccumReal* water_grad;
+  double* channels;
+  int32_t* lockstep;
+
+  TMOL_HOST_DEVICE_FUNC double energy(
+      const Real* weights, int64_t poses, int64_t p) const {
+    double sum = 0.0;
+    for (int c = 0; c < 4; ++c)
+      sum += double(weights[c]) * channels[c * poses + p];
+    return sum;
+  }
+};
+
+template <Device D, typename Real>
+score::lk_ball::potentials::WaterGenInputs<Real, int32_t, D>
+plan_bind_lk_ball_water_inputs(
+    const PlanHeader<D, Real>& h, TensorSpan a, int32_t* lk_lockstep) {
+  using I = int32_t;
+  using namespace score::lk_ball::potentials;
+  Views<D> in{a};
+  size_t t0 = h.layout.lk;
+  WaterGenInputs<Real, I, D> water{};
+  water.rot_coords = h.xyz;
+  water.rot_coord_offset = h.coord_offset;
+  water.pose_ind_for_rot = h.pose_ind;
+  water.block_ind_for_rot = h.block_ind;
+  water.block_type_ind_for_rot = h.type_ind;
+  water.first_rot_for_block = h.block_offset;
+  water.rot_offset_for_block = h.block_offset;
+  water.first_rot_block_type = h.block_type;
+  water.pose_stack_inter_residue_connections = h.conns;
+  water.block_type_n_atoms = h.type_n_atoms;
+  bind_water_tables<Real>(water, in.tail(t0 + 1));
+  int64_t ls_shape[2] = {h.poses, h.blocks}, ls_strides[2] = {0, 0};
+  water.lockstep_group_for_block =
+      TView<I, 2, D>(lk_lockstep, ls_shape, ls_strides);
+  return water;
+}
+
+template <template <Device> class Ops, Device D, typename Real>
+void plan_run_lk_ball_water_gen_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    Real* lk_waters,
+    int32_t* lk_lockstep) {
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
+  ContextManager ctx;
+  score::lk_ball::potentials::water_gen_forward<Ops, D, Real, int32_t>(
+      ctx,
+      water,
+      contiguous_view<Vec<Real, 3>, 2, D>(
+          lk_waters, {h.natoms, score::lk_ball::potentials::lk_max_n_water}));
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename AccumReal>
+void plan_run_lk_ball_water_bwd_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    AccumReal* lk_water_grad,
+    int32_t* lk_lockstep,
+    TView<Vec<AccumReal, 3>, 1, D> accum_grad) {
+  using I = int32_t;
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
+  auto wg = contiguous_view<Vec<AccumReal, 3>, 2, D>(
+      lk_water_grad, {h.natoms, score::lk_ball::potentials::lk_max_n_water});
+  ContextManager ctx;
+  score::lk_ball::potentials::water_gen_backward<Ops, D, Real, I>(
+      ctx, water, wg, accum_grad);
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename AccumReal>
+void plan_run_lk_ball_score_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    TView<int32_t, 1, D> neighbors,
+    PlanLKBallScratch<Real, AccumReal> lk,
+    double* accum_energy,
+    TView<Vec<AccumReal, 3>, 1, D> accum_grad,
+    bool deriv,
+    bool run_water_gen = true,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
+  using I = int32_t;
+  using namespace score::lk_ball::potentials;
+  Views<D> in{a};
+  size_t t0 = h.layout.lk;
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk.lockstep);
+
+  auto const ta = water.block_type_atom_all_bond_ranges.size(1);
+  auto const tiles = water.block_type_tile_n_donH.size(1);
+  LKBallCtx<Real, I, D, 4, AccumReal, double> score{};
+  bind_pair_inputs(score, h);
+  score.pose_stack_inter_residue_connections = h.conns;
+  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
+  score.block_type_atoms_forming_chemical_bonds =
+      water.block_type_atoms_forming_chemical_bonds;
+  bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
+  score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
+      lk.waters, {h.natoms, lk_max_n_water});
+
+  bool const allow_split = h.movable.size(0) == 0;
+  ContextManager ctx;
+  using Potential = lk_ball_score<Real, lk_max_n_water>;
+  if (run_water_gen)
+    water_gen_forward<Ops, D, Real, I>(ctx, water, score.water_coords);
+
+  if (deriv) {
+    // Single-pass fused weighted energy + coordinate/water gradient.
+    score.output =
+        contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
+    score.dTdV = lk_ball_weights<D>(h.weights.data() + 5, h.poses);
+    score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
+        lk.water_grad, {h.natoms, lk_max_n_water});
+    score.dV_d_pose_coords = accum_grad;
+    if (shard.count == 1) {
+      lk_ball_score_water_backward<Potential, Ops, true>(
+          ctx, score, water, neighbors, I(h.poses), allow_split);
+    } else {
+      lk_ball_pose_native<Potential, true, Ops, true>(
+          ctx, score, neighbors, I(h.poses), allow_split, shard);
+    }
+    return;
+  }
+
+  score.output = contiguous_view<double, 4, D>(lk.channels, {4, h.poses, 1, 1});
+  lk_ball_pose_native<Potential, false, Ops>(
+      ctx, score, neighbors, I(h.poses), allow_split, shard);
+
+  // CPU tasks reduce private channels before the shard sum. CUDA folds
+  // channels once in the final output kernel after all streams have joined.
+  if constexpr (D == Device::CPU) {
+    for (int64_t p = 0; p < h.poses; ++p)
+      accum_energy[p] += lk.energy(h.weights.data() + 5, h.poses, p);
+  }
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename AccumReal>
+void plan_run_hbond_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    TView<int32_t, 1, D> neighbors,
+    double* accum_energy,
+    TView<Vec<AccumReal, 3>, 2, D> accum_grad,
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
+  using I = int32_t;
+  using namespace score::hbond::potentials;
+  Views<D> in{a};
+  size_t t0 = h.layout.hb;
+  auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
+  auto ta = bond_ranges.size(1);
+  HBondCtx<Real, I, D, 4, 3, 2, double, AccumReal> score{};
+  bind_pair_inputs(score, h);
+  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
+  score.block_type_atoms_forming_chemical_bonds =
+      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
+  bind_hbond_tables<D, Real>(score, in.tail(t0 + 6), ta);
+  score.output =
+      contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
+  score.dV_dcoords = accum_grad;
+  score.output_block_pair_energies = false;
+  score.accumulate_derivs = deriv;
+  score.score_weight = h.weights.data() + 4;
+  ContextManager ctx;
+  launch_hbond_pose<hbond_score<Real, I>, Ops, D>(
+      ctx, score, neighbors, h.movable.size(0) == 0, shard);
+}
+
+#ifdef __CUDACC__
+// Defined in the nonbonded CUDA translation unit compiled with fast math.
+template <typename Real, typename AccumReal>
+struct PlanNonbondedCuda {
+  static constexpr Device D = Device::CUDA;
+  const PlanHeader<D, Real>& h;
+  TensorSpan inputs;
+  const TView<int32_t, 1, D>& neighbors;
+  PlanLKBallScratch<Real, AccumReal> lk;
+  double* energy;
+  TView<Vec<AccumReal, 3>, 2, D> grad;
+  bool deriv;
+
+  void ljlk_elec() const;
+  void generate_waters() const;
+  void lk_ball(bool generate);
+  void hbond() const;
+};
+#endif
+
+}  // namespace tmol::kernels

@@ -9,7 +9,7 @@ Usage::
     from tmol._cpp_lib import _ensure_loaded
 
     _ensure_loaded()
-    # Now torch.ops.tmol_ljlk.ljlk_pose_scores etc. are available
+    # Now torch.ops.tmol_bridge.pose_ljlk etc. are available
 """
 
 from __future__ import annotations
@@ -30,6 +30,11 @@ _libraries = []
 _load_lock = RLock()
 _native = None
 
+_SOURCE_BUILD = (
+    "Build tmol-core and the PyTorch extensions from the same checkout:\n"
+    "    https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source"
+)
+
 
 class TmolExtensionNotBuiltError(Exception):
     """Raised when tmol's C++/CUDA extensions are not available."""
@@ -37,14 +42,10 @@ class TmolExtensionNotBuiltError(Exception):
     def __str__(self) -> str:
         return (
             "tmol C++/CUDA extensions are not built.\n"
-            "  Install tmol from a pre-built wheel:\n"
-            "    pip install tmol\n"
-            "  Or build from source (CPU-only builds need no CUDA toolkit):\n"
-            "    pip install -e .\n"
-            "  On older Linux clusters, prefer:\n"
-            "    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .\n"
-            "  or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "
-            "ninja; CUDA builds also need nvcc).\n"
+            "  To use a release, run `python -m pip install tmol` outside the checkout.\n"
+            f"  {_SOURCE_BUILD}\n"
+            "  For JIT builds in a checkout, set TMOL_JIT_FALLBACK=1 "
+            "(requires a C++ compiler, Ninja and, for CUDA, nvcc).\n"
         )
 
 
@@ -75,18 +76,16 @@ def _extension_load_error_details(exc: OSError) -> str:
             "    - Load a newer GCC module and export LD_LIBRARY_PATH to its libstdc++\n"
             "    - conda install -c conda-forge libstdcxx-ng (then set LD_LIBRARY_PATH)\n"
             "    - Use a container with a recent base image\n"
-            "    - Build tmol on this machine:\n"
-            "        TMOL_DISABLE_WHEEL_FETCH=1 pip install -e .\n"
-            "    - Or set TMOL_JIT_FALLBACK=1 (CPU-only needs a C++ compiler and "
-            "ninja; CUDA also needs nvcc; slower first import)"
+            f"    - {_SOURCE_BUILD}\n"
+            "    - Use TMOL_JIT_FALLBACK=1 in a checkout with the build tools installed"
         )
 
     if "glibc_" in lower and "libc.so" in lower:
         return (
             f"{msg}\n"
             "  System glibc is too old for this pre-built wheel.\n"
-            "  Fixes: use a newer OS/container, or build from source on this machine:\n"
-            "    TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."
+            "  Use a newer OS/container or build locally.\n"
+            f"  {_SOURCE_BUILD}"
         )
 
     if re.search(r"\bcuda\b|cudnn|cublas", lower):
@@ -100,14 +99,19 @@ def _extension_load_error_details(exc: OSError) -> str:
     return (
         f"{msg}\n"
         "  If you installed a pre-built wheel, verify Python/platform tags, PyTorch >=2.11, and the CUDA major.\n"
-        "  Otherwise build on this machine: TMOL_DISABLE_WHEEL_FETCH=1 pip install -e ."
+        f"  {_SOURCE_BUILD}"
     )
 
 
 def _resolve_negative(operator, *args, **kwargs):
     # Resolve views before native boxing so Torch owns the clone's gradient edge.
     def resolve(value):
-        return value.resolve_neg() if isinstance(value, torch.Tensor) else value
+        if isinstance(value, torch.Tensor):
+            return value.resolve_neg()
+        # Tensor-list operands participate in Negative dispatch as well.
+        if isinstance(value, (list, tuple)):
+            return type(value)(resolve(item) for item in value)
+        return value
 
     return operator(
         *(resolve(value) for value in args),
@@ -163,11 +167,11 @@ def _ensure_loaded() -> None:
             # fallthrough (not a Python callback) lets view keys resolve first.
             for namespace, operators in native._operators.items():
                 library = torch.library.Library(namespace, "IMPL", "Autograd")
+                negative = torch.library.Library(namespace, "IMPL", "Negative")
+                ops = getattr(torch.ops, namespace)
                 for operator in operators:
                     library.impl(operator, torch.library.fallthrough_kernel)
-                negative = torch.library.Library(namespace, "IMPL", "Negative")
-                for operator in operators:
-                    operation = getattr(getattr(torch.ops, namespace), operator)
+                    operation = getattr(ops, operator)
                     negative.impl(operator, partial(_resolve_negative, operation))
                 _libraries.extend((library, negative))
         except (ImportError, OSError) as exc:

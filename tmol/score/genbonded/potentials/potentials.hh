@@ -1,112 +1,58 @@
 #pragma once
 
+#include <tmol/score/common/geom.hh>
+#include <tmol/score/common/tuple.hh>
 #include <tmol/utility/portable/math.hh>
 #include <tmol/utility/portable/matrix.hh>
 
-#include <tmol/score/common/geom.hh>
-#include <tmol/score/common/tuple.hh>
-#include <tmol/score/common/tuple_operators.hh>
+namespace tmol::score::genbonded::potentials::detail {
 
-namespace tmol {
-namespace score {
-namespace genbonded {
-namespace potentials {
+using portable::Vec;
 
-using namespace tmol::score::common;
-
-#define def auto TMOL_HOST_DEVICE_FUNC
-
-using tmol::portable::Vec;
-#define Real3 Vec<Real, 3>
-
-// ---------------------------------------------------------------------------
-// gbtorsion_V_dV
-//
-// Compute the genbonded torsion energy and its gradient with respect to the
-// four atomic Cartesian coordinates.
-//
-// Energy form:
-//   E = k1*(1 + cos(  theta - offset))
-//     + k2*(1 + cos(2*theta - offset))
-//     + k3*(1 + cos(3*theta - offset))
-//     + k4*(1 + cos(4*theta - offset))
-//
-// Returns: tuple<E, dE/dx[4]>
-//   where dE/dx[i] is a 3-vector of Cartesian gradient for atom i.
-// ---------------------------------------------------------------------------
+// Proper terms use four Fourier coefficients and an additive offset.
+// Impropers store the quadratic force constant and reference angle.
 template <typename Real>
-def gbtorsion_V_dV(
-    Real3 atm1,
-    Real3 atm2,
-    Real3 atm3,
-    Real3 atm4,
-    Real k1,
-    Real k2,
-    Real k3,
-    Real k4,
-    Real offset) -> tuple<Real, Vec<Real3, 4>> {
-  auto torsion = dihedral_angle<Real>::V_dV(atm1, atm2, atm3, atm4);
-  Real theta = torsion.V;
-
-  // offset is an additive constant (Rosetta convention), not a phase.
-  // Per-period phases (f1..f4) are all 0 in the current database.
-  Real E = k1 * (1 + tmol::portable::math::cos(theta))
-           + k2 * (1 + tmol::portable::math::cos(2 * theta))
-           + k3 * (1 + tmol::portable::math::cos(3 * theta))
-           + k4 * (1 + tmol::portable::math::cos(4 * theta));
-
-  if (k1 < 0) E += -2.0 * k1;
-  if (k2 < 0) E += -2.0 * k2;
-  if (k3 < 0) E += -2.0 * k3;
-  if (k4 < 0) E += -2.0 * k4;
-
-  E += offset;
-
-  // printf("gbtorsion_V_dV E=%f (%f/%f/%f/%f)\n",E,k1,k2,k3,k4);
-
-  Real dEdtheta = -k1 * tmol::portable::math::sin(theta)
-                  - 2 * k2 * tmol::portable::math::sin(2 * theta)
-                  - 3 * k3 * tmol::portable::math::sin(3 * theta)
-                  - 4 * k4 * tmol::portable::math::sin(4 * theta);
-
-  Vec<Real3, 4> dEdx;
-  dEdx[0] = dEdtheta * torsion.dV_dI;
-  dEdx[1] = dEdtheta * torsion.dV_dJ;
-  dEdx[2] = dEdtheta * torsion.dV_dK;
-  dEdx[3] = dEdtheta * torsion.dV_dL;
-
-  return {E, dEdx};
+TMOL_HOST_DEVICE_FUNC auto torsion(
+    Vec<Real, 3> a,
+    Vec<Real, 3> b,
+    Vec<Real, 3> c,
+    Vec<Real, 3> d,
+    Vec<Real, 5> p,
+    bool improper,
+    bool derivatives) -> common::tuple<Real, Vec<Vec<Real, 3>, 4>> {
+  using portable::math::cos;
+  using portable::math::sin;
+  using Angle = common::dihedral_angle<Real>;
+  typename Angle::V_dV_T angle;
+  if (derivatives)
+    angle = Angle::V_dV(a, b, c, d);
+  else
+    angle.V = Angle::V(a, b, c, d);
+  Real const theta = angle.V;
+  Real energy, slope;
+  if (improper) {
+    Real const delta = theta - p[1];
+    energy = p[0] * delta * delta;
+    slope = 2 * p[0] * delta;
+  } else {
+    energy = p[0] * (1 + cos(theta)) + p[1] * (1 + cos(2 * theta))
+             + p[2] * (1 + cos(3 * theta)) + p[3] * (1 + cos(4 * theta));
+    for (int i = 0; i < 4; ++i)
+      if (p[i] < 0) energy += -2.0 * p[i];
+    energy += p[4];
+    if (derivatives) {
+      slope = -p[0] * sin(theta) - 2 * p[1] * sin(2 * theta)
+              - 3 * p[2] * sin(3 * theta) - 4 * p[3] * sin(4 * theta);
+    }
+  }
+  Vec<Vec<Real, 3>, 4> grad{};
+  if (derivatives) {
+    grad[0] = slope * angle.dV_dI;
+    grad[1] = slope * angle.dV_dJ;
+    grad[2] = slope * angle.dV_dK;
+    grad[3] = slope * angle.dV_dL;
+  }
+  return {energy, grad};
 }
 
-template <typename Real>
-def gbimproper_V_dV(
-    Real3 atm1, Real3 atm2, Real3 atm3, Real3 atm4, Real k, Real delta)
-    -> tuple<Real, Vec<Real3, 4>> {
-  auto torsion = dihedral_angle<Real>::V_dV(atm1, atm2, atm3, atm4);
-  Real theta = torsion.V;
-
-  // --- energy ------------------------------------------------------------
-  Real d = (theta - delta);
-  Real E = k * d * d;
-
-  // printf("gbimproper_V_dV E=%f (%f)\n",E,k);
-
-  // --- gradient  ---------------------------------------------------------
-  Real dEdtheta = 2 * k * d;
-
-  Vec<Real3, 4> dEdx;
-  dEdx[0] = dEdtheta * torsion.dV_dI;
-  dEdx[1] = dEdtheta * torsion.dV_dJ;
-  dEdx[2] = dEdtheta * torsion.dV_dK;
-  dEdx[3] = dEdtheta * torsion.dV_dL;
-
-  return {E, dEdx};
-}
-
-#undef def
-#undef Real3
-
-}  // namespace potentials
-}  // namespace genbonded
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::genbonded::potentials::detail

@@ -32,6 +32,33 @@ const server = http.createServer((request, response) => {
   const ready = page => page.waitForSelector('#score-playground[data-viewer="ready"]');
   const total = async page => Number(await page.locator("#lab-total").getAttribute("data-value"));
   try {
+    const api = await browser.newPage({ javaScriptEnabled: false });
+    for (const [doc, name] of [
+      ["chemical", "tmol.chemical.ResidueTypeSet.extended"],
+      ["pack", "tmol.pack.ChiSampler.create_samples_for_poses"],
+      ["top_level", "tmol.MoveMap.set_move_all_mc_tors_for_blocks"],
+      ["top_level", "tmol.PackerTask"],
+      ["top_level", "tmol.PackerTask.restrict_to_repacking"],
+      ["top_level", "tmol.pose_stack_from_file"],
+      ["pose", "tmol.pose.get_named_torsions"],
+    ]) {
+      const url = `${base}/api/${doc}.html#${name}`;
+      await api.goto(url);
+      await api.locator(":target .viewcode-link").click();
+      await api.locator(":target > .viewcode-back").click();
+      assert.equal(api.url(), url, `return to the public definition of ${name}`);
+    }
+    // Inherited methods and properties can have help without a source link.
+    for (const [doc, name] of [
+      ["top_level", "tmol.ScoreFunction.set_weight"],
+      ["top_level", "tmol.PoseStack.real_atoms"],
+      ["optimization", "tmol.optimization.KinForestSfxnNetwork.full_dofs"],
+    ]) {
+      await api.goto(`${base}/api/${doc}.html#${name}`);
+      assert.ok(await api.locator(":target + dd p").count(), `API help for ${name}`);
+    }
+    await api.close();
+    console.log("PASS API definitions link to source and back");
     for (const theme of ["light", "dark"]) for (const width of [1440, 960, 390]) {
       const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: theme, reducedMotion: "reduce" });
       await context.addInitScript(theme => { localStorage.setItem("mode", theme); localStorage.setItem("theme", theme); }, theme);
