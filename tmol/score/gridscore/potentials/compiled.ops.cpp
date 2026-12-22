@@ -17,7 +17,6 @@
 #include <tmol/score/gridscore/potentials/live_hbond.hh>
 #include <tmol/score/gridscore/potentials/live_lk_ball.hh>
 #include <tmol/score/ljlk/potentials/lj.hh>
-#include <tmol/score/ljlk/potentials/lk_isotropic.hh>
 #include <tmol/utility/function_dispatch/aten.hh>
 #include <tmol/utility/tensor/TensorCast.h>
 #include <tmol/utility/tensor/context_manager.hh>
@@ -29,15 +28,9 @@ namespace potentials {
 
 using tmol::native::Tensor;
 using tmol::score::elec::potentials::deps_ddist;
-using tmol::score::elec::potentials::elec;
 using tmol::score::elec::potentials::ElecGlobalParams;
 using tmol::score::elec::potentials::eps;
-using tmol::score::ljlk::potentials::lj_score;
-using tmol::score::ljlk::potentials::lj_sigma;
 using tmol::score::ljlk::potentials::LJGlobalParams;
-using tmol::score::ljlk::potentials::LJLKTypeParams;
-using tmol::score::ljlk::potentials::lk_isotropic_pair;
-using tmol::score::ljlk::potentials::lk_isotropic_score;
 
 ContextManager interpolation_context;
 

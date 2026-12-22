@@ -230,12 +230,16 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
         lj_score<Real>::V(dist, Real(5), probe_params, receptor, lj_global);
     sums.atr += lj[0];
     sums.rep += lj[1];
-    sums.sol += lk_isotropic_score<Real>::V(
-        dist, Real(5), probe_params, receptor, lj_global);
-    if (!build_lk_ball) return;
+    if (!build_lk_ball) {
+      sums.sol += lk_isotropic_score<Real>::V(
+          dist, Real(5), probe_params, receptor, lj_global);
+      return;
+    }
 
     Real const fasol1 = directional_lk(dist, probe_params, receptor, lj_global);
     Real const fasol2 = directional_lk(dist, receptor, probe_params, lj_global);
+    sums.sol += fasol1 + fasol2;
+
     if (has_waters) {
       Real const d2_low = std::max(
           Real(0),
