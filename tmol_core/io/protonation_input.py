@@ -6,12 +6,13 @@ from typing import Collection, Mapping
 
 import biotite.structure as struc
 import numpy
-from atomworks.constants import METAL_ELEMENTS
+from atomworks.constants import ELEMENT_NAME_TO_ATOMIC_NUMBER, METAL_ELEMENTS
 from atomworks.experimental.protonation import assign_hydrogens, place_hydrogens
 from atomworks.experimental.protonation.geometry import names_from_parent
 from atomworks.io.utils.atom_array_plus import concatenate_any
 from atomworks.io.utils.ccd import (
     add_annotations_from_ccd,
+    atom_array_from_ccd_code,
     custom_ccd_residues,
     get_custom_ccd_entries,
 )
@@ -236,6 +237,30 @@ def _protonate_stack(structure, **kwargs):
     )
 
 
+def _declared_radical(residue):
+    """Does this odd-electron input exactly match a hydrogen-free CCD entry?"""
+    numbers = [ELEMENT_NAME_TO_ATOMIC_NUMBER.get(e.upper()) for e in residue.element]
+    if not all(numbers):
+        return False
+    charge = getattr(residue, "charge", numpy.zeros(len(residue)))
+    if (sum(numbers) - charge.sum()) % 2 == 0:
+        return False
+    try:
+        ref = atom_array_from_ccd_code(residue.res_name[0], ccd_mirror_path=None)
+    except (KeyError, ValueError):
+        return False
+    if len(ref) != len(residue) or numpy.isin(ref.element, _HYDROGEN).any():
+        return False
+    order = numpy.argsort(residue.atom_name)
+    ref = ref[numpy.argsort(ref.atom_name)]
+    return (
+        numpy.array_equal(residue.atom_name[order], ref.atom_name)
+        and numpy.array_equal(residue.element[order], ref.element)
+        and numpy.array_equal(charge[order], ref.charge)
+        and residue[order].bonds == ref.bonds
+    )
+
+
 def _with_atomworks_hydrogens(
     structure: struc.AtomArray | struc.AtomArrayStack,
     *,
@@ -338,9 +363,19 @@ def _with_atomworks_hydrogens(
         if forms[res_name[r]][0] or terminal[r]
     ]
     keys = _contexts(template, starts, residue_of, every, asked, ph, declared)
-    cacheable = not (
+    registry = (
         getattr(structure, "_custom_ccd_registry", None) or get_custom_ccd_entries()
     )
+    # Respect complete odd-electron molecules. Filling their open valence
+    # would change the input before ligand preparation can reject it.
+    isolated = placing & ~numpy.logical_or.reduceat(bonded, starts[:-1])
+    for r in numpy.flatnonzero(isolated & (numpy.diff(starts) > 1)):
+        if res_name[r].upper() not in registry and _declared_radical(
+            template[starts[r] : starts[r + 1]]
+        ):
+            placing[r] = False
+
+    cacheable = not registry
     with _STATE_LOCK:
         states = {key: _STATES[key] for key in keys if cacheable and key in _STATES}
         for key in states:

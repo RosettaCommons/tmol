@@ -10,6 +10,10 @@ types support scoring and minimization.
 
 ## Supported chemistry
 
+TMol does not model open-shell ligands. For example, preparing neutral nitric
+oxide (CCD `NO`) raises a ligand preparation error. Adding a hydrogen would
+produce nitroxyl (`HNO`), a different molecule.
+
 `prepare_ligands=True` also handles nonstandard polymers and covalent groups.
 Backbone type is inferred from connectivity. The following fixtures use this
 same preparation path:
