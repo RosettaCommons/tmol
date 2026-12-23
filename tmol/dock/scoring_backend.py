@@ -48,7 +48,12 @@ from tmol.pose import repeat_pose_stack
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
-from tmol.score.gridscore._common import _SharedReceptorTerms
+from tmol.score.gridscore._common import (
+    PackedVariantTables,
+    _SharedReceptorTerms,
+    pack_variant_tables,
+    variant_rows,
+)
 from tmol.score.gridscore.grid import _setup_scoring_parameters
 from tmol.score.gridscore.live_hbond import (
     LiveHBondData,
@@ -1483,6 +1488,10 @@ class GridBackend(ScoringBackend):
         #: (grid index, charges, presence) per pose, or None for one molecule
         self._pose_atom_state: Optional[tuple[torch.Tensor, ...]] = None
         self._pose_intra_state: Optional[tuple] = None
+        #: ``ligand_variants`` stacked on device, rebuilt when they are replaced
+        self._packed_ligand_variants: Optional[PackedVariantTables] = None
+        #: (block-type tensor, its version, ligand block, packed, pose rows)
+        self._ligand_variant_rows_cache: Optional[tuple] = None
         #: Rendered metal coordination module, rebuilt whenever detection moves
         #: the ligand's bonds; None leaves coordination to finalization alone
         self._metal_module = None
@@ -2034,30 +2043,36 @@ class GridBackend(ScoringBackend):
             self._pose_atom_state = None
             self._pose_intra_state = None
             return
-        block_types = pose_stack.block_type_ind64[:, self.ligand_block].tolist()
-        unknown = sorted(set(block_types) - set(self.ligand_variants))
-        if unknown:
-            raise ValueError(f"ligand block types {unknown} have no variant atoms")
-        rows = [self.ligand_variants[int(b)] for b in block_types]
+        block_types = pose_stack.block_type_ind64[:, self.ligand_block]
+        packed, rows = self._ligand_variant_rows(pose_stack)
+        local, grid_index, charges, grid_present = (
+            column[rows.to(column.device)] for column in packed.columns
+        )
         # Scorers copy from these inside a captured evaluation, so a replay
         # reads them by address: they are rewritten, never rebound.
         self._pose_atom_state = _write_into(
-            self._pose_atom_state,
-            (
-                torch.stack([r.grid_index for r in rows]),
-                torch.stack([r.charges for r in rows]),
-                torch.stack([r.grid_present for r in rows]),
-            ),
+            self._pose_atom_state, (grid_index, charges, grid_present)
         )
         self._pose_intra_state = _write_into(
-            self._pose_intra_state, self._intra_topology(pose_stack)
+            self._pose_intra_state, self._intra_topology(pose_stack, local)
         )
         # Each scorer holds its own device/dtype copy of the live data, so
-        # every copy is pointed at this population's forms.
+        # every copy is pointed at this population's forms. Every block type
+        # is known to the backend; a live table holding all of them needs no
+        # second check.
+        known = set(packed.block_types)
         if self.live_hbond is not None:
-            set_hbond_pose_variants(self.live_hbond, block_types)
+            set_hbond_pose_variants(
+                self.live_hbond,
+                block_types,
+                validate=not known <= self.live_hbond.variant_sites.keys(),
+            )
         if self.live_lk_ball is not None:
-            set_lk_ball_pose_variants(self.live_lk_ball, block_types)
+            set_lk_ball_pose_variants(
+                self.live_lk_ball,
+                block_types,
+                validate=not known <= self.live_lk_ball.variant_waters.keys(),
+            )
         for scorer in self._scorers.values():
             if scorer.live_hbond is not None and self.live_hbond.variant_sites:
                 scorer.live_hbond._set_variant_tables(self.live_hbond._pose_tables())
@@ -2069,16 +2084,50 @@ class GridBackend(ScoringBackend):
             scorer.set_pose_atom_state(*self._pose_atom_state)
             scorer.set_intra_topology(*(self._pose_intra_state or (None,)))
 
-    def _intra_topology(self, pose_stack: PoseStack):
+    def _ligand_variant_rows(
+        self, pose_stack: PoseStack
+    ) -> tuple[PackedVariantTables, torch.Tensor]:
+        """Device-stacked ligand variants and each pose's row among them.
+
+        Rows are reused while the same, unmodified block-type tensor is passed,
+        so only a new population pays the validating device sync.
+        """
+        packed = self._packed_ligand_variants = pack_variant_tables(
+            {
+                index: (v.local_atom, v.grid_index, v.charges, v.grid_present)
+                for index, v in self.ligand_variants.items()
+            },
+            self._packed_ligand_variants,
+        )
+        block_types = pose_stack.block_type_ind64
+        # Inference tensors have no version counter, so they are never cached.
+        cacheable = not block_types.is_inference()
+        cached = self._ligand_variant_rows_cache
+        if (
+            cacheable
+            and cached is not None
+            and cached[0] is block_types
+            and cached[1] == block_types._version
+            and cached[2] == self.ligand_block
+            and cached[3] is packed
+        ):
+            return packed, cached[4]
+        rows = variant_rows(packed, block_types[:, self.ligand_block], "variant atoms")
+        self._ligand_variant_rows_cache = (
+            (block_types, block_types._version, self.ligand_block, packed, rows)
+            if cacheable
+            else None
+        )
+        return packed, rows
+
+    def _intra_topology(self, pose_stack: PoseStack, local: torch.Tensor):
         """Per-pose ligand block types, bonds and movable-slot order.
 
         The intra modules are rendered on the widest ligand form, so every
         block keeps a fixed region of the movable vector; only the ligand's own
         atom numbering moves, and a slot its block type lacks is absent.
+        ``local`` is the ligand-block-local atom map of ``pose_stack``.
         """
-        local = self.ligand_local_atom_map(pose_stack)
-        if local is None:
-            return None
         width = local.shape[1]
         n_poses = pose_stack.n_poses
         index = (
@@ -2124,14 +2173,9 @@ class GridBackend(ScoringBackend):
         """
         if not self.ligand_variants:
             return None
-        block_types = pose_stack.block_type_ind64[:, self.ligand_block]
-        block_types_list = block_types.tolist()
-        unknown = sorted(set(block_types_list) - set(self.ligand_variants))
-        if unknown:
-            raise ValueError(f"ligand block types {unknown} have no variant atoms")
-        return torch.stack(
-            [self.ligand_variants[b].local_atom for b in block_types_list], dim=0
-        )
+        packed, rows = self._ligand_variant_rows(pose_stack)
+        local = packed.columns[0]
+        return local[rows.to(local.device)]
 
     def _ligand_atom_indices(
         self, pose_stack: PoseStack, ligand_block: int

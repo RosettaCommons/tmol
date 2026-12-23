@@ -126,6 +126,14 @@ def test_live_variant_tables_reuse_storage(build, update, score, torch_device):
         table.zero_()
     update(data, iter([index, index]))
     assert [t.data_ptr() for t in data._pose_tables()] == addresses
+    listed = [t.clone() for t in data._pose_tables()]
+    for table in data._pose_tables():
+        table.zero_()
+    # Device block types gather the same rows without a host round trip.
+    update(data, torch.tensor([index, index], device=torch_device))
+    assert [t.data_ptr() for t in data._pose_tables()] == addresses
+    for table, listed_table in zip(data._pose_tables(), listed, strict=True):
+        assert torch.equal(table, listed_table)
     batch = coords.flip(1).repeat(2, 1, 1)
     actual = score(data, batch)
     (actual_grad,) = torch.autograd.grad(actual.sum(), batch)
@@ -133,5 +141,6 @@ def test_live_variant_tables_reuse_storage(build, update, score, torch_device):
     torch.testing.assert_close(
         actual_grad, grad.flip(1).expand_as(batch), rtol=1e-5, atol=1e-5
     )
-    with pytest.raises(ValueError, match="ligand block types"):
-        update(data, [index, -1])
+    for unknown in ([index, -1], torch.tensor([index + 1], device=torch_device)):
+        with pytest.raises(ValueError, match="ligand block types"):
+            update(data, unknown)

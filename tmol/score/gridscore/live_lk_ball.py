@@ -29,7 +29,6 @@ from ._common import (
     live_energy,
     validate_ligand_coords,
     pad_variant_tables,
-    stack_variant_tables,
 )
 from ._movable import ligand_variants, live_query_atoms, pose_atom_table
 
@@ -437,11 +436,19 @@ def build_live_lk_ball_data(
     )
 
 
-def set_lk_ball_pose_variants(data: LiveLKBallData, block_types, slot_of=None) -> None:
-    """Point the kernel's ligand atom and water tables at each pose's own bound form."""
+def set_lk_ball_pose_variants(
+    data: LiveLKBallData, block_types, slot_of=None, *, validate: bool = True
+) -> None:
+    """Point the kernel's ligand atom and water tables at each pose's own bound form.
+
+    ``block_types`` may be a device tensor; ``validate=False`` skips the
+    block-type check when the caller has already made it.
+    """
     if not data.variant_waters:
         return
-    tables = stack_variant_tables(data.variant_waters, block_types, "water topology")
+    tables = data._stack_variants(
+        data.variant_waters, block_types, "water topology", validate=validate
+    )
     data._set_pose_tables(tables, slot_of)
 
 

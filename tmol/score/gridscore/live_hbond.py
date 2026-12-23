@@ -20,7 +20,6 @@ from ._common import (
     live_energy,
     validate_ligand_coords,
     pad_variant_tables,
-    stack_variant_tables,
 )
 from ._movable import ligand_variants, live_query_atoms
 
@@ -271,12 +270,20 @@ def build_live_hbond_data(
     )
 
 
-def set_hbond_pose_variants(data: LiveHBondData, block_types) -> None:
-    """Point the kernel's ligand tables at each pose's own bound form."""
+def set_hbond_pose_variants(
+    data: LiveHBondData, block_types, *, validate: bool = True
+) -> None:
+    """Point the kernel's ligand tables at each pose's own bound form.
+
+    ``block_types`` may be a device tensor; ``validate=False`` skips the
+    block-type check when the caller has already made it.
+    """
     if not data.variant_sites:
         return
     data._set_variant_tables(
-        stack_variant_tables(data.variant_sites, block_types, "hbond sites"),
+        data._stack_variants(
+            data.variant_sites, block_types, "hbond sites", validate=validate
+        ),
     )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import torch
 
@@ -125,6 +125,16 @@ class LiveData:
     def _pose_tables(self):
         return tuple(getattr(self, name) for name in self._variant_fields)
 
+    def _stack_variants(self, variants, block_types, label, *, validate=True):
+        """``stack_variant_tables`` with the stacked rows cached on this data."""
+        packed = pack_variant_tables(
+            variants, getattr(self, "_packed_variant_tables", None)
+        )
+        object.__setattr__(self, "_packed_variant_tables", packed)
+        return stack_variant_tables(
+            variants, block_types, label, packed=packed, validate=validate
+        )
+
     def _set_variant_tables(self, tables):
         """Keep the live tensor addresses stable when only the variants change."""
         for name, table in zip(self._variant_fields, tables, strict=True):
@@ -156,14 +166,106 @@ def pad_variant_tables(variants, fills):
         )
 
 
-def stack_variant_tables(variants, block_types, label):
-    """Stack padded ligand rows in pose order, including repeated variants."""
-    types = tuple(map(int, block_types))
-    unknown = sorted(set(types).difference(variants))
-    if unknown:
+class PackedVariantTables(NamedTuple):
+    """Padded ligand rows stacked once per block type, with a device lookup."""
+
+    #: Block type index of each stacked row
+    block_types: tuple[int, ...]
+    #: The source rows, compared by identity to detect replaced variants
+    rows: tuple[tuple[torch.Tensor, ...], ...]
+    #: Each source tensor's version, None for inference tensors (never reused)
+    versions: tuple[tuple[int | None, ...], ...]
+    #: [max block type + 1] stacked row of each block type, -1 when absent
+    lookup: torch.Tensor
+    #: One [block type, ...] tensor per table column
+    columns: tuple[torch.Tensor, ...]
+
+
+def pack_variant_tables(
+    variants: dict[int, tuple[torch.Tensor, ...]],
+    cached: PackedVariantTables | None = None,
+) -> PackedVariantTables:
+    """Stack each column over block types, reusing ``cached`` for the same rows.
+
+    Rows are reused only while every source tensor is the same object at the
+    same version, so in-place edits restack.
+    """
+    if not variants:
+        raise ValueError("variants must be non-empty")
+    block_types = tuple(variants)
+    if any(k < 0 for k in block_types):
+        raise ValueError(f"variant block types must be non-negative, got {block_types}")
+    rows = tuple(tuple(row) for row in variants.values())
+    versions = tuple(
+        tuple(None if t.is_inference() else t._version for t in row) for row in rows
+    )
+    if (
+        cached is not None
+        and cached.block_types == block_types
+        and all(
+            a is b
+            for old, new in zip(cached.rows, rows, strict=True)
+            for a, b in zip(old, new, strict=True)
+        )
+        and cached.versions == versions
+        and all(v is not None for row in versions for v in row)
+    ):
+        return cached
+    columns = tuple(torch.stack(column) for column in zip(*rows, strict=True))
+    lookup = torch.full((max(block_types) + 1,), -1, dtype=torch.int64)
+    lookup[list(block_types)] = torch.arange(len(block_types))
+    return PackedVariantTables(
+        block_types, rows, versions, lookup.to(columns[0].device), columns
+    )
+
+
+_INTEGER_DTYPES = (
+    torch.uint8,
+    torch.int8,
+    torch.int16,
+    torch.int32,
+    torch.int64,
+)
+
+
+def variant_rows(
+    packed: PackedVariantTables,
+    block_types: torch.Tensor,
+    label: str,
+    *,
+    validate: bool = True,
+) -> torch.Tensor:
+    """Each pose's stacked row, validating block types with one boolean sync."""
+    if block_types.dtype not in _INTEGER_DTYPES:
+        raise TypeError(f"block_types must be an integer tensor, got {block_types.dtype}")
+    block_types = block_types.to(device=packed.lookup.device, dtype=torch.int64)
+    clamped = block_types.clamp(0, packed.lookup.numel() - 1)
+    rows = packed.lookup[clamped]
+    if validate and not bool(((rows >= 0) & (clamped == block_types)).all()):
+        unknown = sorted(set(block_types.reshape(-1).tolist()).difference(packed.block_types))
         raise ValueError(f"ligand block types {unknown} have no {label}")
-    rows = (variants[b] for b in types)
-    return tuple(torch.stack(column) for column in zip(*rows, strict=True))
+    return rows
+
+
+def stack_variant_tables(
+    variants: dict[int, tuple[torch.Tensor, ...]],
+    block_types,
+    label: str,
+    *,
+    packed: PackedVariantTables | None = None,
+    validate: bool = True,
+) -> tuple[torch.Tensor, ...]:
+    """Gather padded ligand rows in pose order, including repeated variants.
+
+    ``block_types`` may be a host sequence or a device tensor. Pass ``packed``
+    to reuse stacked tables and ``validate=False`` when the caller has
+    already checked every block type against these variants.
+    """
+    packed = pack_variant_tables(variants, packed)
+    if not isinstance(block_types, torch.Tensor):
+        block_types = torch.tensor(tuple(map(int, block_types)), dtype=torch.int64)
+    rows = variant_rows(packed, block_types, label, validate=validate)
+    return tuple(column[rows.to(column.device)] for column in packed.columns)
 
 
 def derived_atom_indices(pose_stack) -> torch.Tensor:

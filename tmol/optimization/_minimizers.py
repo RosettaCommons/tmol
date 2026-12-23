@@ -28,6 +28,7 @@ from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.kinematics.fold_forest import FoldForest
 from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.optimization.setup import LBFGS_DEFAULTS, validate_settings
 from tmol_core.pose.pose_stack import PoseStack
 
 
@@ -793,8 +794,17 @@ def _run_min(
     return new_pose_stack
 
 
+_LBFGS_LAYOUT_OPTIONS = ("segment_ids", "n_segments")
+_LBFGS_OPTIONS = frozenset(LBFGS_DEFAULTS).union(_LBFGS_LAYOUT_OPTIONS)
+
+
 class _ReusableLBFGSFactory:
-    """Construct once, then reset LBFGS when parameters and options match."""
+    """Construct once, then reset LBFGS while the segment layout is unchanged.
+
+    Only the parameter tensor and segment layout are fixed at construction.
+    Scalar settings are rewritten in place, and history buffers are dropped
+    when their capacity, ``min(history_size, max_iter - 1)``, would differ.
+    """
 
     supports_segments = True
     supports_segment_count = True
@@ -806,17 +816,37 @@ class _ReusableLBFGSFactory:
         self.last_reused = False
 
     @staticmethod
-    def _same_options(left: dict[str, object], right: dict[str, object]) -> bool:
-        if left.keys() != right.keys():
-            return False
-        for name, lv in left.items():
-            rv = right[name]
+    def _same_layout(left: dict[str, object], right: dict[str, object]) -> bool:
+        for name in _LBFGS_LAYOUT_OPTIONS:
+            lv, rv = left.get(name), right.get(name)
             if isinstance(lv, torch.Tensor) or isinstance(rv, torch.Tensor):
                 if lv is not rv:
                     return False
             elif lv != rv:
                 return False
         return True
+
+    @staticmethod
+    def _reconfigure(optimizer: LBFGS_Armijo, options: dict[str, object]) -> None:
+        """Apply scalar settings exactly as ``LBFGS_Armijo.__init__`` would."""
+        settings = {**LBFGS_DEFAULTS, **options}
+        group = optimizer.param_groups[0]
+        values = {name: settings[name] for name in optimizer.defaults}
+        validate_settings({**group, **values}, settings["value_only_line_search"])
+        group.update(values)
+        optimizer.defaults.update(values)
+        optimizer._minstep = settings["minstep"]
+        optimizer.verbose = settings["verbose"]
+        optimizer.value_only_line_search = settings["value_only_line_search"]
+
+        param = optimizer._params[0]
+        history = optimizer.state.get(param, {}).get("old_dirs_mat")
+        capacity = min(values["history_size"], max(1, values["max_iter"] - 1))
+        if history is not None and history.shape[0] != capacity:
+            # A different ring size changes wrap order. Reallocate like a fresh run.
+            del optimizer.state[param]
+            optimizer._sy_cache = None
+        optimizer.reset()
 
     def __call__(self, params, **options) -> LBFGS_Armijo:
         parameters = list(params)
@@ -827,12 +857,14 @@ class _ReusableLBFGSFactory:
             self.optimizer is not None
             and parameter is self.parameter
             and self.options is not None
-            and self._same_options(self.options, options)
+            and options.keys() <= _LBFGS_OPTIONS
+            and self._same_layout(self.options, options)
         )
         self.last_reused = reusable
         if reusable:
             assert self.optimizer is not None
-            self.optimizer.reset()
+            self._reconfigure(self.optimizer, options)
+            self.options = dict(options)
             return self.optimizer
         self.optimizer = LBFGS_Armijo(parameters, **options)
         self.parameter = parameter

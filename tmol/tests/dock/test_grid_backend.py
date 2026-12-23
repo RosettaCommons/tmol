@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
+from tmol.score.gridscore._common import pack_variant_tables, variant_rows
 from tmol.score.gridscore._movable import (
     resolve_ligand_block,
     movable_pose_stack,
@@ -775,3 +777,164 @@ def test_grid_backend_minimize_reuses_cached_objective_without_kinematics_rebuil
     assert torch.isfinite(first.energies).all()
     assert torch.isfinite(second.energies).all()
     assert not torch.equal(first.pose_stack.coords, second.pose_stack.coords)
+
+
+def _variant_backend(n_variants: int, device: torch.device) -> GridBackend:
+    """A GridBackend holding only the per-block-type variant atom tables."""
+    backend = object.__new__(GridBackend)
+    backend.ligand_block = 1
+    backend.movable_n_atoms = 5
+    backend.live_hbond = backend.live_lk_ball = None
+    backend._scorers = {}
+    backend._pose_atom_state = backend._pose_intra_state = None
+    backend._packed_ligand_variants = backend._ligand_variant_rows_cache = None
+    backend.ligand_variants = {
+        block_type: scoring_backend_module.LigandVariantAtoms(
+            local_atom=torch.tensor([0, block_type, -1], device=device),
+            grid_index=torch.arange(4, device=device) + block_type,
+            charges=torch.linspace(-1, 1, 4, device=device) * block_type,
+            grid_present=torch.arange(4, device=device) != block_type % 4,
+        )
+        for block_type in (2, 5, 7)[:n_variants]
+    }
+    return backend
+
+
+@pytest.mark.parametrize(
+    "n_variants, ligand_types, unknown",
+    [
+        (3, [5, 2, 7, 5], None),
+        (2, [2, 2, 2], None),
+        (1, [2], None),
+        (3, [5, 3, 9], [3, 9]),
+        (2, [2, -1], [-1]),
+        (0, [4, 4], None),
+    ],
+)
+def test_apply_pose_variants_gathers_per_pose_tables(
+    n_variants, ligand_types, unknown, torch_device
+):
+    backend = _variant_backend(n_variants, torch_device)
+    block_types = torch.tensor(
+        [[0, t, 1] for t in ligand_types], dtype=torch.int64, device=torch_device
+    )
+    pose_stack = SimpleNamespace(
+        block_type_ind64=block_types,
+        inter_residue_connections64=torch.zeros(
+            (len(ligand_types), 3, 2, 2), dtype=torch.int64, device=torch_device
+        ),
+        n_poses=len(ligand_types),
+        device=torch_device,
+    )
+    if unknown is not None:
+        message = f"ligand block types {unknown} have no variant atoms"
+        for call in (backend.apply_pose_variants, backend.ligand_local_atom_map):
+            with pytest.raises(ValueError, match=re.escape(message)):
+                call(pose_stack)
+        return
+
+    for repeat in range(2):
+        backend.apply_pose_variants(pose_stack)
+        if not n_variants:
+            assert backend._pose_atom_state is None
+            assert backend._pose_intra_state is None
+            assert backend.ligand_local_atom_map(pose_stack) is None
+            return
+        rows = [backend.ligand_variants[t] for t in ligand_types]
+        expected_atoms = tuple(
+            torch.stack([getattr(r, name) for r in rows])
+            for name in ("grid_index", "charges", "grid_present")
+        )
+        local = torch.stack([r.local_atom for r in rows])
+        if repeat == 0:
+            addresses = [t.data_ptr() for t in backend._pose_atom_state]
+        # Captured scorers read these by address, so a repeat rewrites them.
+        assert [t.data_ptr() for t in backend._pose_atom_state] == addresses
+        for actual, expected in zip(backend._pose_atom_state, expected_atoms):
+            assert torch.equal(actual, expected)
+        assert torch.equal(backend.ligand_local_atom_map(pose_stack), local)
+        bt, connections, index, present = backend._pose_intra_state
+        assert torch.equal(connections, pose_stack.inter_residue_connections64)
+        assert torch.equal(bt, block_types)
+        assert torch.equal(index[:, :3], local.clamp(min=0))
+        assert torch.equal(
+            index[:, 3:],
+            torch.tensor([3, 4], device=torch_device).expand(len(rows), -1),
+        )
+        assert torch.equal(present[:, :3], local >= 0)
+        assert bool(present[:, 3:].all())
+
+
+def test_apply_pose_variants_follows_replaced_variants_and_types(torch_device):
+    backend = _variant_backend(2, torch_device)
+    pose_stack = SimpleNamespace(
+        block_type_ind64=torch.tensor([[0, 5, 1]], device=torch_device),
+        inter_residue_connections64=torch.zeros(
+            (1, 3, 2, 2), dtype=torch.int64, device=torch_device
+        ),
+        n_poses=1,
+        device=torch_device,
+    )
+    backend.apply_pose_variants(pose_stack)
+    # set_ligand_variants clears and refills the shared dict in place.
+    replacement = _variant_backend(3, torch_device).ligand_variants
+    backend.ligand_variants.clear()
+    backend.ligand_variants[5] = replacement[7]
+    backend.apply_pose_variants(pose_stack)
+    assert torch.equal(backend._pose_atom_state[0][0], replacement[7].grid_index)
+    # Cached rows follow in-place edits of the same block-type tensor.
+    pose_stack.block_type_ind64[0, 1] = 6
+    with pytest.raises(ValueError, match=re.escape("ligand block types [6]")):
+        backend.ligand_local_atom_map(pose_stack)
+
+
+def _variant_pose_stack(ligand_types, device):
+    return SimpleNamespace(
+        block_type_ind64=torch.tensor(
+            [[0, t, 1] for t in ligand_types], dtype=torch.int64, device=device
+        ),
+        inter_residue_connections64=torch.zeros(
+            (len(ligand_types), 3, 2, 2), dtype=torch.int64, device=device
+        ),
+        n_poses=len(ligand_types),
+        device=device,
+    )
+
+
+def test_pack_variant_tables_restacks_in_place_edits_and_rejects_bad_keys():
+    rows = {2: (torch.tensor([1, 2]),), 5: (torch.tensor([3, 4]),)}
+    packed = pack_variant_tables(rows)
+    assert pack_variant_tables(rows, packed) is packed
+    rows[5][0].add_(10)
+    restacked = pack_variant_tables(rows, packed)
+    assert restacked is not packed
+    assert torch.equal(restacked.columns[0][1], torch.tensor([13, 14]))
+    for bad in ({}, {-1: (torch.tensor([1]),)}):
+        with pytest.raises(ValueError, match="variant"):
+            pack_variant_tables(bad)
+    with pytest.raises(TypeError, match="integer tensor"):
+        variant_rows(packed, torch.tensor([2.0]), "rows")
+    # Narrow integer types gather like int64 and host sequences.
+    assert torch.equal(
+        variant_rows(packed, torch.tensor([5, 2], dtype=torch.int32), "rows"),
+        torch.tensor([1, 0]),
+    )
+
+
+def test_apply_pose_variants_accepts_inference_mode_block_types(torch_device):
+    backend = _variant_backend(3, torch_device)
+    expected = _variant_backend(3, torch_device)
+    expected.ligand_variants = backend.ligand_variants
+    with torch.inference_mode():
+        inference = _variant_pose_stack([7, 2, 7], torch_device)
+    backend.apply_pose_variants(inference)
+    expected.apply_pose_variants(_variant_pose_stack([7, 2, 7], torch_device))
+    for actual, reference in zip(
+        backend._pose_atom_state, expected._pose_atom_state, strict=True
+    ):
+        assert torch.equal(actual, reference)
+    assert backend._ligand_variant_rows_cache is None
+    assert torch.equal(
+        backend.ligand_local_atom_map(inference),
+        expected.ligand_local_atom_map(inference),
+    )
