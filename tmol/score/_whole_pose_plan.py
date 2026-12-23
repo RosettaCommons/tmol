@@ -82,8 +82,8 @@ def _hydrogen_bond_payload(module, bit, ports):
 
 class _WholePosePlanFunction(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, coords, plan, plan_w, offset):
-        energy, grad = plan._run(coords, plan_w, offset, True)
+    def forward(ctx, coords, plan, weights, offset):
+        energy, grad = plan._autograd_value_and_grad(coords, weights, offset)
         # Check in-place edits to the original view, even if the plan copied it.
         ctx.save_for_backward(coords, grad)
         return energy
@@ -128,6 +128,7 @@ class WholePosePlan:
 
     def _reset_caches(self):
         self._vg_graphs: OrderedDict = OrderedDict()
+        self._ag_hits: dict = {}
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
         )
@@ -200,6 +201,98 @@ class WholePosePlan:
             compute_grad and self.precise_gradient,
         )
 
+    def _run_vg_graph(
+        self,
+        coords: torch.Tensor,
+        weights: torch.Tensor,
+        frozen_offset: torch.Tensor | None,
+        *,
+        copy_grad: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dtype = coords.dtype
+        has_off = frozen_offset is not None
+        key = (coords.shape, dtype, has_off, self.precise_gradient)
+        entry = self._vg_graphs.get(key)
+        if entry is not None:
+            self._vg_graphs.move_to_end(key)
+        else:
+            s_coords = coords.detach().contiguous().clone()
+            s_plan_w = self._plan_weights(weights, dtype).detach().clone()
+            s_off = (
+                frozen_offset.detach().to(dtype).contiguous().clone()
+                if has_off
+                else None
+            )
+
+            def run():
+                return self._run(s_coords, s_plan_w, s_off, True)
+
+            stream = torch.cuda.Stream(device=coords.device)
+            stream.wait_stream(torch.cuda.current_stream(coords.device))
+            with torch.cuda.stream(stream):
+                run()
+                graph = torch.cuda.CUDAGraph()
+                with capture_guard(), torch.cuda.graph(graph, stream=stream):
+                    s_e, s_g = run()
+            torch.cuda.current_stream(coords.device).wait_stream(stream)
+            state = [
+                weights,
+                weights._version,
+                frozen_offset,
+                frozen_offset._version if has_off else -1,
+            ]
+            entry = self._vg_graphs[key] = (
+                graph,
+                s_coords,
+                s_plan_w,
+                s_off,
+                s_e,
+                s_g,
+                state,
+            )
+            while len(self._vg_graphs) > 4:
+                self._vg_graphs.popitem(last=False)
+        graph, s_coords, s_plan_w, s_off, s_e, s_g, state = entry
+        s_coords.copy_(coords)
+        if state[0] is not weights or state[1] != weights._version:
+            s_plan_w.copy_(self._plan_weights(weights, dtype))
+            state[0], state[1] = weights, weights._version
+        if s_off is not None and (
+            state[2] is not frozen_offset or state[3] != frozen_offset._version
+        ):
+            s_off.copy_(frozen_offset)
+            state[2], state[3] = frozen_offset, frozen_offset._version
+        graph.replay()
+        return s_e.clone(), (s_g.clone() if copy_grad else s_g)
+
+    def _autograd_value_and_grad(
+        self,
+        coords: torch.Tensor,
+        weights: torch.Tensor,
+        frozen_offset: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dtype = coords.dtype
+        if (
+            coords.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+            and not coords.is_inference()
+            and (frozen_offset is None or not frozen_offset.is_inference())
+        ):
+            key = (coords.shape, dtype, frozen_offset is not None, self.precise_gradient)
+            if key in self._vg_graphs:
+                return self._run_vg_graph(
+                    coords, weights, frozen_offset, copy_grad=True
+                )
+            hits = self._ag_hits.get(key, 0) + 1
+            self._ag_hits[key] = hits
+            if hits >= 2:
+                return self._run_vg_graph(
+                    coords, weights, frozen_offset, copy_grad=True
+                )
+        return self._run(
+            coords, self._plan_weights(weights, dtype), frozen_offset, True
+        )
+
     def value_and_grad(
         self,
         coords: torch.Tensor,
@@ -216,62 +309,12 @@ class WholePosePlan:
         if (
             use_graph
             and coords.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
             and (frozen_offset is None or not frozen_offset.is_inference())
         ):
-            has_off = frozen_offset is not None
-            key = (coords.shape, dtype, has_off, self.precise_gradient)
-            entry = self._vg_graphs.get(key)
-            if entry is not None:
-                self._vg_graphs.move_to_end(key)
-            else:
-                s_coords = coords.detach().contiguous().clone()
-                s_plan_w = self._plan_weights(weights, dtype).detach().clone()
-                s_off = (
-                    frozen_offset.detach().to(dtype).contiguous().clone()
-                    if has_off
-                    else None
-                )
-
-                def run():
-                    return self._run(s_coords, s_plan_w, s_off, True)
-
-                stream = torch.cuda.Stream(device=coords.device)
-                stream.wait_stream(torch.cuda.current_stream(coords.device))
-                with torch.cuda.stream(stream):
-                    run()
-                    graph = torch.cuda.CUDAGraph()
-                    with capture_guard(), torch.cuda.graph(graph, stream=stream):
-                        s_e, s_g = run()
-                torch.cuda.current_stream(coords.device).wait_stream(stream)
-                state = [
-                    weights,
-                    weights._version,
-                    frozen_offset,
-                    frozen_offset._version if has_off else -1,
-                ]
-                entry = self._vg_graphs[key] = (
-                    graph,
-                    s_coords,
-                    s_plan_w,
-                    s_off,
-                    s_e,
-                    s_g,
-                    state,
-                )
-                while len(self._vg_graphs) > 4:
-                    self._vg_graphs.popitem(last=False)
-            graph, s_coords, s_plan_w, s_off, s_e, s_g, state = entry
-            s_coords.copy_(coords)
-            if state[0] is not weights or state[1] != weights._version:
-                s_plan_w.copy_(self._plan_weights(weights, dtype))
-                state[0], state[1] = weights, weights._version
-            if s_off is not None and (
-                state[2] is not frozen_offset or state[3] != frozen_offset._version
-            ):
-                s_off.copy_(frozen_offset)
-                state[2], state[3] = frozen_offset, frozen_offset._version
-            graph.replay()
-            return s_e.clone(), (s_g.clone() if copy_grad else s_g)
+            return self._run_vg_graph(
+                coords, weights, frozen_offset, copy_grad=copy_grad
+            )
 
         return self._run(
             coords, self._plan_weights(weights, dtype), frozen_offset, True
@@ -405,12 +448,12 @@ class WholePosePlan:
         shared_block_neighbors_fn=None,
     ) -> torch.Tensor:
         self._validate_inputs(coords, weights, frozen_offset)
-        plan_w = self._plan_weights(weights, coords.dtype)
         if coords.is_neg():
             coords = coords.resolve_neg()
         if torch.is_grad_enabled() and coords.requires_grad:
-            total = _WholePosePlanFunction.apply(coords, self, plan_w, frozen_offset)
+            total = _WholePosePlanFunction.apply(coords, self, weights, frozen_offset)
         else:
+            plan_w = self._plan_weights(weights, coords.dtype)
             total = self._run(coords, plan_w, frozen_offset, False)[0]
 
         if not self._extra_terms:
