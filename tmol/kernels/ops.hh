@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 
 #include <tmol/kernels/host_parallel.hh>
 #include <tmol/score/common/counting.hh>
@@ -297,6 +298,34 @@ inline void check_cuda(cudaError_t status) {
     throw std::runtime_error(cudaGetErrorString(status));
 }
 
+inline bool is_stream_capturing(cudaStream_t stream) {
+  cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+  cudaError_t err = cudaStreamIsCapturing(stream, &status);
+  return err == cudaErrorStreamCaptureImplicit
+         || (err == cudaSuccess && status != cudaStreamCaptureStatusNone);
+}
+
+inline void require_not_capturing(cudaStream_t stream, const char* op_name) {
+  if (is_stream_capturing(stream)) {
+    throw std::runtime_error(
+        std::string(op_name)
+        + " performs a host synchronization and cannot run during CUDA Graph capture");
+  }
+}
+
+struct RelaxedCaptureModeGuard {
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  bool exchanged = false;
+  RelaxedCaptureModeGuard() {
+    exchanged = (cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess);
+  }
+  ~RelaxedCaptureModeGuard() {
+    if (exchanged) (void)cudaThreadExchangeStreamCaptureMode(&mode);
+  }
+  RelaxedCaptureModeGuard(const RelaxedCaptureModeGuard&) = delete;
+  RelaxedCaptureModeGuard& operator=(const RelaxedCaptureModeGuard&) = delete;
+};
+
 inline cudaStream_t& tu_cuda_stream() {
   thread_local cudaStream_t s = nullptr;
   return s;
@@ -419,18 +448,31 @@ struct CudaWorkerPool {
   }
 };
 
-// Stream-ordered RAII scratch buffer (CUDA-Graph capture safe).
+// Stream-ordered RAII scratch buffer (cold CUDA-Graph capture safe).
+// Uses caller-provided scratch when large enough, otherwise stream-ordered
+// cudaMallocAsync/cudaFreeAsync (which records private MemAlloc/MemFree nodes
+// inside CUDA Graph capture without touching legacy cudaMalloc).
 struct StreamTempBuffer {
   void* ptr = nullptr;
   cudaStream_t stream = nullptr;
-  StreamTempBuffer(size_t bytes, cudaStream_t s) : stream(s) {
-    if (bytes > 0) {
-      if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
-        throw std::bad_alloc();
+  bool owned = false;
+  StreamTempBuffer(
+      size_t bytes,
+      cudaStream_t s,
+      void* external_ptr = nullptr,
+      size_t external_bytes = 0)
+      : stream(s) {
+    if (bytes == 0) return;
+    if (external_ptr && external_bytes >= bytes) {
+      ptr = external_ptr;
+      return;
     }
+    if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
+      throw std::bad_alloc();
+    owned = true;
   }
   ~StreamTempBuffer() {
-    if (ptr) cudaFreeAsync(ptr, stream);
+    if (owned && ptr) (void)cudaFreeAsync(ptr, stream);
   }
   StreamTempBuffer(const StreamTempBuffer&) = delete;
   StreamTempBuffer& operator=(const StreamTempBuffer&) = delete;
@@ -678,6 +720,7 @@ struct KernelOps<Device::CUDA> {
           || dev >= detail::kMaxDevices)
         throw std::runtime_error("Invalid CUDA device for scalar staging");
       if (!dev_buf[dev]) {
+        detail::RelaxedCaptureModeGuard capture_guard;
         if (cudaMalloc(&dev_buf[dev], kBytes) != cudaSuccess)
           throw std::bad_alloc();
       }
@@ -688,6 +731,7 @@ struct KernelOps<Device::CUDA> {
     T* host_slot(int idx = 0) {
       static_assert(sizeof(T) <= kSlotBytes);
       if (!host_buf) {
+        detail::RelaxedCaptureModeGuard capture_guard;
         if (cudaMallocHost(&host_buf, kBytes) != cudaSuccess)
           throw std::bad_alloc();
       }
@@ -736,6 +780,7 @@ struct KernelOps<Device::CUDA> {
     static_assert(sizeof(T) <= 16);
     if (n <= 0) return T{};
     cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::scan_and_return_total");
     auto& scratch = scalar_scratch();
     if constexpr (Scan == tmol::portable::scan_type::inclusive) {
       scan_on_stream<Scan>(stream, src, dst, n, op);
@@ -769,6 +814,7 @@ struct KernelOps<Device::CUDA> {
     static_assert(sizeof(T) <= 16);
     if (n <= 0) return T{};
     cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::reduce");
     auto& scratch = scalar_scratch();
     size_t temp_bytes = 0;
     if constexpr (
@@ -896,7 +942,9 @@ struct KernelOps<Device::CUDA> {
   }
 
   static void synchronize_device() {
-    detail::check_cuda(cudaStreamSynchronize(detail::tu_cuda_stream()));
+    cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::synchronize_device");
+    detail::check_cuda(cudaStreamSynchronize(stream));
   }
 };
 #endif
