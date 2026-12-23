@@ -466,10 +466,56 @@ struct CudaWorkerPool {
   }
 };
 
+// Private per-device CUDA memory pool for stream-ordered CUB scratch.
+// Retaining up to 64 MiB avoids returning small temporary workspaces to the OS
+// driver on every cudaFreeAsync, while leaving the process default pool untouched.
+struct CudaTempMemPool {
+  std::mutex mu;
+  cudaMemPool_t pools[kMaxDevices] = {};
+  std::atomic<bool> ready[kMaxDevices] = {};
+
+  static CudaTempMemPool& instance() {
+    static CudaTempMemPool* p = new CudaTempMemPool();
+    return *p;
+  }
+
+  cudaMemPool_t get(int dev) {
+    if (dev < 0 || dev >= kMaxDevices) return nullptr;
+    if (ready[dev].load(std::memory_order_acquire)) return pools[dev];
+    std::lock_guard<std::mutex> lock(mu);
+    if (ready[dev].load(std::memory_order_relaxed)) return pools[dev];
+    int supported = 0;
+    if (cudaDeviceGetAttribute(
+            &supported, cudaDevAttrMemoryPoolsSupported, dev)
+            == cudaSuccess
+        && supported) {
+      RelaxedCaptureModeGuard capture_guard;
+      cudaMemPoolProps props{};
+      props.allocType = cudaMemAllocationTypePinned;
+      props.handleTypes = cudaMemHandleTypeNone;
+      props.location.type = cudaMemLocationTypeDevice;
+      props.location.id = dev;
+      cudaMemPool_t pool = nullptr;
+      if (cudaMemPoolCreate(&pool, &props) == cudaSuccess) {
+        uint64_t threshold = uint64_t(64) << 20;
+        (void)cudaMemPoolSetAttribute(
+            pool, cudaMemPoolAttrReleaseThreshold, &threshold);
+        pools[dev] = pool;
+      } else {
+        (void)cudaGetLastError();
+      }
+    } else {
+      (void)cudaGetLastError();
+    }
+    ready[dev].store(true, std::memory_order_release);
+    return pools[dev];
+  }
+};
+
 // Stream-ordered RAII scratch buffer (cold CUDA-Graph capture safe).
-// Uses caller-provided scratch when large enough, otherwise stream-ordered
-// cudaMallocAsync/cudaFreeAsync (which records private MemAlloc/MemFree nodes
-// inside CUDA Graph capture without touching legacy cudaMalloc).
+// Uses caller-provided scratch when large enough, a private per-device pool
+// outside graph capture, and default cudaMallocAsync/cudaFreeAsync during
+// CUDA Graph capture (recording graph-private MemAlloc/MemFree nodes).
 struct StreamTempBuffer {
   void* ptr = nullptr;
   cudaStream_t stream = nullptr;
@@ -485,8 +531,21 @@ struct StreamTempBuffer {
       ptr = external_ptr;
       return;
     }
-    if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
-      throw std::bad_alloc();
+    cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
+    bool const capturing =
+        (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess
+         && cap_status != cudaStreamCaptureStatusNone);
+    int dev = -1;
+    cudaMemPool_t pool = (!capturing && cudaGetDevice(&dev) == cudaSuccess)
+                             ? CudaTempMemPool::instance().get(dev)
+                             : nullptr;
+    if (pool) {
+      if (cudaMallocFromPoolAsync(&ptr, bytes, pool, stream) != cudaSuccess)
+        throw std::bad_alloc();
+    } else {
+      if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
+        throw std::bad_alloc();
+    }
     owned = true;
   }
   ~StreamTempBuffer() {

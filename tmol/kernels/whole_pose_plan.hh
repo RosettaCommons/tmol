@@ -450,7 +450,16 @@ void execute_whole_pose_plan_typed(
         != 0;
     int active_groups = int(has_lk) + int(use_lj) + int(use_hb) + int(use_bd);
     using detail::check_cuda;
-    auto pool = active_groups >= 2
+    // Small single-pose CUDA graphs spend more time on multi-stream fork/join
+    // events than they recover from overlapping tiny kernels (notably on wide
+    // GPUs). Keep eager launches and larger pose batches multi-stream.
+    cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
+    bool const capturing =
+        (cudaStreamIsCapturing(main_stream, &cap_status) == cudaSuccess
+         && cap_status != cudaStreamCaptureStatusNone);
+    bool const allow_multistream =
+        active_groups >= 2 && (!capturing || (h.poses * h.blocks) >= 192);
+    auto pool = allow_multistream
                     ? detail::CudaWorkerPool::instance().acquire()
                     : detail::CudaWorkerPool::Lease{};
     if (pool && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
