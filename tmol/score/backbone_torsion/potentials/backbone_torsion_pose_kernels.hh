@@ -74,7 +74,7 @@ void backbone_torsion_pose(
       in.template score<false>(pose, a, b, rama, omega);
     }
   };
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
   Ops<D>::template forall_grouped<launch_t>(mgr, poses, blocks, score);
 }
 
