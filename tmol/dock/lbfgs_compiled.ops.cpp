@@ -93,9 +93,28 @@ Tensor lbfgs_update(
   return active;
 }
 
+Tensor greedy_diverse_mask(Tensor too_close) {
+  TORCH_CHECK(
+      too_close.dim() == 2 && too_close.size(0) == too_close.size(1),
+      "too_close must be a square 2D tensor");
+  TORCH_CHECK(
+      too_close.scalar_type() == tmol::native::ScalarType::Bool,
+      "too_close must have bool dtype");
+  auto contiguous = too_close.contiguous();
+  if (contiguous.is_cuda()) {
+    return DiversityDispatch<tmol::Device::CUDA>::greedy_diverse_mask(
+               mgr, TCAST(contiguous))
+        .tensor;
+  }
+  return DiversityDispatch<tmol::Device::CPU>::greedy_diverse_mask(
+             mgr, TCAST(contiguous))
+      .tensor;
+}
+
 TMOL_LIBRARY(tmol_dock, m) {
   m.def("lbfgs_direction", TMOL_FN(&lbfgs_direction));
   m.def("lbfgs_update", TMOL_FN(&lbfgs_update));
+  m.def("greedy_diverse_mask", TMOL_FN(&greedy_diverse_mask));
 }
 
 }  // namespace dock

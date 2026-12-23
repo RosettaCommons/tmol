@@ -750,3 +750,28 @@ def test_inference_first_grid_score_can_be_reused_for_gradients(sidechains):
     torch.testing.assert_close(energy, expected, rtol=0, atol=0)
     torch.testing.assert_close(value, expected, rtol=0, atol=0)
     torch.testing.assert_close(torch.autograd.grad(value.sum(), leaf)[0], grad)
+
+
+def test_grid_backend_minimize_reuses_cached_objective_without_kinematics_rebuild(
+    torch_device, monkeypatch
+):
+    import attr
+    import tmol.dock.scoring_backend as scoring_backend
+
+    pose, db = load_target_pose(device=torch_device)
+    ligand = find_ligand_block(pose)
+    backend = GridBackend.from_pose_stack(pose, ligand, db, voxel_spacing=0.6)
+    search_pose, search_backend, _ = backend.search_view(pose)
+    dofs = build_ligand_docking_dofs(search_pose, search_backend.ligand_block)
+
+    first = search_backend.minimize(search_pose, dofs, maxiter=2)
+    shifted = attr.evolve(search_pose, coords=search_pose.coords + 0.05)
+
+    def fail_kin_module(*args, **kwargs):
+        raise AssertionError("PoseStackKinematicsModule should not be rebuilt on cache hit")
+
+    monkeypatch.setattr(scoring_backend, "PoseStackKinematicsModule", fail_kin_module)
+    second = search_backend.minimize(shifted, dofs, maxiter=2)
+    assert torch.isfinite(first.energies).all()
+    assert torch.isfinite(second.energies).all()
+    assert not torch.equal(first.pose_stack.coords, second.pose_stack.coords)

@@ -59,5 +59,12 @@ struct LBFGSDispatch {
       int64_t patience);
 };
 
+// Greedy independent set in rank order over a symmetric [n, n] conflict matrix.
+template <tmol::Device D>
+struct DiversityDispatch {
+  static TPack<bool, 1, D> greedy_diverse_mask(
+      ContextManager& mgr, TView<bool, 2, D> too_close);
+};
+
 }  // namespace dock
 }  // namespace tmol

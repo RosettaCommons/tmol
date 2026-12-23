@@ -602,6 +602,7 @@ class _LightweightGridObjective:
         self.backend = backend
         self.pose_stack = pose_stack
         self.docking_dofs = docking_dofs
+        self.kin_dtype = kin_dtype
         kin_module = PoseStackKinematicsModule(pose_stack, docking_dofs.fold_forest)
         full_kmd = kin_module.kmd
         self.forest = full_kmd.forest
@@ -692,6 +693,12 @@ class _LightweightGridObjective:
         # those are parked clear of every cutoff instead of being scored.
         self.movable_present = self.movable_nodes >= 0
         self.movable_all_present = bool(self.movable_present.all())
+        self.ligand_all_present = (
+            self.movable_all_present
+            if self.movable_nodes is self.ligand_nodes
+            else bool((self.ligand_nodes >= 0).all())
+        )
+        self._gene_index: Optional[GeneIndex] = None
         self.movable_present_flat = (
             self.movable_present.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
         )
@@ -823,6 +830,44 @@ class _LightweightGridObjective:
             masked_gradients = dof_gradients.reshape(-1)[self.dof_flat_idx]
         return energies, masked_gradients
 
+    def reset_inputs(
+        self,
+        pose_stack: PoseStack,
+        initial_raw_dofs: Optional[torch.Tensor],
+    ) -> None:
+        """Rebind coordinates and starting DOFs on a cached objective."""
+        self.pose_stack = pose_stack
+        if initial_raw_dofs is not None:
+            expected_shape = (self.forest.id.shape[0], 9)
+            if initial_raw_dofs.shape != expected_shape:
+                raise ValueError(
+                    "initial raw DOF shape does not match the minimizer: "
+                    f"{tuple(initial_raw_dofs.shape)} != {expected_shape}"
+                )
+            src = initial_raw_dofs.detach()
+            if src.dtype != self.kin_dtype:
+                src = src.to(dtype=self.kin_dtype)
+            self.full_dofs.copy_(src)
+        else:
+            kin_coords = torch.zeros(
+                (self.forest.id.shape[0], 3),
+                dtype=self.kin_dtype,
+                device=pose_stack.device,
+            )
+            kin_coords[1:] = pose_stack.coords.reshape(-1, 3)[
+                self.forest.id[1:].to(torch.int64)
+            ].to(self.kin_dtype)
+            full_dofs = _inverse_kin(
+                kin_coords,
+                self.forest.parent,
+                self.forest.frame_x,
+                self.forest.frame_y,
+                self.forest.frame_z,
+                self.forest.doftype,
+            )
+            self.full_dofs.copy_(full_dofs.detach())
+        self.initial_masked_dofs = self.full_dofs.reshape(-1)[self.dof_flat_idx].clone()
+
     def final_result(self, masked_dofs: torch.Tensor) -> MinimizationResult:
         """Build output coordinates and gene directly from final raw DOFs."""
 
@@ -837,12 +882,12 @@ class _LightweightGridObjective:
             ligand_xyz = kin_coords[self.ligand_nodes.clamp(min=0)].to(
                 full_coords.dtype
             )
-            present = self.ligand_nodes >= 0
-            if bool(present.all()):
+            if self.ligand_all_present:
                 full_coords[pose_indices[:, None], self.ligand_atom_indices] = (
                     ligand_xyz
                 )
             else:
+                present = self.ligand_nodes >= 0
                 rows = pose_indices[:, None].expand_as(self.ligand_atom_indices)
                 full_coords[rows[present], self.ligand_atom_indices[present]] = (
                     ligand_xyz[present]
@@ -852,15 +897,31 @@ class _LightweightGridObjective:
                     kin_coords[self.sidechain_nodes].to(full_coords.dtype)
                 )
             minimized_pose = attrs.evolve(self.pose_stack, coords=full_coords)
-            genes = _genes_from_raw_kinforest_dofs(
-                self.pose_stack,
-                self.docking_dofs,
-                self.forest,
-                self.dof_mask,
-                self.full_dofs,
-                self.ligand_nodes,
-                self.variants,
-            ).detach()
+            if self._gene_index is None:
+                self._gene_index = (
+                    GeneIndex.build(
+                        self.pose_stack,
+                        self.docking_dofs,
+                        self.forest,
+                        self.dof_mask,
+                        self.full_dofs.dtype,
+                        self.ligand_nodes,
+                    )
+                    if self.variants is None
+                    else GeneIndex.build_union(
+                        self.pose_stack,
+                        self.variants,
+                        self.forest,
+                        self.dof_mask,
+                        self.full_dofs.dtype,
+                        self.ligand_nodes,
+                    )
+                )
+            genes = (
+                self._gene_index.genes_from_raw_dofs(self.full_dofs)
+                .to(dtype=self.pose_stack.coords.dtype)
+                .detach()
+            )
         return MinimizationResult(
             pose_stack=minimized_pose,
             genes=genes,
@@ -984,9 +1045,118 @@ def _kinematic_layout(objective: _LightweightGridObjective) -> tuple:
 
 
 def _same_tensors(a: tuple, b: tuple) -> bool:
-    return len(a) == len(b) and all(
-        x.shape == y.shape and x.dtype == y.dtype and bool(torch.equal(x, y))
-        for x, y in zip(a, b)
+    if len(a) != len(b):
+        return False
+    checks = []
+    for x, y in zip(a, b):
+        if x is y:
+            continue
+        if x.shape != y.shape or x.dtype != y.dtype or x.device != y.device:
+            return False
+        checks.append((x == y).all())
+    if not checks:
+        return True
+    eq = checks[0]
+    for c in checks[1:]:
+        eq = eq & c
+    return bool(eq)
+
+
+def _pose_topo_refs(pose_stack: PoseStack) -> tuple:
+    bti = pose_stack.block_type_ind
+    bco = pose_stack.block_coord_offset
+    irc = pose_stack.inter_residue_connections
+    return (
+        bti,
+        getattr(bti, "_version", None),
+        bco,
+        getattr(bco, "_version", None),
+        irc,
+        getattr(irc, "_version", None),
+    )
+
+
+def _same_pose_topo_refs(refs: tuple, pose_stack: PoseStack) -> bool:
+    bti, bti_v, bco, bco_v, irc, irc_v = refs
+    return (
+        pose_stack.block_type_ind is bti
+        and getattr(pose_stack.block_type_ind, "_version", None) == bti_v
+        and pose_stack.block_coord_offset is bco
+        and getattr(pose_stack.block_coord_offset, "_version", None) == bco_v
+        and pose_stack.inter_residue_connections is irc
+        and getattr(pose_stack.inter_residue_connections, "_version", None) == irc_v
+    )
+
+
+def _same_pose_topo_values(refs: tuple, pose_stack: PoseStack) -> bool:
+    bti, _, bco, _, irc, _ = refs
+    return _same_tensors(
+        (bti, bco, irc),
+        (
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+        ),
+    )
+
+
+def _movemap_refs(move_map) -> tuple:
+    items = []
+    for f in attrs.fields(type(move_map)):
+        val = getattr(move_map, f.name)
+        if isinstance(val, torch.Tensor):
+            items.append((f.name, True, val, getattr(val, "_version", None)))
+        else:
+            items.append((f.name, False, val, None))
+    return tuple(items)
+
+
+def _same_movemap_refs(refs: tuple, move_map) -> bool:
+    for name, is_tensor, cached_val, cached_v in refs:
+        cur = getattr(move_map, name)
+        if is_tensor:
+            if cur is not cached_val or getattr(cur, "_version", None) != cached_v:
+                return False
+        elif cur != cached_val:
+            return False
+    return True
+
+
+def _same_movemap_values(refs: tuple, move_map) -> bool:
+    cached_tensors = []
+    cur_tensors = []
+    for name, is_tensor, cached_val, _ in refs:
+        cur = getattr(move_map, name)
+        if is_tensor:
+            if not isinstance(cur, torch.Tensor):
+                return False
+            cached_tensors.append(cached_val)
+            cur_tensors.append(cur)
+        elif cur != cached_val:
+            return False
+    return _same_tensors(tuple(cached_tensors), tuple(cur_tensors))
+
+
+def _docking_dofs_sig(docking_dofs: LigandDockingDOFs) -> tuple:
+    return (
+        docking_dofs,
+        docking_dofs.fold_forest.edges.tobytes(),
+        _movemap_refs(docking_dofs.move_map),
+    )
+
+
+def _same_docking_dofs_fast(sig: tuple, docking_dofs: LigandDockingDOFs) -> bool:
+    cached_dofs, _, mm_refs = sig
+    return cached_dofs is docking_dofs and _same_movemap_refs(
+        mm_refs, docking_dofs.move_map
+    )
+
+
+def _same_docking_dofs_values(sig: tuple, docking_dofs: LigandDockingDOFs) -> bool:
+    _, ff_bytes, mm_refs = sig
+    return (
+        docking_dofs.fold_forest.edges.tobytes() == ff_bytes
+        and _same_movemap_values(mm_refs, docking_dofs.move_map)
     )
 
 
@@ -1546,7 +1716,7 @@ class GridBackend(ScoringBackend):
         from tmol.score import ScoreFunction
 
         pbt = pose_stack.packed_block_types
-        has_metal = any(
+        has_metal = any(bt.metal_sites for bt in pbt.active_block_types) and any(
             pbt.active_block_types[int(index)].metal_sites
             for index in pose_stack.block_type_ind64[0].tolist()
             if index >= 0
@@ -1771,11 +1941,12 @@ class GridBackend(ScoringBackend):
         if not self.ligand_variants:
             return None
         block_types = pose_stack.block_type_ind64[:, self.ligand_block]
-        unknown = sorted(set(block_types.tolist()) - set(self.ligand_variants))
+        block_types_list = block_types.tolist()
+        unknown = sorted(set(block_types_list) - set(self.ligand_variants))
         if unknown:
             raise ValueError(f"ligand block types {unknown} have no variant atoms")
         return torch.stack(
-            [self.ligand_variants[int(b)].local_atom for b in block_types], dim=0
+            [self.ligand_variants[b].local_atom for b in block_types_list], dim=0
         )
 
     def _ligand_atom_indices(
@@ -1985,15 +2156,9 @@ class GridBackend(ScoringBackend):
         if docking_dofs.ligand_block != self.ligand_block:
             raise ValueError("docking DOFs target a different ligand block")
         kin_dtype = self.kin_dtype or pose_stack.coords.dtype
-        objective = _LightweightGridObjective(
-            self,
-            pose_stack,
-            docking_dofs,
-            kin_dtype,
-            initial_raw_dofs,
-            variants=self.ligand_variant_dofs,
+        objective, minimizer = self._objective_and_minimizer_for(
+            pose_stack, docking_dofs, kin_dtype, initial_raw_dofs
         )
-        minimizer = self._minimizer_for(pose_stack, docking_dofs, kin_dtype, objective)
         x0 = objective.initial_masked_dofs.reshape(pose_stack.n_poses, -1)
         max_iterations = 200 if maxiter is None else maxiter
         x, energies = minimizer.minimize(objective.full_dofs, x0, max_iterations)
@@ -2020,6 +2185,93 @@ class GridBackend(ScoringBackend):
                     tables.extend(data._pose_tables())
         return tuple(None if t is None else t.data_ptr() for t in tables)
 
+    def _minimizer_key(
+        self,
+        pose_stack: PoseStack,
+        docking_dofs: LigandDockingDOFs,
+        kin_dtype: torch.dtype,
+    ) -> tuple:
+        return (
+            docking_dofs.ligand_block,
+            docking_dofs.sidechain_blocks,
+            pose_stack.n_poses,
+            pose_stack.max_n_blocks,
+            pose_stack.max_n_pose_atoms,
+            pose_stack.device,
+            kin_dtype,
+            id(pose_stack.packed_block_types),
+            # A rendered metal module's tensors are captured by address, so a
+            # graph cannot be reused across a re-render.
+            self._metal_render,
+            *self._captured_table_addresses(),
+        )
+
+    def _objective_and_minimizer_for(
+        self,
+        pose_stack: PoseStack,
+        docking_dofs: LigandDockingDOFs,
+        kin_dtype: torch.dtype,
+        initial_raw_dofs: Optional[torch.Tensor],
+    ) -> tuple[_LightweightGridObjective, "_PopulationMinimizer"]:
+        """Return cached ``(_LightweightGridObjective, _PopulationMinimizer)``.
+
+        Checks the pose topology and docking-DOF cache before constructing
+        ``PoseStackKinematicsModule`` or rebuilding the objective. A captured
+        graph reads kinematics and per-pose scoring tables by address; tables
+        are rewritten in place each generation, so both the objective and the
+        graph stay valid while the topology and captured tables are unchanged.
+        """
+        key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
+        cached = self._minimizers.get(key)
+        if cached is not None:
+            layout, minimizer, objective, topo_refs, dofs_sig, variants_ref = cached
+            if variants_ref is self.ligand_variant_dofs:
+                if _same_pose_topo_refs(
+                    topo_refs, pose_stack
+                ) and _same_docking_dofs_fast(dofs_sig, docking_dofs):
+                    objective.reset_inputs(pose_stack, initial_raw_dofs)
+                    return objective, minimizer
+                if _same_docking_dofs_values(
+                    dofs_sig, docking_dofs
+                ) and _same_pose_topo_values(topo_refs, pose_stack):
+                    self._minimizers[key] = (
+                        layout,
+                        minimizer,
+                        objective,
+                        _pose_topo_refs(pose_stack),
+                        _docking_dofs_sig(docking_dofs),
+                        variants_ref,
+                    )
+                    objective.reset_inputs(pose_stack, initial_raw_dofs)
+                    return objective, minimizer
+
+        objective = _LightweightGridObjective(
+            self,
+            pose_stack,
+            docking_dofs,
+            kin_dtype,
+            initial_raw_dofs,
+            variants=self.ligand_variant_dofs,
+        )
+        layout = _kinematic_layout(objective)
+        if cached is not None and _same_tensors(cached[0], layout):
+            minimizer = cached[1]
+        else:
+            self._minimizers.clear()
+            minimizer = _PopulationMinimizer(self, pose_stack, docking_dofs, kin_dtype)
+            # Recompute after _PopulationMinimizer populates self._scorers so
+            # captured table addresses match subsequent calls.
+            key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
+        self._minimizers[key] = (
+            layout,
+            minimizer,
+            objective,
+            _pose_topo_refs(pose_stack),
+            _docking_dofs_sig(docking_dofs),
+            self.ligand_variant_dofs,
+        )
+        return objective, minimizer
+
     def _minimizer_for(
         self,
         pose_stack: PoseStack,
@@ -2027,29 +2279,21 @@ class GridBackend(ScoringBackend):
         kin_dtype: torch.dtype,
         objective: _LightweightGridObjective,
     ) -> "_PopulationMinimizer":
-        """The (cached) candidate-batched minimizer of this population layout.
-
-        A captured graph reads kinematics and per-pose scoring tables by address.
-        The tables are rewritten in place each generation, so the graph stays
-        valid as long as the kinematic layout it was captured on is unchanged;
-        metal variants that differ only in their bonds leave it unchanged.
-        """
-        key = (
-            docking_dofs.ligand_block,
-            docking_dofs.sidechain_blocks,
-            pose_stack.n_poses,
-            kin_dtype,
-            id(pose_stack.packed_block_types),
-            # A rendered metal module's tensors are captured by address, so a
-            # graph cannot be reused across a re-render.
-            self._metal_render,
-        )
-        key += self._captured_table_addresses()
+        """The (cached) candidate-batched minimizer of this population layout."""
+        key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
         layout = _kinematic_layout(objective)
         cached = self._minimizers.get(key)
         if cached is not None and _same_tensors(cached[0], layout):
             return cached[1]
         self._minimizers.clear()
         minimizer = _PopulationMinimizer(self, pose_stack, docking_dofs, kin_dtype)
-        self._minimizers[key] = (layout, minimizer)
+        key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
+        self._minimizers[key] = (
+            layout,
+            minimizer,
+            objective,
+            _pose_topo_refs(pose_stack),
+            _docking_dofs_sig(docking_dofs),
+            self.ligand_variant_dofs,
+        )
         return minimizer
