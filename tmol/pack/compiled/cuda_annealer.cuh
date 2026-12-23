@@ -250,6 +250,24 @@ struct StridedOffsetIterator {
   operator+(difference_type n) const {
     return {stride, offset + static_cast<int>(n)};
   }
+  __host__ __device__ __forceinline__ StridedOffsetIterator& operator+=(
+      difference_type n) {
+    offset += static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ StridedOffsetIterator
+  operator-(difference_type n) const {
+    return {stride, offset - static_cast<int>(n)};
+  }
+  __host__ __device__ __forceinline__ StridedOffsetIterator& operator-=(
+      difference_type n) {
+    offset -= static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ difference_type
+  operator-(const StridedOffsetIterator& other) const {
+    return static_cast<difference_type>(offset - other.offset);
+  }
 };
 
 template <typename KeyT>

@@ -516,6 +516,24 @@ struct SegmentEndIterator {
   operator+(difference_type n) const {
     return {starts, n_segs, count, offset + static_cast<int>(n)};
   }
+  __host__ __device__ __forceinline__ SegmentEndIterator& operator+=(
+      difference_type n) {
+    offset += static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator
+  operator-(difference_type n) const {
+    return {starts, n_segs, count, offset - static_cast<int>(n)};
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator& operator-=(
+      difference_type n) {
+    offset -= static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ difference_type
+  operator-(const SegmentEndIterator& other) const {
+    return static_cast<difference_type>(offset - other.offset);
+  }
 };
 
 template <typename T>
@@ -543,6 +561,24 @@ struct WrapOptionalIterator {
   __host__ __device__ __forceinline__ WrapOptionalIterator
   operator+(difference_type n) const {
     return {ptr + n};
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator& operator+=(
+      difference_type n) {
+    ptr += n;
+    return *this;
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator
+  operator-(difference_type n) const {
+    return {ptr - n};
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator& operator-=(
+      difference_type n) {
+    ptr -= n;
+    return *this;
+  }
+  __host__ __device__ __forceinline__ difference_type
+  operator-(const WrapOptionalIterator& other) const {
+    return ptr - other.ptr;
   }
 };
 
