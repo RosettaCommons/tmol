@@ -120,16 +120,16 @@ def covalent_bonds_from_biotite(
     )
     found = []
     disulfides = []
-    for atom1, atom2, order in array.bonds.as_array():
-        # A metal's bonds are retyped COORDINATION upstream. They are not
-        # covalent attachments, and declaring one asks for a residue type that
-        # describes an ion bonded through a named connection. The sibling scan
-        # below skips them for the same reason.
-        if order == biotite.structure.BondType.COORDINATION:
-            continue
+    bonds = array.bonds.as_array()
+    if len(bonds):
+        cross = (bonds[:, 2] != biotite.structure.BondType.COORDINATION) & (
+            atom_res_inds[bonds[:, 0]] != atom_res_inds[bonds[:, 1]]
+        )
+        cross_pairs = bonds[cross, :2].tolist()
+    else:
+        cross_pairs = []
+    for atom1, atom2 in cross_pairs:
         res1, res2 = int(atom_res_inds[atom1]), int(atom_res_inds[atom2])
-        if res1 == res2:
-            continue
         canonical1 = int(atom_canonical_ind[atom1])
         canonical2 = int(atom_canonical_ind[atom2])
         if canonical1 < 0 or canonical2 < 0:

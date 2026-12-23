@@ -97,23 +97,28 @@ def annotate_methyl_source_equivalence(structure):
     if _SOURCE_EQUIVALENT in structure.get_annotation_categories():
         return structure
     structure = structure.copy()
-    allowed = np.zeros(structure.array_length(), dtype=bool)
+    n_atoms = structure.array_length()
+    allowed = np.zeros(n_atoms, dtype=bool)
+    res_names = structure.res_name
+    if not np.any((res_names == "VAL") | (res_names == "LEU")):
+        structure.set_annotation(_SOURCE_EQUIVALENT, allowed)
+        return structure
     categories = structure.get_annotation_categories()
-    adjacency = None
-    orders = {}
+    all_bonds = None
+    all_types = None
     if structure.bonds is not None:
-        adjacency = [set() for _ in range(structure.array_length())]
-        for a, b, order in structure.bonds.as_array():
-            a, b = int(a), int(b)
-            adjacency[a].add(b)
-            adjacency[b].add(a)
-            orders[frozenset((a, b))] = int(order)
+        all_bonds, all_types = structure.bonds.get_all_bonds()
+        all_bonds = all_bonds.tolist()
+        all_types = all_types.tolist()
+    res_name_list = res_names.tolist()
+    atom_name_list = structure.atom_name.tolist()
+    elem_list = [str(e).upper() for e in structure.element]
     starts = struc.get_residue_starts(structure, add_exclusive_stop=True)
     for start, stop in zip(starts[:-1], starts[1:]):
-        residue = str(structure.res_name[start])
+        residue = res_name_list[start]
         if residue not in _DEFINITIONS:
             continue
-        ids = {str(structure.atom_name[i]): i for i in range(start, stop)}
+        ids = {atom_name_list[i]: i for i in range(start, stop)}
         names = _DEFINITIONS[residue]
         if len(ids) != stop - start or any(n not in ids for n in names[:4]):
             continue
@@ -121,12 +126,10 @@ def annotate_methyl_source_equivalence(structure):
             np.any(structure.get_annotation(k)[start:stop] != 0)
             for k in ("isotope", "isotope_number", "mass_number")
             if k in categories
-        ) or np.any(np.isin(structure.element[start:stop], ["D", "T"])):
+        ) or any(elem_list[i] in ("D", "T") for i in range(start, stop)):
             continue
         center, inward, left, right = (ids[n] for n in names[:4])
-        if any(
-            structure.element[i].upper() != "C" for i in (center, inward, left, right)
-        ):
+        if any(elem_list[i] != "C" for i in (center, inward, left, right)):
             continue
         valid = True
         for atom, heavy, nh in (
@@ -134,20 +137,27 @@ def annotate_methyl_source_equivalence(structure):
             (left, {center}, 3),
             (right, {center}, 3),
         ):
-            if adjacency is None:
-                neighbors = set()
+            if all_bonds is None:
                 hydrogens = set()
             else:
-                neighbors = adjacency[atom]
-                hydrogens = {
-                    i for i in neighbors if structure.element[i].upper() == "H"
-                }
+                row_nbs = all_bonds[atom]
+                row_types = all_types[atom]
+                neighbors = set()
+                hydrogens = set()
+                for nb, order in zip(row_nbs, row_types):
+                    if nb < 0:
+                        continue
+                    neighbors.add(nb)
+                    if elem_list[nb] == "H":
+                        hydrogens.add(nb)
+                    if order != 1:
+                        valid = False
                 if neighbors - hydrogens != heavy or len(hydrogens) not in (0, nh):
                     valid = False
-                if any(adjacency[i] != {atom} for i in hydrogens):
-                    valid = False
-                if any(orders[frozenset((atom, i))] != 1 for i in neighbors):
-                    valid = False
+                for h_idx in hydrogens:
+                    h_nbs = [nb for nb in all_bonds[h_idx] if nb >= 0]
+                    if h_nbs != [atom]:
+                        valid = False
             for k in ("charge", "formal_charge"):
                 if k in categories and np.any(
                     structure.get_annotation(k)[[atom, *hydrogens]] != 0

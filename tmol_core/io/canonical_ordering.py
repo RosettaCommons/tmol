@@ -8,6 +8,9 @@ import numpy
 
 from tmol_core.chemical import _l_base_name
 from tmol_core.chemical.patching import PatchedChemicalDatabase
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+_CANONICAL_ORDERING_CACHE = WeakIdentityLRU(capacity=32)
 
 
 def only_coordinates_a_metal(restype) -> bool:
@@ -291,6 +294,14 @@ class CanonicalOrdering:
     def from_chemdb(  # noqa: C901
         cls, chemdb: PatchedChemicalDatabase
     ) -> "CanonicalOrdering":
+        return _CANONICAL_ORDERING_CACHE.get_or_create(
+            chemdb, (cls,), lambda: cls._build_from_chemdb(chemdb)
+        )
+
+    @classmethod
+    def _build_from_chemdb(  # noqa: C901
+        cls, chemdb: PatchedChemicalDatabase
+    ) -> "CanonicalOrdering":
         restypes = ordered_set(rt.io_equiv_class for rt in chemdb.residues)
         ordered_restypes = restypes.ordered_vals
 
@@ -468,11 +479,12 @@ class CanonicalOrdering:
         """
         down = [-1] * len(restype_name3s)
         up = [-1] * len(restype_name3s)
+        equiv_to_ind = {name: i for i, name in enumerate(restype_name3s)}
         for restype in chemdb.residues:
             equiv = restype.io_equiv_class
-            if equiv not in restype_name3s:
+            equiv_ind = equiv_to_ind.get(equiv)
+            if equiv_ind is None:
                 continue
-            equiv_ind = restype_name3s.index(equiv)
             atom_inds = restypes_atom_index_mapping[equiv]
             for conn in restype.connections:
                 target = (

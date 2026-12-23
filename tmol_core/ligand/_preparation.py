@@ -9,6 +9,8 @@ from tmol_core.chemical.default import default_patched_chemical_database
 import hashlib
 import itertools
 import logging
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Optional
@@ -1006,6 +1008,64 @@ def _missing_cif_heavy_atom_names(
     return cif_heavy_names - restype_heavy
 
 
+_LIGAND_PREP_CACHE_MAXSIZE = 128
+_LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
+_LIGAND_PREP_CACHE_LOCK = threading.RLock()
+
+
+def _ligand_prep_cache_key(
+    smiles: str,
+    ligand_info: NonStandardResidueInfo,
+    *,
+    ph: float,
+    protonate: bool,
+    seed: int,
+    geometry: str,
+    assign_ring_chis: bool,
+    generate_heavy_chi_samples: bool,
+    input_hydrogen_names: bool,
+    execution,
+) -> tuple:
+    array = ligand_info.atom_array
+    coords_key = (
+        (array.coord.dtype.str, array.coord.shape, array.coord.tobytes())
+        if geometry == "keep"
+        else None
+    )
+    bonds_key = None if array.bonds is None else array.bonds.as_array().tobytes()
+    template = getattr(array, "_custom_ccd_registry", {}).get(ligand_info.res_name)
+    frame_excluded: tuple[str, ...] = ()
+    if (
+        template is not None
+        and "is_leaving_atom" in template.get_annotation_categories()
+    ):
+        frame_excluded = tuple(
+            sorted(str(name) for name in template.atom_name[template.is_leaving_atom])
+        )
+    return (
+        smiles,
+        ligand_info.res_name,
+        ligand_info.atom_names,
+        ligand_info.elements,
+        float(ph),
+        bool(protonate),
+        int(seed),
+        geometry,
+        coords_key,
+        bonds_key,
+        frame_excluded,
+        bool(assign_ring_chis),
+        bool(generate_heavy_chi_samples),
+        bool(input_hydrogen_names),
+        execution,
+    )
+
+
+def _clear_ligand_prep_cache() -> None:
+    with _LIGAND_PREP_CACHE_LOCK:
+        _LIGAND_PREP_CACHE.clear()
+
+
 def _prepare_ligand_via_smiles(
     ligand_info: NonStandardResidueInfo,
     *,
@@ -1059,6 +1119,33 @@ def _prepare_ligand_via_smiles(
         keep_hydrogens=not protonate and not ligand_info.covalently_linked,
     )
 
+    cache_key: tuple | None = None
+    if seed is not None:
+        from tmol_core.ligand.execution import current_conformer_execution
+
+        execution = (
+            current_conformer_execution()
+            if conformer_execution is None
+            else conformer_execution
+        )
+        cache_key = _ligand_prep_cache_key(
+            smiles,
+            ligand_info,
+            ph=ph,
+            protonate=protonate,
+            seed=seed,
+            geometry=geometry,
+            assign_ring_chis=assign_ring_chis,
+            generate_heavy_chi_samples=generate_heavy_chi_samples,
+            input_hydrogen_names=input_hydrogen_names,
+            execution=execution,
+        )
+        with _LIGAND_PREP_CACHE_LOCK:
+            cached = _LIGAND_PREP_CACHE.get(cache_key)
+            if cached is not None:
+                _LIGAND_PREP_CACHE.move_to_end(cache_key)
+                return cached
+
     try:
         smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
             smiles,
@@ -1090,6 +1177,12 @@ def _prepare_ligand_via_smiles(
             "source heavy-atom names: "
             f"{', '.join(missing_heavy_names)}"
         )
+    if cache_key is not None:
+        with _LIGAND_PREP_CACHE_LOCK:
+            _LIGAND_PREP_CACHE[cache_key] = prep
+            _LIGAND_PREP_CACHE.move_to_end(cache_key)
+            while len(_LIGAND_PREP_CACHE) > _LIGAND_PREP_CACHE_MAXSIZE:
+                _LIGAND_PREP_CACHE.popitem(last=False)
     return prep
 
 

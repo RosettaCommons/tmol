@@ -38,6 +38,7 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._functional import _validate_args
 from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
+from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.io import extended as _extended
 from tmol_core.io import structure_context as _structure_context
 from tmol_core.io import structure_io as _structure_io_shared
@@ -626,14 +627,9 @@ def build_context_from_atom_array(
     if prepared.use_default_context:
         return _default_pose_build_context_for(prepared.structure, device)
     db = prepared.parameter_database
-    if prepare_ligands:
-        co = prepared.canonical_ordering
-        rts = _restype_set_sharing_default(db.chemical)
-        pbt = PackedBlockTypes.from_restype_list(
-            rts.chem_db, rts, rts.residue_types, device=device
-        )
-    else:
-        co, rts, pbt = _derived_types_for_param_db(db, device)
+    co, rts, pbt = _derived_types_for_param_db(
+        db, device, canonical_ordering=prepared.canonical_ordering
+    )
     return PoseBuildContext(
         canonical_ordering=co,
         packed_block_types=pbt,
@@ -1110,15 +1106,33 @@ def _default_pose_build_context(
     )
 
 
+_DERIVED_TYPES_CACHE = WeakIdentityLRU(capacity=16)
+
+
 def _derived_types_for_param_db(
-    param_db: ParameterDatabase, device: torch.device
+    param_db: ParameterDatabase,
+    device: torch.device,
+    *,
+    canonical_ordering: CanonicalOrdering | None = None,
 ) -> tuple[CanonicalOrdering, ResidueTypeSet, PackedBlockTypes]:
-    co = CanonicalOrdering.from_chemdb(param_db.chemical)
-    rts = _restype_set_sharing_default(param_db.chemical)
-    pbt = PackedBlockTypes.from_restype_list(
-        rts.chem_db, rts, rts.residue_types, device=device
+    def _build():
+        co = (
+            CanonicalOrdering.from_chemdb(param_db.chemical)
+            if canonical_ordering is None
+            else canonical_ordering
+        )
+        rts = _restype_set_sharing_default(param_db.chemical)
+        pbt = PackedBlockTypes.from_restype_list(
+            rts.chem_db, rts, rts.residue_types, device=device
+        )
+        return co, rts, pbt
+
+    co, rts, template_pbt = _DERIVED_TYPES_CACHE.get_or_create(
+        param_db, (device,), _build
     )
-    return co, rts, pbt
+    # Return a shallow copy of the pristine template so per-pose score-term
+    # annotations attached to PackedBlockTypes never leak across poses.
+    return co, rts, copy.copy(template_pbt)
 
 
 @_validate_args

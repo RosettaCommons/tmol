@@ -56,7 +56,8 @@ def _validate_connection_hydrogens(structure, database):
     )
     if template.bonds is None:
         return
-    is_h = np.isin(np.char.upper(template.element.astype(str)), ("H", "D"))
+    elems = template.element
+    is_h = (elems == "H") | (elems == "D") | (elems == "h") | (elems == "d")
     if not is_h.any():
         return
     capacities = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
@@ -167,50 +168,64 @@ def _with_stated_termini(structure, database, co=None):
     bonds = template.bonds
     if bonds is None:
         bonds = _inferred_residue_bonds(template)
-    bound = (bonds.get_all_bonds()[0] >= 0).any(axis=1)
+    all_bonds, all_bond_types = bonds.get_all_bonds()
+    bound = (all_bonds >= 0).any(axis=1)
     flags = np.zeros(len(template), dtype=np.uint8)
-    resolved = np.isfinite(template.coord).all(axis=-1)
+    resolved = np.isfinite(template.coord).all(axis=-1).tolist()
     added_bonds = []
-    inferred = (
-        _inferred_residue_bonds(template)
-        if np.any(~bound & np.isin(template.element, ("H", "D")))
-        else bonds
+    elem_list = [str(e).upper() for e in template.element]
+    res_names = template.res_name.tolist()
+    atom_names = template.atom_name.tolist()
+    is_h_elem = np.fromiter(
+        (e in ("H", "D") for e in elem_list), dtype=bool, count=len(elem_list)
     )
+    inferred_bonds = (
+        _inferred_residue_bonds(template).get_all_bonds()[0]
+        if np.any(~bound & is_h_elem)
+        else all_bonds
+    )
+    bound_list = bound.tolist()
+    metal_set = frozenset(METAL_ELEMENTS)
+    noncovalent_set = frozenset(_NONCOVALENT_NEIGHBORS)
+    coord_type = int(struc.BondType.COORDINATION)
+    all_bonds_list = all_bonds.tolist()
+    all_types_list = all_bond_types.tolist()
+    inferred_list = inferred_bonds.tolist() if inferred_bonds is not all_bonds else all_bonds_list
+
     for begin, end in zip(bounds[:-1], bounds[1:]):
-        name = template.res_name[begin]
-        component = residue_aliases.get(name, name)
-        atoms = {str(template.atom_name[i]): i for i in range(begin, end)}
+        res_name = res_names[begin]
+        component = residue_aliases.get(res_name, res_name)
+        atoms = {atom_names[i]: i for i in range(begin, end)}
         stated = 0
         valid_parents = {
             i
             for n, i in atoms.items()
-            if template.element[i].upper() in elements.get((component, n), ())
+            if elem_list[i] in elements.get((component, n), ())
         }
         for name, index in atoms.items():
             candidates = parents.get((component, name), ())
-            kind = template.element[index].upper()
-            kind = "H" if kind == "D" else kind
+            raw_kind = elem_list[index]
+            kind = "H" if raw_kind == "D" else raw_kind
             terminal = terminal_atoms.get((component, name), 0)
             if kind not in elements.get((component, name), ()) or (
-                not terminal and not (kind == "H" and not bound[index])
+                not terminal and not (kind == "H" and not bound_list[index])
             ):
                 continue
             expected = {atoms[n] for n in candidates if n in atoms} & valid_parents
-            neighbors, bond_types = bonds.get_bonds(index)
-            covalent = (bond_types != struc.BondType.COORDINATION) & ~np.isin(
-                template.element[neighbors], list(METAL_ELEMENTS)
-            )
-            neighbors = neighbors[covalent]
-            if kind == "H" and not bound[index]:
-                neighbors = inferred.get_bonds(index)[0]
-                if not len(neighbors) and len(candidates) == 1:
+            if kind == "H" and not bound_list[index]:
+                neighbors = [nb for nb in inferred_list[index] if nb >= 0]
+                if not neighbors and len(candidates) == 1:
                     neighbors = list(expected)
                 if len(neighbors) == 1 and neighbors[0] in valid_parents:
                     added_bonds.append((index, neighbors[0], struc.BondType.SINGLE))
-            if kind != "H":
+            else:
                 neighbors = [
-                    n for n in neighbors if template.element[n] not in ("H", "D")
+                    nb
+                    for nb, bt in zip(all_bonds_list[index], all_types_list[index])
+                    if nb >= 0 and bt != coord_type and elem_list[nb] not in metal_set
                 ]
+            if kind != "H":
+                neighbors = [n for n in neighbors if elem_list[n] not in ("H", "D")]
             if resolved[index] and set(neighbors) <= expected:
                 stated |= terminal
         flags[begin:end] = stated
@@ -218,12 +233,13 @@ def _with_stated_termini(structure, database, co=None):
             parent = atoms.get(ports.get((component, side)))
             if not stated & side or parent is None:
                 continue
-            neighbors, kinds = bonds.get_bonds(parent)
-            for neighbor, kind in zip(neighbors, kinds):
+            for neighbor, kind in zip(all_bonds_list[parent], all_types_list[parent]):
+                if neighbor < 0:
+                    continue
                 if (
                     not begin <= neighbor < end
-                    and kind != struc.BondType.COORDINATION
-                    and template.element[neighbor].upper() not in _NONCOVALENT_NEIGHBORS
+                    and kind != coord_type
+                    and elem_list[neighbor] not in noncovalent_set
                 ):
                     raise ValueError(
                         "Stated terminus conflicts with a covalent connection: "
