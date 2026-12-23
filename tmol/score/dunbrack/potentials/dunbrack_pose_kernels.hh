@@ -263,16 +263,37 @@ void dunbrack_pose(
       }
     }
 
-    // Assignment and lookup share a thread. No global scratch is needed.
-    Int rotameric_assignment, semirotameric_assignment;
-    classify_rotamer_for_block<2>(
-        dihedral_values[rotamer_index],
-        block_n_rotameric_chi[block_type_index],
-        block_rotamer_index_to_table_index[block_type_index],
-        rotameric_rotind2tableind,
-        semirotameric_rotind2tableind,
-        rotameric_assignment,
-        semirotameric_assignment);
+    // Phi and psi precede the rotameric chis. Only a well decision near
+    // a boundary needs more precision than the table interpolation.
+    int rot_ind = 0;
+    auto const angles = dihedral_values[rotamer_index];
+    int const n_chi = block_n_rotameric_chi[block_type_index];
+    for (int i = 2; i < 2 + n_chi; ++i) {
+      Real const chi = angles[i];
+      int bin = rotamer_bin(chi);
+      if constexpr (std::is_same_v<Real, float>) {
+        using tmol::portable::math::abs;
+        Real const angle = abs(chi);
+        if (angle < 1e-5f || abs(angle - Real(chi_boundary)) < 1e-5f) {
+          auto const inds = dihedral_atom_inds[rotamer_index][i];
+          if (inds[0] >= 0) {
+            auto point = [&](int i) {
+              auto const v = rot_coords[inds[i]];
+              return Vec<double, 3>{v[0], v[1], v[2]};
+            };
+            bin = rotamer_bin(
+                dihedral_angle<double>::V(
+                    point(0), point(1), point(2), point(3)));
+          }
+        }
+      }
+      rot_ind = 3 * rot_ind + bin;
+    }
+
+    int const table =
+        block_rotamer_index_to_table_index[block_type_index] + rot_ind;
+    auto const rotameric_assignment = rotameric_rotind2tableind[table];
+    auto const semirotameric_assignment = semirotameric_rotind2tableind[table];
 
     auto const dterm = calc_derivs ? dterm_dtor_xyz[rotamer_index]
                                    : TensorAccessor<CoordQuad<Real>, 1, D>();
