@@ -65,6 +65,7 @@ Tensor lbfgs_update(
     double c1,
     double atol,
     int64_t patience) {
+  TORCH_CHECK(s_hist.size(1) <= MAX_HISTORY, "L-BFGS history is too long");
   TMOL_DISPATCH_FLOATING_DEVICE(
       x.options(), "lbfgs_update", ([&] {
         using Real = scalar_t;
