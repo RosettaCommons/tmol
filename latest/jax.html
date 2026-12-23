@@ -540,7 +540,14 @@ refresh the tables separately.</p>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code> overrides the tables in the wheel. After switching
-branches or editing the database, rerun the export and restart Python.
+branches or editing the database, compare the override with a fresh export.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>check-export<span class="w"> </span>--outdir<span class="w"> </span><span class="s2">"</span><span class="nv">$TMOL_JAX_DATABASE</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p>The check lists files that differ byte for byte and leaves your tables intact.
+To pick up changes, rerun the export, restart Python and rebuild any saved
+plans or stores that should use the new parameters. You can keep a custom
+override even when it differs.
 To use the installed wheel’s tables again, run <code class="docutils literal notranslate"><span class="pre">unset</span> <span class="pre">TMOL_JAX_DATABASE</span></code>
 before starting Python outside the checkout.</p>
 </section>

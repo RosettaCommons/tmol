@@ -1054,6 +1054,7 @@
         <span class="n">typing_state</span><span class="o">=</span><span class="n">typing_state</span><span class="p">,</span>
         <span class="n">assign_ring_chis</span><span class="o">=</span><span class="n">assign_ring_chis</span><span class="p">,</span>
         <span class="n">generate_heavy_chi_samples</span><span class="o">=</span><span class="n">generate_heavy_chi_samples</span><span class="p">,</span>
+        <span class="n">protonation</span><span class="o">=</span><span class="n">ligand_info</span><span class="o">.</span><span class="n">protonation</span><span class="p">,</span>
         <span class="n">original_single_bonds</span><span class="o">=</span><span class="n">ligand_info</span><span class="o">.</span><span class="n">original_single_bonds</span><span class="p">,</span>
         <span class="n">frame_excluded_atoms</span><span class="o">=</span><span class="n">frame_excluded</span><span class="p">,</span>
     <span class="p">)</span>
@@ -3160,8 +3161,8 @@
         <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"keep"</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s1">'mode="keep" requires explicit hydrogens and authoritative partial '</span>
-                <span class="s1">'charges. Use mode="auto" to generate them. To retain input '</span>
-                <span class="s1">'coordinates, also set geometry="keep".'</span>
+                <span class="s1">'charges that sum to zero or the formal charge. Use mode="auto" to '</span>
+                <span class="s1">'generate them. To retain input coordinates, set geometry="keep".'</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"regenerate"</span><span class="p">:</span>
             <span class="n">lig</span> <span class="o">=</span> <span class="n">_without_oxyacid_overprotonation</span><span class="p">(</span><span class="n">lig</span><span class="p">)</span>

@@ -601,6 +601,7 @@ your own mmCIF containing a nonstandard polymer:</p>
 <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="s2">"modified_polymer.cif"</span><span class="p">)</span>
 <span class="n">pose</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">ligand_seed</span><span class="o">=</span><span class="mi">17</span><span class="p">,</span> <span class="n">packer_seed</span><span class="o">=</span><span class="mi">19</span><span class="p">,</span>
     <span class="n">ligand_params_output</span><span class="o">=</span><span class="s2">"modified.tmol"</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>
@@ -650,15 +651,15 @@ atom index, using MMFF94 and warning when it falls back to EEM.</p>
 <code class="docutils literal notranslate"><span class="pre">mode</span></code> selects the protonation state and partial charges.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">mode=&quot;auto&quot;</span></code> (default): preserve complete inputs with explicit hydrogens
-and finite partial charges from a supported charge model; otherwise run
-the preparation pipeline.</p></li>
+and finite partial charges from a supported charge model. The total must
+match the formal charge or zero (for neutralized models) within 0.001.
+Otherwise TMol regenerates the charges and protonation state.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">mode=&quot;keep&quot;</span></code>: require prepared input and preserve its protonation and charges.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">mode=&quot;regenerate&quot;</span></code>: always run pH-dependent preparation, including for
 neutralized phosphate inputs with explicit hydrogens and valid partial charges.</p></li>
 </ul>
-<p>Check the net charge and protonation state before reusing input charges.
-The reader can accept partial charges that do not sum to the formal charge.
-A MOL2 charge-model label alone does not establish the intended protonation pH.</p>
+<p>Check that the supplied protonation state matches your target pH. The MOL2
+charge model alone cannot establish it.</p>
 <section id="choose-a-reference-for-minimization">
 <h3>Choose a reference for minimization<a class="headerlink" href="#choose-a-reference-for-minimization" title="Link to this heading">#</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">geometry</span></code> independently selects the reference for equilibrium bond lengths,
@@ -803,7 +804,11 @@ set, and packed block types for every structure.</p>
 <p>The first argument is the SMILES string. The second is the output path
 without the <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> extension. The default residue name is <code class="docutils literal notranslate"><span class="pre">L_1</span></code>. Use
 <code class="docutils literal notranslate"><span class="pre">--res-name</span></code> to match your structure and <code class="docutils literal notranslate"><span class="pre">--seed</span></code> for a reproducible conformer.
-See <code class="docutils literal notranslate"><span class="pre">--help</span></code> for <code class="docutils literal notranslate"><span class="pre">--ph</span></code>, <code class="docutils literal notranslate"><span class="pre">--no-protonate</span></code> and <code class="docutils literal notranslate"><span class="pre">--heavy-chi-samples</span></code>.</p>
+Use <code class="docutils literal notranslate"><span class="pre">--ph</span></code> to set the target pH or <code class="docutils literal notranslate"><span class="pre">--no-protonate</span></code> to keep the input state.</p>
+<p>For SMILES, <code class="docutils literal notranslate"><span class="pre">properties.protonation.pH</span></code> records the requested pH, even when
+skipped. The <code class="docutils literal notranslate"><span class="pre">method</span></code> field records whether TMol called <code class="docutils literal notranslate"><span class="pre">dimorphite</span></code> or kept
+the <code class="docutils literal notranslate"><span class="pre">input</span></code> state. Older files can omit this field. The <code class="docutils literal notranslate"><span class="pre">protonation_state</span></code>
+label groups residues for packing. Use the atom charges for net charge.</p>
 <p><code class="docutils literal notranslate"><span class="pre">.tmol</span></code> is TMol’s YAML parameter format. Its optional <code class="docutils literal notranslate"><span class="pre">chemical</span></code>, <code class="docutils literal notranslate"><span class="pre">elec</span></code>, and
 <code class="docutils literal notranslate"><span class="pre">cartbonded</span></code> sections must be mappings or <code class="docutils literal notranslate"><span class="pre">null</span></code>; omitted and <code class="docutils literal notranslate"><span class="pre">null</span></code> sections
 mean no entries. Record sections such as <code class="docutils literal notranslate"><span class="pre">chemical.residues</span></code> and

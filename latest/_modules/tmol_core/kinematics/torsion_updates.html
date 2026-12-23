@@ -600,9 +600,17 @@
 <span class="w">    </span><span class="sd">"""Return a new pose stack with the requested torsions set.</span>
 
 <span class="sd">    The fold forest determines which side of each bond moves. Supply angles</span>
-<span class="sd">    in degrees by default, or pass ``degrees=False`` for radians.</span>
+<span class="sd">    in degrees by default, or pass ``degrees=False`` for radians. Assign each</span>
+<span class="sd">    torsion at most once per pose and block.</span>
 <span class="sd">    """</span>
     <span class="n">requests</span> <span class="o">=</span> <span class="n">_torsion_requests</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">poses</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">names</span><span class="p">)</span>
+    <span class="c1"># Match negative indices to their positive aliases after bounds checking.</span>
+    <span class="n">keys</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="o">%</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">b</span><span class="p">)</span> <span class="o">%</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">requests</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">requests</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"duplicate torsion assignment for the same pose and block"</span><span class="p">)</span>
     <span class="n">targets</span> <span class="o">=</span> <span class="n">torsion_targets</span><span class="p">(</span><span class="n">requests</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">degrees</span><span class="p">)</span>
     <span class="n">current</span> <span class="o">=</span> <span class="n">_measure_torsions</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">requests</span><span class="p">,</span> <span class="n">degrees</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
     <span class="n">deltas</span> <span class="o">=</span> <span class="n">torsion_deltas</span><span class="p">(</span><span class="n">requests</span><span class="p">,</span> <span class="n">targets</span><span class="p">,</span> <span class="n">current</span><span class="p">)</span>

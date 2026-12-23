@@ -504,6 +504,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">rdkit</span><span class="w"> </span><span class="kn">import</span> <span class="n">Chem</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">rdkit.Chem</span><span class="w"> </span><span class="kn">import</span> <span class="n">RWMol</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ProtonationProperties</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._input_repair</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_fit_missing_coordinates</span><span class="p">,</span>
@@ -569,6 +570,7 @@
 <span class="sd">            (Dimorphite-DL). False preserves the explicit hydrogens from the</span>
 <span class="sd">            input (mol2); paired with ``partial_charges`` on the mol2 /</span>
 <span class="sd">            SMILES-via-mol2 path.</span>
+<span class="sd">        protonation: Requested pH and method for a SMILES-derived molecule.</span>
 <span class="sd">        original_single_bonds: Optional set of ``frozenset({name_a, name_b})``</span>
 <span class="sd">            pairs that the source mol2 records as literal single (order ``'1'``)</span>
 <span class="sd">            bonds, keyed by disambiguated atom name. ``_build_chi_topology`` uses</span>
@@ -586,6 +588,7 @@
     <span class="n">covalently_linked</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">partial_charges</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">protonate</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">protonation</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ProtonationProperties</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">original_single_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">str</span><span class="p">]]]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span>
         <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span>
     <span class="p">)</span>
@@ -874,6 +877,9 @@
     <span class="p">)</span>
 
 
+<span class="n">_MOL2_CHARGE_TOLERANCE</span> <span class="o">=</span> <span class="mf">1e-3</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_charge_model_is_authoritative</span><span class="p">(</span><span class="n">model</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Recognized prepared charges; unknown and population-analysis models regenerate."""</span>
     <span class="k">return</span> <span class="n">model</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span><span class="o">.</span><span class="n">removesuffix</span><span class="p">(</span><span class="s2">"_CHARGES"</span><span class="p">)</span> <span class="ow">in</span> <span class="p">{</span>
@@ -1019,7 +1025,7 @@
         <span class="c1"># PoseBusters 6T88: Kekule bonds state the tautomer a heavy-atom file implies</span>
         <span class="n">mol</span><span class="o">.</span><span class="n">SetProp</span><span class="p">(</span><span class="n">_SOURCE_KEKULE_PROP</span><span class="p">,</span> <span class="s2">"1"</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">_nonstandard_residue_info_from_mol2_mol</span><span class="p">(</span>
-        <span class="n">mol</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="n">res_name</span><span class="p">,</span> <span class="n">source</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">sdf_path</span><span class="p">)</span>
+        <span class="n">mol</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">res_name</span><span class="p">,</span> <span class="n">source</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">sdf_path</span><span class="p">)</span>
     <span class="p">)</span>
 
 
@@ -1112,7 +1118,7 @@
         <span class="n">total</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span>
             <span class="n">atom</span><span class="o">.</span><span class="n">GetDoubleProp</span><span class="p">(</span><span class="s2">"_TriposPartialCharge"</span><span class="p">)</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">total</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">total</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mf">1e-3</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">total</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">total</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="n">_MOL2_CHARGE_TOLERANCE</span><span class="p">:</span>
             <span class="n">prepared_net</span> <span class="o">=</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">)</span>
             <span class="c1"># A metal's whole-number partial charge is its formal charge.</span>
             <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">():</span>
@@ -1122,7 +1128,7 @@
                     <span class="ow">and</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetSymbol</span><span class="p">()</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="ow">in</span> <span class="n">METAL_ELEMENTS</span>
                     <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">q</span><span class="p">)</span>
                     <span class="ow">and</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span>
-                    <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">q</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mf">1e-3</span>
+                    <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">q</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="n">_MOL2_CHARGE_TOLERANCE</span>
                 <span class="p">):</span>
                     <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">))</span>
                     <span class="n">declared_charges</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()]</span> <span class="o">=</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">)</span>
@@ -1149,7 +1155,7 @@
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">_nonstandard_residue_info_from_mol2_mol</span><span class="p">(</span>
         <span class="n">mol</span><span class="p">,</span>
-        <span class="n">charge_model</span><span class="p">,</span>
+        <span class="n">prepared_net</span><span class="p">,</span>
         <span class="n">res_name</span><span class="p">,</span>
         <span class="n">source</span><span class="o">=</span><span class="s2">"&lt;mol2 block&gt;"</span><span class="p">,</span>
         <span class="n">single_bond_ids</span><span class="o">=</span><span class="n">_mol2_single_bond_ids</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">),</span>
@@ -1158,7 +1164,7 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_nonstandard_residue_info_from_mol2_mol</span><span class="p">(</span>
     <span class="n">mol</span><span class="p">:</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">,</span>
-    <span class="n">charge_model</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+    <span class="n">prepared_net</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">res_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">source</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
@@ -1166,10 +1172,9 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NonStandardResidueInfo</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build ``NonStandardResidueInfo`` from an already-parsed mol2 RDKit mol.</span>
 
-<span class="sd">    Shared core of the file and in-memory-block mol2 entry points. ``charge_model``</span>
-<span class="sd">    is the TRIPOS ``charge_type`` (already parsed from the source) used to decide</span>
-<span class="sd">    whether the per-atom charges are authoritative; ``source`` labels the input in</span>
-<span class="sd">    error messages. ``single_bond_ids`` is the set of 1-based atom-row pairs</span>
+<span class="sd">    ``prepared_net`` is the rounded sum of complete, trusted partial charges,</span>
+<span class="sd">    or None when charges must be generated. ``source`` labels the input in error</span>
+<span class="sd">    messages. ``single_bond_ids`` is the set of 1-based atom-row pairs</span>
 <span class="sd">    the source records as literal single bonds (see :func:`_mol2_single_bond_ids`);</span>
 <span class="sd">    these are mapped to disambiguated atom names and stored as</span>
 <span class="sd">    ``original_single_bonds`` so the CHI classifier can honor the mol2 bond order.</span>
@@ -1188,7 +1193,6 @@
     <span class="n">coords</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n_atoms</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
     <span class="n">aromatic_flags</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
     <span class="n">source_subtypes</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">has_full_partial_charges</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">partial_charges</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
 
     <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">atom</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()):</span>
@@ -1205,8 +1209,6 @@
         <span class="n">aromatic_flags</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">subtype</span> <span class="o">==</span> <span class="s2">"ar"</span> <span class="ow">or</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetIsAromatic</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">HasProp</span><span class="p">(</span><span class="s2">"_TriposPartialCharge"</span><span class="p">):</span>
             <span class="n">partial_charges</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">GetProp</span><span class="p">(</span><span class="s2">"_TriposPartialCharge"</span><span class="p">))</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">has_full_partial_charges</span> <span class="o">=</span> <span class="kc">False</span>
 
     <span class="n">atom_array</span> <span class="o">=</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span><span class="p">(</span><span class="n">n_atoms</span><span class="p">)</span>
     <span class="n">atom_array</span><span class="o">.</span><span class="n">coord</span> <span class="o">=</span> <span class="n">coords</span>
@@ -1255,11 +1257,10 @@
         <span class="n">atom</span><span class="o">.</span><span class="n">GetNumImplicitHs</span><span class="p">()</span> <span class="ow">or</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetNumRadicalElectrons</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">complete</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span>
     <span class="p">)</span>
-    <span class="n">use_input_charges</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">has_full_partial_charges</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="n">missing_hydrogens</span>
-        <span class="ow">and</span> <span class="n">_charge_model_is_authoritative</span><span class="p">(</span><span class="n">charge_model</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">partial_charges</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+    <span class="c1"># Some prepared charge models intentionally neutralize charged species.</span>
+    <span class="n">use_input_charges</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">missing_hydrogens</span> <span class="ow">and</span> <span class="n">prepared_net</span> <span class="ow">in</span> <span class="p">(</span>
+        <span class="mi">0</span><span class="p">,</span>
+        <span class="n">Chem</span><span class="o">.</span><span class="n">GetFormalCharge</span><span class="p">(</span><span class="n">mol</span><span class="p">),</span>
     <span class="p">)</span>
     <span class="n">authoritative_q</span> <span class="o">=</span> <span class="n">partial_charges</span> <span class="k">if</span> <span class="n">use_input_charges</span> <span class="k">else</span> <span class="kc">None</span>
 
@@ -1380,6 +1381,12 @@
     <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
         <span class="n">info</span><span class="p">,</span>
         <span class="n">source_atom_order</span><span class="o">=</span><span class="n">source_order</span><span class="p">,</span>
+        <span class="n">protonation</span><span class="o">=</span><span class="n">ProtonationProperties</span><span class="p">(</span>
+            <span class="n">protonated_atoms</span><span class="o">=</span><span class="p">(),</span>
+            <span class="n">protonation_state</span><span class="o">=</span><span class="s2">"neutral"</span><span class="p">,</span>
+            <span class="n">pH</span><span class="o">=</span><span class="nb">float</span><span class="p">(</span><span class="n">ph</span><span class="p">),</span>
+            <span class="n">method</span><span class="o">=</span><span class="s2">"dimorphite"</span> <span class="k">if</span> <span class="n">protonate</span> <span class="k">else</span> <span class="s2">"input"</span><span class="p">,</span>
+        <span class="p">),</span>
         <span class="c1"># The mol2 text rounds charges to four decimals. Keep the computed</span>
         <span class="c1"># values so rounding error cannot accumulate over larger ligands.</span>
         <span class="n">partial_charges</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">,</span> <span class="n">generated</span><span class="o">.</span><span class="n">partial_charges</span><span class="p">)),</span>

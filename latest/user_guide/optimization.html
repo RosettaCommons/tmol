@@ -569,6 +569,10 @@ absolute gradient component over movable variables across the batch
 (<code class="docutils literal notranslate"><span class="pre">max_grad</span></code>), the requested <code class="docutils literal notranslate"><span class="pre">gradtol</span></code>, and counts of converged and stalled
 segments. With <code class="docutils literal notranslate"><span class="pre">fixed_iterations=True</span></code> or zero iterations, the optimizer
 skips convergence checks and reports <code class="docutils literal notranslate"><span class="pre">converged=unchecked</span></code>.</p>
+<p>A stalled segment failed to find a downhill step even after restarting
+with the steepest descent direction. This can happen when a step is too
+small to change the coordinates or energy at the current precision.
+Other poses in the batch can still converge.</p>
 <p>The default <code class="docutils literal notranslate"><span class="pre">gradtol=None</span></code> allows stopping on energy changes alone.
 To require a small gradient, set <code class="docutils literal notranslate"><span class="pre">gradtol</span></code> in <code class="docutils literal notranslate"><span class="pre">optimizer_kwargs</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">result</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span>

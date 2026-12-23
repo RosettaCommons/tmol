@@ -83,6 +83,15 @@ Bonded, torsional, and reference terms
 .. autoclass:: tmol.score.CartBondedEnergyTerm
    :show-inheritance:
 
+The Cartesian torsion terms (``cart_torsions``, ``cart_impropers``, and
+``cart_hxltorsions``) smoothly reduce the restraint when three consecutive
+atoms become nearly collinear. For each of the two planes, defined by vectors
+:math:`u` and :math:`v` from the middle atom, the restraint is unchanged when
+:math:`|u \times v| / \sqrt{|u|^2 + |v|^2}` is at least 0.05 angstrom.
+Below that threshold, the energy and its coordinate gradient approach zero
+as the plane loses its orientation. Other dihedral-based terms use their own
+potentials.
+
 .. autoclass:: tmol.score.GenBondedEnergyTerm
    :show-inheritance:
 

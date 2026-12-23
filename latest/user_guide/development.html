@@ -660,10 +660,9 @@ the slow checks omitted by default.</p>
 </section>
 <section id="containers">
 <h2>Containers<a class="headerlink" href="#containers" title="Link to this heading">#</a></h2>
-<p>Use a base image that meets the <a class="reference internal" href="#local-setup"><span class="std std-ref">build requirements</span></a>. These
-recipes install development dependencies. Inside the container, run the
-local setup commands from <code class="docutils literal notranslate"><span class="pre">/tmol_host</span></code> starting with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span></code>.
-This builds the matching <code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> from the mounted checkout.</p>
+<p>Both recipes use the PyTorch 2.15 CUDA 13.2 development image. They install
+the build and test dependencies, leaving TMol itself in your checkout.
+Run the commands for your container engine from the repository root.</p>
 <p>Docker:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>tmol-dev<span class="w"> </span>-f<span class="w"> </span>containers/docker/tmol-dev.Dockerfile<span class="w"> </span>.
 docker<span class="w"> </span>run<span class="w"> </span>--gpus<span class="w"> </span>all<span class="w"> </span>-it<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/tmol_host"</span><span class="w"> </span>--entrypoint<span class="w"> </span>bash<span class="w"> </span>tmol-dev
@@ -674,6 +673,17 @@ docker<span class="w"> </span>run<span class="w"> </span>--gpus<span class="w"> 
 apptainer<span class="w"> </span>shell<span class="w"> </span>--nv<span class="w"> </span>--bind<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/tmol_host"</span><span class="w"> </span>--pwd<span class="w"> </span>/tmol_host<span class="w"> </span>tmol-dev.sif
 </pre></div>
 </div>
+<p>Inside either container, use a writable environment that can see the image’s
+dependencies. In <code class="docutils literal notranslate"><span class="pre">/tmol_host</span></code>, run</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>venv<span class="w"> </span>--seed<span class="w"> </span>--system-site-packages<span class="w"> </span>--python<span class="w"> </span>/usr/bin/python<span class="w"> </span>build/container-venv
+<span class="nb">source</span><span class="w"> </span>build/container-venv/bin/activate
+python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>core<span class="w"> </span>--outdir<span class="w"> </span>dist/core
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>dist/core/tmol_core-*.whl<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[dev]"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-Ccmake.define.TMOL_BUILD_TESTS<span class="o">=</span>ON<span class="w"> </span>-Ccmake.define.TMOL_ENABLE_CUDA<span class="o">=</span>ON
+</pre></div>
+</div>
+<p>To build for CPU only, set <code class="docutils literal notranslate"><span class="pre">TMOL_ENABLE_CUDA=OFF</span></code> in the last command.
+For later sessions, activate the same environment from <code class="docutils literal notranslate"><span class="pre">/tmol_host</span></code>.</p>
 </section>
 <section id="ci">
 <h2>CI<a class="headerlink" href="#ci" title="Link to this heading">#</a></h2>

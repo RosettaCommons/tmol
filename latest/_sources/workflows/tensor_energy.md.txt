@@ -42,6 +42,8 @@ finishes, or pass `orientation_score=` explicitly.
 For custom ligands, load with `prepare_ligands=True, return_context=True` and
 unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
 to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
+When rebuilding a store, [set the input seeds](../user_guide/benchmarking.md#compare-fastrelax-outcomes)
+as well. The scorer's `seed` controls hydrogen optimization during replay.
 
 To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
