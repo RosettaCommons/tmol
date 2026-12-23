@@ -11,11 +11,7 @@ struct LKBallTypeParams {
   Real lk_coeff;
   Real lk_inv_lambda2;
   Real lk_volume;
-  Real is_donor;
-  Real is_hydroxyl;
-  Real is_polarh;
-  Real is_acceptor;
-  Real is_carbon_lk;
+  Real flags;
 };
 template <typename Real>
 Real tensor_lane(LKBallTypeParams<Real>);

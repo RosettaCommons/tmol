@@ -63,7 +63,10 @@ TMOL_HOST_DEVICE_FUNC Real directional_lk(
       desolvated.lk_coeff,
       desolvated.lk_inv_lambda2,
       global.max_dis,
-      desolvated.is_carbon_lk && occluding.is_carbon_lk);
+      ((tmol::score::ljlk::potentials::ljlk_flag_bits(desolvated.flags)
+        & tmol::score::ljlk::potentials::ljlk_flag_bits(occluding.flags))
+       & tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
+          != 0u);
 }
 
 template <typename Real>
@@ -207,7 +210,11 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
       sums.ball +=
           lk_weights.ball * fasol2 * hard_fraction + lk_weights.iso * fasol2;
     }
-    if (probe_params.is_donor == 0 && probe_params.is_acceptor == 0) return;
+    if ((tmol::score::ljlk::potentials::ljlk_flag_bits(probe_params.flags)
+         & (tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR
+            | tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+        == 0u)
+      return;
 
     sums.ball += lk_weights.iso * fasol1;
     Real const receptor_d2_low = std::max(

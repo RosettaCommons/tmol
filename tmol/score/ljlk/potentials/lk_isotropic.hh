@@ -314,7 +314,9 @@ struct lk_isotropic_score {
 
     Real lj_sigma_ij = lj_sigma<Real>(i, j, global);
 
-    bool is_cc_pair = i.is_carbon_lk && j.is_carbon_lk;
+    bool is_cc_pair = ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
+                       & LJLK_FLAG_IS_CARBON_LK)
+                      != 0u;
     auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
     if (dist > close.upper) {
       lk = f_desolv<Real>::V_precomputed(
@@ -380,7 +382,9 @@ struct lk_isotropic_score {
       return {0.0, 0.0};
     }
     Real sigma = lj_sigma<Real>(i, j, global);
-    bool is_cc_pair = i.is_carbon_lk && j.is_carbon_lk;
+    bool is_cc_pair = ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
+                       & LJLK_FLAG_IS_CARBON_LK)
+                      != 0u;
 
     auto ij = lk_isotropic_pair<Real>::V_dV(
         dist,

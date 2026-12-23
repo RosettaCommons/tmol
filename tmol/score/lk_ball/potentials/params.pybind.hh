@@ -33,11 +33,18 @@ struct type_caster<tmol::score::lk_ball::potentials::LKBallTypeParams<Real>> {
     value.lk_coeff = -lk_dgfree / (Real(2) * Real(5.56832799683) * lk_lambda);
     value.lk_inv_lambda2 = Real(1) / (lk_lambda * lk_lambda);
     CAST_ATTR(src, value, lk_volume);
-    CAST_ATTR(src, value, is_donor);
-    CAST_ATTR(src, value, is_hydroxyl);
-    CAST_ATTR(src, value, is_polarh);
-    CAST_ATTR(src, value, is_acceptor);
-    CAST_ATTR(src, value, is_carbon_lk);
+    unsigned int bits = 0u;
+    if (src.attr("is_donor").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR;
+    if (src.attr("is_hydroxyl").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_HYDROXYL;
+    if (src.attr("is_polarh").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_POLARH;
+    if (src.attr("is_acceptor").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR;
+    if (src.attr("is_carbon_lk").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK;
+    value.flags = Real(bits);
 
     return true;
   }

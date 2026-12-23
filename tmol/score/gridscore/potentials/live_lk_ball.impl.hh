@@ -254,7 +254,10 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
             lig.lk_coeff,
             lig.lk_inv_lambda2,
             cutoff,
-            lig.is_carbon_lk && rec.is_carbon_lk);
+            ((ljlk::potentials::ljlk_flag_bits(lig.flags)
+              & ljlk::potentials::ljlk_flag_bits(rec.flags))
+             & ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
+                != 0u);
         Real3 const d_iso_dL = lk_iso.dV_ddist * d_dist_dL;
         e0 += lk_iso.V;
         d0 += d_iso_dL;
@@ -287,7 +290,10 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         }
 
         // Bridge term when receptor atom is polar and base-atom distance fits.
-        if (rec.is_donor || rec.is_acceptor) {
+        if ((ljlk::potentials::ljlk_flag_bits(rec.flags)
+             & (ljlk::potentials::LJLK_FLAG_IS_DONOR
+                | ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+            != 0u) {
           Real anglefrac, d_angle;
           if (lk_bridge_angle<Real>(
                   dist2, globals.lkb_water_dist, anglefrac, d_angle)) {
@@ -403,7 +409,11 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       Real d2_low = square(Real(1.4) + lig.lj_radius) - rw;
       if (d2_low < Real(0)) d2_low = Real(0);
       bool const lig_can_bridge =
-          (polar_site >= 0) && (lig.is_donor || lig.is_acceptor);
+          (polar_site >= 0)
+          && ((ljlk::potentials::ljlk_flag_bits(lig.flags)
+               & (ljlk::potentials::LJLK_FLAG_IS_DONOR
+                  | ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+              != 0u);
 
       Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
       Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
@@ -444,7 +454,10 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
             rec.lk_coeff,
             rec.lk_inv_lambda2,
             cutoff,
-            rec.is_carbon_lk && lig.is_carbon_lk);
+            ((ljlk::potentials::ljlk_flag_bits(rec.flags)
+              & ljlk::potentials::ljlk_flag_bits(lig.flags))
+             & ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
+                != 0u);
         Real3 const d_iso_dL = lk_iso.dV_ddist * d_dist_dL;
         e0 += lk_iso.V;
         d0 += d_iso_dL;

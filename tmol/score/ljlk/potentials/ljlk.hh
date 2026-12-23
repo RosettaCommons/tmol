@@ -26,7 +26,9 @@ struct LJLKPotential {
       Params<Real> p1,
       Params<Real> p2,
       LJGlobalParams<Real> global) {
-    bool const heavy = !p1.is_hydrogen && !p2.is_hydrogen;
+    bool const heavy = ((ljlk_flag_bits(p1.flags) | ljlk_flag_bits(p2.flags))
+                        & LJLK_FLAG_IS_HYDROGEN)
+                       == 0u;
     if constexpr (Derivatives) {
       auto lj = lj_score<Real>::V_dV(dist, separation, p1, p2, global);
       typename lk_isotropic_score<Real>::V_dV_t lk{};

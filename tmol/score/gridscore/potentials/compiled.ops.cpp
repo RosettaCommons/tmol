@@ -448,8 +448,8 @@ std::tuple<Tensor, Tensor> live_lk_ball(
   int64_t const n_receptor_polar = receptor_polar_atoms.size(0);
   TORCH_CHECK(
       ligand_atom_params.dim() == 3 && ligand_atom_params.size(1) == n_atoms
-          && ligand_atom_params.size(2) == 9,
-      "ligand_atom_params must have shape [table pose, n_atoms, 9]");
+          && ligand_atom_params.size(2) == 5,
+      "ligand_atom_params must have shape [table pose, n_atoms, 5]");
   TORCH_CHECK(
       n_tables > 0 && ligand_coords.size(0) % n_tables == 0,
       "ligand LK-ball tables need one row per pool pose, dividing the batch");
@@ -477,7 +477,7 @@ std::tuple<Tensor, Tensor> live_lk_ball(
       receptor_coords.dim() == 2 && receptor_coords.size(1) == 3
           && n_receptor > 0 && receptor_params.dim() == 2
           && receptor_params.size(0) == n_receptor
-          && receptor_params.size(1) == 9 && receptor_waters.dim() == 3
+          && receptor_params.size(1) == 5 && receptor_waters.dim() == 3
           && receptor_waters.size(0) == n_receptor
           && receptor_waters.size(1) == 4 && receptor_waters.size(2) == 3
           && receptor_polar_atoms.dim() == 1,
