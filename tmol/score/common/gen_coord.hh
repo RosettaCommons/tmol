@@ -32,23 +32,25 @@ struct build_coordinate {
     Real3 const x = u.normalized();
     Real3 z = x.cross(v);
     Real const axial = dist * tmol::portable::math::cos(pi - angle);
+    Real radial = dist * tmol::portable::math::sin(pi - angle);
     if constexpr (average_linear) {
-      // At a linear acceptor only the axial component survives averaging
-      // the water position over all azimuths.
+      // Averaging over the azimuth of a linear acceptor leaves only the axis.
       Real const weight = plane_weight(u, v).value;
       if (weight == 0) return A + axial * x;
-      z = weight * z.normalized();
-    } else {
-      // Internal coordinates still need a full frame for a missing atom.
-      if (z.squaredNorm() == 0)
-        z = x.cross(x[0] == 1 || x[0] == -1 ? Real3{0, 1, 0} : Real3{1, 0, 0});
-      z = z.normalized();
+      radial *= weight;
+    } else if (z.squaredNorm() == 0) {
+      // Without an axis the caller must supply missing-atom coordinates.
+      if (u.squaredNorm() == 0) return Real3::Constant(Real(NAN));
+      z = x.cross(x[0] == 1 || x[0] == -1 ? Real3{0, 1, 0} : Real3{1, 0, 0});
     }
-    Real const radial = dist * tmol::portable::math::sin(pi - angle);
-    return A
-           + (axial * x
-              + (radial * tmol::portable::math::cos(torsion)) * z.cross(x)
-              + (radial * tmol::portable::math::sin(torsion)) * z);
+
+    RealMat frame{};
+    col_ref(frame, 0) = x;
+    col_ref(frame, 2) = z.normalized();
+    col_ref(frame, 1) = frame.col(2).cross(x);
+    return frame
+               * Real3{axial, radial * tmol::portable::math::cos(torsion), radial * tmol::portable::math::sin(torsion)}
+           + A;
   }
 
   static def dV(Real3 A, Real3 B, Real3 C, Real dist, Real angle, Real torsion)
