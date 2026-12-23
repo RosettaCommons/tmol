@@ -794,8 +794,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             grad_accepted = torch.empty((poses * seg_size,), dtype=dtype, device=dev)
             hist_meta = torch.empty((4,), dtype=torch.int32, device=dev)
             params_dev = torch.empty((10,), dtype=torch.float64, device=dev)
-            hist_meta_host = torch.empty((4,), dtype=torch.int32, pin_memory=True)
-            params_host = torch.empty((10,), dtype=torch.float64, pin_memory=True)
+            hist_meta_host = torch.empty(
+                (4,), dtype=torch.int32, device="cpu", pin_memory=True
+            )
+            params_host = torch.empty(
+                (10,), dtype=torch.float64, device="cpu", pin_memory=True
+            )
             bufs = (
                 ls_scalars,
                 status,

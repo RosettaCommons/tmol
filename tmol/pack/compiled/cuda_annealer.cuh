@@ -272,7 +272,8 @@ struct StridedOffsetIterator {
   }
   __host__ __device__ __forceinline__ difference_type
   operator-(const StridedOffsetIterator& other) const {
-    return static_cast<difference_type>(offset - other.offset);
+    return static_cast<difference_type>(offset)
+           - static_cast<difference_type>(other.offset);
   }
 };
 

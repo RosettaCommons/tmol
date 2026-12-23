@@ -125,14 +125,12 @@ TMOL_HOST_DEVICE_FUNC bool slab_entries(
     Int& begin,
     Int& end) {
   namespace math = tmol::portable::math;
-  Real const inv_cutoff = Real(1) / cutoff;
-  Int const x = static_cast<Int>(math::floor((xyz[0] - origin[0]) * inv_cutoff))
+  Int const x = static_cast<Int>(math::floor((xyz[0] - origin[0]) / cutoff))
                 + (slab / 3 - 1);
-  Int const y = static_cast<Int>(math::floor((xyz[1] - origin[1]) * inv_cutoff))
+  Int const y = static_cast<Int>(math::floor((xyz[1] - origin[1]) / cutoff))
                 + (slab % 3 - 1);
   if (x < 0 || x >= dims[0] || y < 0 || y >= dims[1]) return false;
-  Int const z =
-      static_cast<Int>(math::floor((xyz[2] - origin[2]) * inv_cutoff));
+  Int const z = static_cast<Int>(math::floor((xyz[2] - origin[2]) / cutoff));
   if (z < -1 || z > dims[2]) return false;
   Int const xy = (x * dims[1] + y) * dims[2];
   begin = offsets[xy + (z > 0 ? z - 1 : 0)];
@@ -283,7 +281,11 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       }
       bool has_w = false;
       for (int w = 0; w < 4; ++w) {
-        has_w |= ligand_water_kinds[table][polar_site][w] != 0;
+        if (ligand_water_kinds[table][polar_site][w] != 0
+            && !math::isnan(ligand_waters[pose][polar_site][w][0])) {
+          has_w = true;
+          break;
+        }
       }
       if (!has_w) return;
       Real const cutoff2 = cutoff * cutoff;

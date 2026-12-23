@@ -144,3 +144,49 @@ def test_live_variant_tables_reuse_storage(build, update, score, torch_device):
     for unknown in ([index, -1], torch.tensor([index + 1], device=torch_device)):
         with pytest.raises(ValueError, match="ligand block types"):
             update(data, unknown)
+
+
+def test_live_lk_ball_degenerate_water_matches_reference(torch_device):
+    """Polar sites whose constructed waters are all NaN contribute zero."""
+    pose, params = load_target_pose("fxa")
+    ligand = find_ligand_block(pose)
+    data = build_live_lk_ball_data(pose, ligand, params).to(torch_device, torch.float64)
+    coords = ligand_coordinates(pose, ligand).to(torch_device, torch.float64)
+    # Collapse supporting base atoms on acceptor-only polar sites so all their
+    # water slots evaluate to NaN while heavy-atom coordinates remain finite.
+    bad = coords.clone()
+    water_atoms = data.ligand_water_atoms[0]
+    water_kinds = data.ligand_water_kinds[0]
+    collapsed = 0
+    for p in range(water_kinds.shape[0]):
+        kinds = [int(water_kinds[p, w]) for w in range(4) if int(water_kinds[p, w]) > 0]
+        if kinds and all(k == 2 for k in kinds):
+            for w in range(4):
+                if int(water_kinds[p, w]) == 2:
+                    anchor = int(water_atoms[p, w, 0])
+                    base = int(water_atoms[p, w, 1])
+                    bad[0, base] = bad[0, anchor]
+            collapsed += 1
+    assert collapsed > 0
+    bad.requires_grad_()
+    live = score_ligand_lk_ball(data, bad)
+    (live_grad,) = torch.autograd.grad(live.sum(), bad)
+    # Compare against reference whole-pose LKBall on the exact same coordinates.
+    score_types = _TERMS["lk_ball"][2]
+    sfxn = ScoreFunction(params, device=torch_device)
+    for st in score_types:
+        sfxn.set_weight(st, 1.0)
+    stack = PoseStackBuilder.from_poses([pose], device=torch_device)
+    scorer = sfxn.render_block_pair_scoring_module(stack)
+    full_coords = stack.coords.clone().to(torch.float64)
+    offset = int(pose.block_coord_offset[0, ligand])
+    n_atoms = pose.block_type(0, ligand).n_atoms
+    full_coords[:, offset : offset + n_atoms] = bad
+    pair = scorer(full_coords, sum_terms=False, apply_weights=False)
+    interface = pair[:, :, ligand].sum(-1) + pair[:, :, :, ligand].sum(-1)
+    interface = interface - 2 * pair[:, :, ligand, ligand]
+    (ref_grad,) = torch.autograd.grad(interface.sum(), bad)
+    assert live.isfinite().all()
+    assert live_grad.isfinite().all()
+    torch.testing.assert_close(live, interface.T, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(live_grad, ref_grad, rtol=1e-5, atol=1e-5)

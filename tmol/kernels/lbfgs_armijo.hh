@@ -94,11 +94,11 @@ __device__ __forceinline__ void lbfgs_solve_upper_warp(
       partial += row[lbfgs_slot(history_start, j, m)] * u[j];
     }
     for (int off = 16; off > 0; off >>= 1) {
-      partial += __shfl_xor_sync(0xffffffffu, partial, off);
+      partial += __shfl_down_sync(0xffffffffu, partial, off);
     }
-    double const d = diag[i];
-    double const ui = (rhs[i] - partial) / ((d == 0.0) ? 1.0 : d);
     if (lane == 0) {
+      double const d = diag[i];
+      double const ui = (rhs[i] - partial) / ((d == 0.0) ? 1.0 : d);
       u[i] = ui;
       up_p[si] = ui;
       du_p[i] = d * ui;
