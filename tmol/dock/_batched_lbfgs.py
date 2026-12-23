@@ -53,13 +53,12 @@ class BatchedLBFGS:
         self.small = torch.zeros(n_poses, dtype=torch.int64, device=x0.device)
         self.active = torch.ones(n_poses, dtype=torch.bool, device=x0.device)
         self._graph = None
+        self._reset_graph = None
         self._reset(x0)
         if graph:
             self._capture()
 
-    def _reset(self, x0: torch.Tensor) -> None:
-        """Start a minimization from ``x0``: fresh history, energy and gradient."""
-        self.x.copy_(x0)
+    def _reset_body(self) -> None:
         for state in (self.s_hist, self.y_hist, self.rho):
             state.zero_()
         self.gamma.fill_(1)
@@ -69,6 +68,14 @@ class BatchedLBFGS:
         energy, gradient = self.evaluate(self.x[None].expand(self.n_trials, -1, -1))
         self.f.copy_(energy[0])
         self.g.copy_(gradient[0])
+
+    def _reset(self, x0: torch.Tensor) -> None:
+        """Start a minimization from ``x0``: fresh history, energy and gradient."""
+        self.x.copy_(x0)
+        if self._reset_graph is not None:
+            self._reset_graph.replay()
+        else:
+            self._reset_body()
 
     def _iterate(self) -> None:
         """One L-BFGS iteration: fused direction, batched line-search trials, fused update."""
@@ -109,11 +116,14 @@ class BatchedLBFGS:
             self._capture_locked()
 
     def _capture_locked(self) -> None:
+        x_init = self.x.clone()
         stream = torch.cuda.Stream(device=self.x.device)
         stream.wait_stream(torch.cuda.current_stream(self.x.device))
         with torch.cuda.stream(stream), torch.no_grad():
             for _ in range(3):  # warm up lazily built state outside the capture
                 self._iterate()
+            self.x.copy_(x_init)
+            self._reset_body()
         torch.cuda.current_stream(self.x.device).wait_stream(stream)
         self._graph = torch.cuda.CUDAGraph()
         with (
@@ -123,6 +133,18 @@ class BatchedLBFGS:
             torch.no_grad(),
         ):
             self._iterate()
+        self.x.copy_(x_init)
+        self._reset_graph = torch.cuda.CUDAGraph()
+        with (
+            torch.cuda.graph(
+                self._reset_graph,
+                pool=self._graph.pool(),
+                stream=stream,
+                capture_error_mode="thread_local",
+            ),
+            torch.no_grad(),
+        ):
+            self._reset_body()
 
     def minimize(
         self, x0: torch.Tensor, max_iter: int, check_every: int = 10

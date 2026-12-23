@@ -896,6 +896,21 @@ std::tuple<Tensor, Tensor> kin_forward_with_ht_op(
   return {r[0], r[1]};
 }
 
+std::tuple<Tensor, Tensor> kin_forward_with_ht_batched_op(
+    Tensor dofs,
+    Tensor nodes_0,
+    Tensor scans_0,
+    Tensor gens_0,
+    Tensor kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  auto r = dispatch_device(dofs, [&](auto d) {
+    return d.kin_fwd_batched(
+        dofs, nodes_0, scans_0, gens_0, kintree, n_poses, atoms_per_pose);
+  });
+  return {r[0], r[1]};
+}
+
 Tensor kin_deriv_op(
     Tensor dVdx,
     Tensor hts,
@@ -906,6 +921,30 @@ Tensor kin_deriv_op(
     Tensor kintree) {
   return dispatch_device(hts, [&](auto d) {
     return d.kin_deriv(dVdx, hts, dofs, nodes, scans, gens, kintree);
+  });
+}
+
+Tensor kin_deriv_batched_op(
+    Tensor dVdx,
+    Tensor hts,
+    Tensor dofs,
+    Tensor nodes_0,
+    Tensor scans_0,
+    Tensor gens_0,
+    Tensor kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  return dispatch_device(hts, [&](auto d) {
+    return d.kin_deriv_batched(
+        dVdx,
+        hts,
+        dofs,
+        nodes_0,
+        scans_0,
+        gens_0,
+        kintree,
+        n_poses,
+        atoms_per_pose);
   });
 }
 
@@ -969,7 +1008,10 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("dun_sample_chi", TMOL_FN(&dun_sample_chi_op));
   m.def("kin_forward", TMOL_FN(&kin_op_binding::call));
   m.def("kin_forward_with_ht", TMOL_FN(&kin_forward_with_ht_op));
+  m.def(
+      "kin_forward_with_ht_batched", TMOL_FN(&kin_forward_with_ht_batched_op));
   m.def("kin_deriv", TMOL_FN(&kin_deriv_op));
+  m.def("kin_deriv_batched", TMOL_FN(&kin_deriv_batched_op));
   m.def("kin_inverse", TMOL_FN(&kin_inverse_op));
   m.def("kin_stencil", TMOL_FN(&kin_stencil_op));
   m.def("ljlk_elec_pose_score", TMOL_FN(&ljlk_elec_pose_binding::call));

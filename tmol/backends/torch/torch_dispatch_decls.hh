@@ -233,6 +233,14 @@ struct ExactDispatch {
       const Tensor& scans,
       const Tensor& gens,
       const Tensor& kintree);
+  static std::vector<Tensor> kin_fwd_batched(
+      const Tensor& dofs,
+      const Tensor& nodes_0,
+      const Tensor& scans_0,
+      const Tensor& gens_0,
+      const Tensor& kintree,
+      int64_t n_poses,
+      int64_t atoms_per_pose);
   static Tensor kin_deriv(
       const Tensor& dVdx,
       const Tensor& hts,
@@ -241,6 +249,16 @@ struct ExactDispatch {
       const Tensor& scans,
       const Tensor& gens,
       const Tensor& kintree);
+  static Tensor kin_deriv_batched(
+      const Tensor& dVdx,
+      const Tensor& hts,
+      const Tensor& dofs,
+      const Tensor& nodes_0,
+      const Tensor& scans_0,
+      const Tensor& gens_0,
+      const Tensor& kintree,
+      int64_t n_poses,
+      int64_t atoms_per_pose);
   static Tensor kin_inv(
       const Tensor& coords,
       const Tensor& parent,

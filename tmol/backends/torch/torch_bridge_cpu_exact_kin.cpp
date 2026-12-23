@@ -21,6 +21,14 @@ template std::vector<Tensor> ExactDispatch<Device::CPU>::dun_sample_chi(
     const std::vector<Tensor>&, int64_t);
 template std::vector<Tensor> ExactDispatch<Device::CPU>::kin_fwd(
     const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&);
+template std::vector<Tensor> ExactDispatch<Device::CPU>::kin_fwd_batched(
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    int64_t,
+    int64_t);
 template Tensor ExactDispatch<Device::CPU>::kin_deriv(
     const Tensor&,
     const Tensor&,
@@ -29,6 +37,16 @@ template Tensor ExactDispatch<Device::CPU>::kin_deriv(
     const Tensor&,
     const Tensor&,
     const Tensor&);
+template Tensor ExactDispatch<Device::CPU>::kin_deriv_batched(
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    int64_t,
+    int64_t);
 template Tensor ExactDispatch<Device::CPU>::kin_inv(
     const Tensor&,
     const Tensor&,

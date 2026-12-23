@@ -296,6 +296,118 @@ Tensor kin_deriv_typed(
 }
 
 template <Device D, typename Real>
+std::vector<Tensor> kin_forward_batched_typed(
+    const Tensor& dofs_in,
+    const Tensor& nodes_0_in,
+    const Tensor& scans_0_in,
+    const Tensor& gens_0_in,
+    const Tensor& kintree_in,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+#ifdef __CUDACC__
+  if constexpr (D == Device::CUDA) {
+    Tensor dofs = ensure_contig(dofs_in), nodes_0 = ensure_contig(nodes_0_in),
+           scans_0 = ensure_contig(scans_0_in),
+           gens_0 = ensure_contig(gens_0_in),
+           kintree = ensure_contig(kintree_in);
+    int64_t const count = dofs.size(0);
+    TORCH_CHECK(
+        n_poses > 0 && atoms_per_pose > 0
+            && count == 1 + n_poses * atoms_per_pose,
+        "kin_fwd_batched: count != 1 + n_poses * atoms_per_pose");
+    int64_t const max_atoms = std::is_same_v<Real, float> ? 128 : 64;
+    TORCH_CHECK(
+        atoms_per_pose <= max_atoms,
+        "kin_fwd_batched: atoms_per_pose exceeds shared memory limit");
+    TORCH_CHECK(
+        gens_0.device().is_cpu() && gens_0.dim() == 2 && gens_0.size(1) == 2
+            && gens_0.size(0) >= 2
+            && gens_0.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
+        "kin_fwd_batched: invalid gens_0");
+    auto opts = dofs.options();
+    auto xyz = tmol::native::empty({count, 3}, opts);
+    auto hts = tmol::native::empty({count, 4, 4}, opts);
+    auto gens_v = kernels::generation_view(
+        gens_0.const_data_ptr<int32_t>(), size_t(gens_0.numel()));
+    cudaStream_t stream = kernels::detail::tu_cuda_stream();
+    kinematics::forward_kinematics_batched_cuda_native<Real, int32_t>(
+        stream,
+        static_cast<int>(n_poses),
+        static_cast<int>(atoms_per_pose),
+        tv<kinematics::KinDofs<Real>, 1, Device::CUDA>(dofs),
+        tv<int32_t, 1, Device::CUDA>(nodes_0),
+        tv<int32_t, 1, Device::CUDA>(scans_0),
+        gens_v,
+        kernels::ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
+            to_ref(kintree)),
+        tv<kinematics::KinTransform<Real>, 1, Device::CUDA>(
+            hts.reshape({count, 16})),
+        tv<kinematics::KinCoord<Real>, 1, Device::CUDA>(xyz));
+    kernels::detail::check_cuda(cudaGetLastError());
+    return {xyz, hts};
+  }
+#endif
+  TORCH_CHECK(false, "kin_fwd_batched is only supported on CUDA");
+}
+
+template <Device D, typename Real>
+Tensor kin_deriv_batched_typed(
+    const Tensor& dVdx_in,
+    const Tensor& hts_in,
+    const Tensor& dofs_in,
+    const Tensor& nodes_0_in,
+    const Tensor& scans_0_in,
+    const Tensor& gens_0_in,
+    const Tensor& kintree_in,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+#ifdef __CUDACC__
+  if constexpr (D == Device::CUDA) {
+    Tensor dVdx = ensure_contig(dVdx_in), hts = ensure_contig(hts_in),
+           dofs = ensure_contig(dofs_in), nodes_0 = ensure_contig(nodes_0_in),
+           scans_0 = ensure_contig(scans_0_in),
+           gens_0 = ensure_contig(gens_0_in),
+           kintree = ensure_contig(kintree_in);
+    int64_t const count = dVdx.size(0);
+    TORCH_CHECK(
+        n_poses > 0 && atoms_per_pose > 0
+            && count == 1 + n_poses * atoms_per_pose,
+        "kin_deriv_batched: count != 1 + n_poses * atoms_per_pose");
+    TORCH_CHECK(
+        atoms_per_pose <= 128,
+        "kin_deriv_batched: atoms_per_pose exceeds shared memory limit");
+    TORCH_CHECK(
+        gens_0.device().is_cpu() && gens_0.dim() == 2 && gens_0.size(1) == 2
+            && gens_0.size(0) >= 2
+            && gens_0.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
+        "kin_deriv_batched: invalid gens_0");
+    auto opts = dofs.options();
+    auto ddofs = tmol::native::empty({count, 9}, opts);
+    auto gens_v = kernels::generation_view(
+        gens_0.const_data_ptr<int32_t>(), size_t(gens_0.numel()));
+    cudaStream_t stream = kernels::detail::tu_cuda_stream();
+    kinematics::kin_derivatives_batched_cuda_native<Real, int32_t, double>(
+        stream,
+        static_cast<int>(n_poses),
+        static_cast<int>(atoms_per_pose),
+        tv<kinematics::KinCoord<Real>, 1, Device::CUDA>(dVdx),
+        tv<kinematics::KinTransform<Real>, 1, Device::CUDA>(
+            hts.reshape({count, 16})),
+        tv<kinematics::KinDofs<Real>, 1, Device::CUDA>(dofs),
+        tv<int32_t, 1, Device::CUDA>(nodes_0),
+        tv<int32_t, 1, Device::CUDA>(scans_0),
+        gens_v,
+        kernels::ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
+            to_ref(kintree)),
+        tv<kinematics::KinDofs<Real>, 1, Device::CUDA>(ddofs));
+    kernels::detail::check_cuda(cudaGetLastError());
+    return ddofs;
+  }
+#endif
+  TORCH_CHECK(false, "kin_deriv_batched is only supported on CUDA");
+}
+
+template <Device D, typename Real>
 Tensor kin_inverse_typed(
     const Tensor& coords_in,
     const Tensor& parent_in,
@@ -553,6 +665,22 @@ std::vector<Tensor> ExactDispatch<D>::kin_fwd(
 }
 
 template <Device D>
+std::vector<Tensor> ExactDispatch<D>::kin_fwd_batched(
+    const Tensor& dofs,
+    const Tensor& nodes_0,
+    const Tensor& scans_0,
+    const Tensor& gens_0,
+    const Tensor& kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  check_kinematic_devices(dofs, nodes_0, scans_0, kintree);
+  return dispatch_float_ret<D>(dofs, [&](auto r) {
+    return kin_forward_batched_typed<D, decltype(r)>(
+        dofs, nodes_0, scans_0, gens_0, kintree, n_poses, atoms_per_pose);
+  });
+}
+
+template <Device D>
 Tensor ExactDispatch<D>::kin_deriv(
     const Tensor& dVdx,
     const Tensor& hts,
@@ -565,6 +693,32 @@ Tensor ExactDispatch<D>::kin_deriv(
   return dispatch_float_ret<D>(hts, [&](auto r) {
     return kin_deriv_typed<D, decltype(r)>(
         dVdx, hts, dofs, nodes, scans, gens, kintree);
+  });
+}
+
+template <Device D>
+Tensor ExactDispatch<D>::kin_deriv_batched(
+    const Tensor& dVdx,
+    const Tensor& hts,
+    const Tensor& dofs,
+    const Tensor& nodes_0,
+    const Tensor& scans_0,
+    const Tensor& gens_0,
+    const Tensor& kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  check_kinematic_devices(hts, dVdx, dofs, nodes_0, scans_0, kintree);
+  return dispatch_float_ret<D>(hts, [&](auto r) {
+    return kin_deriv_batched_typed<D, decltype(r)>(
+        dVdx,
+        hts,
+        dofs,
+        nodes_0,
+        scans_0,
+        gens_0,
+        kintree,
+        n_poses,
+        atoms_per_pose);
   });
 }
 

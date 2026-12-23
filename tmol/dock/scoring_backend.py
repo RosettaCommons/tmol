@@ -34,8 +34,10 @@ from tmol.dock.ligand_dofs import (
 )
 from tmol.kinematics._kinematics import KinForest, MinimizerMap, NodeType
 from tmol.kinematics.compiled._compiled_ops import (
+    _forward_with_ht_batched_op,
     _forward_with_ht_op,
     _inverse_kin,
+    _kin_deriv_batched_op,
     _kin_deriv_op,
 )
 from tmol.kinematics import PoseStackKinematicsModule
@@ -724,6 +726,131 @@ class _LightweightGridObjective:
         if bool(torch.any(self.segment_ids < 0)):
             raise ValueError("root node DOFs cannot be minimized")
 
+        self._movable_nodes_clamped = self.movable_nodes.clamp(min=0)
+        self._movable_nodes_flat = self.movable_nodes.reshape(-1)
+        num_nodes = int(self.full_dofs.shape[0])
+        self._movable_contiguous_1_to_n = (
+            self.movable_all_present
+            and int(self.movable_nodes.numel()) == num_nodes - 1
+            and bool(
+                torch.equal(
+                    self._movable_nodes_flat,
+                    torch.arange(
+                        1,
+                        num_nodes,
+                        dtype=self.movable_nodes.dtype,
+                        device=self.movable_nodes.device,
+                    ),
+                )
+            )
+        )
+        self._coord_grad_buf: Optional[torch.Tensor] = (
+            torch.zeros(
+                (num_nodes, 3), dtype=self.kin_dtype, device=pose_stack.device
+            )
+            if self._movable_contiguous_1_to_n
+            else None
+        )
+        self._batched_kin = self._build_batched_kin_template(pose_stack)
+
+    def _build_batched_kin_template(self, pose_stack: PoseStack):
+        """Extract verified single-pose scan templates for warp-per-pose CUDA kinematics."""
+        if pose_stack.device.type != "cuda" or pose_stack.n_poses < 2:
+            return None
+        num_nodes = int(self.full_dofs.shape[0])
+        n_poses = int(pose_stack.n_poses)
+        if num_nodes <= 1 or (num_nodes - 1) % n_poses != 0:
+            return None
+        atoms_per_pose = (num_nodes - 1) // n_poses
+        max_atoms = 128 if self.kin_dtype == torch.float32 else 64
+        if atoms_per_pose <= 0 or atoms_per_pose > max_atoms:
+            return None
+        if int(self.kintree[0, 1].item()) != int(NodeType.root):
+            return None
+        fwd = self._extract_uniform_scan_template(
+            self.nodes_f,
+            self.scans_f,
+            self.gens_f,
+            n_poses,
+            atoms_per_pose,
+            is_backward=False,
+        )
+        if fwd is None:
+            return None
+        bwd = self._extract_uniform_scan_template(
+            self.nodes_b,
+            self.scans_b,
+            self.gens_b,
+            n_poses,
+            atoms_per_pose,
+            is_backward=True,
+        )
+        if bwd is None:
+            return None
+        return (n_poses, atoms_per_pose, *fwd, *bwd)
+
+    @staticmethod
+    def _extract_uniform_scan_template(
+        nodes: torch.Tensor,
+        scans: torch.Tensor,
+        gens: torch.Tensor,
+        n_poses: int,
+        atoms_per_pose: int,
+        *,
+        is_backward: bool,
+    ):
+        gens_cpu = gens.to(device="cpu", dtype=torch.int32)
+        pose_idx = torch.arange(n_poses, dtype=nodes.dtype, device=nodes.device)
+        pose_for_row = (n_poses - 1) - pose_idx if is_backward else pose_idx
+        node_parts: list[torch.Tensor] = []
+        scan_parts: list[torch.Tensor] = []
+        gen_rows: list[list[int]] = [[0, 0]]
+        cum_nn = 0
+        cum_sc = 0
+        for g in range(int(gens_cpu.shape[0]) - 1):
+            ns, ss = int(gens_cpu[g, 0]), int(gens_cpu[g, 1])
+            ne, se = int(gens_cpu[g + 1, 0]), int(gens_cpu[g + 1, 1])
+            nn, nsc = ne - ns, se - ss
+            if nn == 0 and nsc == 0:
+                continue
+            if nn <= 0 or nsc <= 0 or (nn % n_poses) != 0 or (nsc % n_poses) != 0:
+                return None
+            per_nn = nn // n_poses
+            per_sc = nsc // n_poses
+            gn = nodes[ns:ne].reshape(n_poses, per_nn)
+            gs = scans[ss:se].reshape(n_poses, per_sc)
+            s0 = gs[0]
+            if int(s0[0].item()) != 0:
+                return None
+            expected_gs = s0.unsqueeze(0) + (pose_idx * per_nn).unsqueeze(1)
+            if not torch.equal(gs, expected_gs):
+                return None
+            row0 = gn[0]
+            shift0 = (n_poses - 1) * atoms_per_pose if is_backward else 0
+            n0_local = torch.where(row0 == 0, row0, row0 - shift0)
+            if bool((n0_local < 0).any()) or bool((n0_local > atoms_per_pose).any()):
+                return None
+            expected_gn = torch.where(
+                n0_local.unsqueeze(0) == 0,
+                n0_local.unsqueeze(0),
+                n0_local.unsqueeze(0) + (pose_for_row * atoms_per_pose).unsqueeze(1),
+            )
+            if not torch.equal(gn, expected_gn):
+                return None
+            node_parts.append(n0_local)
+            scan_parts.append(s0)
+            cum_nn += per_nn
+            cum_sc += per_sc
+            gen_rows.append([cum_nn, cum_sc])
+        n_active_gens = len(gen_rows) - 1
+        if n_active_gens <= 0 or n_active_gens > 32:
+            return None
+        return (
+            torch.cat(node_parts).to(dtype=torch.int32).contiguous(),
+            torch.cat(scan_parts).to(dtype=torch.int32).contiguous(),
+            torch.tensor(gen_rows, dtype=torch.int32, device="cpu"),
+        )
+
     def _freed_dofs(self, pose_stack: PoseStack):
         """Flat indices of the freed DOFs, one equal-length run per pose.
 
@@ -781,6 +908,17 @@ class _LightweightGridObjective:
 
     def _forward_only(self, masked_dofs: torch.Tensor) -> torch.Tensor:
         self._set_masked_dofs(masked_dofs)
+        if self._batched_kin is not None:
+            n_poses, atoms_per_pose, nf0, sf0, gf0, _, _, _ = self._batched_kin
+            return _forward_with_ht_batched_op(
+                self.full_dofs,
+                nf0,
+                sf0,
+                gf0,
+                self.kintree,
+                n_poses,
+                atoms_per_pose,
+            )[0]
         return _forward_with_ht_op(
             self.full_dofs,
             self.nodes_f,
@@ -794,40 +932,76 @@ class _LightweightGridObjective:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
             self._set_masked_dofs(masked_dofs)
-            kin_coords, hts = _forward_with_ht_op(
-                self.full_dofs,
-                self.nodes_f,
-                self.scans_f,
-                self.gens_f,
-                self.kintree,
-            )
+            if self._batched_kin is not None:
+                n_poses, atoms_per_pose, nf0, sf0, gf0, nb0, sb0, gb0 = (
+                    self._batched_kin
+                )
+                kin_coords, hts = _forward_with_ht_batched_op(
+                    self.full_dofs,
+                    nf0,
+                    sf0,
+                    gf0,
+                    self.kintree,
+                    n_poses,
+                    atoms_per_pose,
+                )
+            else:
+                kin_coords, hts = _forward_with_ht_op(
+                    self.full_dofs,
+                    self.nodes_f,
+                    self.scans_f,
+                    self.gens_f,
+                    self.kintree,
+                )
             # A slot this pose's ligand has no atom for keeps whatever its
             # node held: every term is told the slot is absent and reads none
             # of it, so no placeholder coordinate is needed.
-            movable_coords = kin_coords[self.movable_nodes.clamp(min=0)]
+            if self._movable_contiguous_1_to_n:
+                movable_coords = kin_coords[1:].view(
+                    self.movable_nodes.shape[0], self.movable_nodes.shape[1], 3
+                )
+            else:
+                movable_coords = kin_coords[self._movable_nodes_clamped]
             energies, movable_gradients = (
                 self.backend._score_ligand_coordinates_with_gradients(movable_coords)
             )
-            coordinate_gradients = torch.zeros_like(kin_coords)
-            if self.movable_all_present:
-                coordinate_gradients[self.movable_nodes.reshape(-1)] = (
-                    movable_gradients.reshape(-1, 3)
+            if self._movable_contiguous_1_to_n:
+                coordinate_gradients = self._coord_grad_buf
+                coordinate_gradients[1:].copy_(movable_gradients.reshape(-1, 3))
+            else:
+                coordinate_gradients = torch.zeros_like(kin_coords)
+                if self.movable_all_present:
+                    coordinate_gradients[self._movable_nodes_flat] = (
+                        movable_gradients.reshape(-1, 3)
+                    )
+                else:
+                    # Integer indices, resolved once off the capture path: a
+                    # boolean mask would size its output on the device.
+                    coordinate_gradients[self.movable_present_nodes] = (
+                        movable_gradients.reshape(-1, 3)[self.movable_present_flat]
+                    )
+            if self._batched_kin is not None:
+                dof_gradients = _kin_deriv_batched_op(
+                    coordinate_gradients,
+                    hts,
+                    self.full_dofs,
+                    nb0,
+                    sb0,
+                    gb0,
+                    self.kintree,
+                    n_poses,
+                    atoms_per_pose,
                 )
             else:
-                # Integer indices, resolved once off the capture path: a
-                # boolean mask would size its output on the device.
-                coordinate_gradients[self.movable_present_nodes] = (
-                    movable_gradients.reshape(-1, 3)[self.movable_present_flat]
+                dof_gradients = _kin_deriv_op(
+                    coordinate_gradients,
+                    hts,
+                    self.full_dofs,
+                    self.nodes_b,
+                    self.scans_b,
+                    self.gens_b,
+                    self.kintree,
                 )
-            dof_gradients = _kin_deriv_op(
-                coordinate_gradients,
-                hts,
-                self.full_dofs,
-                self.nodes_b,
-                self.scans_b,
-                self.gens_b,
-                self.kintree,
-            )
             masked_gradients = dof_gradients.reshape(-1)[self.dof_flat_idx]
         return energies, masked_gradients
 
