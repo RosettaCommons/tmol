@@ -4,6 +4,7 @@
 #include <Eigen/Geometry>
 #include <tmol/utility/portable/device.hh>
 #include <cmath>
+#include <type_traits>
 namespace tmol {
 namespace kinematics {
 #define Dofs Eigen::Matrix<Real, 9, 1>
@@ -29,59 +30,282 @@ enum JumpDOFidx {
 };
 enum BondDOFidx { DOF_phip = 0, DOF_theta, DOF_D, DOF_phic };
 
+template <typename Real>
+EIGEN_DEVICE_FUNC inline void sincos_real(Real x, Real& s, Real& c) {
+#ifdef __CUDA_ARCH__
+  if constexpr (std::is_same_v<Real, float>) {
+    sincosf(x, &s, &c);
+  } else {
+    sincos(x, &s, &c);
+  }
+#else
+  s = std::sin(x);
+  c = std::cos(x);
+#endif
+}
+
+// Compact 4x3 affine transform matching columns 0..2 of Eigen's column-major
+// 4x4 HomogeneousTransform (row-vector convention: rows 0..2 are the 3x3
+// rotation, row 3 is translation, implicit column 3 is [0, 0, 0, 1]^T).
+// Element (r, c) is stored at m[c * 4 + r].
+template <typename Real>
+struct Affine43 {
+  Real m[12];
+
+  EIGEN_DEVICE_FUNC static inline Affine43 identity() {
+    Affine43 a;
+    a.m[0] = Real(1);
+    a.m[1] = Real(0);
+    a.m[2] = Real(0);
+    a.m[3] = Real(0);
+    a.m[4] = Real(0);
+    a.m[5] = Real(1);
+    a.m[6] = Real(0);
+    a.m[7] = Real(0);
+    a.m[8] = Real(0);
+    a.m[9] = Real(0);
+    a.m[10] = Real(1);
+    a.m[11] = Real(0);
+    return a;
+  }
+
+  EIGEN_DEVICE_FUNC inline Vec<Real, 3> row(int r) const {
+    return Vec<Real, 3>(m[r], m[4 + r], m[8 + r]);
+  }
+
+  EIGEN_DEVICE_FUNC inline Vec<Real, 3> translation() const {
+    return Vec<Real, 3>(m[3], m[7], m[11]);
+  }
+
+  EIGEN_DEVICE_FUNC static inline Affine43 load(const Real* ptr) {
+    Affine43 a;
+#ifdef __CUDA_ARCH__
+    if constexpr (std::is_same_v<Real, float>) {
+      const float4* v = reinterpret_cast<const float4*>(ptr);
+      float4 c0 = v[0];
+      float4 c1 = v[1];
+      float4 c2 = v[2];
+      a.m[0] = c0.x;
+      a.m[1] = c0.y;
+      a.m[2] = c0.z;
+      a.m[3] = c0.w;
+      a.m[4] = c1.x;
+      a.m[5] = c1.y;
+      a.m[6] = c1.z;
+      a.m[7] = c1.w;
+      a.m[8] = c2.x;
+      a.m[9] = c2.y;
+      a.m[10] = c2.z;
+      a.m[11] = c2.w;
+      return a;
+    } else if constexpr (std::is_same_v<Real, double>) {
+      const double2* v = reinterpret_cast<const double2*>(ptr);
+#pragma unroll
+      for (int i = 0; i < 6; ++i) {
+        double2 d = v[i];
+        a.m[2 * i] = d.x;
+        a.m[2 * i + 1] = d.y;
+      }
+      return a;
+    }
+#endif
+#pragma unroll
+    for (int i = 0; i < 12; ++i) a.m[i] = ptr[i];
+    return a;
+  }
+
+  EIGEN_DEVICE_FUNC inline void store_full(Real* ptr) const {
+#ifdef __CUDA_ARCH__
+    if constexpr (std::is_same_v<Real, float>) {
+      float4* v = reinterpret_cast<float4*>(ptr);
+      v[0] = make_float4(m[0], m[1], m[2], m[3]);
+      v[1] = make_float4(m[4], m[5], m[6], m[7]);
+      v[2] = make_float4(m[8], m[9], m[10], m[11]);
+      v[3] = make_float4(0.0f, 0.0f, 0.0f, 1.0f);
+      return;
+    } else if constexpr (std::is_same_v<Real, double>) {
+      double2* v = reinterpret_cast<double2*>(ptr);
+#pragma unroll
+      for (int i = 0; i < 6; ++i) {
+        v[i] = make_double2(m[2 * i], m[2 * i + 1]);
+      }
+      v[6] = make_double2(0.0, 0.0);
+      v[7] = make_double2(0.0, 1.0);
+      return;
+    }
+#endif
+#pragma unroll
+    for (int i = 0; i < 12; ++i) ptr[i] = m[i];
+    ptr[12] = Real(0);
+    ptr[13] = Real(0);
+    ptr[14] = Real(0);
+    ptr[15] = Real(1);
+  }
+
+  EIGEN_DEVICE_FUNC inline Eigen::Matrix<Real, 4, 4> to_homogeneous() const {
+    Eigen::Matrix<Real, 4, 4> ht;
+    store_full(ht.data());
+    return ht;
+  }
+
+  // Exact affine product a * b (36 FMAs instead of 64 for 4x4).
+  EIGEN_DEVICE_FUNC static inline Affine43 compose(
+      const Affine43& a, const Affine43& b) {
+    Affine43 out;
+#pragma unroll
+    for (int c = 0; c < 3; ++c) {
+      Real b0 = b.m[c * 4 + 0];
+      Real b1 = b.m[c * 4 + 1];
+      Real b2 = b.m[c * 4 + 2];
+      Real b3 = b.m[c * 4 + 3];
+      out.m[c * 4 + 0] = a.m[0] * b0 + a.m[4] * b1 + a.m[8] * b2;
+      out.m[c * 4 + 1] = a.m[1] * b0 + a.m[5] * b1 + a.m[9] * b2;
+      out.m[c * 4 + 2] = a.m[2] * b0 + a.m[6] * b1 + a.m[10] * b2;
+      out.m[c * 4 + 3] = a.m[3] * b0 + a.m[7] * b1 + a.m[11] * b2 + b3;
+    }
+    return out;
+  }
+
+  EIGEN_DEVICE_FUNC static inline Affine43 bond_transform(const Real* dof) {
+    Real spp, cpp, spc, cpc, sth, cth;
+    sincos_real(dof[DOF_phip], spp, cpp);
+    sincos_real(dof[DOF_phic], spc, cpc);
+    sincos_real(dof[DOF_theta], sth, cth);
+    Real d = dof[DOF_D];
+
+    Affine43 ht;
+    Real r00 = cth;
+    Real r01 = cpp * sth;
+    Real r02 = spp * sth;
+    ht.m[0] = r00;
+    ht.m[1] = -cpc * sth;
+    ht.m[2] = spc * sth;
+    ht.m[3] = d * r00;
+    ht.m[4] = r01;
+    ht.m[5] = cpc * cpp * cth - spc * spp;
+    ht.m[6] = -cpp * cth * spc - cpc * spp;
+    ht.m[7] = d * r01;
+    ht.m[8] = r02;
+    ht.m[9] = cpp * spc + cpc * cth * spp;
+    ht.m[10] = cpc * cpp - cth * spc * spp;
+    ht.m[11] = d * r02;
+    return ht;
+  }
+
+  EIGEN_DEVICE_FUNC static inline Affine43 jump_transform(const Real* dof) {
+    Real si, ci, sj, cj, sk, ck;
+    sincos_real(dof[DOF_rotalpha], si, ci);
+    sincos_real(dof[DOF_rotbeta], sj, cj);
+    sincos_real(dof[DOF_rotgamma], sk, ck);
+    Real cc = ci * ck;
+    Real cs = ci * sk;
+    Real sc = si * ck;
+    Real ss = si * sk;
+
+    Real g00 = cj * ck;
+    Real g10 = sj * sc - cs;
+    Real g20 = sj * cc + ss;
+    Real g01 = cj * sk;
+    Real g11 = sj * ss + cc;
+    Real g21 = sj * cs - sc;
+    Real g02 = -sj;
+    Real g12 = cj * si;
+    Real g22 = cj * ci;
+
+    Affine43 ht;
+    Real da = dof[DOF_rotdelalpha];
+    Real db = dof[DOF_rotdelbeta];
+    Real dg = dof[DOF_rotdelgamma];
+    if (da == Real(0) && db == Real(0) && dg == Real(0)) {
+      ht.m[0] = g00;
+      ht.m[1] = g10;
+      ht.m[2] = g20;
+      ht.m[4] = g01;
+      ht.m[5] = g11;
+      ht.m[6] = g21;
+      ht.m[8] = g02;
+      ht.m[9] = g12;
+      ht.m[10] = g22;
+    } else {
+      sincos_real(da, si, ci);
+      sincos_real(db, sj, cj);
+      sincos_real(dg, sk, ck);
+      cc = ci * ck;
+      cs = ci * sk;
+      sc = si * ck;
+      ss = si * sk;
+
+      Real d00 = cj * ck;
+      Real d10 = sj * sc - cs;
+      Real d20 = sj * cc + ss;
+      Real d01 = cj * sk;
+      Real d11 = sj * ss + cc;
+      Real d21 = sj * cs - sc;
+      Real d02 = -sj;
+      Real d12 = cj * si;
+      Real d22 = cj * ci;
+
+      ht.m[0] = g00 * d00 + g01 * d10 + g02 * d20;
+      ht.m[1] = g10 * d00 + g11 * d10 + g12 * d20;
+      ht.m[2] = g20 * d00 + g21 * d10 + g22 * d20;
+      ht.m[4] = g00 * d01 + g01 * d11 + g02 * d21;
+      ht.m[5] = g10 * d01 + g11 * d11 + g12 * d21;
+      ht.m[6] = g20 * d01 + g21 * d11 + g22 * d21;
+      ht.m[8] = g00 * d02 + g01 * d12 + g02 * d22;
+      ht.m[9] = g10 * d02 + g11 * d12 + g12 * d22;
+      ht.m[10] = g20 * d02 + g21 * d12 + g22 * d22;
+    }
+
+    ht.m[3] = dof[DOF_RBx];
+    ht.m[7] = dof[DOF_RBy];
+    ht.m[11] = dof[DOF_RBz];
+    return ht;
+  }
+
+  EIGEN_DEVICE_FUNC static inline Affine43 from_dof(
+      DOFtype doftype, const Real* dof) {
+    if (doftype == BOND) {
+      return bond_transform(dof);
+    } else if (doftype == JUMP) {
+      return jump_transform(dof);
+    }
+    return identity();
+  }
+};
+
 // Derivatives follow TMol's movable-DOF contract: JUMP slots 0:6 and BOND
 // slots 0:4. Jump slots 6:9 are fixed reference angles used by the forward
 // transform; the reverse routine is not their full nine-input Jacobian.
 template <tmol::Device D, typename Real, typename Int>
 struct common {
-  // compute JUMP derivatives from f1/f2
-  //
-  // Translational derivatives are straightforward dot products of f2s
-  //     (the downstream derivative sum)
-  //
-  // Rotational derivatives use the Abe and Go "trick" that allows us to easily
-  // compute derivatives with respect to rotation about an axis.
-  //
-  // In this case, there are three axes to compute derivatives of::
-  //     1) the Z axis (alpha rotation)
-  //     2) the Y axis after applying the alpha rotation (beta rotation)
-  //     3) the X axis after applying the alpha & beta rot (gamma rotation)
-  //
-  // Derivatives are ONLY assigned to the RBdel DOFs
-  static auto EIGEN_DEVICE_FUNC jumpDerivatives(
-      Dofs dof,
-      HomogeneousTransform M,
-      HomogeneousTransform Mparent,
+  static auto EIGEN_DEVICE_FUNC jumpDerivativesPtr(
+      const Real* dof,
+      const Real* M_ptr,
+      const Real* Mparent_ptr,
       Coord f1,
       Coord f2) -> Dofs {
-    Dofs dsc_ddof = Dofs::Constant(0.0);
+    Dofs dsc_ddof = Dofs::Constant(Real(0));
 
-    Coord xaxis = Mparent.block(0, 0, 1, 3).transpose();
-    Coord yaxis = Mparent.block(1, 0, 1, 3).transpose();
-    Coord zaxis = Mparent.block(2, 0, 1, 3).transpose();
+    Coord xaxis(Mparent_ptr[0], Mparent_ptr[4], Mparent_ptr[8]);
+    Coord yaxis(Mparent_ptr[1], Mparent_ptr[5], Mparent_ptr[9]);
+    Coord zaxis(Mparent_ptr[2], Mparent_ptr[6], Mparent_ptr[10]);
 
     // dE/drb_i
     dsc_ddof[DOF_RBx] = xaxis.dot(f2);
     dsc_ddof[DOF_RBy] = yaxis.dot(f2);
     dsc_ddof[DOF_RBz] = zaxis.dot(f2);
 
-    Coord end_pos = M.block(3, 0, 1, 3).transpose();
+    Coord end_pos(M_ptr[3], M_ptr[7], M_ptr[11]);
     Coord rotdof3_axes = -zaxis;
 
-    HomogeneousTransform zrot = HomogeneousTransform::Identity();
-    zrot(0, 0) = std::cos(dof[DOF_rotdelgamma]);
-    zrot(0, 1) = std::sin(dof[DOF_rotdelgamma]);
-    zrot(1, 0) = -std::sin(dof[DOF_rotdelgamma]);
-    zrot(1, 1) = std::cos(dof[DOF_rotdelgamma]);
-    Coord rotdof2_axes = -(zrot * Mparent).block(1, 0, 1, 3).transpose();
+    Real sg, cg, sb, cb;
+    sincos_real(dof[DOF_rotdelgamma], sg, cg);
+    sincos_real(dof[DOF_rotdelbeta], sb, cb);
 
-    HomogeneousTransform yrot = HomogeneousTransform::Identity();
-    yrot(0, 0) = std::cos(-dof[DOF_rotdelbeta]);
-    yrot(0, 2) = std::sin(-dof[DOF_rotdelbeta]);
-    yrot(2, 0) = -std::sin(-dof[DOF_rotdelbeta]);
-    yrot(2, 2) = std::cos(-dof[DOF_rotdelbeta]);
-    Coord rotdof1_axes =
-        -(yrot * (zrot * Mparent)).block(0, 0, 1, 3).transpose();
+    // -(zrot * Mparent).row(1) and -(yrot * (zrot * Mparent)).row(0)
+    Coord rotdof2_axes = sg * xaxis - cg * yaxis;
+    Coord zrot_row0 = cg * xaxis + sg * yaxis;
+    Coord rotdof1_axes = -cb * zrot_row0 + sb * zaxis;
 
     // dE/drot_i
     dsc_ddof[DOF_rotdelalpha] =
@@ -94,40 +318,34 @@ struct common {
     return dsc_ddof;
   }
 
-  // Compute BOND derivatives from f1/f2
-  //
-  // The d derivatives are straightforward dot products of f2s
-  //      (the downstream derivative sum)
-  //
-  // Other DOF derivatives use the Abe and Go "trick" that allows us to
-  //    easily compute derivatives with respect to rotation about an axis.
-  //
-  // The phi_p and phi_c derivs are simply rotation about the X axis of the
-  //    parent and child coordinate frame, respectively
-  //
-  // The theta derivs are more complex. Similar to jump derivs, we need to
-  //    UNDO the phi_c rotation, and then take the Z axis of the child HT
-  static auto EIGEN_DEVICE_FUNC bondDerivatives(
-      Dofs dof,
-      HomogeneousTransform M,
-      HomogeneousTransform Mparent,
+  static auto EIGEN_DEVICE_FUNC jumpDerivatives(
+      const Dofs& dof,
+      const HomogeneousTransform& M,
+      const HomogeneousTransform& Mparent,
       Coord f1,
       Coord f2) -> Dofs {
-    Dofs dsc_ddof =
-        Dofs::Constant(0);  //(NAN); <- chnage to 0 so deriv checks work wo mask
+    return jumpDerivativesPtr(dof.data(), M.data(), Mparent.data(), f1, f2);
+  }
 
-    Coord end_ppos = Mparent.block(3, 0, 1, 3).transpose();
-    Coord end_cpos = M.block(3, 0, 1, 3).transpose();
-    Coord phi_paxis = Mparent.block(0, 0, 1, 3).transpose();
-    Coord phi_caxis = M.block(0, 0, 1, 3).transpose();
+  static auto EIGEN_DEVICE_FUNC bondDerivativesPtr(
+      const Real* dof,
+      const Real* M_ptr,
+      const Real* Mparent_ptr,
+      Coord f1,
+      Coord f2) -> Dofs {
+    Dofs dsc_ddof = Dofs::Constant(Real(0));
 
-    // to get the theta axis, we need to undo the phi_c rotation (about x)
-    HomogeneousTransform unrot_phic = HomogeneousTransform::Identity();
-    unrot_phic(1, 1) = std::cos(-dof[DOF_phic]);
-    unrot_phic(1, 2) = std::sin(-dof[DOF_phic]);
-    unrot_phic(2, 1) = -std::sin(-dof[DOF_phic]);
-    unrot_phic(2, 2) = std::cos(-dof[DOF_phic]);
-    Coord theta_axis = (unrot_phic * M).block(2, 0, 1, 3).transpose();
+    Coord end_ppos(Mparent_ptr[3], Mparent_ptr[7], Mparent_ptr[11]);
+    Coord end_cpos(M_ptr[3], M_ptr[7], M_ptr[11]);
+    Coord phi_paxis(Mparent_ptr[0], Mparent_ptr[4], Mparent_ptr[8]);
+    Coord phi_caxis(M_ptr[0], M_ptr[4], M_ptr[8]);
+    Coord m_row1(M_ptr[1], M_ptr[5], M_ptr[9]);
+    Coord m_row2(M_ptr[2], M_ptr[6], M_ptr[10]);
+
+    // (unrot_phic * M).row(2) = sin(phic) * M.row(1) + cos(phic) * M.row(2)
+    Real spc, cpc;
+    sincos_real(dof[DOF_phic], spc, cpc);
+    Coord theta_axis = spc * m_row1 + cpc * m_row2;
 
     dsc_ddof[DOF_D] = phi_caxis.dot(f2);
     dsc_ddof[DOF_theta] =
@@ -138,47 +356,18 @@ struct common {
     return dsc_ddof;
   }
 
+  static auto EIGEN_DEVICE_FUNC bondDerivatives(
+      const Dofs& dof,
+      const HomogeneousTransform& M,
+      const HomogeneousTransform& Mparent,
+      Coord f1,
+      Coord f2) -> Dofs {
+    return bondDerivativesPtr(dof.data(), M.data(), Mparent.data(), f1, f2);
+  }
+
   // convert BOND dofs to HT
-  //   * each bond has four dofs: [phi_p, theta, d, phi_c]
-  //   * in the local frame:
-  //      - phi_p and phi_c are a rotation about x
-  //      - theta is a rotation about z
-  //      - d is a translation along x
-  //   * the matrix 'HT' is a composition:
-  //        M = (
-  //            rot(phi_p, [1,0,0])
-  //            @ rot(theta, [0,0,1]
-  //            @ trans(d, [1,0,0])
-  //            @ rot(phi_c, [1,0,0])
-  //        )
-  static auto EIGEN_DEVICE_FUNC bondTransform(Dofs dof) {
-    Real cpp = std::cos(dof[DOF_phip]);
-    Real spp = std::sin(dof[DOF_phip]);
-    Real cpc = std::cos(dof[DOF_phic]);
-    Real spc = std::sin(dof[DOF_phic]);
-    Real cth = std::cos(dof[DOF_theta]);
-    Real sth = std::sin(dof[DOF_theta]);
-    Real d = dof[DOF_D];
-
-    HomogeneousTransform HT;
-    HT(0, 0) = cth;
-    HT(1, 0) = -cpc * sth;
-    HT(2, 0) = spc * sth;
-    HT(3, 0) = d * cth;
-    HT(0, 1) = cpp * sth;
-    HT(1, 1) = cpc * cpp * cth - spc * spp;
-    HT(2, 1) = -cpp * cth * spc - cpc * spp;
-    HT(3, 1) = d * cpp * sth;
-    HT(0, 2) = spp * sth;
-    HT(1, 2) = cpp * spc + cpc * cth * spp;
-    HT(2, 2) = cpc * cpp - cth * spc * spp;
-    HT(3, 2) = d * spp * sth;
-    HT(0, 3) = 0;
-    HT(1, 3) = 0;
-    HT(2, 3) = 0;
-    HT(3, 3) = 1;
-
-    return HT;
+  static auto EIGEN_DEVICE_FUNC bondTransform(const Dofs& dof) {
+    return Affine43<Real>::bond_transform(dof.data()).to_homogeneous();
   }
 
   // HTs -> BOND dofs
@@ -209,79 +398,8 @@ struct common {
   }
 
   // convert JUMP dofs to HT
-  //   * each jump has _9_ parameters:
-  //     - 3 translational  [0-2]
-  //     - 3 rotational deltas [3-5]
-  //     - 3 rotational [6-8]
-  //   * only the rotational deltas are exposed to minimization
-  //     - RBdel_* is meant to be reset to zero at the beginning of a
-  //       minimization trajectory, as when parameters are near 0,
-  //       minimization is well-behaved.
-  //   * translations are represented as an offset in X,Y,Z
-  //   * rotations and rotational deltas are ZYX Euler angles.
-  //      - that is, a rotation about Z, then Y, then X.
-  //   * the matrix HT is a composition:
-  //      M = trans( RBx, RBy, RBz)
-  //          @ roteuler( RBdel_alpha, RBdel_alpha, RBdel_alpha)
-  //          @ roteuler( RBalpha, RBalpha, RBalpha)
-  static auto EIGEN_DEVICE_FUNC jumpTransform(Dofs dof) {
-    Real si = std::sin(dof[DOF_rotdelalpha]);
-    Real sj = std::sin(dof[DOF_rotdelbeta]);
-    Real sk = std::sin(dof[DOF_rotdelgamma]);
-    Real ci = std::cos(dof[DOF_rotdelalpha]);
-    Real cj = std::cos(dof[DOF_rotdelbeta]);
-    Real ck = std::cos(dof[DOF_rotdelgamma]);
-    Real cc = ci * ck;
-    Real cs = ci * sk;
-    Real sc = si * ck;
-    Real ss = si * sk;
-
-    HomogeneousTransform HTdelta;
-    HTdelta(0, 0) = cj * ck;
-    HTdelta(1, 0) = sj * sc - cs;
-    HTdelta(2, 0) = sj * cc + ss;
-    HTdelta(0, 1) = cj * sk;
-    HTdelta(1, 1) = sj * ss + cc;
-    HTdelta(2, 1) = sj * cs - sc;
-    HTdelta(0, 2) = -sj;
-    HTdelta(1, 2) = cj * si;
-    HTdelta(2, 2) = cj * ci;
-
-    HTdelta(3, 0) = dof[DOF_RBx];
-    HTdelta(3, 1) = dof[DOF_RBy];
-    HTdelta(3, 2) = dof[DOF_RBz];
-    HTdelta(0, 3) = HTdelta(1, 3) = HTdelta(2, 3) = 0;
-    HTdelta(3, 3) = 1;
-
-    si = std::sin(dof[DOF_rotalpha]);
-    sj = std::sin(dof[DOF_rotbeta]);
-    sk = std::sin(dof[DOF_rotgamma]);
-    ci = std::cos(dof[DOF_rotalpha]);
-    cj = std::cos(dof[DOF_rotbeta]);
-    ck = std::cos(dof[DOF_rotgamma]);
-    cc = ci * ck;
-    cs = ci * sk;
-    sc = si * ck;
-    ss = si * sk;
-
-    HomogeneousTransform HTglobal;
-    HTglobal(0, 0) = cj * ck;
-    HTglobal(1, 0) = sj * sc - cs;
-    HTglobal(2, 0) = sj * cc + ss;
-    HTglobal(0, 1) = cj * sk;
-    HTglobal(1, 1) = sj * ss + cc;
-    HTglobal(2, 1) = sj * cs - sc;
-    HTglobal(0, 2) = -sj;
-    HTglobal(1, 2) = cj * si;
-    HTglobal(2, 2) = cj * ci;
-
-    HTglobal(3, 0) = HTglobal(3, 1) = HTglobal(3, 2) = 0;
-    HTglobal(0, 3) = HTglobal(1, 3) = HTglobal(2, 3) = 0;
-    HTglobal(3, 3) = 1;
-
-    HomogeneousTransform HT = HTglobal * HTdelta;
-
-    return HT;
+  static auto EIGEN_DEVICE_FUNC jumpTransform(const Dofs& dof) {
+    return Affine43<Real>::jump_transform(dof.data()).to_homogeneous();
   }
 
   // HTs -> JUMP dofs
