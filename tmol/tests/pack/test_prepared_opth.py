@@ -128,3 +128,27 @@ def test_prepared_opth_requires_versioned_topology(torch_device):
         frozen = pose.clone()
     with pytest.raises(ValueError, match="inference_mode"):
         PreparedOptHTask(frozen)
+
+
+def test_prepared_opth_double_instantiation_remaps_residue_aliases(
+    ubq_pdb, torch_device
+):
+    from tmol_core.pack.fingerprint import prepare_pbt_atom_copy_plan
+
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
+    pbt = pose.packed_block_types
+    first = PreparedOptHTask(pose, flip_NHQ=False)
+    second = PreparedOptHTask(pose, flip_NHQ=False)
+    assert id(second._sampler) != id(first._sampler)
+    # Residue-level aliases must track the second sampler after fingerprint reuse.
+    assert any(
+        id(second._sampler) in getattr(rt, "_mc_sampler_aliases", {})
+        for rt in pbt.active_block_types
+    )
+    assert all(
+        id(first._sampler) not in getattr(rt, "_mc_sampler_aliases", {})
+        for rt in pbt.active_block_types
+    )
+    restored = PreparedOptHTask(pose, flip_NHQ=False, state=second.snapshot())
+    plan = prepare_pbt_atom_copy_plan(pbt)
+    assert id(restored._sampler) in plan.sampler_mapping

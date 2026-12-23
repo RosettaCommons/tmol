@@ -92,9 +92,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             )
             for name, v in zip(_BLOCK_ATTRS, vals):
                 setattr(pbt, name, v)
-            pbt.na_torsion_has_any = bool(
-                (packed["base"] >= 0).any() or (packed["down"] >= 0).any()
-            )
+            pbt.na_torsion_has_any = bool((packed["base"] >= 0).any())
             return vals
 
         return _get_or_store_annotation(
@@ -114,7 +112,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
         def build():
             pbt = pose_stack.packed_block_types
             bt = pose_stack.block_type_ind64
-            has_na = bool((pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any())
+            has_na = bool(getattr(pbt, "na_torsion_has_any", True)) and bool(
+                (pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any()
+            )
             if not has_na:
                 shape = pose_stack.block_coord_offset.shape
                 dev = pose_stack.device

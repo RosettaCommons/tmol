@@ -1321,21 +1321,7 @@ class _PopulationMinimizer:
         # Per-pose chemistry tables use flat_pose % pool_size. Metal scoring
         # likewise takes whole-pool chunks. Keep both in trial-major order.
         scorer = backend._scorer(pose_stack.device, kin_dtype)
-        self.pose_major = (
-            not backend.ligand_variants
-            and backend._metal_module is None
-            and scorer._type_table.size(0) == 1
-            and backend._pose_intra_state is None
-            and scorer._intra_packing is None
-            and all(
-                data is None or data._pose_tables()[0].size(0) == 1
-                for data in (scorer.live_hbond, scorer.live_lk_ball)
-            )
-            and torch.equal(
-                pose_stack.block_type_ind,
-                pose_stack.block_type_ind[:1].expand_as(pose_stack.block_type_ind),
-            )
-        )
+        self.pose_major = backend._use_pose_major(pose_stack, scorer)
         if n_poses == 1:
             candidates = repeat_pose_stack(pose_stack, n_trials)
         else:
@@ -2413,12 +2399,72 @@ class GridBackend(ScoringBackend):
                     tables.extend(data._pose_tables())
         return tuple(None if t is None else t.data_ptr() for t in tables)
 
+    def _use_pose_major(
+        self,
+        pose_stack: PoseStack,
+        scorer: GridScorer,
+    ) -> bool:
+        return (
+            not self.ligand_variants
+            and self._metal_module is None
+            and scorer._type_table.size(0) == 1
+            and self._pose_intra_state is None
+            and scorer._intra_packing is None
+            and all(
+                data is None or data._pose_tables()[0].size(0) == 1
+                for data in (scorer.live_hbond, scorer.live_lk_ball)
+            )
+            and (
+                pose_stack.n_poses <= 1
+                or bool(
+                    torch.equal(
+                        pose_stack.block_type_ind,
+                        pose_stack.block_type_ind[:1].expand_as(
+                            pose_stack.block_type_ind
+                        ),
+                    )
+                )
+            )
+        )
+
+    def _can_reuse_minimizer(
+        self,
+        cached: Optional[tuple],
+        pose_stack: PoseStack,
+        kin_dtype: torch.dtype,
+        layout: tuple,
+    ) -> bool:
+        if cached is None:
+            return False
+        old_layout, minimizer, _, topo_refs, _, variants_ref = cached
+        if variants_ref is not self.ligand_variant_dofs:
+            return False
+        scorer = self._scorers.get((pose_stack.device, kin_dtype))
+        if scorer is None:
+            return False
+        return _same_tensors(
+            (*old_layout, topo_refs[0]), (*layout, pose_stack.block_type_ind)
+        ) and minimizer.pose_major == self._use_pose_major(pose_stack, scorer)
+
     def _minimizer_key(
         self,
         pose_stack: PoseStack,
         docking_dofs: LigandDockingDOFs,
         kin_dtype: torch.dtype,
     ) -> tuple:
+        scorer = self._scorers.get((pose_stack.device, kin_dtype))
+        scorer_sig = (
+            None
+            if scorer is None
+            else (
+                scorer._type_table.size(0) == 1,
+                scorer._intra_packing is None,
+                tuple(
+                    None if data is None else data._pose_tables()[0].size(0) == 1
+                    for data in (scorer.live_hbond, scorer.live_lk_ball)
+                ),
+            )
+        )
         return (
             docking_dofs.ligand_block,
             docking_dofs.sidechain_blocks,
@@ -2428,6 +2474,10 @@ class GridBackend(ScoringBackend):
             pose_stack.device,
             kin_dtype,
             id(pose_stack.packed_block_types),
+            bool(self.ligand_variants),
+            id(self.ligand_variant_dofs),
+            self._pose_intra_state is not None,
+            scorer_sig,
             # A rendered metal module's tensors are captured by address, so a
             # graph cannot be reused across a re-render.
             self._metal_render,
@@ -2482,7 +2532,7 @@ class GridBackend(ScoringBackend):
             variants=self.ligand_variant_dofs,
         )
         layout = _kinematic_layout(objective)
-        if cached is not None and _same_tensors(cached[0], layout):
+        if self._can_reuse_minimizer(cached, pose_stack, kin_dtype, layout):
             minimizer = cached[1]
         else:
             self._minimizers.clear()
@@ -2511,7 +2561,7 @@ class GridBackend(ScoringBackend):
         key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
         layout = _kinematic_layout(objective)
         cached = self._minimizers.get(key)
-        if cached is not None and _same_tensors(cached[0], layout):
+        if self._can_reuse_minimizer(cached, pose_stack, kin_dtype, layout):
             return cached[1]
         self._minimizers.clear()
         minimizer = _PopulationMinimizer(self, pose_stack, docking_dofs, kin_dtype)

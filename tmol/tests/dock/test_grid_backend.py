@@ -679,6 +679,75 @@ def test_armijo_batch_matches_separate_trials(cpu_grid_case, per_pose_tables):
         e, g = objective.energy_and_gradient(trials[:, t].reshape(-1))
         torch.testing.assert_close(energies[:, t], e, rtol=0, atol=1e-12)
         torch.testing.assert_close(gradients[:, t], g.reshape_as(x), rtol=0, atol=1e-12)
+    # Also exercise compiled lbfgs_update steps on both pose-major and transposed layouts.
+    stepped_x, stepped_f = minimizer.minimize(objective.full_dofs, x.clone(), 2)
+    assert torch.isfinite(stepped_x).all()
+    assert torch.isfinite(stepped_f).all()
+
+
+def test_minimizer_cache_invalidates_on_variant_and_block_type_changes(
+    cpu_grid_case, torch_device
+):
+    from tmol import PoseStackBuilder
+    from tmol.pose import select_blocks
+
+    case = cpu_grid_case
+    pose_single = PoseStackBuilder.from_poses(
+        [select_blocks(case.reference, [case.ligand_block])], device=torch_device
+    )
+    backend = case.backend.for_ligand_block(0)
+    backend._scorers = {}
+    backend._minimizers = {}
+    dofs = build_ligand_docking_dofs(pose_single, 0)
+
+    # First call caches pose_major=True with no ligand variants.
+    _, m1 = backend._objective_and_minimizer_for(
+        pose_single, dofs, pose_single.coords.dtype, None
+    )
+    assert m1.pose_major
+
+    # Switching on per-pose tables must invalidate the cached pose-major minimizer.
+    scorer = backend._scorer(pose_single.device, pose_single.coords.dtype)
+    types = scorer._type_table.repeat(2, 1)
+    charges = scorer._charge_table.repeat(2, 1)
+    backend._pose_atom_state = (
+        types,
+        charges,
+        torch.ones_like(types, dtype=torch.bool),
+    )
+    scorer._set_tables(types, charges)
+    _, m2 = backend._objective_and_minimizer_for(
+        pose_single, dofs, pose_single.coords.dtype, None
+    )
+    assert m2 is not m1
+    assert not m2.pose_major
+
+    # Switching from uniform to non-uniform block_type_ind on a 2-pose stack
+    # (different receptor block 0, same ligand block 1) must not reuse the
+    # pose-major minimizer.
+    backend = case.backend.for_ligand_block(1)
+    backend._scorers = {}
+    backend._minimizers = {}
+    backend._pose_atom_state = None
+    pose_a = select_blocks(case.reference, [0, case.ligand_block])
+    pose_b = select_blocks(case.reference, [2, case.ligand_block])
+    pose_uniform = PoseStackBuilder.from_poses([pose_a, pose_a], device=torch_device)
+    pose_mixed = PoseStackBuilder.from_poses([pose_a, pose_b], device=torch_device)
+    dofs_u = build_ligand_docking_dofs(pose_uniform, 1)
+    dofs_m = build_ligand_docking_dofs(pose_mixed, 1)
+    _, m_uniform = backend._objective_and_minimizer_for(
+        pose_uniform, dofs_u, pose_uniform.coords.dtype, None
+    )
+    assert m_uniform.pose_major
+    assert not torch.equal(
+        pose_mixed.block_type_ind,
+        pose_mixed.block_type_ind[:1].expand_as(pose_mixed.block_type_ind),
+    )
+    _, m_mixed = backend._objective_and_minimizer_for(
+        pose_mixed, dofs_m, pose_mixed.coords.dtype, None
+    )
+    assert m_mixed is not m_uniform
+    assert not m_mixed.pose_major
 
 
 def test_grid_backend_reuse_after_block_reordering(cpu_grid_case, torch_device):

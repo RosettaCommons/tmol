@@ -458,7 +458,8 @@ void execute_whole_pose_plan_typed(
         (cudaStreamIsCapturing(main_stream, &cap_status) == cudaSuccess
          && cap_status != cudaStreamCaptureStatusNone);
     bool const allow_multistream =
-        active_groups >= 2 && (!capturing || (h.poses * h.blocks) >= 192);
+        active_groups >= 2
+        && (!capturing || int64_t(h.poses) * h.blocks >= 192);
     auto pool = allow_multistream ? detail::CudaWorkerPool::instance().acquire()
                                   : detail::CudaWorkerPool::Lease{};
     if (pool && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {

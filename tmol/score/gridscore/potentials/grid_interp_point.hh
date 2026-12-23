@@ -132,7 +132,9 @@ TMOL_HOST_DEVICE_FUNC int mirror_grid_index(int index, int size) {
   if (size <= 1) return 0;
   // The period may exceed INT_MAX even when the voxel offset fits int.
   unsigned const period = 2u * unsigned(size - 1);
-  unsigned const tap = unsigned(index < 0 ? -index : index) % period;
+  unsigned const mag = index < 0 ? (0u - static_cast<unsigned>(index))
+                                 : static_cast<unsigned>(index);
+  unsigned const tap = mag % period;
   return int(tap < unsigned(size) ? tap : period - tap);
 }
 

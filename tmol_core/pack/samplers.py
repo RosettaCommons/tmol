@@ -1016,7 +1016,7 @@ class NaChiSamplerBase(ChiSampler):
                 device=pose_stack.device,
             )
             n_chi = int(cache["chi_atom"].shape[1])
-            chi_atom_dtype = cache.get("_chi_atom_dtype", np.int64)
+            chi_atom_dtype = cache.get("_chi_atom_dtype", np.int32)
             owners = be.from_numpy(
                 np.empty((0,), dtype=np.int32), device=pose_stack.device
             )

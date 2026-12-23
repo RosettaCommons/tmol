@@ -391,9 +391,14 @@ def _packing_annotation_key(chem_db, samplers, keyed_types):
 
     # Only the built-ins below have a complete key. Custom sampler ownership
     # can change between calls, even when the sampler object is unchanged.
+    # Duplicate sampler names key residue fingerprints by id(sampler), so skip
+    # cross-instance reuse in that case.
+    names = [sampler.sampler_name() for sampler in samplers]
+    if len(set(names)) != len(names):
+        return None
     sources = [chem_db]
     settings = []
-    for sampler in samplers:
+    for sampler, name in zip(samplers, names):
         stype = type(sampler)
         if stype in keyed_types:
             skey = sampler._annotation_key()
@@ -402,15 +407,15 @@ def _packing_annotation_key(chem_db, samplers, keyed_types):
                 if any(src is None for src in live):
                     return None
                 sources.extend(live)
-                settings.append((stype, skey.settings))
+                settings.append((stype, name, skey.settings))
             else:
-                settings.append((stype, skey))
+                settings.append((stype, name, skey))
         elif stype in (
             FallbackSampler,
             FixedAAChiSampler,
             IncludeCurrentSampler,
         ):
-            settings.append(stype)
+            settings.append((stype, name))
         else:
             return None
     return AnnotationKey.from_sources(*sources, settings=settings)
@@ -457,6 +462,11 @@ def prepare_sampler_fingerprints(
             for s, slot in zip(samplers, slot_for_pos):
                 if slot is not None:
                     updated[id(s)] = slot
+            name_to_id = {s.sampler_name(): id(s) for s in samplers}
+            for rt in pbt.active_block_types:
+                rt._mc_sampler_aliases = {
+                    name_to_id[slot]: slot for slot in rt.mc_fingerprints
+                }
             mapping = attr.evolve(mapping, sampler_mapping=updated)
             pbt.mc_fingerprints = mapping
             pbt._rotamer_annotations = (previous[0], mapping, previous[2], slot_for_pos)
