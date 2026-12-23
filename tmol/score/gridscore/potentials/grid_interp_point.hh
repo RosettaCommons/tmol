@@ -64,6 +64,9 @@ TMOL_HOST_DEVICE_FUNC GridStencil<Real> make_grid_stencil(
   GridStencil<Real> stencil;
   Real const max_index = Real(1 << 30);
   stencil.valid = true;
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
   for (int axis = 0; axis < 3; ++axis) {
     stencil.valid = stencil.valid
                     && tmol::portable::math::isfinite(position[axis])
@@ -72,34 +75,46 @@ TMOL_HOST_DEVICE_FUNC GridStencil<Real> make_grid_stencil(
   stencil.penalty = 0;
   if (!stencil.valid) return stencil;
 
-  Real index[3] = {position[0], position[1], position[2]};
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
   for (int axis = 0; axis < 3; ++axis) {
+    Real idx = position[axis];
     Real offset = 0;
     Real const upper = Real(dims[axis] - 1);
-    stencil.outside[axis] = index[axis] < Real(0) || index[axis] > upper;
-    if (index[axis] < Real(0)) {
-      offset = index[axis];
-      index[axis] = Real(0);
-    } else if (index[axis] > upper) {
-      offset = index[axis] - upper;
-      index[axis] = upper;
+    stencil.outside[axis] = idx < Real(0) || idx > upper;
+    if (idx < Real(0)) {
+      offset = idx;
+      idx = Real(0);
+    } else if (idx > upper) {
+      offset = idx - upper;
+      idx = upper;
     }
     stencil.penalty += out_of_bounds_penalty * offset * offset;
     stencil.penalty_gradient[axis] = Real(2) * out_of_bounds_penalty * offset;
-    Real const first = tmol::portable::math::floor(index[axis] - Real(1));
+    Real const first = tmol::portable::math::floor(idx - Real(1));
     cubic_bspline_weights_and_derivatives(
-        index[axis] - first - Real(1),
+        idx - first - Real(1),
         stencil.weight[axis],
         stencil.weight_derivative[axis]);
+    int const first_i = static_cast<int>(first);
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
     for (int tap = 0; tap < 4; ++tap) {
-      stencil.index[axis][tap] =
-          mirror_grid_index(static_cast<int>(first) + tap, dims[axis]);
+      stencil.index[axis][tap] = mirror_grid_index(first_i + tap, dims[axis]);
     }
   }
   return stencil;
 }
 
-// Value and index-space gradient of one coefficient grid at a stencil.
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T select4(int i, T v0, T v1, T v2, T v3) {
+  return i == 0 ? v0 : (i == 1 ? v1 : (i == 2 ? v2 : v3));
+}
+
+// Value and index-space gradient of one coefficient grid at a stencil,
+// factored into 3-stage separable 1D contractions (z -> y -> x).
 template <tmol::Device D, typename Real, typename Coefficients>
 TMOL_HOST_DEVICE_FUNC void contract_grid(
     TMOL_THREAD Coefficients const& coefficients,
@@ -107,26 +122,66 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
     TMOL_THREAD GridStencil<Real> const& s,
     TMOL_THREAD Real& value,
     TMOL_THREAD Real* gradient) {
-  value = 0;
-  gradient[0] = gradient[1] = gradient[2] = 0;
+  int const ix0 = s.index[0][0], ix1 = s.index[0][1],
+            ix2 = s.index[0][2], ix3 = s.index[0][3];
+  int const iy0 = s.index[1][0], iy1 = s.index[1][1],
+            iy2 = s.index[1][2], iy3 = s.index[1][3];
+  int const iz0 = s.index[2][0], iz1 = s.index[2][1],
+            iz2 = s.index[2][2], iz3 = s.index[2][3];
+  Real const wx0 = s.weight[0][0], wx1 = s.weight[0][1],
+             wx2 = s.weight[0][2], wx3 = s.weight[0][3];
+  Real const wy0 = s.weight[1][0], wy1 = s.weight[1][1],
+             wy2 = s.weight[1][2], wy3 = s.weight[1][3];
+  Real const wz0 = s.weight[2][0], wz1 = s.weight[2][1],
+             wz2 = s.weight[2][2], wz3 = s.weight[2][3];
+  Real const dwx0 = s.weight_derivative[0][0], dwx1 = s.weight_derivative[0][1],
+             dwx2 = s.weight_derivative[0][2], dwx3 = s.weight_derivative[0][3];
+  Real const dwy0 = s.weight_derivative[1][0], dwy1 = s.weight_derivative[1][1],
+             dwy2 = s.weight_derivative[1][2], dwy3 = s.weight_derivative[1][3];
+  Real const dwz0 = s.weight_derivative[2][0], dwz1 = s.weight_derivative[2][1],
+             dwz2 = s.weight_derivative[2][2], dwz3 = s.weight_derivative[2][3];
+
+  auto const plane = coefficients[grid];
+  Real val = Real(0);
+  Real gx = Real(0);
+  Real gy = Real(0);
+  Real gz = Real(0);
+
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
   for (int i = 0; i < 4; ++i) {
+    auto const slice = plane[select4(i, ix0, ix1, ix2, ix3)];
+    Real cy = Real(0);
+    Real dy_i = Real(0);
+    Real dz_i = Real(0);
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
     for (int j = 0; j < 4; ++j) {
-      for (int k = 0; k < 4; ++k) {
-        Real const c =
-            coefficients[grid][s.index[0][i]][s.index[1][j]][s.index[2][k]];
-        value += s.weight[0][i] * s.weight[1][j] * s.weight[2][k] * c;
-        gradient[0] +=
-            s.weight_derivative[0][i] * s.weight[1][j] * s.weight[2][k] * c;
-        gradient[1] +=
-            s.weight[0][i] * s.weight_derivative[1][j] * s.weight[2][k] * c;
-        gradient[2] +=
-            s.weight[0][i] * s.weight[1][j] * s.weight_derivative[2][k] * c;
-      }
+      auto const row = slice[select4(j, iy0, iy1, iy2, iy3)];
+      Real const c0 = static_cast<Real>(row[iz0]);
+      Real const c1 = static_cast<Real>(row[iz1]);
+      Real const c2 = static_cast<Real>(row[iz2]);
+      Real const c3 = static_cast<Real>(row[iz3]);
+      Real const cz = wz0 * c0 + wz1 * c1 + wz2 * c2 + wz3 * c3;
+      Real const dz_ij = dwz0 * c0 + dwz1 * c1 + dwz2 * c2 + dwz3 * c3;
+      Real const wy_j = select4(j, wy0, wy1, wy2, wy3);
+      cy += wy_j * cz;
+      dy_i += select4(j, dwy0, dwy1, dwy2, dwy3) * cz;
+      dz_i += wy_j * dz_ij;
     }
+    Real const wx_i = select4(i, wx0, wx1, wx2, wx3);
+    val += wx_i * cy;
+    gx += select4(i, dwx0, dwx1, dwx2, dwx3) * cy;
+    gy += wx_i * dy_i;
+    gz += wx_i * dz_i;
   }
-  for (int axis = 0; axis < 3; ++axis) {
-    if (s.outside[axis]) gradient[axis] = 0;
-  }
+
+  value = val;
+  gradient[0] = s.outside[0] ? Real(0) : gx;
+  gradient[1] = s.outside[1] ? Real(0) : gy;
+  gradient[2] = s.outside[2] ? Real(0) : gz;
 }
 
 }  // namespace potentials

@@ -43,7 +43,7 @@ auto GridInterpDispatch<DeviceOps, D, Real, Int>::forward_with_derivatives(
   auto penalties = penalties_t.view;
   auto penalty_derivatives = penalty_derivatives_t.view;
 
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
   auto interpolate_point = [=] TMOL_DEVICE_FUNC(int point) {
     int const int_dims[3] = {int(nx), int(ny), int(nz)};
     Real const position[3] = {
