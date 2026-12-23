@@ -90,22 +90,55 @@ def _thomas_mirror_factors(
     return result
 
 
-def _thomas_bspline_inplace(coefficients: torch.Tensor) -> torch.Tensor:
-    """Apply separable O(N) mirror-boundary Thomas solve in-place on float64."""
+_MIRROR_SPLINE_INV_T: dict[tuple[int, torch.device], torch.Tensor] = {}
+_GPU_GEMM_MAX_AXIS = 192
+
+
+def _mirror_spline_inverse_t(n: int, device: torch.device) -> torch.Tensor:
+    """Cached transpose of the mirror-boundary B-spline inverse, built in O(n^2) via Thomas."""
+    key = (n, device)
+    cached = _MIRROR_SPLINE_INV_T.get(key)
+    if cached is not None:
+        return cached
+    cpu = torch.device("cpu")
+    s, w, c_prime = _thomas_mirror_factors(n, cpu)
+    inv = torch.eye(n, dtype=torch.float64, device=cpu)
+    inv.mul_(s[:, None])
+    for k in range(1, n):
+        inv[k].add_(inv[k - 1], alpha=-w[k])
+    for k in range(n - 2, -1, -1):
+        inv[k].add_(inv[k + 1], alpha=-c_prime[k])
+    inv_t = inv.T.contiguous().to(device)
+    _MIRROR_SPLINE_INV_T[key] = inv_t
+    return inv_t
+
+
+def _solve_bspline_float64(coefficients: torch.Tensor) -> torch.Tensor:
+    """Apply exact separable mirror-boundary B-spline prefiltering on float64.
+
+    Uses the in-place O(N) Thomas solve on CPU (and very large GPU axes), and
+    cached Thomas-built transpose inverses via batched GEMMs on GPU for typical
+    grid extents to avoid O(N) Python-dispatched CUDA kernel launches.
+    """
     ndim = coefficients.ndim
+    use_gpu_gemm = coefficients.device.type != "cpu"
     for axis in (ndim - 3, ndim - 2, ndim - 1):
         n = coefficients.shape[axis]
         if n <= 1:
             continue
-        s, w, c_prime = _thomas_mirror_factors(n, coefficients.device)
-        shape = [1] * ndim
-        shape[axis] = n
-        coefficients.mul_(s.view(shape))
-        slices = coefficients.unbind(axis)
-        for k in range(1, n):
-            slices[k].add_(slices[k - 1], alpha=-w[k])
-        for k in range(n - 2, -1, -1):
-            slices[k].add_(slices[k + 1], alpha=-c_prime[k])
+        if use_gpu_gemm and n <= _GPU_GEMM_MAX_AXIS:
+            inv_t = _mirror_spline_inverse_t(n, coefficients.device)
+            coefficients = (coefficients.movedim(axis, -1) @ inv_t).movedim(-1, axis)
+        else:
+            s, w, c_prime = _thomas_mirror_factors(n, coefficients.device)
+            shape = [1] * ndim
+            shape[axis] = n
+            coefficients.mul_(s.view(shape))
+            slices = coefficients.unbind(axis)
+            for k in range(1, n):
+                slices[k].add_(slices[k - 1], alpha=-w[k])
+            for k in range(n - 2, -1, -1):
+                slices[k].add_(slices[k + 1], alpha=-c_prime[k])
     return coefficients
 
 
@@ -114,8 +147,8 @@ def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
 
     The final three tensor axes are the spatial ``(x, y, z)`` axes. Leading
     axes, such as the grid atom-type axis, index independent grids. Runs on the
-    device of ``values`` (float64 internally, cast back) via an exact O(N)
-    separable tridiagonal Thomas solver, and does not preserve autograd.
+    device of ``values`` (float64 internally, cast back) via an exact separable
+    mirror-boundary tridiagonal solver, and does not preserve autograd.
     """
     return _spline_coefficients(values)
 
@@ -126,8 +159,11 @@ def _spline_coefficients(values: torch.Tensor) -> torch.Tensor:
     if any(size <= 0 for size in values.shape[-3:]):
         raise ValueError("spatial grid dimensions must be positive")
 
-    coefficients = values.detach().to(dtype=torch.float64, copy=True)
-    _thomas_bspline_inplace(coefficients)
+    need_copy = values.device.type == "cpu" or any(
+        size > _GPU_GEMM_MAX_AXIS for size in values.shape[-3:]
+    )
+    coefficients = values.detach().to(dtype=torch.float64, copy=need_copy)
+    coefficients = _solve_bspline_float64(coefficients)
     return coefficients.contiguous().to(values.dtype)
 
 
@@ -264,10 +300,15 @@ class GridSet:
                 pending[key] = []
             pending[key].append((coefficient_name, grid))
 
-        for (_device, dtype, spatial), items in pending.items():
-            if len(items) == 1:
-                coefficient_name, grid = items[0]
-                object.__setattr__(self, coefficient_name, _spline_coefficients(grid))
+        for (device, dtype, spatial), items in pending.items():
+            # Batching all grids into one float64 tensor amortizes Python loop
+            # overhead for CPU Thomas; on GPU, per-grid cached-inverse GEMMs
+            # already saturate cuBLAS while keeping peak device memory minimal.
+            if len(items) == 1 or device.type != "cpu":
+                for coefficient_name, grid in items:
+                    object.__setattr__(
+                        self, coefficient_name, _spline_coefficients(grid)
+                    )
                 continue
             chunks = [
                 grid.detach().to(dtype=torch.float64).reshape(-1, *spatial)
@@ -275,7 +316,7 @@ class GridSet:
             ]
             sizes = [chunk.shape[0] for chunk in chunks]
             batched = torch.cat(chunks, dim=0)
-            _thomas_bspline_inplace(batched)
+            batched = _solve_bspline_float64(batched)
             batched = batched.to(dtype)
             for (coefficient_name, grid), coeff in zip(
                 items, torch.split(batched, sizes, dim=0), strict=True
