@@ -5,8 +5,6 @@
 #include <tmol/utility/portable/matrix.hh>
 #include <cooperative_groups.h>
 #include <tmol/numeric/log2.hh>
-#include <moderngpu/operators.hxx>
-#include <moderngpu/meta.hxx>
 
 namespace tmol {
 namespace score {

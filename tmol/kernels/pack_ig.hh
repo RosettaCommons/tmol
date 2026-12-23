@@ -893,10 +893,15 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
         coff,
         e1b,
         e2b};
-    detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
     auto run = [&](auto width) {
       run_cuda_annealer<decltype(width)::value>(
-          ctx, graph, cuda_seeds, ws, scores.view, assign.view, per_pose);
+          detail::tu_cuda_stream(),
+          graph,
+          cuda_seeds,
+          ws,
+          scores.view,
+          assign.view,
+          per_pose);
     };
     if (chunk_size == 16)
       run(std::integral_constant<int, 16>{});

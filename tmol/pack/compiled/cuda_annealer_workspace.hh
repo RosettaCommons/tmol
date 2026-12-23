@@ -8,16 +8,14 @@
 #include <stdexcept>
 
 namespace tmol::pack::compiled {
-// The low phase bounds the ModernGPU sort scratch (float/int, >= 1408
-// entries per tile). The final double/int sort has at most a quarter
-// as many entries. The arena checks the bound on every allocation.
+// Small/medium trajectory counts (<= 2048 per pose) sort in shared memory via
+// cub::BlockRadixSort with zero global scratch. Larger counts fall back to
+// cub::DeviceSegmentedSort::SortPairs using caller-owned workspace.
 inline int64_t cuda_annealer_sort_bytes(int64_t count) {
   if (count < 0 || count > INT32_MAX)
     throw std::invalid_argument("CUDA annealer sort count exceeds int32");
   if (!count) return 0;
-  int64_t ctas = (count + 1407) / 1408, passes = 0;
-  while ((int64_t(1) << passes) < ctas) ++passes;
-  return (passes ? 8 * count : 0) + 64 * ctas + 32 * passes + 256;
+  return 48 * count + 65536;
 }
 
 struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
@@ -30,9 +28,11 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   TView<int32_t, 3, D> high_survivors, low_survivors, scratch;
   TView<int32_t, 2, D> sorted_hitemp_traj, sorted_lotemp_traj,
       sorted_fullquench_traj;
-  TView<int32_t, 1, D> segment_heads;
-  TView<int32_t, 3, D> quench_lite_order, fullquench_order;
-  TView<int64_t, 1, D> reverse_offsets;
+  // Per-pose compact rotamer list for lite quench. Full quench uses a
+  // stateless warp-parallel Feistel bijection with zero global order buffer.
+  TView<int32_t, 2, D> lite_rotamers;
+  TView<int32_t, 1, D> lite_counts;
+  TView<int32_t, 1, D> reverse_offsets;
   void* sort_data = nullptr;
   int64_t sort_bytes = 0;
 
@@ -59,21 +59,16 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
     low_survivors = take<int32_t, 3>({poses, l, residues});
     scratch = take<int32_t, 3>({poses, l, residues});
     sorted_hitemp_traj = take<int32_t, 2>({poses, h});
-    segment_heads = take<int32_t, 1>({poses});
     final_scores = take<double, 2>({poses, q});
     scores_lotemp = take<float, 2>({poses, l});
     sorted_lotemp_traj = take<int32_t, 2>({poses, l});
     sorted_fullquench_traj = take<int32_t, 2>({poses, q});
-    int64_t lite =
-        (rotamers - 1) / FunnelSchedule::quench_lite_stride + residues;
-    int64_t lite_size = poses * l * lite, full_size = poses * q * rotamers;
-    auto order = take<int32_t, 1>({std::max(lite_size, full_size)});
-    int64_t ls[3] = {poses, l, lite}, lst[3] = {l * lite, lite, 1};
-    int64_t fs[3] = {poses, q, rotamers}, fst[3] = {q * rotamers, rotamers, 1};
-    quench_lite_order = TView<int32_t, 3, D>(order.data(), ls, lst);
-    fullquench_order = TView<int32_t, 3, D>(order.data(), fs, fst);
-    reverse_offsets = take<int64_t, 1>({edges});
-    sort_bytes = cuda_annealer_sort_bytes(poses * l);
+    int64_t const lite =
+        rotamers / FunnelSchedule::quench_lite_stride + residues;
+    lite_rotamers = take<int32_t, 2>({poses, lite});
+    lite_counts = take<int32_t, 1>({poses});
+    reverse_offsets = take<int32_t, 1>({edges});
+    sort_bytes = (l <= 2048) ? 0 : cuda_annealer_sort_bytes(poses * l);
     sort_data = take<unsigned char, 1>({sort_bytes}, 256).data();
     validate(storage_bytes);
   }
