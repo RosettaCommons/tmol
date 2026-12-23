@@ -10,7 +10,10 @@ from tmol.dock._lbfgs_compiled import greedy_diverse_mask as _greedy_diverse_mas
 def ligand_heavy_atom_rms(coords1: torch.Tensor, coords2: torch.Tensor) -> torch.Tensor:
     """Unsymmetrized heavy-atom coordinate RMS with broadcasting."""
     delta = coords1 - coords2
-    return torch.sqrt(torch.mean(torch.sum(delta * delta, dim=-1), dim=-1))
+    mean_sq = torch.mean(torch.sum(delta * delta, dim=-1), dim=-1)
+    is_zero = mean_sq == 0
+    safe_sq = torch.where(is_zero, torch.ones_like(mean_sq), mean_sq)
+    return torch.where(is_zero, torch.zeros_like(mean_sq), torch.sqrt(safe_sq))
 
 
 def _greedy_diverse_mask(too_close: torch.Tensor) -> torch.Tensor:

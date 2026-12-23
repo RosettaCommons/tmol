@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 from dataclasses import dataclass, replace as dataclass_replace, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -120,6 +121,37 @@ class GASchedule:
     pack_inner_scale: float = field(default=1.0, kw_only=True)
     #: Repulsive-weight ramp; each entry packs at that weight, then minimizes.
     ramp: tuple[float, ...] = field(default=(0.1, 1.0), kw_only=True)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.generations, bool) or not isinstance(self.generations, numbers.Integral) or self.generations < 0:
+            raise ValueError(f"generations must be a non-negative int, got {self.generations!r}")
+        if isinstance(self.npool, bool) or not isinstance(self.npool, numbers.Integral) or self.npool <= 0:
+            raise ValueError(f"npool must be a positive int, got {self.npool!r}")
+        if isinstance(self.rmsdthreshold, bool) or not isinstance(self.rmsdthreshold, numbers.Real) or not math.isfinite(self.rmsdthreshold) or self.rmsdthreshold < 0.0:
+            raise ValueError(
+                f"rmsdthreshold must be finite and non-negative, got {self.rmsdthreshold!r}"
+            )
+        if isinstance(self.pmut, bool) or not isinstance(self.pmut, numbers.Real) or not math.isfinite(self.pmut) or not (0.0 <= self.pmut <= 1.0):
+            raise ValueError(f"pmut must be in [0, 1], got {self.pmut!r}")
+        if isinstance(self.maxiter, bool) or not isinstance(self.maxiter, numbers.Integral) or self.maxiter < 0:
+            raise ValueError(f"maxiter must be a non-negative int, got {self.maxiter!r}")
+        if isinstance(self.pack_outer_scale, bool) or not isinstance(self.pack_outer_scale, numbers.Real) or not math.isfinite(self.pack_outer_scale) or self.pack_outer_scale < 0.0:
+            raise ValueError(
+                f"pack_outer_scale must be finite and non-negative, got {self.pack_outer_scale!r}"
+            )
+        if isinstance(self.pack_inner_scale, bool) or not isinstance(self.pack_inner_scale, numbers.Real) or not math.isfinite(self.pack_inner_scale) or self.pack_inner_scale < 0.0:
+            raise ValueError(
+                f"pack_inner_scale must be finite and non-negative, got {self.pack_inner_scale!r}"
+            )
+        if (
+            not isinstance(self.ramp, (tuple, list))
+            or not self.ramp
+            or any(
+                isinstance(w, bool) or not isinstance(w, numbers.Real) or not math.isfinite(w)
+                for w in self.ramp
+            )
+        ):
+            raise ValueError(f"ramp must be a non-empty sequence of finite weights, got {self.ramp!r}")
 
     @property
     def pack_outer(self) -> int:

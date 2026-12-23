@@ -41,12 +41,25 @@ def _coord_dihedrals(a, b, c, d):
     ba = a - b
     bc = c - b
     cd = d - c
-    unit_bc = bc / torch.linalg.vector_norm(bc, dim=1, keepdim=True)
+    all_finite = (
+        torch.isfinite(a).all(dim=1)
+        & torch.isfinite(b).all(dim=1)
+        & torch.isfinite(c).all(dim=1)
+        & torch.isfinite(d).all(dim=1)
+    )
+    bc_norm = torch.linalg.vector_norm(bc, dim=1, keepdim=True)
+    zero_bond = (bc_norm == 0) & all_finite.unsqueeze(1)
+    safe_bc_norm = torch.where(zero_bond, torch.ones_like(bc_norm), bc_norm)
+    unit_bc = torch.where(zero_bond, torch.zeros_like(bc), bc / safe_bc_norm)
     v = ba - torch.sum(ba * unit_bc, dim=1, keepdim=True) * unit_bc
     w = cd - torch.sum(cd * unit_bc, dim=1, keepdim=True) * unit_bc
     x = torch.sum(v * w, dim=1)
     y = torch.sum(torch.linalg.cross(unit_bc, v) * w, dim=1)
-    return torch.atan2(y, x)
+    zero_xy = (x == 0) & (y == 0) & all_finite
+    degenerate = zero_bond.squeeze(1) | zero_xy
+    safe_x = torch.where(degenerate, torch.ones_like(x), x)
+    safe_y = torch.where(degenerate, torch.zeros_like(y), y)
+    return torch.where(degenerate, torch.zeros_like(x), torch.atan2(safe_y, safe_x))
 
 
 @dataclass(frozen=True)

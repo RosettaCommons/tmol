@@ -1234,6 +1234,10 @@ def _canonical_form_from_atom37(
     res_not_connected: Optional[torch.Tensor] = None,
 ) -> CanonicalForm:
     device = atom37_coords.device
+    if not atom37_coords.is_floating_point():
+        raise TypeError(
+            f"atom37_coords must be a floating-point tensor, got {atom37_coords.dtype}"
+        )
     if atom37_coords.ndim != 4 or atom37_coords.shape[-1] != 3:
         raise ValueError("atom37_coords must have shape [pose, token, slot, 3]")
     if tuple(res_types.shape) != tuple(atom37_coords.shape[:2]):
@@ -1250,7 +1254,7 @@ def _canonical_form_from_atom37(
     coords = torch.full(
         (*routing.canonical_shape, 3), float("nan"), dtype=torch.float32, device=device
     )
-    coords[pose, token, atom] = atom37_coords[pose, token, slot]
+    coords[pose, token, atom] = atom37_coords[pose, token, slot].to(dtype=torch.float32)
     return CanonicalForm(
         chain_id=chain_id.to(torch.int32),
         res_types=res_types.to(torch.int32),

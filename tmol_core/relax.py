@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 import time
 import warnings
 from math import pi
@@ -148,6 +149,8 @@ def fast_relax(
     verbose=False,
 ):
     """Run the shared schedule, releasing stage state and accepting per pose."""
+    if isinstance(num_repeats, bool) or not isinstance(num_repeats, numbers.Integral) or num_repeats < 0:
+        raise ValueError(f"num_repeats must be a non-negative int, got {num_repeats!r}")
     if schedule is None:
         schedule = DEFAULT_RELAX_SCHEDULE
 
