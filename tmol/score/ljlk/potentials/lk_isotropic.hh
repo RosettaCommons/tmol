@@ -317,19 +317,18 @@ struct lk_isotropic_score {
           close.upper, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
       auto f_ji_max = f_desolv<Real>::V_dV_precomputed(
           close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
-      Real f_min =
-          f_desolv<Real>::V_precomputed(
-              close.minimum,
-              i.lj_radius,
-              i.lk_coeff,
-              i.lk_inv_lambda2,
-              j.lk_volume)
-          + f_desolv<Real>::V_precomputed(
-              close.minimum,
-              j.lj_radius,
-              j.lk_coeff,
-              j.lk_inv_lambda2,
-              i.lk_volume);
+      Real f_min = f_desolv<Real>::V_precomputed(
+                       close.minimum,
+                       i.lj_radius,
+                       i.lk_coeff,
+                       i.lk_inv_lambda2,
+                       j.lk_volume)
+                   + f_desolv<Real>::V_precomputed(
+                       close.minimum,
+                       j.lj_radius,
+                       j.lk_coeff,
+                       j.lk_inv_lambda2,
+                       i.lk_volume);
       lk = interpolate<Real>(
           dist,
           close.lower,
@@ -412,19 +411,18 @@ struct lk_isotropic_score {
           close.upper, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
       auto f_ji_max = f_desolv<Real>::V_dV_precomputed(
           close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
-      Real f_min =
-          f_desolv<Real>::V_precomputed(
-              close.minimum,
-              i.lj_radius,
-              i.lk_coeff,
-              i.lk_inv_lambda2,
-              j.lk_volume)
-          + f_desolv<Real>::V_precomputed(
-              close.minimum,
-              j.lj_radius,
-              j.lk_coeff,
-              j.lk_inv_lambda2,
-              i.lk_volume);
+      Real f_min = f_desolv<Real>::V_precomputed(
+                       close.minimum,
+                       i.lj_radius,
+                       i.lk_coeff,
+                       i.lk_inv_lambda2,
+                       j.lk_volume)
+                   + f_desolv<Real>::V_precomputed(
+                       close.minimum,
+                       j.lj_radius,
+                       j.lk_coeff,
+                       j.lk_inv_lambda2,
+                       i.lk_volume);
       tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
           dist,
           close.lower,

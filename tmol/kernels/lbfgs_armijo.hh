@@ -402,7 +402,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
   int64_t const base = int64_t(p) * N;
   double acc = 0.0;
   for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    double const yv = double(flat_grad[base + k]) - double(prev_flat_grad[base + k]);
+    double const yv =
+        double(flat_grad[base + k]) - double(prev_flat_grad[base + k]);
     double const sv = double(x[base + k]) - double(x_ref[base + k]);
     acc += yv * sv;
   }
@@ -556,8 +557,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy_dot_s_dev(
         sy_p[idx * M_cap + j] = row_acc;
         sy_p[j * M_cap + idx] = col_acc;
       }
-      int const i = (j >= history_start) ? j - history_start
-                                          : j - history_start + m;
+      int const i =
+          (j >= history_start) ? j - history_start : j - history_start + m;
       a[int64_t(p) * M_cap + i] = a_acc;
     }
   }
@@ -742,7 +743,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d_dev(
 // & x_backup & phi0, directional derivative with checks 1 & 2, search prep,
 // armijo_start, and first trial update x = x_backup + alpha * d.
 template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
+__global__
+__launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
     Real* __restrict__ x,
     Real* __restrict__ x_backup,
     Real* __restrict__ x_ref,
@@ -755,7 +757,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_tria
     double* __restrict__ S,
     double* __restrict__ SY,
     Real* __restrict__ t,
-    Real* __restrict__ ls_scalars,  // [8, P]: gtd, start_t, alpha, accepted, phi_acc, phi, trial, phi0
+    Real* __restrict__ ls_scalars,  // [8, P]: gtd, start_t, alpha, accepted,
+                                    // phi_acc, phi, trial, phi0
     bool* __restrict__ converged,
     bool* __restrict__ stalled,
     bool* __restrict__ needs_reset,
@@ -813,7 +816,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_tria
       Real const gk = flat_grad[base + k];
       Real const dk = d[base + k];
       Real const prod = gk * dk;
-      Real const sgn = prod > Real(0) ? Real(1) : (prod < Real(0) ? Real(-1) : Real(0));
+      Real const sgn =
+          prod > Real(0) ? Real(1) : (prod < Real(0) ? Real(-1) : Real(0));
       Real const nd = dk * (-sgn);
       d[base + k] = nd;
       acc1 += double(gk) * double(nd);
@@ -905,7 +909,8 @@ __device__ __forceinline__ void update_convergence_segment(
   bool const has_rtol = !isnan(rtol_d);
 
   bool newly_converged = false;
-  bool const small_grad = has_gradtol ? (max_abs_grad <= Real(gradtol_d)) : false;
+  bool const small_grad =
+      has_gradtol ? (max_abs_grad <= Real(gradtol_d)) : false;
   if (has_gradtol) {
     if (!has_atol && !has_rtol) {
       newly_converged = newly_converged || small_grad;
@@ -996,7 +1001,15 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
   } else {
     for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
       finalize_armijo_segment(
-          p, P, minstep, status, ls_scalars, searching, was_reset, t, stalled,
+          p,
+          P,
+          minstep,
+          status,
+          ls_scalars,
+          searching,
+          was_reset,
+          t,
+          stalled,
           needs_reset);
     }
     if (threadIdx.x == 0) hist_meta[3] = 0;
@@ -1043,7 +1056,14 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
     }
     if (threadIdx.x == 0) {
       update_convergence_segment(
-          p, P, max_g, ls_scalars, params, needs_reset, stalled, small_steps,
+          p,
+          P,
+          max_g,
+          ls_scalars,
+          params,
+          needs_reset,
+          stalled,
+          small_steps,
           converged);
     }
   }
@@ -1108,10 +1128,10 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
       }
     }
 
-    ls_scalars[2 * P + p] = trial_i;     // alpha = trial
+    ls_scalars[2 * P + p] = trial_i;  // alpha = trial
     ls_scalars[3 * P + p] = accepted_i;
     ls_scalars[4 * P + p] = phi_acc_i;
-    ls_scalars[5 * P + p] = phi_tr;      // phi = phi_trial
+    ls_scalars[5 * P + p] = phi_tr;  // phi = phi_trial
     status[p] = st_i;
     failed[p] = fail_i;
     bool const act = (st_i == 1 || st_i == 2);
@@ -1135,7 +1155,15 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
   } else {
     for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
       finalize_armijo_segment(
-          p, P, minstep, status, ls_scalars, searching, was_reset, t, stalled,
+          p,
+          P,
+          minstep,
+          status,
+          ls_scalars,
+          searching,
+          was_reset,
+          t,
+          stalled,
           needs_reset);
     }
     if (threadIdx.x == 0) hist_meta[3] = (any_fail ? 2 : 0);
@@ -1195,7 +1223,14 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
     if (want_max) max_g = block_reduce_max(max_g);
     if (threadIdx.x == 0) {
       update_convergence_segment(
-          p, P, max_g, ls_scalars, params, needs_reset, stalled, small_steps,
+          p,
+          P,
+          max_g,
+          ls_scalars,
+          params,
+          needs_reset,
+          stalled,
+          small_steps,
           converged);
     }
   }
@@ -1521,8 +1556,7 @@ void lbfgs_step_prep_cuda_native(
           old_stps_mat, 0, sizeof(Real) * int64_t(M_cap) * P * N, st);
       cudaMemsetAsync(Y, 0, sizeof(double) * int64_t(P) * M_cap * N, st);
       cudaMemsetAsync(S, 0, sizeof(double) * int64_t(P) * M_cap * N, st);
-      cudaMemsetAsync(
-          SY, 0, sizeof(double) * int64_t(P) * M_cap * M_cap, st);
+      cudaMemsetAsync(SY, 0, sizeof(double) * int64_t(P) * M_cap * M_cap, st);
       k_lbfgs_init_iter1<Real, detail::TuMathTag>
           <<<1, kBlockThreads, 0, st>>>(t, hist_meta, params, P);
     } else {
@@ -1653,26 +1687,24 @@ void lbfgs_armijo_classify_cuda_native(
             hist_meta,
             params,
             P);
-    k_lbfgs_classify_post<Real, detail::TuMathTag>
-        <<<P, kBlockThreads, 0, st>>>(
-            x,
-            x_backup,
-            d,
-            flat_grad,
-            grad_accepted,
-            ls_scalars,
-            status,
-            hist_meta,
-            params,
-            needs_reset,
-            stalled,
-            small_steps,
-            converged,
-            P,
-            N);
-    k_lbfgs_check_all_done<detail::TuMathTag>
-        <<<1, kBlockThreads, 0, st>>>(
-            converged, stalled, needs_reset, was_reset, params, hist_meta, P);
+    k_lbfgs_classify_post<Real, detail::TuMathTag><<<P, kBlockThreads, 0, st>>>(
+        x,
+        x_backup,
+        d,
+        flat_grad,
+        grad_accepted,
+        ls_scalars,
+        status,
+        hist_meta,
+        params,
+        needs_reset,
+        stalled,
+        small_steps,
+        converged,
+        P,
+        N);
+    k_lbfgs_check_all_done<detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
+        converged, stalled, needs_reset, was_reset, params, hist_meta, P);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_armijo_classify_cuda_native called without CUDA support");
@@ -1709,39 +1741,36 @@ void lbfgs_armijo_update_cuda_native(
     using namespace lbfgs_cuda_detail;
     if (P <= 0 || N <= 0) return;
     cudaStream_t st = detail::tu_cuda_stream();
-    k_lbfgs_armijo_update<Real, detail::TuMathTag>
-        <<<1, kBlockThreads, 0, st>>>(
-            phi_trial_eval,
-            ls_scalars,
-            status,
-            ls_bools,
-            t,
-            stalled,
-            needs_reset,
-            was_reset,
-            hist_meta,
-            params,
-            P);
-    k_lbfgs_update_post<Real, detail::TuMathTag>
-        <<<P, kBlockThreads, 0, st>>>(
-            x,
-            x_backup,
-            d,
-            flat_grad,
-            prev_flat_grad,
-            grad_accepted,
-            ls_scalars,
-            hist_meta,
-            params,
-            needs_reset,
-            stalled,
-            small_steps,
-            converged,
-            P,
-            N);
-    k_lbfgs_check_all_done<detail::TuMathTag>
-        <<<1, kBlockThreads, 0, st>>>(
-            converged, stalled, needs_reset, was_reset, params, hist_meta, P);
+    k_lbfgs_armijo_update<Real, detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
+        phi_trial_eval,
+        ls_scalars,
+        status,
+        ls_bools,
+        t,
+        stalled,
+        needs_reset,
+        was_reset,
+        hist_meta,
+        params,
+        P);
+    k_lbfgs_update_post<Real, detail::TuMathTag><<<P, kBlockThreads, 0, st>>>(
+        x,
+        x_backup,
+        d,
+        flat_grad,
+        prev_flat_grad,
+        grad_accepted,
+        ls_scalars,
+        hist_meta,
+        params,
+        needs_reset,
+        stalled,
+        small_steps,
+        converged,
+        P,
+        N);
+    k_lbfgs_check_all_done<detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
+        converged, stalled, needs_reset, was_reset, params, hist_meta, P);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_armijo_update_cuda_native called without CUDA support");

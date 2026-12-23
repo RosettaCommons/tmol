@@ -750,9 +750,7 @@ class _LightweightGridObjective:
             )
         )
         self._coord_grad_buf: Optional[torch.Tensor] = (
-            torch.zeros(
-                (num_nodes, 3), dtype=self.kin_dtype, device=pose_stack.device
-            )
+            torch.zeros((num_nodes, 3), dtype=self.kin_dtype, device=pose_stack.device)
             if self._movable_contiguous_1_to_n
             else None
         )

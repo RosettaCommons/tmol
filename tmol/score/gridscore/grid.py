@@ -63,10 +63,7 @@ def _quantize_grid_coefficients(
     """Convert spline coefficients to ``target_dtype`` with per-grid scales for FP8."""
     if coefficients is None:
         return None, None
-    if (
-        coefficients.dtype == target_dtype
-        and target_dtype in LOW_PRECISION_GRID_DTYPES
-    ):
+    if coefficients.dtype == target_dtype and target_dtype in LOW_PRECISION_GRID_DTYPES:
         scales = (
             None
             if existing_scales is None
@@ -105,13 +102,11 @@ def _quantize_grid_coefficients(
         max_abs = src_f32.abs().amax().reshape(1)
         scale_view = (1, 1, 1)
     else:
-        raise ValueError(
-            f"expected 3D or 4D grid coefficients, got {src_f32.dim()}D"
-        )
+        raise ValueError(f"expected 3D or 4D grid coefficients, got {src_f32.dim()}D")
 
-    scales = torch.where(
-        max_abs > 0, max_abs / max_val, torch.ones_like(max_abs)
-    ).to(dtype=torch.float32)
+    scales = torch.where(max_abs > 0, max_abs / max_val, torch.ones_like(max_abs)).to(
+        dtype=torch.float32
+    )
     quantized = (
         (src_f32 / scales.reshape(scale_view))
         .clamp(-max_val, max_val)
@@ -580,9 +575,7 @@ class GridSet:
             raise ValueError(
                 f"grid_dtype must be one of {SUPPORTED_GRID_DTYPES}, got {grid_dtype}"
             )
-        effective_compute_dtype = (
-            self.geometry.origin.dtype if dtype is None else dtype
-        )
+        effective_compute_dtype = self.geometry.origin.dtype if dtype is None else dtype
         if grid_dtype is None:
             if (
                 self.fa_atr_coeffs is not None

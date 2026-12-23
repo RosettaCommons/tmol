@@ -235,18 +235,18 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
     TMOL_THREAD GridStencil<Real> const& s,
     TMOL_THREAD Real& value,
     TMOL_THREAD Real* gradient) {
-  int const ix0 = s.index[0][0], ix1 = s.index[0][1],
-            ix2 = s.index[0][2], ix3 = s.index[0][3];
-  int const iy0 = s.index[1][0], iy1 = s.index[1][1],
-            iy2 = s.index[1][2], iy3 = s.index[1][3];
-  int const iz0 = s.index[2][0], iz1 = s.index[2][1],
-            iz2 = s.index[2][2], iz3 = s.index[2][3];
-  Real const wx0 = s.weight[0][0], wx1 = s.weight[0][1],
-             wx2 = s.weight[0][2], wx3 = s.weight[0][3];
-  Real const wy0 = s.weight[1][0], wy1 = s.weight[1][1],
-             wy2 = s.weight[1][2], wy3 = s.weight[1][3];
-  Real const wz0 = s.weight[2][0], wz1 = s.weight[2][1],
-             wz2 = s.weight[2][2], wz3 = s.weight[2][3];
+  int const ix0 = s.index[0][0], ix1 = s.index[0][1], ix2 = s.index[0][2],
+            ix3 = s.index[0][3];
+  int const iy0 = s.index[1][0], iy1 = s.index[1][1], iy2 = s.index[1][2],
+            iy3 = s.index[1][3];
+  int const iz0 = s.index[2][0], iz1 = s.index[2][1], iz2 = s.index[2][2],
+            iz3 = s.index[2][3];
+  Real const wx0 = s.weight[0][0], wx1 = s.weight[0][1], wx2 = s.weight[0][2],
+             wx3 = s.weight[0][3];
+  Real const wy0 = s.weight[1][0], wy1 = s.weight[1][1], wy2 = s.weight[1][2],
+             wy3 = s.weight[1][3];
+  Real const wz0 = s.weight[2][0], wz1 = s.weight[2][1], wz2 = s.weight[2][2],
+             wz3 = s.weight[2][3];
   Real const dwx0 = s.weight_derivative[0][0], dwx1 = s.weight_derivative[0][1],
              dwx2 = s.weight_derivative[0][2], dwx3 = s.weight_derivative[0][3];
   Real const dwy0 = s.weight_derivative[1][0], dwy1 = s.weight_derivative[1][1],

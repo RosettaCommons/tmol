@@ -316,7 +316,9 @@ def _annotate_packed_block_type_with_gen_scan_path_segs(pbt):
     )
 
 
-def _stack_kinforest_tensor(kmd: KinematicModuleData, device: torch.device) -> torch.Tensor:
+def _stack_kinforest_tensor(
+    kmd: KinematicModuleData, device: torch.device
+) -> torch.Tensor:
     return torch.stack(
         [
             t.to(torch.int32)

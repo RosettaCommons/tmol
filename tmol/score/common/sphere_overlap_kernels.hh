@@ -118,8 +118,7 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
     out[3] = tmol::portable::math::sqrt(d2max);
 #if !TMOL_PORTABLE_METAL
     if (store_aabb) {
-      bool const valid = n_atoms > 0
-                         && tmol::portable::math::isfinite(com[0])
+      bool const valid = n_atoms > 0 && tmol::portable::math::isfinite(com[0])
                          && tmol::portable::math::isfinite(com[1])
                          && tmol::portable::math::isfinite(com[2]);
       Real const nan_v = std::numeric_limits<Real>::quiet_NaN();

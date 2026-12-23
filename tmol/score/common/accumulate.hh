@@ -260,7 +260,8 @@ struct accumulate<
     typename tmol::portable::enable_if<
         tmol::portable::is_arithmetic<T>::value>::type> {
   static def add(TMOL_THREAD T& target, TMOL_THREAD const T& val) ->
-      typename std::conditional<std::is_floating_point<T>::value, void, T>::type {
+      typename std::conditional<std::is_floating_point<T>::value, void, T>::
+          type {
     if constexpr (std::is_floating_point_v<T>) {
 #ifdef __CUDA_ARCH__
 #if __CUDA_ARCH__ >= 700

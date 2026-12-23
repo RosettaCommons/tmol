@@ -15,10 +15,8 @@ struct launch_t_cpu {
 #define LAUNCH_BOX_32 typedef launch_t_cpu<32, 1, 0> launch_t;
 #define LAUNCH_BOX_64 typedef launch_t_cpu<64, 1, 0> launch_t;
 #define LAUNCH_BOX_128 typedef launch_t_cpu<128, 1, 0> launch_t;
-#define LAUNCH_BOX_32_OCC_AS(name, occ) \
-  typedef launch_t_cpu<32, 1, (occ)> name;
-#define LAUNCH_BOX_64_OCC_AS(name, occ) \
-  typedef launch_t_cpu<64, 1, (occ)> name;
+#define LAUNCH_BOX_32_OCC_AS(name, occ) typedef launch_t_cpu<32, 1, (occ)> name;
+#define LAUNCH_BOX_64_OCC_AS(name, occ) typedef launch_t_cpu<64, 1, (occ)> name;
 #define LAUNCH_BOX_128_OCC_AS(name, occ) \
   typedef launch_t_cpu<128, 1, (occ)> name;
 #else

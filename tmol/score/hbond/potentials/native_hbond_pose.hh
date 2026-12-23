@@ -22,8 +22,7 @@ struct HBondEvaluator {
     using WG = common::WarpGroupConfig<D, Launch>;
     LAUNCH_BOX_32;
     SHARED_MEMORY
-    common::AtomPairSharedMem<typename Ctx::Scalar, launch_t>
-        shared[WG::warps];
+    common::AtomPairSharedMem<typename Ctx::Scalar, launch_t> shared[WG::warps];
     hbond_evaluate_pair<Score, Mode, Ops, D, Pairs>(
         ctx, shared[WG::warp_id()], cta, WG::lane());
   }
@@ -114,8 +113,13 @@ void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
     launch(HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
   else if (ctx.accumulate_derivs)
     launch(
-        HBondEvaluator<Score, Mode::EnergyAndDerivatives, Ops, D, launch_t, Ctx>{
-            ctx});
+        HBondEvaluator<
+            Score,
+            Mode::EnergyAndDerivatives,
+            Ops,
+            D,
+            launch_t,
+            Ctx>{ctx});
   else
     launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
 }

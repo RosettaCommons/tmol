@@ -7,7 +7,6 @@ import sys
 import pytest
 
 from tmol_core.database._disk_cache import load_or_build_snapshot
-from tmol_core.database.mirrored_dunbrack import _PENDING_MIRRORS
 
 
 def test_disk_cache_roundtrip_disable_and_corruption_recovery(tmp_path, monkeypatch):

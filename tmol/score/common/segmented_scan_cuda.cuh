@@ -127,7 +127,11 @@ __global__ void k_segscan_upsweep(
 
 template <typename T, typename Op>
 __global__ void k_segscan_spine(
-    int n_ctas, T* __restrict__ carry, int* __restrict__ codes, Op op, T identity) {
+    int n_ctas,
+    T* __restrict__ carry,
+    int* __restrict__ codes,
+    Op op,
+    T identity) {
   using BlockScanT = cub::BlockScan<FlaggedVal<T>, kSpineThreads>;
   __shared__ typename BlockScanT::TempStorage s_scan;
   __shared__ FlaggedVal<T> s_running;
@@ -245,15 +249,14 @@ void segmented_scan_into_cuda(
   if (n_ctas > 1) {
     segscan_detail::k_segscan_spine<T, Op>
         <<<1, segscan_detail::kSpineThreads, 0, stream>>>(
-            n_ctas, workspace.carry.data(), workspace.codes.data(), op, identity);
+            n_ctas,
+            workspace.carry.data(),
+            workspace.codes.data(),
+            op,
+            identity);
     segscan_detail::k_segscan_downsweep<kInclusive, T, Int, Op>
         <<<n_ctas - 1, segscan_detail::kSegScanThreads, 0, stream>>>(
-            starts,
-            destination,
-            count,
-            segments,
-            workspace.carry.data(),
-            op);
+            starts, destination, count, segments, workspace.carry.data(), op);
   }
 }
 

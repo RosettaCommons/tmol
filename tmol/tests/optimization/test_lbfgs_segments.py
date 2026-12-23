@@ -25,12 +25,15 @@ def test_trial_trajectory_matches_expanded_steps(torch_device, starts):
 
     def run(cls):
         x = torch.nn.Parameter(
-            torch.tensor(starts, device=torch_device, dtype=torch.float64)
-            .repeat_interleave(4)
+            torch.tensor(
+                starts, device=torch_device, dtype=torch.float64
+            ).repeat_interleave(4)
         )
         opt = cls(
             [x],
-            segment_ids=torch.arange(len(starts), device=torch_device).repeat_interleave(4),
+            segment_ids=torch.arange(
+                len(starts), device=torch_device
+            ).repeat_interleave(4),
             history_size=2,
             max_iter=10,
             value_only_line_search=True,

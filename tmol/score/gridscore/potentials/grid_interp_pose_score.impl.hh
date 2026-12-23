@@ -89,11 +89,11 @@ auto GridInterpStorageDispatch<DeviceOps, D, Real, Storage, Int>::
         TView<Vec<Real, 3>, 1, D> indices,
         TView<Int, 1, D> grid_indices,
         Real out_of_bounds_penalty)
-    -> std::tuple<
-        TPack<Real, 1, D>,
-        TPack<Real, 2, D>,
-        TPack<Real, 1, D>,
-        TPack<Real, 2, D>> {
+        -> std::tuple<
+            TPack<Real, 1, D>,
+            TPack<Real, 2, D>,
+            TPack<Real, 1, D>,
+            TPack<Real, 2, D>> {
   int const n_points = indices.size(0);
   Int const nx = coefficients.size(1);
   Int const ny = coefficients.size(2);

@@ -789,7 +789,9 @@ def prepare_pose_input(
                 find_metal_coordination,
             )
             pre_protonated = True
-            token = _PRE_PROTONATED_INPUT.set((structure, base_chemdb, float(ligand_ph)))
+            token = _PRE_PROTONATED_INPUT.set(
+                (structure, base_chemdb, float(ligand_ph))
+            )
         try:
             context = build_context(
                 structure,

@@ -707,8 +707,8 @@ struct lk_ball_score {
           for (int wj = 0; wj < MAX_WATER; ++wj) {
             Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
             if (tmol::portable::math::isnan(WJ[0])) continue;
-            b_exp_sum += tmol::portable::math::fast_exp(
-                -((WI - WJ).squaredNorm() - og));
+            b_exp_sum +=
+                tmol::portable::math::fast_exp(-((WI - WJ).squaredNorm() - og));
           }
         }
         if (b_exp_sum > tmol::portable::math::fast_exp(-ow)) {
@@ -839,18 +839,18 @@ struct lk_ball_score {
           for (int wj = 0; wj < MAX_WATER; ++wj) {
             Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
             if (tmol::portable::math::isnan(WJ[0])) continue;
-            b_exp_sum += tmol::portable::math::fast_exp(
-                -((WI - WJ).squaredNorm() - og));
+            b_exp_sum +=
+                tmol::portable::math::fast_exp(-((WI - WJ).squaredNorm() - og));
           }
         }
         if (b_exp_sum > tmol::portable::math::fast_exp(-ow)) {
           Real const ao2 = sq(ao);
           Real const bd2 = sq(base_delta);
           Real const anglefrac = sq(Real(1) - bd2 / ao2);
-          Real const d_angle = tmol::portable::math::abs(base_delta) > Real(0)
-                                   ? Real(-4) * base_delta * (ao2 - bd2)
-                                         / sq(ao2)
-                                   : Real(0);
+          Real const d_angle =
+              tmol::portable::math::abs(base_delta) > Real(0)
+                  ? Real(-4) * base_delta * (ao2 - bd2) / sq(ao2)
+                  : Real(0);
           Real overlapfrac = Real(1);
           Real d_overlap = Real(0);
           if (b_exp_sum < Real(1)) {

@@ -92,6 +92,26 @@ def _normalized_methyl_volume(x: Array) -> Array:
     return volume
 
 
+def _branch_hydrogens(atom, heavy, nh, all_bonds, all_types, elements):
+    """Return explicit hydrogens, or None for an incompatible bond graph."""
+    if all_bonds is None:
+        return set()
+    neighbors = set()
+    for nb, order in zip(all_bonds[atom], all_types[atom]):
+        if nb < 0:
+            continue
+        if order != 1:
+            return None
+        neighbors.add(nb)
+    hydrogens = {nb for nb in neighbors if elements[nb] == "H"}
+    if neighbors - hydrogens != heavy or len(hydrogens) not in (0, nh):
+        return None
+    for h_idx in hydrogens:
+        if [nb for nb in all_bonds[h_idx] if nb >= 0] != [atom]:
+            return None
+    return hydrogens
+
+
 def annotate_methyl_source_equivalence(structure):
     """Keep source chemistry exclusions through atom filtering and conversion."""
     if _SOURCE_EQUIVALENT in structure.get_annotation_categories():
@@ -137,27 +157,12 @@ def annotate_methyl_source_equivalence(structure):
             (left, {center}, 3),
             (right, {center}, 3),
         ):
-            if all_bonds is None:
-                hydrogens = set()
-            else:
-                row_nbs = all_bonds[atom]
-                row_types = all_types[atom]
-                neighbors = set()
-                hydrogens = set()
-                for nb, order in zip(row_nbs, row_types):
-                    if nb < 0:
-                        continue
-                    neighbors.add(nb)
-                    if elem_list[nb] == "H":
-                        hydrogens.add(nb)
-                    if order != 1:
-                        valid = False
-                if neighbors - hydrogens != heavy or len(hydrogens) not in (0, nh):
-                    valid = False
-                for h_idx in hydrogens:
-                    h_nbs = [nb for nb in all_bonds[h_idx] if nb >= 0]
-                    if h_nbs != [atom]:
-                        valid = False
+            hydrogens = _branch_hydrogens(
+                atom, heavy, nh, all_bonds, all_types, elem_list
+            )
+            if hydrogens is None:
+                valid = False
+                break
             for k in ("charge", "formal_charge"):
                 if k in categories and np.any(
                     structure.get_annotation(k)[[atom, *hydrogens]] != 0

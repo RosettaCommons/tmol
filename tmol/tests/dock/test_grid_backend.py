@@ -770,7 +770,9 @@ def test_grid_backend_minimize_reuses_cached_objective_without_kinematics_rebuil
     shifted = attr.evolve(search_pose, coords=search_pose.coords + 0.05)
 
     def fail_kin_module(*args, **kwargs):
-        raise AssertionError("PoseStackKinematicsModule should not be rebuilt on cache hit")
+        raise AssertionError(
+            "PoseStackKinematicsModule should not be rebuilt on cache hit"
+        )
 
     monkeypatch.setattr(scoring_backend, "PoseStackKinematicsModule", fail_kin_module)
     second = search_backend.minimize(shifted, dofs, maxiter=2)

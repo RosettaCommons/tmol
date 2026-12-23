@@ -140,275 +140,272 @@ void waters_impl(
     // 1 water slot per thread; 4 consecutive lanes form a polar atom's water
     // group and reduce softmax/softmin via warp shuffles with zero stack spill.
     LAUNCH_BOX_128;
+    DeviceOps<D>::template forall_grouped<
+        launch_t>(mgr, n_poses, n_polar * 4, [=] TMOL_DEVICE_FUNC(int work) {
+      int const polar_work = work >> 2;
+      int const slot = work & 3;
+      int const pose = polar_work % n_poses;
+      int const polar = polar_work / n_poses;
+      int const table = pose % n_tables;
+      Real const scale = Real(1) / voxel_spacing;
+      unsigned const mask = __activemask();
+
+      Int const kind = water_kinds[table][polar][slot];
+      bool const active = kind != 0;
+      int any = active ? 1 : 0;
+      any |= __shfl_xor_sync(mask, any, 1);
+      any |= __shfl_xor_sync(mask, any, 2);
+      if (!any) return;
+
+      Int a0 = 0, a1 = 0, a2 = 0;
+      Real3 params;
+      bool is_ring = false;
+      Real value_water = Real(0);
+      Real value_bridge = Real(0);
+      Real sw0 = Real(0), sw1 = Real(0), sw2 = Real(0);
+      Real sb0 = Real(0), sb1 = Real(0), sb2 = Real(0);
+
+      if (active) {
+        a0 = water_atoms[table][polar][slot][0];
+        a1 = water_atoms[table][polar][slot][1];
+        a2 = water_atoms[table][polar][slot][2];
+        params = water_params[table][polar][slot];
+        is_ring = water_is_ring[table][polar][slot] != 0;
+        Real3 const water = water_position<D, Real, Int>(
+            coords, pose, kind, a0, a1, a2, params, is_ring, water_distance);
+        Real position[3] = {
+            (water[0] - origin[0]) / voxel_spacing,
+            (water[1] - origin[1]) / voxel_spacing,
+            (water[2] - origin[2]) / voxel_spacing};
+        auto const stencil = make_grid_stencil<Real>(position, dims, Real(0));
+        if (!stencil.valid) {
+          Real const nan = std::numeric_limits<Real>::quiet_NaN();
+          value_water = nan;
+          value_bridge = nan;
+          sw0 = sw1 = sw2 = nan;
+          sb0 = sb1 = sb2 = nan;
+        } else {
+          int const ptype = int(polar_types[table][polar]);
+          Real sw[3], sb[3];
+          contract_grid<D, Real>(water_grid, ptype, stencil, value_water, sw);
+          if (has_water_scale) {
+            Real const ws = water_scale[ptype];
+            value_water *= ws;
+            sw[0] *= ws;
+            sw[1] *= ws;
+            sw[2] *= ws;
+          }
+          sw0 = sw[0];
+          sw1 = sw[1];
+          sw2 = sw[2];
+          if (bridge_enabled) {
+            contract_grid<D, Real>(
+                bridge_grid, ptype, stencil, value_bridge, sb);
+            if (has_bridge_scale) {
+              Real const bs = bridge_scale[ptype];
+              value_bridge *= bs;
+              sb[0] *= bs;
+              sb[1] *= bs;
+              sb[2] *= bs;
+            }
+            sb0 = sb[0];
+            sb1 = sb[1];
+            sb2 = sb[2];
+          }
+        }
+      }
+
+      auto shfl_max4 = [mask](Real x) -> Real {
+        Real y = __shfl_xor_sync(mask, x, 1);
+        x = (x != x || y != y) ? std::numeric_limits<Real>::quiet_NaN()
+                               : (x > y ? x : y);
+        y = __shfl_xor_sync(mask, x, 2);
+        return (x != x || y != y) ? std::numeric_limits<Real>::quiet_NaN()
+                                  : (x > y ? x : y);
+      };
+      auto shfl_sum4 = [mask](Real x) -> Real {
+        x += __shfl_xor_sync(mask, x, 1);
+        x += __shfl_xor_sync(mask, x, 2);
+        return x;
+      };
+
+      Real const neg_inf = -std::numeric_limits<Real>::infinity();
+      Real const w_scaled = active ? (value_water / fade) : neg_inf;
+      Real const max_water = shfl_max4(w_scaled);
+      Real const exp_water = active ? std::exp(w_scaled - max_water) : Real(0);
+      Real const sum_water = shfl_sum4(exp_water);
+
+      Real max_bridge = neg_inf;
+      Real exp_bridge = Real(0);
+      Real sum_bridge = Real(1);
+      if (bridge_enabled) {
+        Real const b_scaled = active ? (-value_bridge / fade) : neg_inf;
+        max_bridge = shfl_max4(b_scaled);
+        exp_bridge = active ? std::exp(b_scaled - max_bridge) : Real(0);
+        sum_bridge = shfl_sum4(exp_bridge);
+      }
+
+      if (slot == 0) {
+        Real polar_energy = fade * (max_water + std::log(sum_water));
+        if (bridge_enabled) {
+          polar_energy -= fade * (max_bridge + std::log(sum_bridge));
+        }
+        common::accumulate<D, Real>::add(energy[pose], polar_energy);
+      }
+
+      if (active) {
+        Real const weight_water = exp_water / sum_water;
+        Real const weight_bridge =
+            bridge_enabled ? (exp_bridge / sum_bridge) : Real(0);
+        Real3 dE_dW;
+        dE_dW[0] = (weight_water * sw0 + weight_bridge * sb0) * scale;
+        dE_dW[1] = (weight_water * sw1 + weight_bridge * sb1) * scale;
+        dE_dW[2] = (weight_water * sw2 + weight_bridge * sb2) * scale;
+        propagate_water_gradient<D, Real, Int>(
+            coords,
+            gradient,
+            pose,
+            kind,
+            a0,
+            a1,
+            a2,
+            params,
+            is_ring,
+            water_distance,
+            dE_dW);
+      }
+    });
+  } else {
+#endif
+    LAUNCH_BOX_32;
     DeviceOps<D>::template forall_grouped<launch_t>(
-        mgr, n_poses, n_polar * 4, [=] TMOL_DEVICE_FUNC(int work) {
-          int const polar_work = work >> 2;
-          int const slot = work & 3;
-          int const pose = polar_work % n_poses;
-          int const polar = polar_work / n_poses;
+        mgr, n_poses, n_polar, [=] TMOL_DEVICE_FUNC(int work) {
+          int const pose = work / n_polar;
+          int const polar = work % n_polar;
           int const table = pose % n_tables;
           Real const scale = Real(1) / voxel_spacing;
-          unsigned const mask = __activemask();
-
-          Int const kind = water_kinds[table][polar][slot];
-          bool const active = kind != 0;
-          int any = active ? 1 : 0;
-          any |= __shfl_xor_sync(mask, any, 1);
-          any |= __shfl_xor_sync(mask, any, 2);
-          if (!any) return;
-
-          Int a0 = 0, a1 = 0, a2 = 0;
-          Real3 params;
-          bool is_ring = false;
-          Real value_water = Real(0);
-          Real value_bridge = Real(0);
-          Real sw0 = Real(0), sw1 = Real(0), sw2 = Real(0);
-          Real sb0 = Real(0), sb1 = Real(0), sb2 = Real(0);
-
-          if (active) {
-            a0 = water_atoms[table][polar][slot][0];
-            a1 = water_atoms[table][polar][slot][1];
-            a2 = water_atoms[table][polar][slot][2];
-            params = water_params[table][polar][slot];
-            is_ring = water_is_ring[table][polar][slot] != 0;
-            Real3 const water = water_position<D, Real, Int>(
-                coords, pose, kind, a0, a1, a2, params, is_ring, water_distance);
-            Real position[3] = {
-                (water[0] - origin[0]) / voxel_spacing,
-                (water[1] - origin[1]) / voxel_spacing,
-                (water[2] - origin[2]) / voxel_spacing};
-            auto const stencil =
-                make_grid_stencil<Real>(position, dims, Real(0));
-            if (!stencil.valid) {
-              Real const nan = std::numeric_limits<Real>::quiet_NaN();
-              value_water = nan;
-              value_bridge = nan;
-              sw0 = sw1 = sw2 = nan;
-              sb0 = sb1 = sb2 = nan;
-            } else {
+          {
+            bool active[4];
+            bool any_water = false;
+            Real value_water[4], value_bridge[4];
+            Real slope_water[4][3], slope_bridge[4][3];
+            for (int slot = 0; slot < 4; ++slot) {
+              active[slot] = water_kinds[table][polar][slot] != 0;
+              any_water = any_water || active[slot];
+              if (!active[slot]) continue;
+              Real3 const water = water_position<D, Real, Int>(
+                  coords,
+                  pose,
+                  water_kinds[table][polar][slot],
+                  water_atoms[table][polar][slot][0],
+                  water_atoms[table][polar][slot][1],
+                  water_atoms[table][polar][slot][2],
+                  water_params[table][polar][slot],
+                  water_is_ring[table][polar][slot] != 0,
+                  water_distance);
+              Real position[3];
+              for (int axis = 0; axis < 3; ++axis) {
+                position[axis] = (water[axis] - origin[axis]) / voxel_spacing;
+              }
+              auto const stencil =
+                  make_grid_stencil<Real>(position, dims, Real(0));
+              if (!stencil.valid) {
+                Real const nan = std::numeric_limits<Real>::quiet_NaN();
+                value_water[slot] = value_bridge[slot] = nan;
+                for (int axis = 0; axis < 3; ++axis) {
+                  slope_water[slot][axis] = slope_bridge[slot][axis] = nan;
+                }
+                continue;
+              }
               int const ptype = int(polar_types[table][polar]);
-              Real sw[3], sb[3];
               contract_grid<D, Real>(
-                  water_grid, ptype, stencil, value_water, sw);
+                  water_grid,
+                  ptype,
+                  stencil,
+                  value_water[slot],
+                  slope_water[slot]);
               if (has_water_scale) {
                 Real const ws = water_scale[ptype];
-                value_water *= ws;
-                sw[0] *= ws;
-                sw[1] *= ws;
-                sw[2] *= ws;
+                value_water[slot] *= ws;
+                for (int axis = 0; axis < 3; ++axis) {
+                  slope_water[slot][axis] *= ws;
+                }
               }
-              sw0 = sw[0];
-              sw1 = sw[1];
-              sw2 = sw[2];
               if (bridge_enabled) {
                 contract_grid<D, Real>(
-                    bridge_grid, ptype, stencil, value_bridge, sb);
+                    bridge_grid,
+                    ptype,
+                    stencil,
+                    value_bridge[slot],
+                    slope_bridge[slot]);
                 if (has_bridge_scale) {
                   Real const bs = bridge_scale[ptype];
-                  value_bridge *= bs;
-                  sb[0] *= bs;
-                  sb[1] *= bs;
-                  sb[2] *= bs;
+                  value_bridge[slot] *= bs;
+                  for (int axis = 0; axis < 3; ++axis) {
+                    slope_bridge[slot][axis] *= bs;
+                  }
                 }
-                sb0 = sb[0];
-                sb1 = sb[1];
-                sb2 = sb[2];
+              } else {
+                value_bridge[slot] = Real(0);
+                slope_bridge[slot][0] = slope_bridge[slot][1] =
+                    slope_bridge[slot][2] = Real(0);
               }
             }
-          }
+            if (!any_water) return;
 
-          auto shfl_max4 = [mask](Real x) -> Real {
-            Real y = __shfl_xor_sync(mask, x, 1);
-            x = (x != x || y != y) ? std::numeric_limits<Real>::quiet_NaN()
-                                   : (x > y ? x : y);
-            y = __shfl_xor_sync(mask, x, 2);
-            return (x != x || y != y) ? std::numeric_limits<Real>::quiet_NaN()
-                                      : (x > y ? x : y);
-          };
-          auto shfl_sum4 = [mask](Real x) -> Real {
-            x += __shfl_xor_sync(mask, x, 1);
-            x += __shfl_xor_sync(mask, x, 2);
-            return x;
-          };
-
-          Real const neg_inf = -std::numeric_limits<Real>::infinity();
-          Real const w_scaled = active ? (value_water / fade) : neg_inf;
-          Real const max_water = shfl_max4(w_scaled);
-          Real const exp_water =
-              active ? std::exp(w_scaled - max_water) : Real(0);
-          Real const sum_water = shfl_sum4(exp_water);
-
-          Real max_bridge = neg_inf;
-          Real exp_bridge = Real(0);
-          Real sum_bridge = Real(1);
-          if (bridge_enabled) {
-            Real const b_scaled = active ? (-value_bridge / fade) : neg_inf;
-            max_bridge = shfl_max4(b_scaled);
-            exp_bridge = active ? std::exp(b_scaled - max_bridge) : Real(0);
-            sum_bridge = shfl_sum4(exp_bridge);
-          }
-
-          if (slot == 0) {
+            Real max_water = -std::numeric_limits<Real>::infinity();
+            Real max_bridge = -std::numeric_limits<Real>::infinity();
+            for (int slot = 0; slot < 4; ++slot) {
+              if (!active[slot]) continue;
+              max_water = std::max(max_water, value_water[slot] / fade);
+              if (bridge_enabled) {
+                max_bridge = std::max(max_bridge, -value_bridge[slot] / fade);
+              }
+            }
+            Real sum_water = 0, sum_bridge = 0;
+            for (int slot = 0; slot < 4; ++slot) {
+              if (!active[slot]) continue;
+              sum_water += std::exp(value_water[slot] / fade - max_water);
+              if (bridge_enabled) {
+                sum_bridge += std::exp(-value_bridge[slot] / fade - max_bridge);
+              }
+            }
             Real polar_energy = fade * (max_water + std::log(sum_water));
             if (bridge_enabled) {
               polar_energy -= fade * (max_bridge + std::log(sum_bridge));
             }
             common::accumulate<D, Real>::add(energy[pose], polar_energy);
-          }
 
-          if (active) {
-            Real const weight_water = exp_water / sum_water;
-            Real const weight_bridge =
-                bridge_enabled ? (exp_bridge / sum_bridge) : Real(0);
-            Real3 dE_dW;
-            dE_dW[0] = (weight_water * sw0 + weight_bridge * sb0) * scale;
-            dE_dW[1] = (weight_water * sw1 + weight_bridge * sb1) * scale;
-            dE_dW[2] = (weight_water * sw2 + weight_bridge * sb2) * scale;
-            propagate_water_gradient<D, Real, Int>(
-                coords,
-                gradient,
-                pose,
-                kind,
-                a0,
-                a1,
-                a2,
-                params,
-                is_ring,
-                water_distance,
-                dE_dW);
+            for (int slot = 0; slot < 4; ++slot) {
+              if (!active[slot]) continue;
+              Real const weight_water =
+                  std::exp(value_water[slot] / fade - max_water) / sum_water;
+              Real const weight_bridge =
+                  bridge_enabled
+                      ? std::exp(-value_bridge[slot] / fade - max_bridge)
+                            / sum_bridge
+                      : Real(0);
+              Real3 dE_dW;
+              for (int axis = 0; axis < 3; ++axis) {
+                dE_dW[axis] = (weight_water * slope_water[slot][axis]
+                               + weight_bridge * slope_bridge[slot][axis])
+                              * scale;
+              }
+              propagate_water_gradient<D, Real, Int>(
+                  coords,
+                  gradient,
+                  pose,
+                  water_kinds[table][polar][slot],
+                  water_atoms[table][polar][slot][0],
+                  water_atoms[table][polar][slot][1],
+                  water_atoms[table][polar][slot][2],
+                  water_params[table][polar][slot],
+                  water_is_ring[table][polar][slot] != 0,
+                  water_distance,
+                  dE_dW);
+            }
           }
         });
-  } else {
-#endif
-  LAUNCH_BOX_32;
-  DeviceOps<D>::template forall_grouped<launch_t>(
-      mgr, n_poses, n_polar, [=] TMOL_DEVICE_FUNC(int work) {
-        int const pose = work / n_polar;
-        int const polar = work % n_polar;
-        int const table = pose % n_tables;
-        Real const scale = Real(1) / voxel_spacing;
-        {
-          bool active[4];
-          bool any_water = false;
-          Real value_water[4], value_bridge[4];
-          Real slope_water[4][3], slope_bridge[4][3];
-          for (int slot = 0; slot < 4; ++slot) {
-            active[slot] = water_kinds[table][polar][slot] != 0;
-            any_water = any_water || active[slot];
-            if (!active[slot]) continue;
-            Real3 const water = water_position<D, Real, Int>(
-                coords,
-                pose,
-                water_kinds[table][polar][slot],
-                water_atoms[table][polar][slot][0],
-                water_atoms[table][polar][slot][1],
-                water_atoms[table][polar][slot][2],
-                water_params[table][polar][slot],
-                water_is_ring[table][polar][slot] != 0,
-                water_distance);
-            Real position[3];
-            for (int axis = 0; axis < 3; ++axis) {
-              position[axis] = (water[axis] - origin[axis]) / voxel_spacing;
-            }
-            auto const stencil =
-                make_grid_stencil<Real>(position, dims, Real(0));
-            if (!stencil.valid) {
-              Real const nan = std::numeric_limits<Real>::quiet_NaN();
-              value_water[slot] = value_bridge[slot] = nan;
-              for (int axis = 0; axis < 3; ++axis) {
-                slope_water[slot][axis] = slope_bridge[slot][axis] = nan;
-              }
-              continue;
-            }
-            int const ptype = int(polar_types[table][polar]);
-            contract_grid<D, Real>(
-                water_grid,
-                ptype,
-                stencil,
-                value_water[slot],
-                slope_water[slot]);
-            if (has_water_scale) {
-              Real const ws = water_scale[ptype];
-              value_water[slot] *= ws;
-              for (int axis = 0; axis < 3; ++axis) {
-                slope_water[slot][axis] *= ws;
-              }
-            }
-            if (bridge_enabled) {
-              contract_grid<D, Real>(
-                  bridge_grid,
-                  ptype,
-                  stencil,
-                  value_bridge[slot],
-                  slope_bridge[slot]);
-              if (has_bridge_scale) {
-                Real const bs = bridge_scale[ptype];
-                value_bridge[slot] *= bs;
-                for (int axis = 0; axis < 3; ++axis) {
-                  slope_bridge[slot][axis] *= bs;
-                }
-              }
-            } else {
-              value_bridge[slot] = Real(0);
-              slope_bridge[slot][0] = slope_bridge[slot][1] =
-                  slope_bridge[slot][2] = Real(0);
-            }
-          }
-          if (!any_water) return;
-
-          Real max_water = -std::numeric_limits<Real>::infinity();
-          Real max_bridge = -std::numeric_limits<Real>::infinity();
-          for (int slot = 0; slot < 4; ++slot) {
-            if (!active[slot]) continue;
-            max_water = std::max(max_water, value_water[slot] / fade);
-            if (bridge_enabled) {
-              max_bridge = std::max(max_bridge, -value_bridge[slot] / fade);
-            }
-          }
-          Real sum_water = 0, sum_bridge = 0;
-          for (int slot = 0; slot < 4; ++slot) {
-            if (!active[slot]) continue;
-            sum_water += std::exp(value_water[slot] / fade - max_water);
-            if (bridge_enabled) {
-              sum_bridge += std::exp(-value_bridge[slot] / fade - max_bridge);
-            }
-          }
-          Real polar_energy = fade * (max_water + std::log(sum_water));
-          if (bridge_enabled) {
-            polar_energy -= fade * (max_bridge + std::log(sum_bridge));
-          }
-          common::accumulate<D, Real>::add(energy[pose], polar_energy);
-
-          for (int slot = 0; slot < 4; ++slot) {
-            if (!active[slot]) continue;
-            Real const weight_water =
-                std::exp(value_water[slot] / fade - max_water) / sum_water;
-            Real const weight_bridge =
-                bridge_enabled
-                    ? std::exp(-value_bridge[slot] / fade - max_bridge)
-                          / sum_bridge
-                    : Real(0);
-            Real3 dE_dW;
-            for (int axis = 0; axis < 3; ++axis) {
-              dE_dW[axis] = (weight_water * slope_water[slot][axis]
-                             + weight_bridge * slope_bridge[slot][axis])
-                            * scale;
-            }
-            propagate_water_gradient<D, Real, Int>(
-                coords,
-                gradient,
-                pose,
-                water_kinds[table][polar][slot],
-                water_atoms[table][polar][slot][0],
-                water_atoms[table][polar][slot][1],
-                water_atoms[table][polar][slot][2],
-                water_params[table][polar][slot],
-                water_is_ring[table][polar][slot] != 0,
-                water_distance,
-                dE_dW);
-          }
-        }
-      });
 #ifdef __CUDACC__
   }
 #endif

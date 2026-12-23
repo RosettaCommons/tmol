@@ -55,10 +55,7 @@ std::vector<Tensor> nb_hbond_pose_fwd(
             c.output_block_pair_energies = output_block_pair;
             c.accumulate_derivs = accum_derivs;
             launch_hbond_pose<decltype(potential), KernelOps, D>(
-                mgr,
-                c,
-                nb.view,
-                allow_split_pairs && a.back().size(0) == 0);
+                mgr, c, nb.view, allow_split_pairs && a.back().size(0) == 0);
             return std::make_tuple(
                 sc.template cast<Real>().tensor,
                 dV.template cast<Vec<Real, 3>>().tensor);

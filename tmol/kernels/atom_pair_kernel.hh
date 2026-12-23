@@ -63,8 +63,7 @@ struct AtomPairKernel {
       double* cpu_totals) {
     LAUNCH_BOX_128_OCC_AS(fwd_launch_t, 6);
     LAUNCH_BOX_128_OCC_AS(bwd_launch_t, 5);
-    using BwdLaunch =
-        std::conditional_t<charged, fwd_launch_t, bwd_launch_t>;
+    using BwdLaunch = std::conditional_t<charged, fwd_launch_t, bwd_launch_t>;
     int const max_atoms = c.params.max_atoms();
     auto launch = [&](auto launch_tag, auto const& evaluate) {
       using Launch = decltype(launch_tag);

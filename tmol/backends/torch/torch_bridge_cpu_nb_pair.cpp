@@ -20,7 +20,8 @@ template TPack<int32_t, 1, Device::CPU> resolve_pose_nb<Device::CPU, double>(
     const std::vector<Tensor>&,
     const Tensor&,
     double);
-template TPack<int32_t, 2, Device::CPU> resolve_rot_dispatch<Device::CPU, float>(
+template TPack<int32_t, 2, Device::CPU>
+resolve_rot_dispatch<Device::CPU, float>(
     ContextManager&,
     const Tensor&,
     const std::vector<Tensor>&,

@@ -124,7 +124,9 @@ def _rescale_reference_waters(
     water_distance: float,
 ) -> torch.Tensor:
     """Rescale precomputed reference waters radially from each parent atom."""
-    default_distance = float(term._lk_ball_water_gen_global_params.to(torch.float64)[0, 0])
+    default_distance = float(
+        term._lk_ball_water_gen_global_params.to(torch.float64)[0, 0]
+    )
     scale = water_distance / default_distance
     coords = pose_stack.coords.reshape(-1, 3).to(
         device=reference_waters.device, dtype=torch.float64

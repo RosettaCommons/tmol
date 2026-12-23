@@ -363,8 +363,9 @@ std::vector<Tensor> kin_forward_batched_typed(
         tv<int32_t, 1, Device::CUDA>(nodes_0),
         tv<int32_t, 1, Device::CUDA>(scans_0),
         gens_v,
-        kernels::ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
-            to_ref(kintree)),
+        kernels::
+            ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
+                to_ref(kintree)),
         tv<kinematics::KinTransform<Real>, 1, Device::CUDA>(
             hts.reshape({count, 16})),
         tv<kinematics::KinCoord<Real>, 1, Device::CUDA>(xyz));
@@ -418,8 +419,9 @@ Tensor kin_deriv_batched_typed(
         tv<int32_t, 1, Device::CUDA>(nodes_0),
         tv<int32_t, 1, Device::CUDA>(scans_0),
         gens_v,
-        kernels::ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
-            to_ref(kintree)),
+        kernels::
+            ref_view<kinematics::KinForestParams<int32_t>, 1, Device::CUDA>(
+                to_ref(kintree)),
         tv<kinematics::KinDofs<Real>, 1, Device::CUDA>(ddofs));
     kernels::detail::check_cuda(cudaGetLastError());
     return ddofs;

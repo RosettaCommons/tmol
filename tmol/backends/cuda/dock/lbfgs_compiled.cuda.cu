@@ -32,7 +32,8 @@ __device__ __forceinline__ Real warp_reduce_max(Real v) {
 }
 
 template <typename Real>
-__global__ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
+__global__
+__launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
     TView<Real, 2, tmol::Device::CUDA> x,
     TView<Real, 2, tmol::Device::CUDA> g,
     TView<Real, 3, tmol::Device::CUDA> s_hist,
@@ -499,7 +500,10 @@ LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, double>::
 }
 
 template <>
-void LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, double>::
+void LBFGSDispatch<
+    score::common::DeviceOperations,
+    tmol::Device::CUDA,
+    double>::
     update(
         ContextManager&,
         TView<double, 2, tmol::Device::CUDA> x,

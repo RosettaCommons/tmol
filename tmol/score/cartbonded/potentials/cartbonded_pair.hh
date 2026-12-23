@@ -207,7 +207,14 @@ struct CartBondedTables {
       // Six permutations of {0: nbr0, 1: nbr1, 2: partner} for slots (0, 1, 3),
       // with centre fixed at slot 2.
       int const o0 = ordering >> 1;
-      int const o1 = ordering == 0 ? 1 : (ordering == 1 ? 2 : (ordering == 2 ? 0 : (ordering == 3 ? 2 : (ordering == 4 ? 0 : 1))));
+      int const o1 =
+          ordering == 0
+              ? 1
+              : (ordering == 1
+                     ? 2
+                     : (ordering == 2
+                            ? 0
+                            : (ordering == 3 ? 2 : (ordering == 4 ? 0 : 1))));
       int const o3 = 3 - o0 - o1;
       auto pick = [&](int which) -> Int {
         return which == 0 ? nbr0 : (which == 1 ? nbr1 : partner);
@@ -227,11 +234,11 @@ struct CartBondedTables {
         Vec<Int, 4> ids;
 #pragma unroll
         for (int slot = 0; slot < 4; ++slot) {
-          ids[slot] = ((is_b_mask >> slot) & 1)
-                          ? atom_cross_ids[b.type][local[slot]]
-                          : (lookup_mode == 2
-                                 ? atom_wildcard_ids[a.type][local[slot]]
-                                 : atom_unique_ids[a.type][local[slot]]);
+          ids[slot] =
+              ((is_b_mask >> slot) & 1)
+                  ? atom_cross_ids[b.type][local[slot]]
+                  : (lookup_mode == 2 ? atom_wildcard_ids[a.type][local[slot]]
+                                      : atom_unique_ids[a.type][local[slot]]);
         }
         int const param = common::hash_lookup<Int, 4, D>(ids, hash_keys);
         if (param < 0) continue;

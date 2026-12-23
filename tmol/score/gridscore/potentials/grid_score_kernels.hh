@@ -280,8 +280,7 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   Real const inv_rep4 = inv_rep2 * inv_rep2;
   Real const w1_rep_slope = w1 * Real(-4) * inv_rep4 * inv_rep;
 
-  ctx.energy[pose][g] =
-      v_lin + w1 * (inv_rep4 - Real(1)) + stencil.penalty;
+  ctx.energy[pose][g] = v_lin + w1 * (inv_rep4 - Real(1)) + stencil.penalty;
   Real3 grad;
   grad[0] =
       scale * (gx_lin + w1_rep_slope * gx_rep + stencil.penalty_gradient[0]);

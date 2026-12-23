@@ -87,7 +87,9 @@ class NativeBuildExt(build_ext):
             list(pool.map(lambda inv: subprocess.run(inv, check=True), commands))
         link_compiler = (
             compiler[1:]
-            if not cuda and len(compiler) > 1 and Path(compiler[0]).name in {"ccache", "sccache"}
+            if not cuda
+            and len(compiler) > 1
+            and Path(compiler[0]).name in {"ccache", "sccache"}
             else compiler
         )
         command = [*link_compiler, "-shared", *objects, "-o", str(output)]

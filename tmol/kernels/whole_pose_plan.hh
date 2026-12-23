@@ -58,7 +58,8 @@ struct PlanWorkspace {
     if (has_spatial) {
       neighbor_capacity =
           pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
-      // Store sphere (cx, cy, cz, r) + AABB (min_xyz, max_xyz) = 10 scalars/block.
+      // Store sphere (cx, cy, cz, r) + AABB (min_xyz, max_xyz) = 10
+      // scalars/block.
       spheres = storage.take<Real>(rots * 10);
       neighbors = storage.take<int32_t>(neighbor_capacity);
     }
@@ -411,9 +412,8 @@ void execute_whole_pose_plan_typed(
 
   bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
   bool use_hb = (term_mask & PLAN_HBOND) != 0;
-  bool skip_neighbors =
-      has_spatial && h.blocks == 1 && h.movable.size(0) == 0 && !has_lk
-      && !use_hb;
+  bool skip_neighbors = has_spatial && h.blocks == 1 && h.movable.size(0) == 0
+                        && !has_lk && !use_hb;
   TView<int32_t, 1, D> neighbors{};
   auto build_neighbors = [&]() {
     if (!has_spatial || skip_neighbors) return;
@@ -439,9 +439,9 @@ void execute_whole_pose_plan_typed(
   {
     auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         acc_g_ptr, {1, deriv ? h.natoms : 0});
-    const Real* hbond_bounds =
-        (has_spatial && !skip_neighbors && h.blocks > 1) ? work.spheres
-                                                         : nullptr;
+    const Real* hbond_bounds = (has_spatial && !skip_neighbors && h.blocks > 1)
+                                   ? work.spheres
+                                   : nullptr;
     PlanNonbondedCuda<Real, AccumReal> pairs{
         h, a, neighbors, hbond_bounds, lk, acc_e, grad_2d, deriv};
     bool use_bd =

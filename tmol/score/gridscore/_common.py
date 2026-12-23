@@ -237,12 +237,16 @@ def variant_rows(
 ) -> torch.Tensor:
     """Each pose's stacked row, validating block types with one boolean sync."""
     if block_types.dtype not in _INTEGER_DTYPES:
-        raise TypeError(f"block_types must be an integer tensor, got {block_types.dtype}")
+        raise TypeError(
+            f"block_types must be an integer tensor, got {block_types.dtype}"
+        )
     block_types = block_types.to(device=packed.lookup.device, dtype=torch.int64)
     clamped = block_types.clamp(0, packed.lookup.numel() - 1)
     rows = packed.lookup[clamped]
     if validate and not bool(((rows >= 0) & (clamped == block_types)).all()):
-        unknown = sorted(set(block_types.reshape(-1).tolist()).difference(packed.block_types))
+        unknown = sorted(
+            set(block_types.reshape(-1).tolist()).difference(packed.block_types)
+        )
         raise ValueError(f"ligand block types {unknown} have no {label}")
     return rows
 

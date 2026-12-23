@@ -53,7 +53,8 @@ TMOL_HOST_DEVICE_FUNC bool lk_bridge_angle(
     Real& d_anglefrac_d_base_delta) {
   namespace math = tmol::portable::math;
   Real const ao = lk_ball::potentials::lkball_globals<Real>::angle_overlap_A2();
-  Real const target_len2 = (Real(8) / Real(3)) * lkb_water_dist * lkb_water_dist;
+  Real const target_len2 =
+      (Real(8) / Real(3)) * lkb_water_dist * lkb_water_dist;
   Real const base_delta = dist2 - target_len2;
   if (math::abs(base_delta) > ao) return false;
   Real const ao2 = ao * ao;
@@ -68,10 +69,7 @@ TMOL_HOST_DEVICE_FUNC bool lk_bridge_angle(
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC bool lk_bridge_overlap(
-    Real exp_sum,
-    Real anglefrac,
-    Real& overlapfrac,
-    Real& water_deriv_scale) {
+    Real exp_sum, Real anglefrac, Real& overlapfrac, Real& water_deriv_scale) {
   namespace math = tmol::portable::math;
   Real const ow = lk_ball::potentials::lkball_globals<Real>::overlap_width_A2();
   if (exp_sum <= math::fast_exp(-ow)) {
@@ -95,7 +93,13 @@ TMOL_HOST_DEVICE_FUNC bool lk_bridge_overlap(
 // The subitem is a water slot in stages 1/3 or a cell slab in stage 2.
 template <tmol::Device D>
 TMOL_HOST_DEVICE_FUNC void decode_work(
-    int work, int poses, int sites, int count, int& pose, int& site, int& subitem) {
+    int work,
+    int poses,
+    int sites,
+    int count,
+    int& pose,
+    int& site,
+    int& subitem) {
   if constexpr (D == tmol::Device::CUDA) {
     pose = work % poses;
     int const item = work / poses;
@@ -123,11 +127,12 @@ TMOL_HOST_DEVICE_FUNC bool slab_entries(
   namespace math = tmol::portable::math;
   Real const inv_cutoff = Real(1) / cutoff;
   Int const x = static_cast<Int>(math::floor((xyz[0] - origin[0]) * inv_cutoff))
-      + (slab / 3 - 1);
+                + (slab / 3 - 1);
   Int const y = static_cast<Int>(math::floor((xyz[1] - origin[1]) * inv_cutoff))
-      + (slab % 3 - 1);
+                + (slab % 3 - 1);
   if (x < 0 || x >= dims[0] || y < 0 || y >= dims[1]) return false;
-  Int const z = static_cast<Int>(math::floor((xyz[2] - origin[2]) * inv_cutoff));
+  Int const z =
+      static_cast<Int>(math::floor((xyz[2] - origin[2]) * inv_cutoff));
   if (z < -1 || z > dims[2]) return false;
   Int const xy = (x * dims[1] + y) * dims[2];
   begin = offsets[xy + (z > 0 ? z - 1 : 0)];
@@ -211,8 +216,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   if (build_sites) {
     auto build_waters = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, polar_site, slot;
-      decode_work<D>(
-          work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
+      decode_work<D>(work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
       if (polar_site == 0) energies[pose][slot] = Real(0);
       d_ligand_waters[pose][polar_site][0][slot] = Real3::Zero();
       d_ligand_waters[pose][polar_site][1][slot] = Real3::Zero();
@@ -343,8 +347,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
             Real3 const delta = R - W;
             Real const e = math::fast_exp(-(delta.squaredNorm() - d2_low));
             accumulate<D, Real3>::add(
-                d_ligand_waters[pose][polar_site][0][w],
-                (scale_w * e) * delta);
+                d_ligand_waters[pose][polar_site][0][w], (scale_w * e) * delta);
           }
         }
 
@@ -392,8 +395,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
                   }
                   dwi = w_dscale * dwi;
                   accumulate<D, Real3>::add(
-                      d_ligand_waters[pose][polar_site][1][wi],
-                      lk_iso.V * dwi);
+                      d_ligand_waters[pose][polar_site][1][wi], lk_iso.V * dwi);
                   accumulate<D, Real3>::add(
                       d_ligand_waters[pose][polar_site][2][wi],
                       Real(0.5) * dwi);
@@ -424,7 +426,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         mgr, n_poses * n_ligand_polar * n_slabs, evaluate_polar);
   }
 
-  // Stage 2b: Heavy ligand atoms (occluder J) vs nearby receptor polar atoms (I).
+  // Stage 2b: Heavy ligand atoms (occluder J) vs nearby receptor polar atoms
+  // (I).
   if (n_ligand_heavy > 0) {
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_heavy = [=] TMOL_DEVICE_FUNC(int work) {
@@ -560,8 +563,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
                   }
                   dwj = w_dscale * dwj;
                   accumulate<D, Real3>::add(
-                      d_ligand_waters[pose][polar_site][1][wj],
-                      lk_iso.V * dwj);
+                      d_ligand_waters[pose][polar_site][1][wj], lk_iso.V * dwj);
                   accumulate<D, Real3>::add(
                       d_ligand_waters[pose][polar_site][2][wj],
                       Real(0.5) * dwj);
@@ -597,8 +599,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   if (n_ligand_polar > 0) {
     auto propagate_waters = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, polar_site, slot;
-      decode_work<D>(
-          work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
+      decode_work<D>(work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
       int const table = pose % n_tables;
       if (ligand_polar_atoms[table][polar_site] < 0) return;
       Int const kind = ligand_water_kinds[table][polar_site][slot];

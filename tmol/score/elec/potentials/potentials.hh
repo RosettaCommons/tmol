@@ -148,10 +148,9 @@ def elec(
   } else if (dist < hi_poly_start) {
     Real const ds = dist * params.S;
     Real const exp_term = tmol::portable::math::exp(-ds);
-    Real const eps_elec =
-        params.D
-        - Real(0.5) * (params.D - params.D0)
-              * (Real(2) + Real(2) * ds + ds * ds) * exp_term;
+    Real const eps_elec = params.D
+                          - Real(0.5) * (params.D - params.D0)
+                                * (Real(2) + Real(2) * ds + ds * ds) * exp_term;
     elecE = eiej * (Real(322.0637) / (dist * eps_elec) - params.cutoff_offset);
   } else {
     elecE = interpolate_to_zero(

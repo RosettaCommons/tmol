@@ -190,7 +190,9 @@ def _with_stated_termini(structure, database, co=None):
     coord_type = int(struc.BondType.COORDINATION)
     all_bonds_list = all_bonds.tolist()
     all_types_list = all_bond_types.tolist()
-    inferred_list = inferred_bonds.tolist() if inferred_bonds is not all_bonds else all_bonds_list
+    inferred_list = (
+        inferred_bonds.tolist() if inferred_bonds is not all_bonds else all_bonds_list
+    )
 
     for begin, end in zip(bounds[:-1], bounds[1:]):
         res_name = res_names[begin]

@@ -306,7 +306,8 @@ void ExactDispatch<D>::lbfgs_op(
       for (size_t i = 0; i < 22; ++i)
         if (i != 3)
           TORCH_CHECK(
-              args[i].is_contiguous(), "lbfgs_op(2) buffers must be contiguous");
+              args[i].is_contiguous(),
+              "lbfgs_op(2) buffers must be contiguous");
       TORCH_CHECK(args[0].dim() == 2, "lbfgs_op(2) x must be 2D [P, N]");
       int64_t const P = args[0].size(0), N = args[0].size(1);
       int64_t const M_cap = args[6].size(0);
@@ -345,7 +346,8 @@ void ExactDispatch<D>::lbfgs_op(
       for (size_t i = 0; i < 17; ++i)
         if (i != 3 && i != 5)
           TORCH_CHECK(
-              args[i].is_contiguous(), "lbfgs_op(3) buffers must be contiguous");
+              args[i].is_contiguous(),
+              "lbfgs_op(3) buffers must be contiguous");
       int64_t const P = args[0].size(0), N = args[0].size(1);
       kernels::lbfgs_armijo_classify_cuda_native<D, Real>(
           args[0].data_ptr<Real>(),
@@ -373,7 +375,8 @@ void ExactDispatch<D>::lbfgs_op(
       for (size_t i = 0; i < 18; ++i)
         if (i != 6)
           TORCH_CHECK(
-              args[i].is_contiguous(), "lbfgs_op(4) buffers must be contiguous");
+              args[i].is_contiguous(),
+              "lbfgs_op(4) buffers must be contiguous");
       int64_t const P = args[0].size(0), N = args[0].size(1);
       kernels::lbfgs_armijo_update_cuda_native<D, Real>(
           args[0].data_ptr<Real>(),

@@ -361,20 +361,22 @@ using TuMathTag = TuMathTagExact;
 #endif
 
 template <typename Launch, typename MathTag, typename F>
-__global__ __launch_bounds__(Launch::sm_ptx::nt, Launch::sm_ptx::occ)
-void kernel_workgroups(F f) {
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt, Launch::sm_ptx::occ) void kernel_workgroups(F f) {
   f(blockIdx.x);
 }
 template <typename Launch, typename MathTag, typename F>
-__global__ __launch_bounds__(Launch::sm_ptx::nt, Launch::sm_ptx::occ)
-void kernel_warp_workgroups(int count, F f) {
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt,
+    Launch::sm_ptx::occ) void kernel_warp_workgroups(int count, F f) {
   constexpr int warps = Launch::sm_ptx::nt / 32;
   int const wg = blockIdx.x * warps + int(threadIdx.x >> 5);
   if (wg < count) f(wg);
 }
 template <typename Launch, typename MathTag, typename F>
-__global__ __launch_bounds__(Launch::sm_ptx::nt, Launch::sm_ptx::occ)
-void kernel_independent(int count, F f) {
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt,
+    Launch::sm_ptx::occ) void kernel_independent(int count, F f) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < count) f(i);
 }
@@ -511,7 +513,9 @@ struct SegmentEndIterator {
     int const idx = offset + static_cast<int>(i);
     return (idx + 1 < n_segs) ? starts[idx + 1] : static_cast<Int>(count);
   }
-  __host__ __device__ __forceinline__ Int operator*() const { return (*this)[0]; }
+  __host__ __device__ __forceinline__ Int operator*() const {
+    return (*this)[0];
+  }
   __host__ __device__ __forceinline__ SegmentEndIterator
   operator+(difference_type n) const {
     return {starts, n_segs, count, offset + static_cast<int>(n)};
@@ -551,8 +555,8 @@ struct WrapOptionalIterator {
   using reference = OptionalAcc<T>;
 
   const T* ptr;
-  __host__ __device__ __forceinline__ OptionalAcc<T>
-  operator[](difference_type i) const {
+  __host__ __device__ __forceinline__ OptionalAcc<T> operator[](
+      difference_type i) const {
     return {ptr[i], true};
   }
   __host__ __device__ __forceinline__ OptionalAcc<T> operator*() const {
@@ -846,18 +850,22 @@ struct KernelOps<Device::CUDA> {
       if constexpr (Scan == tmol::portable::scan_type::inclusive) {
         if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
           detail::check_cuda(
-              cub::DeviceScan::InclusiveSum(temp, temp_bytes, src, dst, n, stream));
+              cub::DeviceScan::InclusiveSum(
+                  temp, temp_bytes, src, dst, n, stream));
         } else {
-          detail::check_cuda(cub::DeviceScan::InclusiveScan(
-              temp, temp_bytes, src, dst, op, n, stream));
+          detail::check_cuda(
+              cub::DeviceScan::InclusiveScan(
+                  temp, temp_bytes, src, dst, op, n, stream));
         }
       } else {
         if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
           detail::check_cuda(
-              cub::DeviceScan::ExclusiveSum(temp, temp_bytes, src, dst, n, stream));
+              cub::DeviceScan::ExclusiveSum(
+                  temp, temp_bytes, src, dst, n, stream));
         } else {
-          detail::check_cuda(cub::DeviceScan::ExclusiveScan(
-              temp, temp_bytes, src, dst, op, T{}, n, stream));
+          detail::check_cuda(
+              cub::DeviceScan::ExclusiveScan(
+                  temp, temp_bytes, src, dst, op, T{}, n, stream));
         }
       }
     };
@@ -941,11 +949,13 @@ struct KernelOps<Device::CUDA> {
       Acc* host = reinterpret_cast<Acc*>(scratch.template host_slot<char>(0));
       detail::OptionalAccOp<T, Op> acc_op{op};
       Acc init{T{}, false};
-      detail::check_cuda(cub::DeviceReduce::Reduce(
-          nullptr, temp_bytes, it, device, n, acc_op, init, stream));
+      detail::check_cuda(
+          cub::DeviceReduce::Reduce(
+              nullptr, temp_bytes, it, device, n, acc_op, init, stream));
       detail::StreamTempBuffer tmp(temp_bytes, stream);
-      detail::check_cuda(cub::DeviceReduce::Reduce(
-          tmp.ptr, temp_bytes, it, device, n, acc_op, init, stream));
+      detail::check_cuda(
+          cub::DeviceReduce::Reduce(
+              tmp.ptr, temp_bytes, it, device, n, acc_op, init, stream));
       detail::check_cuda(cudaMemcpyAsync(
           host, device, sizeof(Acc), cudaMemcpyDeviceToHost, stream));
       detail::check_cuda(cudaStreamSynchronize(stream));
@@ -980,7 +990,15 @@ struct KernelOps<Device::CUDA> {
       T id,
       score::common::SegmentedScanWorkspace<T, Device::CUDA> ws) {
     score::common::segmented_scan_into_cuda<Scan>(
-        detail::tu_cuda_stream(), src, starts, dst, count, segments, op, id, ws);
+        detail::tu_cuda_stream(),
+        src,
+        starts,
+        dst,
+        count,
+        segments,
+        op,
+        id,
+        ws);
   }
   template <typename Int, typename F>
   static void foreach_combination_triple(
@@ -1009,14 +1027,16 @@ struct KernelOps<Device::CUDA> {
       size_t const alt_bytes = (size_t(n) * sizeof(T) + 255) & ~size_t(255);
       size_t temp_bytes = 0;
       cub::DoubleBuffer<T> d_keys(keys, nullptr);
-      detail::check_cuda(cub::DeviceSegmentedSort::SortKeys(
-          nullptr, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
+      detail::check_cuda(
+          cub::DeviceSegmentedSort::SortKeys(
+              nullptr, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
       detail::StreamTempBuffer buf(alt_bytes + temp_bytes, stream);
       T* alt = static_cast<T*>(buf.ptr);
       void* temp = static_cast<unsigned char*>(buf.ptr) + alt_bytes;
       d_keys = cub::DoubleBuffer<T>(keys, alt);
-      detail::check_cuda(cub::DeviceSegmentedSort::SortKeys(
-          temp, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
+      detail::check_cuda(
+          cub::DeviceSegmentedSort::SortKeys(
+              temp, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
       if (d_keys.Current() != keys) {
         detail::check_cuda(cudaMemcpyAsync(
             keys,

@@ -165,15 +165,15 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     bool compute_derivs,
     bool allow_split_pairs) {
   switch (op_id) {
-#define TMOL_HBOND_CASE(name, type, id) \
-  case id:                              \
+#define TMOL_HBOND_CASE(name, type, id)  \
+  case id:                               \
     return detail::nb_hbond_pose_fwd<D>( \
-        op_id,                          \
-        rot_coords,                     \
-        a,                              \
-        max_dis,                        \
-        output_block_pair,              \
-        compute_derivs,                 \
+        op_id,                           \
+        rot_coords,                      \
+        a,                               \
+        max_dis,                         \
+        output_block_pair,               \
+        compute_derivs,                  \
         allow_split_pairs);
     TMOL_HBOND_SCORES(TMOL_HBOND_CASE)
 #undef TMOL_HBOND_CASE

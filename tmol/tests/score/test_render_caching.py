@@ -59,7 +59,9 @@ def test_whole_pose_render_cache_isolation_and_invalidation(
     scorer2 = sfxn.render_whole_pose_scoring_module(pose_a)
     assert len(sfxn._whole_pose_cache) == 1
     assert scorer1 is not scorer2
-    torch.testing.assert_close(scorer1(pose_a.coords), scorer2(pose_a.coords), atol=0.0, rtol=0.0)
+    torch.testing.assert_close(
+        scorer1(pose_a.coords), scorer2(pose_a.coords), atol=0.0, rtol=0.0
+    )
 
     # Coordinate-only replacement still hits the topology cache.
     shifted = pose_a.replace(coords=pose_a.coords + 0.1)
@@ -93,14 +95,18 @@ def test_whole_pose_render_cache_isolation_and_invalidation(
     with torch.no_grad():
         ref1.term_parameters[1].add_(5.0)
     scorer3 = sfxn.render_whole_pose_scoring_module(pose_a)
-    torch.testing.assert_close(scorer3(pose_a.coords), scorer2(pose_a.coords), atol=0.0, rtol=0.0)
+    torch.testing.assert_close(
+        scorer3(pose_a.coords), scorer2(pose_a.coords), atol=0.0, rtol=0.0
+    )
 
     # Weight changes update new renders without mutating previously rendered scorers.
     before_weight_change = scorer3(pose_a.coords)
     old_ref_w = float(sfxn.get_weight(ScoreType.ref))
     sfxn.set_weight(ScoreType.ref, old_ref_w + 1.0)
     scorer_reweighted = sfxn.render_whole_pose_scoring_module(pose_a)
-    torch.testing.assert_close(scorer3(pose_a.coords), before_weight_change, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(
+        scorer3(pose_a.coords), before_weight_change, atol=0.0, rtol=0.0
+    )
     assert not torch.allclose(scorer_reweighted(pose_a.coords), before_weight_change)
 
     # In-place topology edits invalidate the cached entry.

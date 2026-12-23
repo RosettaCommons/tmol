@@ -329,12 +329,18 @@ struct detect_compact_block_neighbors {
         Real const y1 = block_spheres[pose_ind][block_ind1][1];
         Real const z1 = block_spheres[pose_ind][block_ind1][2];
         Real const r1 = block_spheres[pose_ind][block_ind1][3];
-        Real const min1x = use_aabb ? block_spheres[pose_ind][block_ind1][4] : Real(0);
-        Real const min1y = use_aabb ? block_spheres[pose_ind][block_ind1][5] : Real(0);
-        Real const min1z = use_aabb ? block_spheres[pose_ind][block_ind1][6] : Real(0);
-        Real const max1x = use_aabb ? block_spheres[pose_ind][block_ind1][7] : Real(0);
-        Real const max1y = use_aabb ? block_spheres[pose_ind][block_ind1][8] : Real(0);
-        Real const max1z = use_aabb ? block_spheres[pose_ind][block_ind1][9] : Real(0);
+        Real const min1x =
+            use_aabb ? block_spheres[pose_ind][block_ind1][4] : Real(0);
+        Real const min1y =
+            use_aabb ? block_spheres[pose_ind][block_ind1][5] : Real(0);
+        Real const min1z =
+            use_aabb ? block_spheres[pose_ind][block_ind1][6] : Real(0);
+        Real const max1x =
+            use_aabb ? block_spheres[pose_ind][block_ind1][7] : Real(0);
+        Real const max1y =
+            use_aabb ? block_spheres[pose_ind][block_ind1][8] : Real(0);
+        Real const max1z =
+            use_aabb ? block_spheres[pose_ind][block_ind1][9] : Real(0);
         int64_t const pose_base = int64_t(pose_ind) * n_pairs;
         int const b2_start = filter_frozen ? 0 : block_ind1;
         auto scan_b2 = ([&] TMOL_DEVICE_FUNC(int tid) {

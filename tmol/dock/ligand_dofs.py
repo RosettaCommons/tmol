@@ -222,9 +222,7 @@ class LigandVariantDOFs:
             block_type_index: torsion_list,
         }
         new_dofs = {**self.dofs, block_type_index: docking_dofs}
-        ref_bt = max(
-            new_dofs, key=lambda i: sum(1 for a in atom_map_host[i] if a >= 0)
-        )
+        ref_bt = max(new_dofs, key=lambda i: sum(1 for a in atom_map_host[i] if a >= 0))
         return LigandVariantDOFs(
             atom_names=self.atom_names,
             torsion_names=self.torsion_names,
@@ -280,10 +278,10 @@ def repeat_docking_dofs(
         return value.repeat((n_poses,) + (1,) * (value.ndim - 1))
 
     move_map = copy.copy(docking_dofs.move_map)
-    for field in attrs.fields(type(move_map)):
-        value = getattr(move_map, field.name)
+    for attribute in attrs.fields(type(move_map)):
+        value = getattr(move_map, attribute.name)
         if isinstance(value, torch.Tensor):
-            setattr(move_map, field.name, tile(value))
+            setattr(move_map, attribute.name, tile(value))
     return replace(
         docking_dofs,
         fold_forest=FoldForest.from_edges(numpy.repeat(forest.edges, n_poses, 0)),
@@ -328,13 +326,16 @@ def per_pose_fold_forest_and_move_map(
         own = built[index].fold_forest.edges[0]
         edges[pose, : own.shape[0]] = own
     move_map = copy.copy(built[present[0]].move_map)
-    for field in attrs.fields(type(move_map)):
-        if isinstance(getattr(move_map, field.name), torch.Tensor):
+    for attribute in attrs.fields(type(move_map)):
+        if isinstance(getattr(move_map, attribute.name), torch.Tensor):
             setattr(
                 move_map,
-                field.name,
+                attribute.name,
                 torch.cat(
-                    [getattr(built[index].move_map, field.name) for index in host_types]
+                    [
+                        getattr(built[index].move_map, attribute.name)
+                        for index in host_types
+                    ]
                 ),
             )
     return FoldForest.from_edges(edges), move_map

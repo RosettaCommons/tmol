@@ -503,7 +503,15 @@ __global__ void k_bwd_scan_thread(
   int path = blockIdx.x * blockDim.x + threadIdx.x;
   if (path >= nscans) return;
   bwd_scan_path_thread(
-      path, nodestart, scanstart, nnodes, nscans, num_atoms, nodes, scans, f1f2s);
+      path,
+      nodestart,
+      scanstart,
+      nnodes,
+      nscans,
+      num_atoms,
+      nodes,
+      scans,
+      f1f2s);
 }
 
 template <typename SumReal, typename Int>
@@ -813,9 +821,8 @@ __global__ void k_fwd_batched_warp(
   if (pose >= n_poses) return;
 
   int const base = pose * atoms_per_pose;
-  Affine43<Real>* smem_ht =
-      reinterpret_cast<Affine43<Real>*>(smem_raw)
-      + warp_in_block * (atoms_per_pose + 1);
+  Affine43<Real>* smem_ht = reinterpret_cast<Affine43<Real>*>(smem_raw)
+                            + warp_in_block * (atoms_per_pose + 1);
 
   if (lane == 0) {
     DOFtype dt0 = (DOFtype)kintree[0].doftype;
@@ -855,8 +862,7 @@ __global__ void k_fwd_batched_warp(
           int const count = min(stop - base_k, 32);
           int const local_node =
               (lane < count) ? nodes_0[nodestart + base_k + lane] : -1;
-          bool const valid =
-              (local_node >= 0 && local_node <= atoms_per_pose);
+          bool const valid = (local_node >= 0 && local_node <= atoms_per_pose);
           Affine43<Real> value = Affine43<Real>::identity();
           if (valid) {
             if (base_k == start && lane == 0) {
@@ -938,8 +944,8 @@ __global__ void k_bwd_batched_warp(
   if (pose >= n_poses) return;
 
   int const base = pose * atoms_per_pose;
-  SumReal* smem_f = reinterpret_cast<SumReal*>(smem_raw)
-                    + warp_in_block * atoms_per_pose * 6;
+  SumReal* smem_f =
+      reinterpret_cast<SumReal*>(smem_raw) + warp_in_block * atoms_per_pose * 6;
 
   if (pose == 0 && lane == 0) {
     dsc_ddofs[0] = Vec<Real, 9>::Constant(Real(0));
@@ -982,8 +988,7 @@ __global__ void k_bwd_batched_warp(
         for (int base_k = start;; base_k += 32) {
           int const count = min(stop - base_k, 32);
           int const idx = base_k + lane;
-          int const local_node =
-              (lane < count) ? nodes_0[nodestart + idx] : -1;
+          int const local_node = (lane < count) ? nodes_0[nodestart + idx] : -1;
           bool const is_last = (idx == stop - 1);
           bool const valid_local =
               (local_node > 0 && local_node <= atoms_per_pose);

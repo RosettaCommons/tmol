@@ -11,6 +11,7 @@ from cattr import structure
 
 from tmol_core._yaml import _load_yaml
 from .content_hash import _content_hash
+from .mirrored_dunbrack import _LazyMirroredLibraryMixin
 from .library_records import (
     RamaMappingParams,
     OmegaBBDepMappingParams,
@@ -167,9 +168,6 @@ class SemiRotamericAADunbrackLibrary:
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class _DunbrackLookupRaw:
     dunbrack_lookup: Tuple[DunMappingParams, ...]
-
-
-from tmol_core.database.mirrored_dunbrack import _LazyMirroredLibraryMixin
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
