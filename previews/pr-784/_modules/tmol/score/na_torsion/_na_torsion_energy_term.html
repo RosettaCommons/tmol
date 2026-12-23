@@ -579,6 +579,7 @@
             <span class="p">)</span>
             <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">_BLOCK_ATTRS</span><span class="p">,</span> <span class="n">vals</span><span class="p">):</span>
                 <span class="nb">setattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
+            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_has_any</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">((</span><span class="n">packed</span><span class="p">[</span><span class="s2">"base"</span><span class="p">]</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
             <span class="k">return</span> <span class="n">vals</span>
 
         <span class="k">return</span> <span class="n">_get_or_store_annotation</span><span class="p">(</span>
@@ -586,7 +587,7 @@
             <span class="s2">"_na_torsion_annotation"</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span>
             <span class="n">build</span><span class="p">,</span>
-            <span class="n">fields</span><span class="o">=</span><span class="n">_BLOCK_ATTRS</span><span class="p">,</span>
+            <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">_BLOCK_ATTRS</span><span class="p">,</span> <span class="s2">"na_torsion_has_any"</span><span class="p">),</span>
             <span class="n">block_fields</span><span class="o">=</span><span class="p">(</span><span class="s2">"na_torsion_params"</span><span class="p">,),</span>
         <span class="p">)</span>
 
@@ -597,6 +598,31 @@
 
         <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">():</span>
             <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+            <span class="n">bt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
+            <span class="n">has_na</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"na_torsion_has_any"</span><span class="p">,</span> <span class="kc">True</span><span class="p">))</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_base</span><span class="p">[</span><span class="n">bt</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)]</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)[</span><span class="n">bt</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">any</span><span class="p">()</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">has_na</span><span class="p">:</span>
+                <span class="n">shape</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">shape</span>
+                <span class="n">dev</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+                <span class="n">uaids_shape</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_uaids</span><span class="o">.</span><span class="n">shape</span>
+                <span class="n">ring_shape</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_ring</span><span class="o">.</span><span class="n">shape</span>
+                <span class="n">params</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+                        <span class="p">(</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="n">uaids_shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">uaids_shape</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span>
+                        <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+                        <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span>
+                    <span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="n">uaids_shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="n">ring_shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="n">ring_shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span>
+                <span class="p">)</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">na_torsion_pose_params</span> <span class="o">=</span> <span class="n">params</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">na_torsion_has_na</span> <span class="o">=</span> <span class="kc">False</span>
+                <span class="k">return</span> <span class="p">(</span><span class="n">params</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
             <span class="n">params</span> <span class="o">=</span> <span class="n">_pose_indices</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="p">,</span>
                 <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>

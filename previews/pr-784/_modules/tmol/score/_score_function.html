@@ -531,6 +531,7 @@
     <span class="n">PACK_ROTAMER_BLOCK_PAIR_WINDOW</span> <span class="k">as</span> <span class="n">_PACK_ROTAMER_BLOCK_PAIR_WINDOW</span><span class="p">,</span>
     <span class="n">packing_windows</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.elec</span><span class="w"> </span><span class="kn">import</span> <span class="n">charge_override_settings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span>
     <span class="n">NATIVE_SCORES</span><span class="p">,</span>
@@ -1067,13 +1068,27 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">_CachedWholePose</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Topology-validated cached template for repeated whole-pose rendering."""</span>
 
-    <span class="vm">__slots__</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"topology"</span><span class="p">,</span> <span class="s2">"template"</span><span class="p">,</span> <span class="s2">"override_snapshot"</span><span class="p">,</span> <span class="s2">"live_term_versions"</span><span class="p">)</span>
+    <span class="vm">__slots__</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="s2">"topology"</span><span class="p">,</span>
+        <span class="s2">"template"</span><span class="p">,</span>
+        <span class="s2">"override_snapshot"</span><span class="p">,</span>
+        <span class="s2">"live_term_versions"</span><span class="p">,</span>
+        <span class="s2">"charge_overrides"</span><span class="p">,</span>
+    <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">topology</span><span class="p">,</span> <span class="n">template</span><span class="p">,</span> <span class="n">override_snapshot</span><span class="p">,</span> <span class="n">live_term_versions</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">topology</span><span class="p">,</span>
+        <span class="n">template</span><span class="p">,</span>
+        <span class="n">override_snapshot</span><span class="p">,</span>
+        <span class="n">live_term_versions</span><span class="p">,</span>
+        <span class="n">charge_overrides</span><span class="p">,</span>
+    <span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">topology</span> <span class="o">=</span> <span class="n">topology</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">template</span> <span class="o">=</span> <span class="n">template</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">override_snapshot</span> <span class="o">=</span> <span class="n">override_snapshot</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">live_term_versions</span> <span class="o">=</span> <span class="n">live_term_versions</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">charge_overrides</span> <span class="o">=</span> <span class="n">charge_overrides</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_override_snapshot</span><span class="p">(</span><span class="n">terms</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
@@ -1333,7 +1348,11 @@
             <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">t</span><span class="p">,</span> <span class="s2">"_is_stock"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">terms</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="n">cache_key</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">charge_overrides</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">cacheable</span><span class="p">:</span>
+            <span class="n">charge_overrides</span> <span class="o">=</span> <span class="n">charge_override_settings</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span>
+            <span class="p">)</span>
             <span class="n">cpu_threads</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="n">torch</span><span class="o">.</span><span class="n">get_num_threads</span><span class="p">()</span> <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cpu"</span> <span class="k">else</span> <span class="mi">0</span>
             <span class="p">)</span>
@@ -1353,6 +1372,7 @@
                     <span class="ow">and</span> <span class="ow">not</span> <span class="n">_parameters_changed</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">template</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
                     <span class="ow">and</span> <span class="ow">not</span> <span class="n">_parameters_changed</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">live_term_versions</span><span class="p">)</span>
                     <span class="ow">and</span> <span class="n">entry</span><span class="o">.</span><span class="n">override_snapshot</span> <span class="o">==</span> <span class="n">_override_snapshot</span><span class="p">(</span><span class="n">terms</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">entry</span><span class="o">.</span><span class="n">charge_overrides</span> <span class="o">==</span> <span class="n">charge_overrides</span>
                 <span class="p">):</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_cache</span><span class="o">.</span><span class="n">move_to_end</span><span class="p">(</span><span class="n">cache_key</span><span class="p">)</span>
                     <span class="k">return</span> <span class="n">_clone_whole_pose_module</span><span class="p">(</span>
@@ -1394,6 +1414,7 @@
                 <span class="n">template</span><span class="o">=</span><span class="n">scoring_module</span><span class="p">,</span>
                 <span class="n">override_snapshot</span><span class="o">=</span><span class="n">_override_snapshot</span><span class="p">(</span><span class="n">terms</span><span class="p">),</span>
                 <span class="n">live_term_versions</span><span class="o">=</span><span class="n">_live_term_param_versions</span><span class="p">(</span><span class="n">terms</span><span class="p">),</span>
+                <span class="n">charge_overrides</span><span class="o">=</span><span class="n">charge_overrides</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_cache</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">_WHOLE_POSE_CACHE_MAXSIZE</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_cache</span><span class="o">.</span><span class="n">popitem</span><span class="p">(</span><span class="n">last</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>

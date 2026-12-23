@@ -577,6 +577,26 @@
     <span class="k">return</span> <span class="n">volume</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_branch_hydrogens</span><span class="p">(</span><span class="n">atom</span><span class="p">,</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">nh</span><span class="p">,</span> <span class="n">all_bonds</span><span class="p">,</span> <span class="n">all_types</span><span class="p">,</span> <span class="n">elements</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return explicit hydrogens, or None for an incompatible bond graph."""</span>
+    <span class="k">if</span> <span class="n">all_bonds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="n">neighbors</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">nb</span><span class="p">,</span> <span class="n">order</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">all_bonds</span><span class="p">[</span><span class="n">atom</span><span class="p">],</span> <span class="n">all_types</span><span class="p">[</span><span class="n">atom</span><span class="p">]):</span>
+        <span class="k">if</span> <span class="n">nb</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">order</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">neighbors</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">nb</span><span class="p">)</span>
+    <span class="n">hydrogens</span> <span class="o">=</span> <span class="p">{</span><span class="n">nb</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">neighbors</span> <span class="k">if</span> <span class="n">elements</span><span class="p">[</span><span class="n">nb</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"H"</span><span class="p">}</span>
+    <span class="k">if</span> <span class="n">neighbors</span> <span class="o">-</span> <span class="n">hydrogens</span> <span class="o">!=</span> <span class="n">heavy</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">hydrogens</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">nh</span><span class="p">):</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">h_idx</span> <span class="ow">in</span> <span class="n">hydrogens</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">[</span><span class="n">nb</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">all_bonds</span><span class="p">[</span><span class="n">h_idx</span><span class="p">]</span> <span class="k">if</span> <span class="n">nb</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="p">[</span><span class="n">atom</span><span class="p">]:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">return</span> <span class="n">hydrogens</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">annotate_methyl_source_equivalence</span><span class="p">(</span><span class="n">structure</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Keep source chemistry exclusions through atom filtering and conversion."""</span>
     <span class="k">if</span> <span class="n">_SOURCE_EQUIVALENT</span> <span class="ow">in</span> <span class="n">structure</span><span class="o">.</span><span class="n">get_annotation_categories</span><span class="p">():</span>
@@ -622,27 +642,12 @@
             <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="p">{</span><span class="n">center</span><span class="p">},</span> <span class="mi">3</span><span class="p">),</span>
             <span class="p">(</span><span class="n">right</span><span class="p">,</span> <span class="p">{</span><span class="n">center</span><span class="p">},</span> <span class="mi">3</span><span class="p">),</span>
         <span class="p">):</span>
-            <span class="k">if</span> <span class="n">all_bonds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">hydrogens</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">row_nbs</span> <span class="o">=</span> <span class="n">all_bonds</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span>
-                <span class="n">row_types</span> <span class="o">=</span> <span class="n">all_types</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span>
-                <span class="n">neighbors</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-                <span class="n">hydrogens</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-                <span class="k">for</span> <span class="n">nb</span><span class="p">,</span> <span class="n">order</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">row_nbs</span><span class="p">,</span> <span class="n">row_types</span><span class="p">):</span>
-                    <span class="k">if</span> <span class="n">nb</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
-                        <span class="k">continue</span>
-                    <span class="n">neighbors</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">nb</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">elem_list</span><span class="p">[</span><span class="n">nb</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"H"</span><span class="p">:</span>
-                        <span class="n">hydrogens</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">nb</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">order</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
-                        <span class="n">valid</span> <span class="o">=</span> <span class="kc">False</span>
-                <span class="k">if</span> <span class="n">neighbors</span> <span class="o">-</span> <span class="n">hydrogens</span> <span class="o">!=</span> <span class="n">heavy</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">hydrogens</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">nh</span><span class="p">):</span>
-                    <span class="n">valid</span> <span class="o">=</span> <span class="kc">False</span>
-                <span class="k">for</span> <span class="n">h_idx</span> <span class="ow">in</span> <span class="n">hydrogens</span><span class="p">:</span>
-                    <span class="n">h_nbs</span> <span class="o">=</span> <span class="p">[</span><span class="n">nb</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">all_bonds</span><span class="p">[</span><span class="n">h_idx</span><span class="p">]</span> <span class="k">if</span> <span class="n">nb</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">]</span>
-                    <span class="k">if</span> <span class="n">h_nbs</span> <span class="o">!=</span> <span class="p">[</span><span class="n">atom</span><span class="p">]:</span>
-                        <span class="n">valid</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="n">hydrogens</span> <span class="o">=</span> <span class="n">_branch_hydrogens</span><span class="p">(</span>
+                <span class="n">atom</span><span class="p">,</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">nh</span><span class="p">,</span> <span class="n">all_bonds</span><span class="p">,</span> <span class="n">all_types</span><span class="p">,</span> <span class="n">elem_list</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">hydrogens</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">valid</span> <span class="o">=</span> <span class="kc">False</span>
+                <span class="k">break</span>
             <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"charge"</span><span class="p">,</span> <span class="s2">"formal_charge"</span><span class="p">):</span>
                 <span class="k">if</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">categories</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span>
                     <span class="n">structure</span><span class="o">.</span><span class="n">get_annotation</span><span class="p">(</span><span class="n">k</span><span class="p">)[[</span><span class="n">atom</span><span class="p">,</span> <span class="o">*</span><span class="n">hydrogens</span><span class="p">]]</span> <span class="o">!=</span> <span class="mi">0</span>
