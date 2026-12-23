@@ -35,13 +35,12 @@ def connectivity_weight(Real bonded_path_length) -> Real {
 
 // Sigmoidal distance-dependent dielectric and its radial derivative.
 def eps_deps_ddist(Real dist, Real D, Real D0, Real S) -> tuple<Real, Real> {
-  Real const exp_term = tmol::portable::math::exp(-dist * S);
+  Real const ds = dist * S;
+  Real const ds2 = ds * ds;
+  Real const exp_term = tmol::portable::math::exp(-ds);
   return {
-      D
-          - Real(0.5) * (D - D0)
-                * (Real(2) + Real(2) * dist * S + dist * dist * S * S)
-                * exp_term,
-      Real(0.5) * (D - D0) * dist * dist * S * S * S * exp_term};
+      D - Real(0.5) * (D - D0) * (Real(2) + Real(2) * ds + ds2) * exp_term,
+      Real(0.5) * (D - D0) * ds2 * S * exp_term};
 }
 
 def eps(Real dist, Real D, Real D0, Real S) -> Real {
@@ -147,11 +146,13 @@ def elec(
         eiej * params.low_deriv);
   } else if (dist < hi_poly_start) {
     Real const ds = dist * params.S;
+    Real const ds2 = ds * ds;
     Real const exp_term = tmol::portable::math::exp(-ds);
     Real const eps_elec = params.D
                           - Real(0.5) * (params.D - params.D0)
-                                * (Real(2) + Real(2) * ds + ds * ds) * exp_term;
-    elecE = eiej * (Real(322.0637) / (dist * eps_elec) - params.cutoff_offset);
+                                * (Real(2) + Real(2) * ds + ds2) * exp_term;
+    Real const inv_de = Real(1) / (dist * eps_elec);
+    elecE = eiej * (Real(322.0637) * inv_de - params.cutoff_offset);
   } else {
     elecE = interpolate_to_zero(
         dist,

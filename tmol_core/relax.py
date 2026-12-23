@@ -230,9 +230,12 @@ def fast_relax(
             and _same_pose_topology_refs(accept_scorer_refs, ps, check_values=True)
             else None
         )
-        best_ps, best_score = accept_best(
-            sfxn, best_ps, best_score, ps, verbose, scorer=reusable_scorer
-        )
+        if accept_best is _DEFAULT_ACCEPT_BEST and reusable_scorer is not None:
+            best_ps, best_score = accept_best(
+                sfxn, best_ps, best_score, ps, verbose, scorer=reusable_scorer
+            )
+        else:
+            best_ps, best_score = accept_best(sfxn, best_ps, best_score, ps, verbose)
         if repeat_idx + 1 < num_repeats and backend.is_mutable:
             ps = best_ps.replace(coords=backend.clone(backend.detach(best_ps.coords)))
         else:
@@ -428,6 +431,9 @@ def accept_best(
         _select_better_pose(best_pose_stack, candidate_pose_stack, better, better_np),
         backend.where(better, candidate_score, backend.detach(best_pose_score)),
     )
+
+
+_DEFAULT_ACCEPT_BEST = accept_best
 
 
 def default_relax_task_operation(pose_stack, sfxn):

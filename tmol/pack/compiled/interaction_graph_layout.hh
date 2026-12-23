@@ -52,21 +52,21 @@ TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk(int local, int count, int width) {
 template <int ChunkSize>
 TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk_fast(int local, int count, int width) {
   if constexpr (ChunkSize == 16) {
-    int const index = static_cast<int>(static_cast<uint32_t>(local) >> 4);
+    int const index = static_cast<int>(static_cast<unsigned int>(local) >> 4);
     int const start = index << 4;
     int const remaining = count - start;
     return {
         index,
-        static_cast<int>(static_cast<uint32_t>(count - 1) >> 4) + 1,
+        static_cast<int>(static_cast<unsigned int>(count - 1) >> 4) + 1,
         local & 15,
         remaining < 16 ? remaining : 16};
   } else if constexpr (ChunkSize == 32) {
-    int const index = static_cast<int>(static_cast<uint32_t>(local) >> 5);
+    int const index = static_cast<int>(static_cast<unsigned int>(local) >> 5);
     int const start = index << 5;
     int const remaining = count - start;
     return {
         index,
-        static_cast<int>(static_cast<uint32_t>(count - 1) >> 5) + 1,
+        static_cast<int>(static_cast<unsigned int>(count - 1) >> 5) + 1,
         local & 31,
         remaining < 32 ? remaining : 32};
   } else {

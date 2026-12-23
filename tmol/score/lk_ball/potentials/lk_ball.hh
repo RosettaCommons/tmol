@@ -630,6 +630,8 @@ struct lk_ball_score {
         weighted_V};
   }
 
+  static def sq(Real v) -> Real { return v * v; }
+
   // Register-lean streaming forward evaluation: reads waters directly from
   // water_coords without materializing WatersMat arrays in thread registers.
   static def eval_V_stream(
@@ -651,7 +653,6 @@ struct lk_ball_score {
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK;
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR;
     using tmol::score::ljlk::potentials::lk_isotropic_pair;
-    auto sq = [](Real v) { return v * v; };
 
     Real const rw = lkball_globals<Real>::ramp_width_A2();
     Real d2_low = sq(Real(1.4) + j.lj_radius) - rw;
@@ -758,7 +759,6 @@ struct lk_ball_score {
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK;
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR;
     using tmol::score::ljlk::potentials::lk_isotropic_pair;
-    auto sq = [](Real v) { return v * v; };
 
     dI_out = Real3::Zero();
     dJ_out = Real3::Zero();
@@ -1018,19 +1018,21 @@ TMOL_DEVICE_FUNC auto lk_ball_atom_pair(
     int const occluder_atom = occluder_block_dat.rot_coord_offset
                               + occluder_start + occluder_atom_tile_ind;
 
-    auto add_water = [&](int atom, int w, TMOL_THREAD Real3 const& g) {
-      for (int axis = 0; axis < 3; ++axis) {
-        if (g[axis] != Real(0))
-          accumulate_grad<Dev, GradReal>::add(
-              ctx.dV_d_water_coords[atom][w][axis], g[axis]);
+    struct WaterGradAdder {
+      TMOL_THREAD Ctx const& ctx;
+      int atom;
+
+      TMOL_DEVICE_FUNC void operator()(
+          int w, TMOL_THREAD Real3 const& g) const {
+        for (int axis = 0; axis < 3; ++axis) {
+          if (g[axis] != Real(0))
+            accumulate_grad<Dev, GradReal>::add(
+                ctx.dV_d_water_coords[atom][w][axis], g[axis]);
+        }
       }
     };
-    auto add_dWI = [&](int w, TMOL_THREAD Real3 const& g) {
-      add_water(polar_atom, w, g);
-    };
-    auto add_dWJ = [&](int w, TMOL_THREAD Real3 const& g) {
-      add_water(occluder_atom, w, g);
-    };
+    WaterGradAdder const add_dWI{ctx, polar_atom};
+    WaterGradAdder const add_dWJ{ctx, occluder_atom};
 
     Real3 dI, dJ;
     Real const weighted_V = Potential::eval_weighted_dV_stream(

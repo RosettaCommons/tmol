@@ -28,12 +28,16 @@ from tmol_core.database.cartbonded import (
     LengthGroup,
 )
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.ligand import _metal_deprotonation as _metal_dep
 from tmol_core.ligand._chemistry_tables import _get_hbond_properties
 from tmol_core.ligand._metal_deprotonation import _metal_deprotonation_charges
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 _INJECT_ADDITIONS_CACHE = WeakIdentityLRU(capacity=32)
 _INJECT_UNCHANGED = object()
+_DEFAULT_MMFF94_CHARGES = _metal_dep.mmff94_charges
+_DEFAULT_EEM_PARTIAL_CHARGES = _metal_dep._eem_partial_charges
+_DEFAULT_METAL_DEPROTONATION_CHARGES = _metal_deprotonation_charges
 
 logger = logging.getLogger(__name__)
 
@@ -512,6 +516,12 @@ def _inject_additions(param_db, preparations, strict_atom_types):
     if not preparations:
         return param_db
     preparations = tuple(preparations)
+    if (
+        _metal_dep.mmff94_charges is not _DEFAULT_MMFF94_CHARGES
+        or _metal_dep._eem_partial_charges is not _DEFAULT_EEM_PARTIAL_CHARGES
+        or _metal_deprotonation_charges is not _DEFAULT_METAL_DEPROTONATION_CHARGES
+    ):
+        return _inject_additions_uncached(param_db, preparations, strict_atom_types)
     digest = _preparations_digest(preparations)
     if digest is None:
         return _inject_additions_uncached(param_db, preparations, strict_atom_types)

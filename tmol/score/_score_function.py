@@ -46,6 +46,7 @@ from tmol_core.pack.streaming import (
     PACK_ROTAMER_BLOCK_PAIR_WINDOW as _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
     packing_windows,
 )
+from tmol_core.scoring.elec import charge_override_settings
 from tmol_core.scoring.channels import (
     FUSED_PAIR_TERMS,
     NATIVE_SCORES,
@@ -582,13 +583,27 @@ _WHOLE_POSE_CACHE_MAXSIZE = 16
 class _CachedWholePose:
     """Topology-validated cached template for repeated whole-pose rendering."""
 
-    __slots__ = ("topology", "template", "override_snapshot", "live_term_versions")
+    __slots__ = (
+        "topology",
+        "template",
+        "override_snapshot",
+        "live_term_versions",
+        "charge_overrides",
+    )
 
-    def __init__(self, topology, template, override_snapshot, live_term_versions):
+    def __init__(
+        self,
+        topology,
+        template,
+        override_snapshot,
+        live_term_versions,
+        charge_overrides,
+    ):
         self.topology = topology
         self.template = template
         self.override_snapshot = override_snapshot
         self.live_term_versions = live_term_versions
+        self.charge_overrides = charge_overrides
 
 
 def _override_snapshot(terms) -> tuple:
@@ -864,6 +879,10 @@ class ScoreFunction(ScoreTermLifecycle):
                     and not _parameters_changed(entry.template._score_parameters)
                     and not _parameters_changed(entry.live_term_versions)
                     and entry.override_snapshot == _override_snapshot(terms)
+                    and entry.charge_overrides
+                    == charge_override_settings(
+                        pose_stack.packed_block_types.active_block_types
+                    )
                 ):
                     self._whole_pose_cache.move_to_end(cache_key)
                     return _clone_whole_pose_module(
@@ -905,6 +924,9 @@ class ScoreFunction(ScoreTermLifecycle):
                 template=scoring_module,
                 override_snapshot=_override_snapshot(terms),
                 live_term_versions=_live_term_param_versions(terms),
+                charge_overrides=charge_override_settings(
+                    pose_stack.packed_block_types.active_block_types
+                ),
             )
             if len(self._whole_pose_cache) > _WHOLE_POSE_CACHE_MAXSIZE:
                 self._whole_pose_cache.popitem(last=False)

@@ -44,6 +44,7 @@ struct WorkgroupLane<tmol::Device::CUDA> {
 };
 #endif
 
+#if !TMOL_PORTABLE_METAL
 template <tmol::Device D, typename Launch>
 struct WarpGroupConfig {
   static constexpr int warps = 1;
@@ -66,6 +67,7 @@ struct WarpGroupConfig<tmol::Device::CUDA, Launch> {
       return 0;
   }
 };
+#endif
 #endif
 
 #if TMOL_PORTABLE_METAL
