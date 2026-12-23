@@ -23,14 +23,14 @@ static def square(Real v) -> Real {
 template <typename Real>
 def cblength_V(Real3 atm1, Real3 atm2, Real K, Real x0) -> Real {
   Real dist = distance<Real>::V(atm1, atm2);
-  return 0.5 * K * square(dist - x0);
+  return Real(0.5) * K * square(dist - x0);
 }
 
 template <typename Real>
 def cblength_V_dV(Real3 atm1, Real3 atm2, Real K, Real x0)
     -> tuple<Real, Vec<Real3, 2>> {
   auto dist = distance<Real>::V_dV(atm1, atm2);
-  Real E = 0.5 * K * square(dist.V - x0);
+  Real E = Real(0.5) * K * square(dist.V - x0);
   Real dE = K * (dist.V - x0);
 
   Vec<Real3, 2> dEout;
@@ -43,7 +43,7 @@ template <typename Real>
 def cbangle_V_dV(Real3 atm1, Real3 atm2, Real3 atm3, Real K, Real x0)
     -> tuple<Real, Vec<Real3, 3>> {
   auto angle = pt_interior_angle<Real>::V_dV(atm1, atm2, atm3);
-  Real E = 0.5 * K * square(angle.V - x0);
+  Real E = Real(0.5) * K * square(angle.V - x0);
   Real dE = K * (angle.V - x0);
 
   Vec<Real3, 3> dEout;
@@ -56,7 +56,7 @@ def cbangle_V_dV(Real3 atm1, Real3 atm2, Real3 atm3, Real K, Real x0)
 template <typename Real>
 def cbangle_V(Real3 atm1, Real3 atm2, Real3 atm3, Real K, Real x0) -> Real {
   Real angle = pt_interior_angle<Real>::V(atm1, atm2, atm3);
-  return 0.5 * K * square(angle - x0);
+  return Real(0.5) * K * square(angle - x0);
 }
 
 template <typename Real>
@@ -113,12 +113,15 @@ def cbtorsion_V_dV(
   if (weight == 0) return {};
   auto torsion = dihedral_angle<Real>::V_dV(atm1, atm2, atm3, atm4);
 
-  Real E = K1 * (tmol::portable::math::cos(1.0 * torsion.V - phi1) + 1.0)
-           + K2 * (tmol::portable::math::cos(2.0 * torsion.V - phi2) + 1.0)
-           + K3 * (tmol::portable::math::cos(3.0 * torsion.V - phi3) + 1.0);
-  Real dE = -1.0 * K1 * tmol::portable::math::sin(1.0 * torsion.V - phi1)
-            - 2.0 * K2 * tmol::portable::math::sin(2.0 * torsion.V - phi2)
-            - 3.0 * K3 * tmol::portable::math::sin(3.0 * torsion.V - phi3);
+  Real const a1 = torsion.V - phi1;
+  Real const a2 = Real(2) * torsion.V - phi2;
+  Real const a3 = Real(3) * torsion.V - phi3;
+  Real E = K1 * (tmol::portable::math::cos(a1) + Real(1))
+           + K2 * (tmol::portable::math::cos(a2) + Real(1))
+           + K3 * (tmol::portable::math::cos(a3) + Real(1));
+  Real dE = -K1 * tmol::portable::math::sin(a1)
+            - Real(2) * K2 * tmol::portable::math::sin(a2)
+            - Real(3) * K3 * tmol::portable::math::sin(a3);
 
   dE *= weight;
   Vec<Real3, 4> dEout;
@@ -157,9 +160,10 @@ def cbtorsion_V(
                       * plane_weight(atm4 - atm3, axis).value;
   if (weight == 0) return 0;
   Real torsion = dihedral_angle<Real>::V(atm1, atm2, atm3, atm4);
-  Real const E = K1 * (tmol::portable::math::cos(torsion - phi1) + 1.0)
-                 + K2 * (tmol::portable::math::cos(2.0 * torsion - phi2) + 1.0)
-                 + K3 * (tmol::portable::math::cos(3.0 * torsion - phi3) + 1.0);
+  Real const E =
+      K1 * (tmol::portable::math::cos(torsion - phi1) + Real(1))
+      + K2 * (tmol::portable::math::cos(Real(2) * torsion - phi2) + Real(1))
+      + K3 * (tmol::portable::math::cos(Real(3) * torsion - phi3) + Real(1));
   return weight * E;
 }
 

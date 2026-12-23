@@ -60,17 +60,28 @@ struct BondedOutput {
     return weights.size(0) ? weights[ch] : Real(1);
   }
 
+  TMOL_DEVICE_FUNC void add_score(int ch, Real val) {
+    if constexpr (!Backward) {
+#pragma unroll
+      for (int c = 0; c < Channels; ++c) {
+        if (ch == c) scores[c] += val;
+      }
+    }
+  }
+
   template <int N, typename Int>
   TMOL_DEVICE_FUNC void add(
       int ch,
       Real w,
       Vec<Int, N> atoms,
       common::tuple<Real, Vec<Vec<Real, 3>, N>> const& result) {
-    if constexpr (!Backward) scores[ch] += common::get<0>(result);
+    add_score(ch, common::get<0>(result));
     if (!derivatives) return;
     auto dst = gradient[weights.size(0) ? 0 : ch];
+#pragma unroll
     for (int i = 0; i < N; ++i) {
       auto const derivative = common::get<1>(result)[i] * w;
+#pragma unroll
       for (int axis = 0; axis < 3; ++axis)
         common::accumulate<D, Grad>::add(
             dst[atoms[i]][axis], Grad(derivative[axis]));
