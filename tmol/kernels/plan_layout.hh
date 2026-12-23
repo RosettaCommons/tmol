@@ -184,6 +184,7 @@ struct PlanNonbondedCuda {
   const PlanHeader<D, Real>& h;
   TensorSpan inputs;
   const TView<int32_t, 1, D>& neighbors;
+  const Real* block_bounds;
   PlanLKBallScratch<Real, AccumReal> lk;
   double* energy;
   TView<Vec<AccumReal, 3>, 2, D> grad;

@@ -58,7 +58,8 @@ struct PlanWorkspace {
     if (has_spatial) {
       neighbor_capacity =
           pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
-      spheres = storage.take<Real>(rots * 4);
+      // Store sphere (cx, cy, cz, r) + AABB (min_xyz, max_xyz) = 10 scalars/block.
+      spheres = storage.take<Real>(rots * 10);
       neighbors = storage.take<int32_t>(neighbor_capacity);
     }
     if (term_mask & PLAN_LK_BALL) {
@@ -408,9 +409,14 @@ void execute_whole_pose_plan_typed(
           weights(19, 1));
   };
 
+  bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
+  bool use_hb = (term_mask & PLAN_HBOND) != 0;
+  bool skip_neighbors =
+      has_spatial && h.blocks == 1 && h.movable.size(0) == 0 && !has_lk
+      && !use_hb;
   TView<int32_t, 1, D> neighbors{};
   auto build_neighbors = [&]() {
-    if (!has_spatial) return;
+    if (!has_spatial || skip_neighbors) return;
     neighbors = contiguous_view<int32_t, 1, D>(
         work.neighbors, {int64_t(work.neighbor_capacity)});
     compute_pose_block_neighbors<KernelOps, D, Real>(
@@ -422,7 +428,7 @@ void execute_whole_pose_plan_typed(
         h.type_ind,
         h.type_n_atoms,
         h.block_type,
-        contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 4}),
+        contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 10}),
         neighbors,
         Real(shared_reach),
         h.movable);
@@ -433,10 +439,11 @@ void execute_whole_pose_plan_typed(
   {
     auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         acc_g_ptr, {1, deriv ? h.natoms : 0});
+    const Real* hbond_bounds =
+        (has_spatial && !skip_neighbors && h.blocks > 1) ? work.spheres
+                                                         : nullptr;
     PlanNonbondedCuda<Real, AccumReal> pairs{
-        h, a, neighbors, lk, acc_e, grad_2d, deriv};
-    bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
-    bool use_hb = (term_mask & PLAN_HBOND) != 0;
+        h, a, neighbors, hbond_bounds, lk, acc_e, grad_2d, deriv};
     bool use_bd =
         (term_mask
          & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED))
@@ -477,17 +484,21 @@ void execute_whole_pose_plan_typed(
       if (has_lk)
         fork(
             1, pool->fork_ev, pool->water_ev, [&] { pairs.generate_waters(); });
-      build_neighbors();
-      if (use_lj || use_hb)
-        check_cuda(cudaEventRecord(pool->nb_ev, main_stream));
-      if (use_lj)
-        fork(0, pool->nb_ev, pool->join_ev[0], [&] { pairs.ljlk_elec(); });
-      if (use_hb)
-        fork(1, pool->nb_ev, pool->join_ev[1], [&] { pairs.hbond(); });
-      if (has_lk) {
-        check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
-        fj.pending[1] = use_hb;
-        pairs.lk_ball(false);
+      if (skip_neighbors) {
+        if (use_lj) pairs.ljlk_elec();
+      } else {
+        build_neighbors();
+        if (use_lj || use_hb)
+          check_cuda(cudaEventRecord(pool->nb_ev, main_stream));
+        if (use_lj)
+          fork(0, pool->nb_ev, pool->join_ev[0], [&] { pairs.ljlk_elec(); });
+        if (use_hb)
+          fork(1, pool->nb_ev, pool->join_ev[1], [&] { pairs.hbond(); });
+        if (has_lk) {
+          check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
+          fj.pending[1] = use_hb;
+          pairs.lk_ball(false);
+        }
       }
       for (int i = 0; i < detail::CudaWorkerPool::kWorkers; ++i) {
         if (fj.pending[i]) {

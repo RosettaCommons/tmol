@@ -12,6 +12,9 @@
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/portable/metal_view.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
+#if !TMOL_PORTABLE_METAL
+#include <limits>
+#endif
 
 namespace tmol {
 namespace score {
@@ -37,6 +40,14 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   int const n_atoms = ctx.block_type_n_atoms[block_type];
 
   tmol::portable::Vec<Real, 3> local_coords{0, 0, 0};
+#if !TMOL_PORTABLE_METAL
+  bool const store_aabb = ctx.has_aabb();
+  Real const pos_inf = std::numeric_limits<Real>::infinity();
+  tmol::portable::Vec<Real, 3> local_bmin{pos_inf, pos_inf, pos_inf};
+  tmol::portable::Vec<Real, 3> local_bmax{-pos_inf, -pos_inf, -pos_inf};
+  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_bmin_p = &local_bmin;
+  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_bmax_p = &local_bmax;
+#endif
   // CUDA forbids by-reference capture in an extended __device__ lambda, so
   // the thread-local accumulators are reached through pointers captured by
   // value. Each thread has its own copy of the enclosing frame.
@@ -46,6 +57,12 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
       auto ci = ctx.rot_coords[coord_offset + i];
       for (int j = 0; j < 3; ++j) {
         (*local_coords_p)[j] += ci[j];
+#if !TMOL_PORTABLE_METAL
+        if (store_aabb) {
+          if (ci[j] < (*local_bmin_p)[j]) (*local_bmin_p)[j] = ci[j];
+          if (ci[j] > (*local_bmax_p)[j]) (*local_bmax_p)[j] = ci[j];
+        }
+#endif
       }
     }
     for (int j = 0; j < 3; ++j) {
@@ -76,16 +93,42 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(
       per_thread_dist_to_com, lane);
 
-  // Only the output lane needs the radius. CPU workgroups have one lane.
+  // Only the output lane needs the radius and AABB. CPU workgroups have one
+  // lane.
   if constexpr (D != tmol::Device::CPU) {
     d2max = DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
         d2max, tmol::portable::maximum_t<Real>(), lane);
+#if !TMOL_PORTABLE_METAL
+    if (store_aabb) {
+      for (int j = 0; j < 3; ++j) {
+        local_bmin[j] =
+            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
+                local_bmin[j], tmol::portable::minimum_t<Real>(), lane);
+        local_bmax[j] =
+            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
+                local_bmax[j], tmol::portable::maximum_t<Real>(), lane);
+      }
+    }
+#endif
   }
   auto write_sphere = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
     if (tid != 0) return;
     auto out = ctx.sphere(cta);
     for (int j = 0; j < 3; ++j) out[j] = com[j];
     out[3] = tmol::portable::math::sqrt(d2max);
+#if !TMOL_PORTABLE_METAL
+    if (store_aabb) {
+      bool const valid = n_atoms > 0
+                         && tmol::portable::math::isfinite(com[0])
+                         && tmol::portable::math::isfinite(com[1])
+                         && tmol::portable::math::isfinite(com[2]);
+      Real const nan_v = std::numeric_limits<Real>::quiet_NaN();
+      for (int j = 0; j < 3; ++j) {
+        out[4 + j] = valid ? local_bmin[j] : nan_v;
+        out[7 + j] = valid ? local_bmax[j] : nan_v;
+      }
+    }
+#endif
   });
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(write_sphere, lane);
 }

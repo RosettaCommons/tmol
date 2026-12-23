@@ -29,7 +29,8 @@ void plan_run_hbond_impl(
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 2, D> accum_grad,
     bool deriv,
-    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
+    score::common::sphere_overlap::CpuNeighborShard shard = {},
+    const Real* block_bounds = nullptr) {
   using I = int32_t;
   using namespace score::hbond::potentials;
   Views<D> in{a};
@@ -48,6 +49,7 @@ void plan_run_hbond_impl(
   score.output_block_pair_energies = false;
   score.accumulate_derivs = deriv;
   score.score_weight = h.weights.data() + 4;
+  score.block_bounds = block_bounds;
   ContextManager ctx;
   launch_hbond_pose<hbond_score<Real, I>, Ops, D>(
       ctx, score, neighbors, h.movable.size(0) == 0, shard);
