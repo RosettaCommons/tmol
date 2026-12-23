@@ -82,6 +82,173 @@ class PackerEnergyTables(TensorGroup, ConvertAttrs):
     energy2b: Tensor[torch.float32][:]
 
 
+def _impose_top_rotamer_assignments_cuda_same_types(
+    orig_pose_stack: PoseStack,
+    rotamer_set: RotamerSet,
+    rotamer_for_nonmolten_block: Tensor[torch.int64][:, :],
+    n_molten_blocks_per_pose: Tensor[torch.int64][:],
+    bc_rot_offset_for_molten_block: Tensor[torch.int64][:, :],
+    bc_rot_to_orig_rot: Tensor[torch.int64][:],
+    bc_assignment: Tensor[torch.int32][:, :, :],
+):
+    """Device-resident imposition fast path when block types are unchanged."""
+    pbt, device = orig_pose_stack.packed_block_types, orig_pose_stack.device
+    orig_types = orig_pose_stack.block_type_ind64
+    n_poses, n_blocks = orig_types.shape
+    max_molten = bc_assignment.shape[2]
+    capacity = int(orig_pose_stack.max_n_pose_atoms)
+    i32_max = 2147483647
+    if (
+        device.type != "cuda"
+        or rotamer_set.coords.device != device
+        or rotamer_for_nonmolten_block.device != device
+        or n_molten_blocks_per_pose.device != device
+        or bc_rot_offset_for_molten_block.device != device
+        or bc_rot_to_orig_rot.device != device
+        or rotamer_set.block_type_ind_for_rot.device != device
+        or rotamer_set.coord_offset_for_rot.device != device
+        or rotamer_for_nonmolten_block.shape != (n_poses, n_blocks)
+        or n_molten_blocks_per_pose.shape != (n_poses,)
+        or bc_assignment.shape[0] != n_poses
+        or bc_rot_offset_for_molten_block.shape != (n_poses, max_molten)
+        or capacity < 0
+        or capacity > i32_max
+        or n_poses * capacity > i32_max
+    ):
+        return None
+
+    real = orig_types >= 0
+    flags = real & (rotamer_for_nonmolten_block == -1)
+    limit = int(bc_rot_to_orig_rot.shape[0])
+    n_rots = int(rotamer_set.block_type_ind_for_rot.shape[0])
+    n_coords = int(rotamer_set.coords.shape[0])
+
+    ok = (
+        (flags.sum(dim=1) == n_molten_blocks_per_pose).all()
+        & (n_molten_blocks_per_pose <= max_molten).all()
+        & (orig_types >= -1).all()
+    )
+    if max_molten > 0:
+        choices = bc_assignment[:, 0, :].to(device=device, dtype=torch.int64)
+        molten = (flags.to(torch.int64).cumsum(dim=1) - 1).clamp(0, max_molten - 1)
+        choice = choices.gather(1, molten)
+        offset = bc_rot_offset_for_molten_block.gather(1, molten)
+        molten_ok = (
+            (
+                (offset >= 0)
+                & (offset < limit)
+                & (choice >= 0)
+                & (choice < (limit - offset))
+            )
+            | ~flags
+        ).all()
+        if limit > 0:
+            idx = (offset + choice).clamp(0, limit - 1)
+            selected = torch.where(
+                flags, bc_rot_to_orig_rot[idx], rotamer_for_nonmolten_block
+            )
+        else:
+            selected = rotamer_for_nonmolten_block
+        ok = ok & molten_ok
+    else:
+        selected = rotamer_for_nonmolten_block
+        ok = ok & (~flags).all()
+
+    rot_ok = (((selected >= 0) & (selected < n_rots)) | ~real).all()
+    if n_rots > 0:
+        safe_sel = selected.clamp(0, n_rots - 1)
+        sel_types = torch.where(
+            real,
+            rotamer_set.block_type_ind_for_rot[safe_sel].to(torch.int64),
+            orig_types,
+        )
+        src_off_2d = rotamer_set.coord_offset_for_rot[safe_sel].to(torch.int64)
+    else:
+        sel_types = orig_types
+        src_off_2d = torch.zeros_like(orig_types)
+
+    same_types = (sel_types == orig_types).all()
+    counts_2d = torch.where(
+        real,
+        pbt.n_atoms[orig_types.clamp(min=0)].to(torch.int64),
+        torch.zeros_like(orig_types),
+    )
+    dst_off_2d = orig_pose_stack.block_coord_offset64
+    bounds_ok = (
+        (
+            (counts_2d >= 0)
+            & (src_off_2d >= 0)
+            & (src_off_2d + counts_2d <= n_coords)
+            & (
+                (counts_2d == 0)
+                | (
+                    (dst_off_2d >= 0)
+                    & (dst_off_2d <= capacity)
+                    & (counts_2d <= capacity - dst_off_2d)
+                )
+            )
+        )
+        | ~real
+    ).all()
+
+    flat_counts = counts_2d.reshape(-1)
+    ends = flat_counts.cumsum(0)
+    total_atoms = ends[-1] if ends.numel() > 0 else flat_counts.new_zeros(())
+    total_ok = total_atoms <= i32_max
+
+    fast_ok_int, n_rows = (
+        torch.stack(
+            (
+                (ok & rot_ok & same_types & bounds_ok & total_ok).to(torch.int64),
+                total_atoms,
+            )
+        )
+        .cpu()
+        .tolist()
+    )
+    if not fast_ok_int:
+        return None
+
+    new_coords = torch.zeros(
+        (n_poses * capacity, 3), dtype=orig_pose_stack.coords.dtype, device=device
+    )
+    if n_rows > 0:
+        from tmol.pack.rotamer._build_rotamers import _CopyConformerRows
+        from tmol.pack.rotamer._conformer_compiled import (
+            copy_conformer_rows as native_copy,
+        )
+
+        pose_base = (
+            torch.arange(n_poses, dtype=torch.int64, device=device).unsqueeze(1)
+            * capacity
+        )
+        target_offsets = (pose_base + dst_off_2d).reshape(-1).contiguous()
+        source_offsets = src_off_2d.reshape(-1).contiguous()
+        packed_offsets = torch.cat((ends.new_zeros(1), ends))
+        src_coords = rotamer_set.coords.to(new_coords.dtype).contiguous()
+        if torch.is_grad_enabled() and src_coords.requires_grad:
+            _CopyConformerRows.apply(
+                source_offsets,
+                target_offsets,
+                packed_offsets,
+                src_coords,
+                new_coords,
+                n_rows,
+                0,
+            )
+        else:
+            native_copy(
+                source_offsets,
+                target_offsets,
+                packed_offsets,
+                src_coords,
+                new_coords,
+                n_rows,
+                0,
+            )
+    return orig_pose_stack.replace(coords=new_coords.view(n_poses, capacity, 3))
+
+
 def _impose_top_rotamer_assignments(
     orig_pose_stack: PoseStack,
     rotamer_set: RotamerSet,
@@ -92,6 +259,19 @@ def _impose_top_rotamer_assignments(
     bc_assignment: Tensor[torch.int32][:, :, :],
     collapse=None,
 ):
+    if collapse is None and orig_pose_stack.device.type == "cuda":
+        fast_pose = _impose_top_rotamer_assignments_cuda_same_types(
+            orig_pose_stack,
+            rotamer_set,
+            rotamer_for_nonmolten_block,
+            n_molten_blocks_per_pose,
+            bc_rot_offset_for_molten_block,
+            bc_rot_to_orig_rot,
+            bc_assignment,
+        )
+        if fast_pose is not None:
+            return fast_pose
+
     pbt, device = orig_pose_stack.packed_block_types, orig_pose_stack.device
     n_poses = orig_pose_stack.n_poses
     orig_types_np = orig_pose_stack.block_type_ind64.cpu().numpy()
