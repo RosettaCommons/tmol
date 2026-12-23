@@ -57,6 +57,94 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
   }
 }
 
+// Rotated history slot (history_start + i) % m for 0 <= i, history_start < m.
+__device__ __forceinline__ int lbfgs_slot(int history_start, int i, int m) {
+  int const s = history_start + i;
+  return s >= m ? s - m : s;
+}
+
+// One-warp backward substitution U u = a with U[i, j] = SY[s_i, s_j] (j > i).
+// Left-looking keeps the row-s_i reads of SY coalesced. The xor butterfly gives
+// every lane lane 0's shfl_down sum bitwise (pairwise IEEE adds commute), and
+// diag / rhs are staged in smem, so the serial chain has no global loads and
+// the result is bitwise identical to the lane-0 reduction formulation.
+__device__ __forceinline__ void lbfgs_solve_upper_warp(
+    const double* __restrict__ sy_p,
+    const double* __restrict__ a_p,
+    double* __restrict__ up_p,
+    double* __restrict__ du_p,
+    int M_cap,
+    int m,
+    int history_start) {
+  __shared__ double u[kMaxHistory];
+  __shared__ double diag[kMaxHistory];
+  __shared__ double rhs[kMaxHistory];
+  int const lane = int(threadIdx.x);
+  for (int i = lane; i < m; i += 32) {
+    int const si = lbfgs_slot(history_start, i, m);
+    diag[i] = sy_p[si * M_cap + si];
+    rhs[i] = a_p[i];
+  }
+  __syncwarp();
+  for (int i = m - 1; i >= 0; --i) {
+    int const si = lbfgs_slot(history_start, i, m);
+    const double* row = sy_p + si * M_cap;
+    double partial = 0.0;
+    for (int j = i + 1 + lane; j < m; j += 32) {
+      partial += row[lbfgs_slot(history_start, j, m)] * u[j];
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+      partial += __shfl_xor_sync(0xffffffffu, partial, off);
+    }
+    double const d = diag[i];
+    double const ui = (rhs[i] - partial) / ((d == 0.0) ? 1.0 : d);
+    if (lane == 0) {
+      u[i] = ui;
+      up_p[si] = ui;
+      du_p[i] = d * ui;
+    }
+    __syncwarp();
+  }
+}
+
+// One-warp forward substitution L p = Du - vq with L[i, j] = SY[s_j, s_i]
+// (j < i). Right-looking: after p_i is known, lane (j & 31) owns rhs[j] and
+// subtracts SY[s_i, s_j] * p_i for j > i, so each step reads row s_i of SY
+// coalesced and needs a single broadcast shuffle instead of a reduction tree.
+// Summation order differs from left-looking at the rounding level only.
+__device__ __forceinline__ void lbfgs_solve_lower_warp(
+    const double* __restrict__ sy_p,
+    const double* __restrict__ du_p,
+    const double* __restrict__ vq_p,
+    double* __restrict__ pp_p,
+    int M_cap,
+    int m,
+    int history_start) {
+  __shared__ double diag[kMaxHistory];
+  __shared__ double rhs[kMaxHistory];
+  int const lane = int(threadIdx.x);
+  for (int i = lane; i < m; i += 32) {
+    int const si = lbfgs_slot(history_start, i, m);
+    diag[i] = sy_p[si * M_cap + si];
+    rhs[i] = du_p[i] - vq_p[i];
+  }
+  __syncwarp();
+  for (int i = 0; i < m; ++i) {
+    int const owner = i & 31;
+    double ri = (lane == owner) ? rhs[i] : 0.0;
+    ri = __shfl_sync(0xffffffffu, ri, owner);
+    double const d = diag[i];
+    double const pi = ri / ((d == 0.0) ? 1.0 : d);
+    int const si = lbfgs_slot(history_start, i, m);
+    if (lane == 0) pp_p[si] = pi;
+    const double* row = sy_p + si * M_cap;
+    int const j0 = (lane > i) ? lane : lane + ((i - lane) / 32 + 1) * 32;
+    for (int j = j0; j < m; j += 32) {
+      rhs[j] -= row[lbfgs_slot(history_start, j, m)] * pi;
+    }
+  }
+}
+
 template <typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
     const double* __restrict__ SY,
@@ -69,33 +157,14 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
     int history_start) {
   int const p = int(blockIdx.x);
   if (p >= P) return;
-  int const lane = int(threadIdx.x);
-  __shared__ double u[kMaxHistory];
-  const double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-  const double* a_p = a + int64_t(p) * m;
-  double* up_p = u_phys + int64_t(p) * m;
-  double* du_p = Du + int64_t(p) * m;
-
-  for (int i = m - 1; i >= 0; --i) {
-    int const si = (history_start + i) % m;
-    double partial = 0.0;
-    for (int j = i + 1 + lane; j < m; j += 32) {
-      int const sj = (history_start + j) % m;
-      partial += sy_p[si * M_cap + sj] * u[j];
-    }
-    for (int off = 16; off > 0; off >>= 1) {
-      partial += __shfl_down_sync(0xffffffffu, partial, off);
-    }
-    if (lane == 0) {
-      double d = sy_p[si * M_cap + si];
-      double diag = (d == 0.0) ? 1.0 : d;
-      double ui = (a_p[i] - partial) / diag;
-      u[i] = ui;
-      up_p[si] = ui;
-      du_p[i] = d * ui;
-    }
-    __syncwarp();
-  }
+  lbfgs_solve_upper_warp(
+      SY + int64_t(p) * M_cap * M_cap,
+      a + int64_t(p) * m,
+      u_phys + int64_t(p) * m,
+      Du + int64_t(p) * m,
+      M_cap,
+      m,
+      history_start);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -136,32 +205,14 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
     int history_start) {
   int const p = int(blockIdx.x);
   if (p >= P) return;
-  int const lane = int(threadIdx.x);
-  __shared__ double pv[kMaxHistory];
-  const double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-  const double* du_p = Du + int64_t(p) * m;
-  const double* vq_p = vq + int64_t(p) * m;
-  double* pp_p = p_phys + int64_t(p) * m;
-
-  for (int i = 0; i < m; ++i) {
-    int const si = (history_start + i) % m;
-    double partial = 0.0;
-    for (int j = lane; j < i; j += 32) {
-      int const sj = (history_start + j) % m;
-      partial += sy_p[sj * M_cap + si] * pv[j];
-    }
-    for (int off = 16; off > 0; off >>= 1) {
-      partial += __shfl_down_sync(0xffffffffu, partial, off);
-    }
-    if (lane == 0) {
-      double d = sy_p[si * M_cap + si];
-      double diag = (d == 0.0) ? 1.0 : d;
-      double pi = ((du_p[i] - vq_p[i]) - partial) / diag;
-      pv[i] = pi;
-      pp_p[si] = pi;
-    }
-    __syncwarp();
-  }
+  lbfgs_solve_lower_warp(
+      SY + int64_t(p) * M_cap * M_cap,
+      Du + int64_t(p) * m,
+      vq + int64_t(p) * m,
+      p_phys + int64_t(p) * m,
+      M_cap,
+      m,
+      history_start);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -424,11 +475,18 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot_dev(
   if (kp) x_ref[flat] = x[flat];
 }
 
-template <typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy_dev(
+// Fuses the SY row/column update for slot idx with a = -S . grad:
+// block (p, j) owns physical slot j, reads S[p, j] once for both the SY column
+// dot and a[i] = -S[p, j] . grad (logical i with (history_start + i) % m == j).
+// Per-thread accumulation and block reduction orders match the unfused
+// kernels, so SY and a are bitwise identical.
+template <typename Real, typename MathTag = detail::TuMathTag>
+__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy_dot_s_dev(
     const double* __restrict__ Y,
     const double* __restrict__ S,
     double* __restrict__ SY,
+    const Real* __restrict__ grad,
+    double* __restrict__ a,
     const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
@@ -436,47 +494,111 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy_dev(
     int m_bound) {
   int const idx = hist_meta[2];
   int const m = hist_meta[0];
-  if (idx < 0 || m <= 0) return;
+  if (m <= 0) return;
   int const blk = int(blockIdx.x);
   int const p = blk / m_bound;
   int const j = blk % m_bound;
   if (j >= m) return;
-  const double* s_idx = S + (int64_t(p) * M_cap + idx) * N;
-  const double* y_idx = Y + (int64_t(p) * M_cap + idx) * N;
+  bool const has_idx = idx >= 0;
+  int const history_start = hist_meta[1];
   const double* s_j = S + (int64_t(p) * M_cap + j) * N;
   const double* y_j = Y + (int64_t(p) * M_cap + j) * N;
+  const double* s_idx = S + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
+  const double* y_idx = Y + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
+  const Real* g = grad + int64_t(p) * N;
 
   double row_acc = 0.0;
   double col_acc = 0.0;
-  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    row_acc += s_idx[k] * y_j[k];
-    col_acc += s_j[k] * y_idx[k];
+  double a_acc = 0.0;
+  if (has_idx) {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      double const sjk = s_j[k];
+      row_acc += s_idx[k] * y_j[k];
+      col_acc += sjk * y_idx[k];
+      double const vk = -double(g[k]);
+      a_acc += sjk * vk;
+    }
+  } else {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      double const vk = -double(g[k]);
+      a_acc += s_j[k] * vk;
+    }
   }
   unsigned const mask = 0xffffffffu;
   for (int off = 16; off > 0; off >>= 1) {
     row_acc += __shfl_down_sync(mask, row_acc, off);
     col_acc += __shfl_down_sync(mask, col_acc, off);
+    a_acc += __shfl_down_sync(mask, a_acc, off);
   }
   __shared__ double sh_row[kBlockThreads / 32];
   __shared__ double sh_col[kBlockThreads / 32];
+  __shared__ double sh_a[kBlockThreads / 32];
   int const lane = int(threadIdx.x) & 31;
   int const wid = int(threadIdx.x) >> 5;
   if (lane == 0) {
     sh_row[wid] = row_acc;
     sh_col[wid] = col_acc;
+    sh_a[wid] = a_acc;
   }
   __syncthreads();
   if (wid == 0) {
     row_acc = (lane < kBlockThreads / 32) ? sh_row[lane] : 0.0;
     col_acc = (lane < kBlockThreads / 32) ? sh_col[lane] : 0.0;
+    a_acc = (lane < kBlockThreads / 32) ? sh_a[lane] : 0.0;
     for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
       row_acc += __shfl_down_sync(mask, row_acc, off);
       col_acc += __shfl_down_sync(mask, col_acc, off);
+      a_acc += __shfl_down_sync(mask, a_acc, off);
     }
     if (lane == 0) {
-      double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-      sy_p[idx * M_cap + j] = row_acc;
-      sy_p[j * M_cap + idx] = col_acc;
+      if (has_idx) {
+        double* sy_p = SY + int64_t(p) * M_cap * M_cap;
+        sy_p[idx * M_cap + j] = row_acc;
+        sy_p[j * M_cap + idx] = col_acc;
+      }
+      int const i = (j >= history_start) ? j - history_start
+                                          : j - history_start + m;
+      a[int64_t(p) * M_cap + i] = a_acc;
+    }
+  }
+}
+
+// P == 1 fusion of k_lbfgs_curvature_check and k_lbfgs_advance_meta (same
+// reduction order, same history bookkeeping).
+template <typename Real, typename MathTag = detail::TuMathTag>
+__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_meta_p1(
+    const Real* __restrict__ x,
+    const Real* __restrict__ x_ref,
+    const Real* __restrict__ flat_grad,
+    const Real* __restrict__ prev_flat_grad,
+    bool* __restrict__ keep,
+    int32_t* __restrict__ hist_meta,
+    int M_cap,
+    int N) {
+  double acc = 0.0;
+  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+    double const yv = double(flat_grad[k]) - double(prev_flat_grad[k]);
+    double const sv = double(x[k]) - double(x_ref[k]);
+    acc += yv * sv;
+  }
+  double const ys = block_reduce_sum(acc);
+  if (threadIdx.x == 0) {
+    bool const kp = (ys > 1e-6);
+    keep[0] = kp;
+    if (kp) {
+      int const h_count = hist_meta[0];
+      int const h_start = hist_meta[1];
+      int write_idx;
+      if (h_count < M_cap) {
+        write_idx = h_count;
+        hist_meta[0] = h_count + 1;
+      } else {
+        write_idx = h_start;
+        hist_meta[1] = (h_start + 1) % M_cap;
+      }
+      hist_meta[2] = write_idx;
+    } else {
+      hist_meta[2] = -1;
     }
   }
 }
@@ -524,34 +646,14 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_upper_dev(
   int const m = hist_meta[0];
   int const p = int(blockIdx.x);
   if (m <= 0 || p >= P) return;
-  int const history_start = hist_meta[1];
-  int const lane = int(threadIdx.x);
-  __shared__ double u[kMaxHistory];
-  const double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-  const double* a_p = a + int64_t(p) * M_cap;
-  double* up_p = u_phys + int64_t(p) * M_cap;
-  double* du_p = Du + int64_t(p) * M_cap;
-
-  for (int i = m - 1; i >= 0; --i) {
-    int const si = (history_start + i) % m;
-    double partial = 0.0;
-    for (int j = i + 1 + lane; j < m; j += 32) {
-      int const sj = (history_start + j) % m;
-      partial += sy_p[si * M_cap + sj] * u[j];
-    }
-    for (int off = 16; off > 0; off >>= 1) {
-      partial += __shfl_down_sync(0xffffffffu, partial, off);
-    }
-    if (lane == 0) {
-      double d = sy_p[si * M_cap + si];
-      double diag = (d == 0.0) ? 1.0 : d;
-      double ui = (a_p[i] - partial) / diag;
-      u[i] = ui;
-      up_p[si] = ui;
-      du_p[i] = d * ui;
-    }
-    __syncwarp();
-  }
+  lbfgs_solve_upper_warp(
+      SY + int64_t(p) * M_cap * M_cap,
+      a + int64_t(p) * M_cap,
+      u_phys + int64_t(p) * M_cap,
+      Du + int64_t(p) * M_cap,
+      M_cap,
+      m,
+      hist_meta[1]);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -594,33 +696,14 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_lower_dev(
   int const m = hist_meta[0];
   int const p = int(blockIdx.x);
   if (m <= 0 || p >= P) return;
-  int const history_start = hist_meta[1];
-  int const lane = int(threadIdx.x);
-  __shared__ double pv[kMaxHistory];
-  const double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-  const double* du_p = Du + int64_t(p) * M_cap;
-  const double* vq_p = vq + int64_t(p) * M_cap;
-  double* pp_p = p_phys + int64_t(p) * M_cap;
-
-  for (int i = 0; i < m; ++i) {
-    int const si = (history_start + i) % m;
-    double partial = 0.0;
-    for (int j = lane; j < i; j += 32) {
-      int const sj = (history_start + j) % m;
-      partial += sy_p[sj * M_cap + si] * pv[j];
-    }
-    for (int off = 16; off > 0; off >>= 1) {
-      partial += __shfl_down_sync(0xffffffffu, partial, off);
-    }
-    if (lane == 0) {
-      double d = sy_p[si * M_cap + si];
-      double diag = (d == 0.0) ? 1.0 : d;
-      double pi = ((du_p[i] - vq_p[i]) - partial) / diag;
-      pv[i] = pi;
-      pp_p[si] = pi;
-    }
-    __syncwarp();
-  }
+  lbfgs_solve_lower_warp(
+      SY + int64_t(p) * M_cap * M_cap,
+      Du + int64_t(p) * M_cap,
+      vq + int64_t(p) * M_cap,
+      p_phys + int64_t(p) * M_cap,
+      M_cap,
+      m,
+      hist_meta[1]);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -1454,11 +1537,17 @@ void lbfgs_step_prep_cuda_native(
       double* Du = u_phys + p_mcap;
       double* vq = Du + p_mcap;
 
-      k_lbfgs_curvature_check<Real, detail::TuMathTag>
-          <<<P, kBlockThreads, 0, st>>>(
-              x, x_ref, flat_grad, prev_flat_grad, keep, P, N);
-      k_lbfgs_advance_meta<detail::TuMathTag>
-          <<<1, kBlockThreads, 0, st>>>(keep, hist_meta, P, M_cap);
+      if (P == 1) {
+        k_lbfgs_curvature_meta_p1<Real, detail::TuMathTag>
+            <<<1, kBlockThreads, 0, st>>>(
+                x, x_ref, flat_grad, prev_flat_grad, keep, hist_meta, M_cap, N);
+      } else {
+        k_lbfgs_curvature_check<Real, detail::TuMathTag>
+            <<<P, kBlockThreads, 0, st>>>(
+                x, x_ref, flat_grad, prev_flat_grad, keep, P, N);
+        k_lbfgs_advance_meta<detail::TuMathTag>
+            <<<1, kBlockThreads, 0, st>>>(keep, hist_meta, P, M_cap);
+      }
       k_lbfgs_write_slot_dev<Real, detail::TuMathTag>
           <<<grid_pn, kBlockThreads, 0, st>>>(
               old_dirs_mat,
@@ -1474,12 +1563,9 @@ void lbfgs_step_prep_cuda_native(
               P,
               M_cap,
               N);
-      k_lbfgs_update_sy_dev<detail::TuMathTag>
+      k_lbfgs_update_sy_dot_s_dev<Real, detail::TuMathTag>
           <<<pm, kBlockThreads, 0, st>>>(
-              Y, S, SY, hist_meta, P, M_cap, N, mb);
-      k_lbfgs_dot_rows_dev<Real, true, detail::TuMathTag>
-          <<<pm, kBlockThreads, 0, st>>>(
-              S, flat_grad, a, hist_meta, P, M_cap, N, mb);
+              Y, S, SY, flat_grad, a, hist_meta, P, M_cap, N, mb);
       k_lbfgs_solve_upper_dev<detail::TuMathTag>
           <<<P, 32, 0, st>>>(SY, a, u_phys, Du, hist_meta, P, M_cap);
       k_lbfgs_q_update_dev<Real, detail::TuMathTag>
