@@ -421,7 +421,9 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self._dof_flat_idx = (
             self.dof_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
         )
-        self.masked_dofs = torch.nn.Parameter(raw_dofs[self.dof_mask])
+        self.masked_dofs = torch.nn.Parameter(
+            raw_dofs.reshape(-1).index_select(0, self._dof_flat_idx)
+        )
 
         pose_for_node = torch.div(
             self.id, pose_stack.coords.shape[1], rounding_mode="floor"

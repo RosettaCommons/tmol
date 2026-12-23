@@ -1011,9 +1011,11 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         return ctx.orig_loss
 
     def _reset_history(self, ctx):
-        reset = ctx.needs_reset.nonzero(as_tuple=False).squeeze(-1)
-        ctx.old_dirs_mat[:, reset, :] = 0.0
-        ctx.old_stps_mat[:, reset, :] = 0.0
+        reset = ctx.needs_reset
+        ctx.old_dirs_mat.masked_fill_(reset[None, :, None], 0.0)
+        ctx.old_stps_mat.masked_fill_(reset[None, :, None], 0.0)
         if self._sy_cache is not None and self._sy_cache[3]:
             Y, S, SY, _ = self._sy_cache
-            Y[reset] = S[reset] = SY[reset] = 0.0
+            cache_reset = reset.to(Y.device)[:, None, None]
+            for matrix in (Y, S, SY):
+                matrix.masked_fill_(cache_reset, 0.0)

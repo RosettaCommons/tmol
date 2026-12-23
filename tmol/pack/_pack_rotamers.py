@@ -530,7 +530,12 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
     from tmol.score import _score_function
 
     block_pairs = block_pair_count(*rotamer_set.n_rots_for_block.shape)
-    pair_bound = rotamer_pair_bound(rotamer_set.n_rots_for_pose.cpu().tolist())
+    counts = rotamer_set.n_rots_for_pose
+    pair_bound = rotamer_pair_bound(
+        [rotamer_set.max_n_rots_per_pose]
+        if counts.numel() == 1
+        else counts.cpu().tolist()
+    )
     score_bound = pair_bound * 3
     return not complete_table_fits_window(
         block_pairs,

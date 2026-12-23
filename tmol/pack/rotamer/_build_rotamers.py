@@ -560,9 +560,8 @@ def _construct_kinforest_for_conformers(
         n_atoms_for_conf.cpu().numpy(),
         block_offset_for_conf,
     )
-    return KinForest(
-        **dict(zip(KINFOREST_FIELDS, torch.as_tensor(compact, device=device).unbind(0)))
-    )
+    forest = torch.from_numpy(compact).to(device, non_blocking=True)
+    return KinForest(**dict(zip(KINFOREST_FIELDS, forest.unbind(0))))
 
 
 def _measure_dofs_from_orig_coords(
@@ -577,25 +576,30 @@ def _measure_pose_dofs(
     poses: PoseStack,
 ) -> tuple[KinForest, Tensor[torch.float32][:, 9]]:
     pbt = poses.packed_block_types
-    pbti = poses.block_type_ind.view(-1)
+    # compact_conformer_forest consumes host arrays. Transfer the layout once
+    # and compact padding on the host instead of sizing CUDA gathers twice.
+    n_blocks = poses.block_type_ind.numel()
+    layout = torch.cat(
+        (
+            poses.block_type_ind.flatten(),
+            poses.block_coord_offset.flatten(),
+            pbt.n_atoms,
+        )
+    ).cpu()
+    pbti, offsets, counts = layout.split((n_blocks, n_blocks, pbt.n_atoms.numel()))
     real = pbti != -1
     orig_bt = pbti[real]
     per_pose_offset = poses.max_n_pose_atoms * torch.arange(
-        poses.coords.shape[0], dtype=torch.int64, device=poses.device
+        poses.coords.shape[0], dtype=torch.int64, device="cpu"
     ).unsqueeze(1)
-    orig_offsets = (
-        (poses.block_coord_offset.to(torch.int64) + per_pose_offset)
-        .flatten()[real]
-        .cpu()
-        .numpy()
-    )
-    n_atoms_for_orig = pbt.n_atoms[orig_bt.to(torch.int64)]
+    orig_offsets = offsets.view_as(poses.block_coord_offset) + per_pose_offset
+    n_atoms_for_orig = counts[orig_bt.long()]
     orig_kinforest = _construct_kinforest_for_conformers(
         pbt,
-        orig_bt.cpu().numpy(),
+        orig_bt.numpy(),
         int(n_atoms_for_orig.sum()),
         n_atoms_for_orig,
-        orig_offsets,
+        orig_offsets.flatten()[real].numpy(),
         poses.device,
     )
     return orig_kinforest, _measure_dofs_from_orig_coords(poses.coords, orig_kinforest)
@@ -676,7 +680,7 @@ def _calculate_rotamer_coords(
     )
 
     def _t(x):
-        return torch.tensor(x, dtype=torch.int32, device=pbt.device)
+        return torch.from_numpy(x).to(pbt.device, dtype=torch.int32, non_blocking=True)
 
     def _tcpu(x):
         return torch.tensor(x, dtype=torch.int32, device=torch.device("cpu"))
@@ -734,7 +738,9 @@ def _get_rotamer_origin_data(task: SetPackerTask, gbt_for_rot: Tensor[torch.int3
         return ConformerOrigins._make(map(torch.from_numpy, origins))
     poses = task.cons_bt_pose[gbt_for_rot.long()].long()
     blocks = task.cons_bt_block[gbt_for_rot.long()].int()
-    counts = torch.bincount(poses * shape[1] + blocks, minlength=shape[0] * shape[1])
+    # The output size is known. bincount reads the index range back to the host.
+    counts = poses.new_zeros(shape[0] * shape[1])
+    counts.scatter_add_(0, poses * shape[1] + blocks, torch.ones_like(poses))
     return ConformerOrigins(*conformer_origin_prefixes(counts, shape), poses, blocks)
 
 
@@ -757,7 +763,6 @@ def build_rotamers(
     else:
         _annotation_plan._restore_annotations(pose_stack, task, chem_db)
 
-    gbt_bt = task.cons_bt_block_type.cpu().numpy().astype(numpy.int32)
     _, conformer_samples = run_conformer_samplers(
         samplers, pose_stack, task, copy_counts=lambda counts: counts.clone()
     )
@@ -786,24 +791,26 @@ def build_rotamers(
     ) = _merge_conformer_samples(conformer_samples)
 
     def _t(x, dtype):
-        return torch.tensor(x, dtype=dtype, device=pbt.device)
+        return torch.from_numpy(x).to(pbt.device, dtype=dtype, non_blocking=True)
 
     gbt_for_conformer_torch = gbt_for_conformer.to(dtype=torch.int64, device=pbt.device)
-    bt_for_conf = gbt_bt[gbt_for_conformer.cpu().numpy()]
-    bt_for_conf_torch = _t(bt_for_conf, torch.int64)
+    bt_for_conf_torch = task.cons_bt_block_type[gbt_for_conformer_torch].long()
+    bt_for_conf = bt_for_conf_torch.int().cpu().numpy()
     n_atoms_by_type = numpy.asarray(
         [rt.n_atoms for rt in pbt.active_block_types], dtype=numpy.int32
     )
     layout = prepare_conformer_layout(
         pbt.rotamer_kinforest, pbt.max_n_atoms, n_atoms_by_type, bt_for_conf
     )
-    n_atoms_for_conformer = torch.from_numpy(layout.n_atoms).to(pbt.device)
+    n_atoms_for_conformer = torch.from_numpy(layout.n_atoms).to(
+        pbt.device, non_blocking=True
+    )
     n_atoms_offset_torch = _t(layout.offsets, torch.int64)
     conformer_kinforest = KinForest(
         **dict(
             zip(
                 KINFOREST_FIELDS,
-                torch.as_tensor(layout.forest, device=pbt.device).unbind(0),
+                _t(layout.forest, torch.int32).unbind(0),
             )
         )
     )
@@ -874,7 +881,11 @@ def build_rotamers(
         orig_pose_stack,
         RotamerSet(
             **origins._asdict(),
-            max_n_rots_per_pose=torch.max(origins.n_rots_for_pose).item(),
+            max_n_rots_per_pose=(
+                gbt_for_conformer.numel()
+                if origins.n_rots_for_pose.numel() == 1
+                else torch.max(origins.n_rots_for_pose).item()
+            ),
             block_type_ind_for_rot=bt_for_conf_torch,
             coord_offset_for_rot=n_atoms_offset_torch.to(torch.int32),
             coords=rotamer_coords,
