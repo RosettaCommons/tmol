@@ -5,7 +5,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
-#include <tmol/kernels/score_nonbonded.hh>
+#include <tmol/kernels/hbond_topology.hh>
 
 namespace tmol::torch_bridge::detail {
 

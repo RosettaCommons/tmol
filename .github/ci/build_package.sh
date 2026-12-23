@@ -71,11 +71,17 @@ fi
 CUDA_ARCHS="${TMOL_CI_CUDA_ARCHITECTURES:-native}"
 export TORCH_CUDA_ARCH_LIST
 TORCH_CUDA_ARCH_LIST=$(python -c 'import torch; c=torch.cuda.get_device_capability(); print(f"{c[0]}.{c[1]}")')
-# Each build job runs nvcc with TMOL_NVCC_THREADS threads, so size the job
-# count to the allocation instead of a fixed 4 (the CI allocation has 16 CPUs).
-NVCC_THREADS=2
-BUILD_JOBS="${TMOL_CI_BUILD_JOBS:-$(( ${SLURM_CPUS_PER_TASK:-8} / NVCC_THREADS ))}"
-CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" pip install -v --no-build-isolation --no-deps \
+# Size per-nvcc threads and parallel Ninja jobs to the allocation and target
+# architecture count. Single-arch builds saturate all CPUs best with one thread
+# per nvcc invocation across the split CUDA translation units.
+if [[ "${CUDA_ARCHS}" == *";"* || "${CUDA_ARCHS}" == "all"* ]]; then
+  NVCC_THREADS="${TMOL_NVCC_THREADS:-2}"
+else
+  NVCC_THREADS="${TMOL_NVCC_THREADS:-1}"
+fi
+BUILD_JOBS="${TMOL_CI_BUILD_JOBS:-$(( (${SLURM_CPUS_PER_TASK:-8} + NVCC_THREADS - 1) / NVCC_THREADS ))}"
+CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" MAX_JOBS="${BUILD_JOBS}" \
+  pip install -v --no-build-isolation --no-deps \
   -Ccmake.define.TMOL_ENABLE_CUDA=ON \
   -Ccmake.define.TMOL_STABLE_HEADERS="${STABLE_HEADERS}" \
   -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
