@@ -77,6 +77,14 @@ struct DeviceOperations<tmol::Device::CUDA>
   }
 
   template <typename launch_t, typename Func>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& mgr, int n_workgroups, Func f) {
+    auto s = torch_stream();
+    Base::template foreach_independent_warp_workgroup<launch_t>(
+        mgr, n_workgroups, f);
+  }
+
+  template <typename launch_t, typename Func>
   static void foreach_grouped_workgroup(
       ContextManager& mgr, int n_groups, int workgroups_per_group, Func f) {
     auto s = torch_stream();

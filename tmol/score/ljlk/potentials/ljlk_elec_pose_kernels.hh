@@ -96,13 +96,14 @@ auto ljlk_elec_native_forward(
 
   int constexpr n_output_scores = weighted ? 1 : 4;
   int const n_outputs = rotamer_pairs ? c.dispatch_indices.size(1) : n_poses;
-  LAUNCH_BOX_32_OCC_AS(rot_launch_t, 32);
+  // One warp per block pair, four warps per CTA. Pose forward trades a few
+  // spills for six resident CTAs; rotamer pairs keep float scoring spill-free.
   LAUNCH_BOX_128_OCC_AS(pose_fwd_launch_t, 6);
-  LAUNCH_BOX_128_OCC_AS(pose_bwd_launch_t, 5);
-  using pose_launch_t = std::
-      conditional_t<require_gradient, pose_bwd_launch_t, pose_fwd_launch_t>;
-  using launch_t =
-      std::conditional_t<rotamer_pairs, rot_launch_t, pose_launch_t>;
+  LAUNCH_BOX_128_OCC_AS(wide_launch_t, 5);
+  using launch_t = std::conditional_t<
+      require_gradient || rotamer_pairs,
+      wide_launch_t,
+      pose_fwd_launch_t>;
   using WG = common::WarpGroupConfig<D, launch_t>;
 #ifdef __NVCC__
   typedef tmol::score::common::CtaReduceStorage<WG::lane_nt, Real> reduce_t;
@@ -369,7 +370,7 @@ auto ljlk_elec_native_forward(
     if constexpr (require_gradient) {
       // Rotamer pairs share coordinate outputs. Keep CPU workgroups serial;
       // CUDA accumulation is atomic, so its workgroups remain concurrent.
-      DeviceOperations<D>::template foreach_workgroup<launch_t>(
+      DeviceOperations<D>::template foreach_warp_workgroup<launch_t>(
           mgr, n_outputs, eval_neighbor);
     } else {
       bool const wide = common::detail::multi_tile_rotamers(c);

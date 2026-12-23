@@ -276,6 +276,9 @@ void bonded_rotamer(
     TView<Int, 2, D> movable = {}) {
   int const ports = connections.size(2);
   if (!indices.size(1)) return;
+  // One warp per entry, four warps per CTA (as in bonded_pose).
+  LAUNCH_BOX_128_OCC(5);
+  using WG = WarpGroupConfig<D, launch_t>;
   auto score = [=] TMOL_DEVICE_FUNC(int entry) {
     int const owner = owners[entry];
     int const i = owner / (ports + 1);
@@ -304,9 +307,10 @@ void bonded_rotamer(
         values[0][index],
         values.stride(0),
         gradient,
-        compute_derivs);
+        compute_derivs,
+        {},
+        WG::lane());
   };
-  LAUNCH_BOX_32;
 #ifndef __NVCC__
   if constexpr (
       !Backward && D == Device::CPU
@@ -349,10 +353,11 @@ void bonded_rotamer(
   }
 #endif
   if (!Backward && block_pairs)
-    Ops<D>::template foreach_independent_workgroup<launch_t>(
+    Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
         mgr, indices.size(1), score);
   else
-    Ops<D>::template foreach_workgroup<launch_t>(mgr, indices.size(1), score);
+    Ops<D>::template foreach_warp_workgroup<launch_t>(
+        mgr, indices.size(1), score);
 }
 
 }  // namespace tmol::score::common

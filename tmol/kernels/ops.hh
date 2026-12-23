@@ -140,6 +140,11 @@ struct KernelOps<Device::CPU> {
     });
   }
   template <typename Launch, typename F>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& ctx, int n, F f) {
+    foreach_independent_workgroup<Launch>(ctx, n, f);
+  }
+  template <typename Launch, typename F>
   static void forall(ContextManager&, int n, F f) {
     for (int i = 0; i < n; ++i) f(i);
   }
@@ -757,6 +762,12 @@ struct KernelOps<Device::CUDA> {
   template <typename Launch, typename F>
   static void foreach_independent_workgroup(ContextManager& ctx, int n, F f) {
     foreach_workgroup<Launch>(ctx, n, f);
+  }
+  // One independent workgroup per warp, packed into Launch-sized CTAs.
+  template <typename Launch, typename F>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& ctx, int n, F f) {
+    foreach_warp_workgroup<Launch>(ctx, n, f);
   }
   template <typename Launch, typename F>
   static void forall(ContextManager& ctx, int n, F f) {

@@ -400,15 +400,19 @@ template <
     class Ctx>
 void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   using Real = typename Ctx::Scalar;
-  LAUNCH_BOX_32;
+  // One warp per rotamer pair, four warps per CTA (as in the pose kernels).
+  LAUNCH_BOX_128_OCC(5);
+  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
+  using WG = common::WarpGroupConfig<D, launch_t>;
+  using Shared = LKBallSharedMem<Real, warp_launch_t>;
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
-    using Shared = LKBallSharedMem<Real, launch_t>;
-    SHARED_MEMORY Shared shared;
-    evaluate_lk_ball_block<Potential, Backward, Ops, D>(ctx, shared, cta);
+    SHARED_MEMORY Shared shared[WG::warps];
+    evaluate_lk_ball_block<Potential, Backward, Ops, D>(
+        ctx, shared[WG::warp_id()], cta, WG::lane());
   };
   int const count = ctx.dispatch_indices.size(1);
   if constexpr (Backward) {
-    Ops<D>::template foreach_workgroup<launch_t>(mgr, count, evaluate);
+    Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, count, evaluate);
   } else {
     bool const wide = ctx.output_block_pair_energies
                       && common::detail::multi_tile_rotamers(ctx);
@@ -430,7 +434,6 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
     common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
         mgr, count, wide, evaluate, reuse);
 #else
-    using Shared = LKBallSharedMem<Real, launch_t>;
     using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
     Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
       Cache cache;

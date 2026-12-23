@@ -99,20 +99,20 @@ template <
     typename Context,
     typename Ctx>
 void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
-  LAUNCH_BOX_32;
+  // One warp per rotamer pair, four warps per CTA. Four CTAs per SM keep
+  // float energy scoring spill-free.
+  LAUNCH_BOX_128_OCC(4);
   using Mode = PairEvaluationMode;
-  auto launch = [&](auto evaluate) {
-    if (Backward || ctx.accumulate_derivs)
-      Ops<D>::template foreach_workgroup<launch_t>(
-          mgr, ctx.dispatch_indices.size(1), evaluate);
-    else
-      Ops<D>::template foreach_independent_workgroup<launch_t>(
-          mgr, ctx.dispatch_indices.size(1), evaluate);
-  };
+  int const n = ctx.dispatch_indices.size(1);
   if constexpr (Backward)
-    launch(HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
+    Ops<D>::template foreach_warp_workgroup<launch_t>(
+        mgr,
+        n,
+        HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
   else if (ctx.accumulate_derivs)
-    launch(
+    Ops<D>::template foreach_warp_workgroup<launch_t>(
+        mgr,
+        n,
         HBondEvaluator<
             Score,
             Mode::EnergyAndDerivatives,
@@ -121,7 +121,10 @@ void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
             launch_t,
             Ctx>{ctx});
   else
-    launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
+    Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
+        mgr,
+        n,
+        HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
 }
 
 }  // namespace tmol::score::hbond::potentials
