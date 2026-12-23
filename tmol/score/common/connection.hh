@@ -61,7 +61,8 @@ TMOL_DEVICE_FUNC Int count_real_atoms(Vec<Int, N> const& v) {
   return n;
 }
 
-// Assemble a path from the reversed first block and the second block.
+// Assemble a path from the reversed first block and the second block without
+// dynamic array indexing so small Vecs stay in registers.
 template <typename Int, int ND, int NA, int NB>
 TMOL_DEVICE_FUNC void join_tail_head(
     Vec<Int, ND>& dst,
@@ -69,11 +70,23 @@ TMOL_DEVICE_FUNC void join_tail_head(
     Int na,
     Vec<Int, NB> const& b,
     Int nb) {
-  for (Int i = 0; i < na; ++i) {
-    dst[i] = a[NA - na + i];
-  }
-  for (Int i = 0; i < nb; ++i) {
-    dst[na + i] = b[i];
+#pragma unroll
+  for (int j = 0; j < ND; ++j) {
+    Int val = Int(-1);
+    if (j < na) {
+      int const idx = NA - int(na) + j;
+#pragma unroll
+      for (int k = 0; k < NA; ++k) {
+        if (k == idx) val = a[k];
+      }
+    } else if (j < na + nb) {
+      int const idx = j - int(na);
+#pragma unroll
+      for (int k = 0; k < NB; ++k) {
+        if (k == idx) val = b[k];
+      }
+    }
+    dst[j] = val;
   }
 }
 

@@ -237,8 +237,11 @@ TMOL_DEVICE_FUNC int changed_occluder(
   if (!common::detail::same_xyz(c.rot_coords[old + j], c.rot_coords[now + j]))
     return j;
   auto const& p = c.block_type_tile_lk_ball_params[type][tile][occ];
-  if (occ < c.block_type_tile_n_polar_atoms[type][tile] || p.is_donor
-      || p.is_acceptor) {
+  if (occ < c.block_type_tile_n_polar_atoms[type][tile]
+      || (tmol::score::ljlk::potentials::ljlk_flag_bits(p.flags)
+          & (tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR
+             | tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+             != 0u) {
 #ifdef __NVCC__
     for (int w = 0; w < lk_max_n_water; ++w) {
       auto const& a = c.water_coords[old + j][w];

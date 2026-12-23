@@ -36,18 +36,25 @@ struct type_caster<tmol::score::ljlk::potentials::LJLKTypeParams<Real>> {
       pybind11::print("Error casting: lj_wdepth");
       return false;
     }
-    CAST_ATTR(src, value, lk_dgfree);
-    CAST_ATTR(src, value, lk_lambda);
+    Real const lk_dgfree = src.attr("lk_dgfree").cast<Real>();
+    Real const lk_lambda = src.attr("lk_lambda").cast<Real>();
     CAST_ATTR(src, value, lk_volume);
-    CAST_ATTR(src, value, is_donor);
-    CAST_ATTR(src, value, is_acceptor);
-    CAST_ATTR(src, value, is_hydroxyl);
-    CAST_ATTR(src, value, is_polarh);
-    CAST_ATTR(src, value, is_carbon_lk);
-    CAST_ATTR(src, value, is_hydrogen);
-    value.lk_coeff =
-        -value.lk_dgfree / (Real(2) * Real(5.56832799683) * value.lk_lambda);
-    value.lk_inv_lambda2 = Real(1) / (value.lk_lambda * value.lk_lambda);
+    unsigned int bits = 0u;
+    if (src.attr("is_donor").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR;
+    if (src.attr("is_hydroxyl").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_HYDROXYL;
+    if (src.attr("is_polarh").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_POLARH;
+    if (src.attr("is_acceptor").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR;
+    if (src.attr("is_carbon_lk").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK;
+    if (src.attr("is_hydrogen").cast<Real>() != Real(0))
+      bits |= tmol::score::ljlk::potentials::LJLK_FLAG_IS_HYDROGEN;
+    value.flags = Real(bits);
+    value.lk_coeff = -lk_dgfree / (Real(2) * Real(5.56832799683) * lk_lambda);
+    value.lk_inv_lambda2 = Real(1) / (lk_lambda * lk_lambda);
 
     return true;
   }

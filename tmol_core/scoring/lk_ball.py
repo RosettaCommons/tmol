@@ -11,6 +11,7 @@ from .ljlk import (
     LJLK_TYPE_FLAGS,
     lk_isotropic_coefficients,
     native_global_parameters,
+    pack_ljlk_type_flags,
 )
 
 LK_BALL_TYPE_FIELDS = (
@@ -20,6 +21,7 @@ LK_BALL_TYPE_FIELDS = (
     "lk_volume",
     *LJLK_TYPE_FLAGS,
 )
+LK_BALL_NATIVE_TYPE_WIDTH = 5
 LK_BALL_GLOBAL_FIELDS = (*LJ_HBOND_FIELDS, "lkb_water_dist", "max_dis")
 WATER_TORSION_FIELDS = (
     "lkb_water_tors_sp2",
@@ -39,7 +41,8 @@ def lk_ball_type_columns(p):
     return (
         p["lj_radius"],
         *lk_isotropic_coefficients(p["lk_dgfree"], p["lk_lambda"]),
-        *(p[name] for name in LK_BALL_TYPE_FIELDS[3:]),
+        p["lk_volume"],
+        pack_ljlk_type_flags(p, include_hydrogen=False),
     )
 
 
@@ -108,7 +111,7 @@ def prepare_lk_ball_block(
     n_occluders = numpy.empty(n_tiles, dtype=numpy.int32)
     indices = numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32)
     params = numpy.zeros(
-        (n_tiles, tile_size, len(LK_BALL_TYPE_FIELDS)), dtype=numpy.float32
+        (n_tiles, tile_size, LK_BALL_NATIVE_TYPE_WIDTH), dtype=numpy.float32
     )
 
     for i in range(n_tiles):
@@ -135,7 +138,7 @@ def pack_lk_ball_blocks(blocks, n_tiles=None, tile_size=32):
         tile_n_occluder_atoms=numpy.zeros(shape, dtype=numpy.int32),
         tile_pol_occ_inds=numpy.full((*shape, tile_size), -1, dtype=numpy.int32),
         tile_lk_ball_params=numpy.zeros(
-            (*shape, tile_size, len(LK_BALL_TYPE_FIELDS)), dtype=numpy.float32
+            (*shape, tile_size, LK_BALL_NATIVE_TYPE_WIDTH), dtype=numpy.float32
         ),
     )
     return _pack_tiles(blocks, arrays)
