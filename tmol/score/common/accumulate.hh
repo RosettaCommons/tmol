@@ -9,7 +9,6 @@
 
 #ifdef __CUDACC__
 #include <cooperative_groups.h>
-#include <moderngpu/operators.hxx>
 #include <tmol/numeric/log2.hh>
 #endif
 
@@ -282,9 +281,14 @@ struct accumulate<
   static def add_one_dst(
       TMOL_THREAD A& target, int ind, TMOL_THREAD const T& val) -> void {
 #ifdef __CUDA_ARCH__
-
     auto g = cooperative_groups::coalesced_threads();
-
+#if __CUDA_ARCH__ >= 700
+    auto g2 = cooperative_groups::labeled_partition(g, ind);
+    T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
+    if (g2.thread_rank() == 0 && warp_sum != 0) {
+      atomicAdd(&target[ind], warp_sum);
+    }
+#else
     int min_ind = reduce_tile_shfl(g, ind, tmol::portable::minimum_t<int>());
     min_ind = g.shfl(min_ind, 0);
     int max_ind = reduce_tile_shfl(g, ind, tmol::portable::maximum_t<int>());
@@ -301,6 +305,7 @@ struct accumulate<
       g.sync();
     }
 #endif
+#endif
   }
 
   // All threads must write to the same ind1; threads may write to different
@@ -313,9 +318,14 @@ struct accumulate<
     // target[ind0][ind1] += val;
     // where all threads have the same ind1 and may have different ind0s
 #ifdef __CUDA_ARCH__
-
     auto g = cooperative_groups::coalesced_threads();
-
+#if __CUDA_ARCH__ >= 700
+    auto g2 = cooperative_groups::labeled_partition(g, ind0);
+    T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
+    if (g2.thread_rank() == 0 && warp_sum != 0) {
+      atomicAdd(&target[ind0][ind1], warp_sum);
+    }
+#else
     int min_ind0 = reduce_tile_shfl(g, ind0, tmol::portable::minimum_t<int>());
     min_ind0 = g.shfl(min_ind0, 0);
     int max_ind0 = reduce_tile_shfl(g, ind0, tmol::portable::maximum_t<int>());
@@ -331,6 +341,7 @@ struct accumulate<
       }
       g.sync();
     }
+#endif
 #endif
   }
 };

@@ -765,14 +765,12 @@ struct SamplingWorkspace {
 };
 
 struct SamplingContext : ContextManager {
-  detail::KernelMgpuContext execution;
+  cudaStream_t stream;
   int32_t* starts;
   score::common::SegmentedScanWorkspace<int32_t, Device::CUDA> scan_workspace;
   template <typename Real>
-  SamplingContext(cudaStream_t stream, SamplingWorkspace<Real>& work)
-      : execution(stream),
-        starts(work.starts),
-        scan_workspace(work.integer_scan) {
+  SamplingContext(cudaStream_t s, SamplingWorkspace<Real>& work)
+      : stream(s), starts(work.starts), scan_workspace(work.integer_scan) {
     detail::check_cuda(cudaMemsetAsync(starts, 0, sizeof(int32_t), stream));
   }
 };
@@ -791,7 +789,7 @@ struct SamplingKernelOps : KernelOps<D> {
       T id,
       score::common::SegmentedScanWorkspace<T, D> ws) {
     score::common::segmented_scan_into_cuda<Scan>(
-        ctx.execution, src, starts, dst, count, segments, op, id, ws);
+        ctx.stream, src, starts, dst, count, segments, op, id, ws);
   }
   template <portable::scan_type Scan, typename Op>
   static void scan(

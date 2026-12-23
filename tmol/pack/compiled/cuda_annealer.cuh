@@ -1,62 +1,231 @@
 #pragma once
 #include <tmol/pack/compiled/cuda_annealer_workspace.hh>
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
-#include <moderngpu/kernel_segsort.hxx>
-#include <moderngpu/transform.hxx>
 #include <cooperative_groups.h>
+#include <cub/block/block_radix_sort.cuh>
+#include <cub/device/device_segmented_sort.cuh>
+#include <cuda_runtime_api.h>
 #include <curand_kernel.h>
+#include <iterator>
+#include <mutex>
+#include <stdexcept>
 #include <type_traits>
 
 namespace tmol::pack::compiled {
-static_assert(sizeof(mgpu::range_t) == 8 && sizeof(mgpu::merge_range_t) == 16);
-using AnnealerSortLaunch = mgpu::detail::
-    segsort_t<mgpu::empty_t, float, int, mgpu::less_t<float>>::launch_t;
-static_assert(
-    AnnealerSortLaunch::sm_ptx::nt * AnnealerSortLaunch::sm_ptx::vt >= 1408);
-// Borrow caller storage while preserving ModernGPU's exact sorting algorithm.
-// Device allocation, events and stream synchronization are not permitted here.
-class AnnealerSortArena final : public mgpu::context_t {
-  mgpu::context_t& parent_;
-  unsigned char* data_;
-  size_t capacity_, used_ = 0;
 
- public:
-  AnnealerSortArena(mgpu::context_t& parent, void* data, size_t capacity)
-      : parent_(parent),
-        data_(static_cast<unsigned char*>(data)),
-        capacity_(capacity) {}
-  void reset() { used_ = 0; }
-  const cudaDeviceProp& props() const override { return parent_.props(); }
-  int ptx_version() const override { return parent_.ptx_version(); }
-  cudaStream_t stream() override { return parent_.stream(); }
-  void* alloc(size_t size, mgpu::memory_space_t space) override {
-    if (space != mgpu::memory_space_device)
-      throw std::logic_error("Annealer sort requested host memory");
-    if (!size) return nullptr;
-    used_ = (used_ + 15) / 16 * 16;
-    if (used_ > capacity_ || size > capacity_ - used_)
-      throw std::invalid_argument("CUDA annealer sort workspace is too small");
-    void* result = data_ + used_;
-    used_ += size;
-    return result;
+namespace annealer_detail {
+
+inline const cudaDeviceProp& cached_device_props() {
+  constexpr int kMaxDevices = 64;
+  static cudaDeviceProp cached[kMaxDevices];
+  static std::once_flag flags[kMaxDevices];
+  int dev = 0;
+  if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices)
+    throw std::runtime_error("Invalid CUDA device for annealer");
+  std::call_once(flags[dev], [dev]() {
+    if (cudaGetDeviceProperties(&cached[dev], dev) != cudaSuccess)
+      throw std::runtime_error("cudaGetDeviceProperties failed in annealer");
+  });
+  return cached[dev];
+}
+
+struct StridedOffsetIterator {
+  using iterator_category = std::random_access_iterator_tag;
+  using value_type = int;
+  using difference_type = std::ptrdiff_t;
+  using pointer = const int*;
+  using reference = int;
+
+  int stride;
+  int offset = 0;
+
+  __host__ __device__ __forceinline__ int operator[](difference_type i) const {
+    return (offset + static_cast<int>(i)) * stride;
   }
-  void free(void*, mgpu::memory_space_t) override {}
-  void synchronize() override {
-    throw std::logic_error("Annealer sort cannot synchronize");
-  }
-  cudaEvent_t event() override {
-    throw std::logic_error("Annealer sort cannot create events");
-  }
-  void timer_begin() override {
-    throw std::logic_error("Annealer sort cannot time events");
-  }
-  double timer_end() override {
-    throw std::logic_error("Annealer sort cannot time events");
+  __host__ __device__ __forceinline__ int operator*() const { return (*this)[0]; }
+  __host__ __device__ __forceinline__ StridedOffsetIterator
+  operator+(difference_type n) const {
+    return {stride, offset + static_cast<int>(n)};
   }
 };
 
+template <typename KeyT>
+__device__ __forceinline__ KeyT sort_oob_sentinel() {
+  if constexpr (std::is_same_v<KeyT, float>) {
+    return __uint_as_float(0x7fffffffu);
+  } else {
+    return __longlong_as_double(0x7fffffffffffffffLL);
+  }
+}
+
+template <typename KeyT, int NT, int IPT>
+__global__ void k_annealer_block_radix_sort(
+    KeyT* __restrict__ scores,
+    int32_t* __restrict__ sorted,
+    int trajectories) {
+  using SortT = cub::BlockRadixSort<KeyT, NT, IPT, int32_t>;
+  __shared__ typename SortT::TempStorage s_sort;
+
+  int const pose = blockIdx.x;
+  int const base = pose * trajectories;
+  KeyT const sentinel = sort_oob_sentinel<KeyT>();
+
+  KeyT keys[IPT];
+  int32_t vals[IPT];
+#pragma unroll
+  for (int k = 0; k < IPT; ++k) {
+    int const idx = threadIdx.x * IPT + k;
+    if (idx < trajectories) {
+      keys[k] = scores[base + idx];
+      vals[k] = idx;
+    } else {
+      keys[k] = sentinel;
+      vals[k] = INT32_MAX;
+    }
+  }
+
+  SortT(s_sort).Sort(keys, vals);
+
+#pragma unroll
+  for (int k = 0; k < IPT; ++k) {
+    int const idx = threadIdx.x * IPT + k;
+    if (idx < trajectories) {
+      scores[base + idx] = keys[k];
+      sorted[base + idx] = vals[k];
+    }
+  }
+}
+
+template <typename KeyT>
+void sort_annealer_trajectories(
+    cudaStream_t stream,
+    KeyT* scores,
+    int32_t* sorted,
+    int n_poses,
+    int trajectories,
+    void* sort_data,
+    int64_t sort_bytes) {
+  if (n_poses <= 0 || trajectories <= 1) return;
+  if (trajectories <= 512) {
+    k_annealer_block_radix_sort<KeyT, 128, 4>
+        <<<n_poses, 128, 0, stream>>>(scores, sorted, trajectories);
+    return;
+  }
+  if (trajectories <= 2048) {
+    k_annealer_block_radix_sort<KeyT, 256, 8>
+        <<<n_poses, 256, 0, stream>>>(scores, sorted, trajectories);
+    return;
+  }
+
+  // Fallback for very large trajectory counts (> 2048 per pose) using
+  // caller-owned workspace with zero dynamic allocations.
+  int64_t const count = int64_t(n_poses) * trajectories;
+  auto align256 = [](size_t x) { return (x + 255) & ~size_t(255); };
+  size_t const keys_alt_bytes = align256(size_t(count) * sizeof(KeyT));
+  size_t const vals_alt_bytes = align256(size_t(count) * sizeof(int32_t));
+  StridedOffsetIterator begin_it{trajectories, 0};
+  StridedOffsetIterator end_it{trajectories, 1};
+
+  size_t temp_bytes = 0;
+  cub::DoubleBuffer<KeyT> d_keys(scores, nullptr);
+  cub::DoubleBuffer<int32_t> d_vals(sorted, nullptr);
+  if (cub::DeviceSegmentedSort::SortPairs(
+          nullptr,
+          temp_bytes,
+          d_keys,
+          d_vals,
+          count,
+          n_poses,
+          begin_it,
+          end_it,
+          stream)
+      != cudaSuccess) {
+    throw std::runtime_error("CUB segmented sort query failed");
+  }
+  size_t const total_bytes = keys_alt_bytes + vals_alt_bytes + temp_bytes;
+  if (!sort_data || int64_t(total_bytes) > sort_bytes) {
+    throw std::invalid_argument("CUDA annealer sort workspace is too small");
+  }
+  auto* base = static_cast<unsigned char*>(sort_data);
+  KeyT* keys_alt = reinterpret_cast<KeyT*>(base);
+  int32_t* vals_alt = reinterpret_cast<int32_t*>(base + keys_alt_bytes);
+  void* temp = base + keys_alt_bytes + vals_alt_bytes;
+  d_keys = cub::DoubleBuffer<KeyT>(scores, keys_alt);
+  d_vals = cub::DoubleBuffer<int32_t>(sorted, vals_alt);
+  if (cub::DeviceSegmentedSort::SortPairs(
+          temp,
+          temp_bytes,
+          d_keys,
+          d_vals,
+          count,
+          n_poses,
+          begin_it,
+          end_it,
+          stream)
+      != cudaSuccess) {
+    throw std::runtime_error("CUB segmented sort failed");
+  }
+  if (d_keys.Current() != scores) {
+    cudaMemcpyAsync(
+        scores,
+        d_keys.Current(),
+        size_t(count) * sizeof(KeyT),
+        cudaMemcpyDeviceToDevice,
+        stream);
+  }
+  if (d_vals.Current() != sorted) {
+    cudaMemcpyAsync(
+        sorted,
+        d_vals.Current(),
+        size_t(count) * sizeof(int32_t),
+        cudaMemcpyDeviceToDevice,
+        stream);
+  }
+}
+
+template <class IG>
+__global__ void k_cache_reverse_offsets(IG ig, int n_rows, int max_n_res) {
+  int const row = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= n_rows) return;
+  int const pose = row / max_n_res;
+  int const block = row % max_n_res;
+  for (int64_t edge = ig.neighbor_row_offsets_[row];
+       edge < ig.neighbor_row_offsets_[row + 1];
+       ++edge) {
+    int64_t const reverse = ig_find_edge(
+        ig.neighbor_row_offsets_,
+        ig.neighbor_blocks_,
+        pose * max_n_res + ig.neighbor_blocks_[edge],
+        block);
+    ig.reverse_neighbor_chunk_offset_offsets_[edge] =
+        ig.neighbor_chunk_offset_offsets_[reverse];
+  }
+}
+
+template <class IG>
+__global__ void k_final_reindexing(
+    IG ig,
+    CudaAnnealerWorkspace ws,
+    TView<float, 2, Device::CUDA> scores_fullquench,
+    TView<int32_t, 3, Device::CUDA> rotamer_assignments_final,
+    int n_fullquench_traj,
+    int n_threads) {
+  int const tid = blockIdx.x * blockDim.x + threadIdx.x;
+  if (tid >= n_threads) return;
+  int const pose = tid / 32 / n_fullquench_traj;
+  int const traj = tid / 32 % n_fullquench_traj;
+  if (tid % 32 == 0)
+    scores_fullquench[pose][traj] = ws.final_scores[pose][traj];
+  if (!ig.n_rotamers(pose)) return;
+  int const source = ws.sorted_fullquench_traj[pose][traj];
+  for (int i = tid % 32; i < ig.n_res(pose); i += 32)
+    rotamer_assignments_final[pose][traj][i] = ws.scratch[pose][source][i];
+}
+
+}  // namespace annealer_detail
+
 template <typename T>
-MGPU_DEVICE __inline__ T warp_sum(
+__device__ __inline__ T warp_sum(
     cooperative_groups::thread_block_tile<32> g, T val) {
   for (int offset = 16; offset; offset /= 2) val += g.shfl_down(val, offset);
   return g.shfl(val, 0);
@@ -80,17 +249,17 @@ struct CudaInteractionGraph {
   TView<Real, 1, D> energy1b_;
   TView<Real, 1, D> energy2b_;
 
-  MGPU_DEVICE
+  __device__
   int n_res(int pose) const { return pose_n_res_[pose]; }
 
-  MGPU_DEVICE
+  __device__
   int n_rotamers(int pose) const { return pose_n_rotamers_[pose]; }
 
-  MGPU_DEVICE
+  __device__
   int max_n_res() const { return n_rotamers_for_res_.size(1); }
 
   template <int ChunkSize, typename Sum = Real>
-  MGPU_DEVICE Sum total_energy_for_assignment_parallel(
+  __device__ Sum total_energy_for_assignment_parallel(
       int pose,
       cooperative_groups::thread_block_tile<32> g,
       TensorAccessor<Int, 1, D> rotamer_assignment) const {
@@ -129,12 +298,12 @@ struct CudaInteractionGraph {
 };
 
 // Map cuRAND's inclusive upper endpoint to zero.
-MGPU_DEVICE __inline__ int curand_in_range(float uniform, int n) {
+__device__ __inline__ int curand_in_range(float uniform, int n) {
   int const index = int(uniform * n);
   return index < n ? index : 0;
 }
 
-MGPU_DEVICE __inline__ int curand_in_range(
+__device__ __inline__ int curand_in_range(
     curandStatePhilox4_32_10_t* state, int n) {
   return curand_in_range(curand_uniform(state), n);
 }
@@ -142,7 +311,7 @@ MGPU_DEVICE __inline__ int curand_in_range(
 // A full quench visits all rotamers. The ranking quench takes a strided
 // subset of each residue. Both use the same Fisher-Yates shuffle.
 template <class IG, class Order>
-MGPU_DEVICE int make_quench_order(
+__device__ int make_quench_order(
     IG const& ig,
     int pose,
     Order order,
@@ -191,7 +360,7 @@ template <
     tmol::Device D,
     typename Int,
     typename Real>
-MGPU_DEVICE void anneal_trajectory(
+__device__ void anneal_trajectory(
     int pose,
     curandStatePhilox4_32_10_t* state,
     cooperative_groups::thread_block_tile<32> g,
@@ -369,19 +538,102 @@ MGPU_DEVICE void anneal_trajectory(
   }
 }
 
+template <int ChunkSize, AnnealPhase Phase, int CacheSize, int NT, class IG>
+__global__ __launch_bounds__(NT, 5) void k_anneal_trajectory(
+    IG ig,
+    uint64_t const* __restrict__ seeds,
+    CudaAnnealerWorkspace ws,
+    TView<PhaseScore<Phase>, 2, Device::CUDA> scores,
+    TView<int32_t, 2, Device::CUDA> sorted_trajectories,
+    bool independent_pose_seeds,
+    int n_threads) {
+  using S = FunnelSchedule;
+  constexpr bool high = Phase == AnnealPhase::high;
+  constexpr bool full = Phase == AnnealPhase::full;
+
+  int const tid = blockIdx.x * blockDim.x + threadIdx.x;
+  if (tid >= n_threads) return;
+
+  cooperative_groups::thread_block_tile<32> g =
+      cooperative_groups::tiled_partition<32>(
+          cooperative_groups::this_thread_block());
+  int const trajectories = scores.size(1);
+  int const pose = tid / 32 / trajectories;
+  int const traj = tid / 32 % trajectories;
+  int const n_res = ig.n_res(pose);
+  if (!g.thread_rank()) {
+    sorted_trajectories[pose][traj] = traj;
+  }
+  if (!n_res || !ig.n_rotamers(pose)) {
+    if (!g.thread_rank()) scores[pose][traj] = 0;
+    return;
+  }
+
+  int const lane = g.thread_rank();
+  auto current =
+      (Phase == AnnealPhase::low ? ws.low_survivors : ws.scratch)[pose][traj];
+  auto best = (high ? ws.high_survivors : ws.scratch)[pose][traj];
+  auto order = (full ? ws.fullquench_order : ws.quench_lite_order)[pose][traj];
+
+  // A per-pose seed reproduces the standalone trajectory numbering.
+  uint64_t const seed =
+      seeds[int(Phase) + (independent_pose_seeds ? 3 * pose : 0)];
+  int const sequence = independent_pose_seeds ? traj * 32 : tid - lane;
+  curandStatePhilox4_32_10_t state;
+  int source = 0;
+  if constexpr (high)
+    curand_init(seed, sequence + lane, 0, &state);
+  else
+    source = full ? ws.sorted_lotemp_traj[pose][traj]
+                  : ws.sorted_hitemp_traj[pose][traj / S::lotemp_expansions];
+  for (int k = lane; k < n_res; k += 32) {
+    int rot;
+    if constexpr (high)
+      rot = curand_in_range(&state, ig.n_rotamers_for_res_[pose][k]);
+    else if constexpr (full)
+      rot = ws.low_survivors[pose][source][k];
+    else
+      rot = ws.high_survivors[pose][source][k];
+    current[k] = rot;
+    if constexpr (!full && !CacheSize) best[k] = rot;
+  }
+  g.sync();
+
+  // The serial stream uses lane zero's initial choices, then four
+  // draws per proposal. Start each lane at its first proposal.
+  int const initial = high ? (n_res - 1) / 32 + 1 : 0;
+  curand_init(seed, sequence, initial + 4 * lane, &state);
+  if constexpr (!full) {
+    anneal_trajectory<ChunkSize, false, CacheSize>(
+        pose, &state, g, ig, current, best, order, Phase);
+    // Rank by the lite quench, but seed low-temperature trajectories
+    // from the unquenched high-temperature best state.
+    for (int k = lane; k < n_res; k += 32) current[k] = best[k];
+    g.sync();
+  }
+  anneal_trajectory<ChunkSize, true>(
+      pose, &state, g, ig, current, current, order, Phase);
+  // Keep close finalists distinct through sorting, without changing
+  // the float decisions that generate the trajectories.
+  using Sum = PhaseScore<Phase>;
+  Sum const score =
+      ig.template total_energy_for_assignment_parallel<ChunkSize, Sum>(
+          pose, g, current);
+  if (!lane) scores[pose][traj] = score;
+}
+
 template <int ChunkSize, class IG>
 void run_cuda_annealer(
-    mgpu::context_t& context,
+    cudaStream_t stream,
     IG ig,
     uint64_t const* seeds,
     CudaAnnealerWorkspace ws,
     TView<float, 2, Device::CUDA> scores_fullquench,
     TView<int32_t, 3, Device::CUDA> rotamer_assignments_final,
     bool independent_pose_seeds) {
-  using S = FunnelSchedule;
   using Phase = AnnealPhase;
-  int const n_poses = ig.pose_n_res_.size(0),
-            max_n_res = ig.n_rotamers_for_res_.size(1);
+  int const n_poses = ig.pose_n_res_.size(0);
+  int const max_n_res = ig.n_rotamers_for_res_.size(1);
   if (scores_fullquench.size(0) != n_poses
       || scores_fullquench.size(1) != ws.counts.final
       || rotamer_assignments_final.size(0) != n_poses
@@ -394,133 +646,59 @@ void run_cuda_annealer(
         "CUDA annealer requires workspace and phase seeds");
   int const n_fullquench_traj = ws.counts.final;
   int const n_fullquench_threads = 32 * n_poses * n_fullquench_traj;
-  AnnealerSortArena sort_context(context, ws.sort_data, ws.sort_bytes);
+
   // Resolve the transposed chunk table once per edge for all trajectories.
-  auto cache_reverse_offsets = [=] MGPU_DEVICE(int row) {
-    int const pose = row / max_n_res;
-    int const block = row % max_n_res;
-    for (int64_t edge = ig.neighbor_row_offsets_[row];
-         edge < ig.neighbor_row_offsets_[row + 1];
-         ++edge) {
-      int64_t const reverse = ig_find_edge(
-          ig.neighbor_row_offsets_,
-          ig.neighbor_blocks_,
-          pose * max_n_res + ig.neighbor_blocks_[edge],
-          block);
-      ig.reverse_neighbor_chunk_offset_offsets_[edge] =
-          ig.neighbor_chunk_offset_offsets_[reverse];
-    }
-  };
-  mgpu::transform<128, 1>(cache_reverse_offsets, n_poses * max_n_res, context);
+  int const n_rows = n_poses * max_n_res;
+  if (n_rows > 0) {
+    constexpr int kRevThreads = 128;
+    int const rev_blocks = (n_rows + kRevThreads - 1) / kRevThreads;
+    annealer_detail::k_cache_reverse_offsets<IG>
+        <<<rev_blocks, kRevThreads, 0, stream>>>(ig, n_rows, max_n_res);
+  }
 
-  // One warp per trajectory in all three phases.
-  auto trajectory = [=] MGPU_DEVICE(
-                        int tid,
-                        auto phase_tag,
-                        auto cache_tag,
-                        auto scores,
-                        auto sorted_trajectories) {
-    constexpr Phase phase = decltype(phase_tag)::value;
-    constexpr bool high = phase == Phase::high, full = phase == Phase::full;
-    cooperative_groups::thread_block_tile<32> g =
-        cooperative_groups::tiled_partition<32>(
-            cooperative_groups::this_thread_block());
-    int const trajectories = scores.size(1);
-    int const pose = tid / 32 / trajectories, traj = tid / 32 % trajectories;
-    int const n_res = ig.n_res(pose);
-    if (!g.thread_rank()) {
-      sorted_trajectories[pose][traj] = traj;
-      if (!traj) ws.segment_heads[pose] = pose * trajectories;
-    }
-    if (!n_res || !ig.n_rotamers(pose)) {
-      if (!g.thread_rank()) scores[pose][traj] = 0;
-      return;
-    }
-
-    int const lane = g.thread_rank();
-    auto current =
-        (phase == Phase::low ? ws.low_survivors : ws.scratch)[pose][traj];
-    auto best = (high ? ws.high_survivors : ws.scratch)[pose][traj];
-    auto order =
-        (full ? ws.fullquench_order : ws.quench_lite_order)[pose][traj];
-
-    // A per-pose seed reproduces the standalone trajectory numbering.
-    uint64_t const seed =
-        seeds[int(phase) + (independent_pose_seeds ? 3 * pose : 0)];
-    int const sequence = independent_pose_seeds ? traj * 32 : tid - lane;
-    curandStatePhilox4_32_10_t state;
-    int source = 0;
-    if constexpr (high)
-      curand_init(seed, sequence + lane, 0, &state);
-    else
-      source = full ? ws.sorted_lotemp_traj[pose][traj]
-                    : ws.sorted_hitemp_traj[pose][traj / S::lotemp_expansions];
-    for (int k = lane; k < n_res; k += 32) {
-      int rot;
-      if constexpr (high)
-        rot = curand_in_range(&state, ig.n_rotamers_for_res_[pose][k]);
-      else if constexpr (full)
-        rot = ws.low_survivors[pose][source][k];
-      else
-        rot = ws.high_survivors[pose][source][k];
-      current[k] = rot;
-      if constexpr (!full && !decltype(cache_tag)::value) best[k] = rot;
-    }
-    g.sync();
-
-    // The serial stream uses lane zero's initial choices, then four
-    // draws per proposal. Start each lane at its first proposal.
-    int const initial = high ? (n_res - 1) / 32 + 1 : 0;
-    curand_init(seed, sequence, initial + 4 * lane, &state);
-    if constexpr (!full) {
-      anneal_trajectory<ChunkSize, false, decltype(cache_tag)::value>(
-          pose, &state, g, ig, current, best, order, phase);
-      // Rank by the lite quench, but seed low-temperature trajectories
-      // from the unquenched high-temperature best state.
-      for (int k = lane; k < n_res; k += 32) current[k] = best[k];
-      g.sync();
-    }
-    anneal_trajectory<ChunkSize, true>(
-        pose, &state, g, ig, current, current, order, phase);
-    // Keep close finalists distinct through sorting, without changing
-    // the float decisions that generate the trajectories.
-    using Sum = PhaseScore<phase>;
-    Sum const score =
-        ig.template total_energy_for_assignment_parallel<ChunkSize, Sum>(
-            pose, g, current);
-    if (!lane) scores[pose][traj] = score;
-  };
+  auto const& props = annealer_detail::cached_device_props();
+  int const sm_ver = props.major * 10 + props.minor;
 
   // A large cache helps only when four-warp blocks cannot fill the device.
   constexpr int annealer_cta_threads = 32 * trajectory_warps(0);
-  auto launch = [&](auto phase, auto scores, auto sorted) {
-    int const count = n_poses * scores.size(1);
+  auto launch = [&](auto phase_tag, auto scores, auto sorted) {
+    constexpr Phase phase = decltype(phase_tag)::value;
+    int const trajectories = scores.size(1);
+    int const count = n_poses * trajectories;
     int const threads = 32 * count;
-    auto run = [&](auto cache) {
-      constexpr int nt = 32 * trajectory_warps(decltype(cache)::value);
-      mgpu::transform<mgpu::launch_params_t<nt, 1, 1, 5>>(
-          trajectory, threads, context, phase, cache, scores, sorted);
+    auto run = [&](auto cache_tag) {
+      constexpr int cache_sz = decltype(cache_tag)::value;
+      constexpr int nt = 32 * trajectory_warps(cache_sz);
+      int const blocks = (threads + nt - 1) / nt;
+      k_anneal_trajectory<ChunkSize, phase, cache_sz, nt, IG>
+          <<<blocks, nt, 0, stream>>>(
+              ig,
+              seeds,
+              ws,
+              scores,
+              sorted,
+              independent_pose_seeds,
+              threads);
     };
-    constexpr bool full = decltype(phase)::value == Phase::full;
-    bool const cache = !full && context.ptx_version() >= 75;
+    constexpr bool full = phase == Phase::full;
+    bool const cache = !full && sm_ver >= 75;
     if (cache && max_n_res <= short_cache)
       run(std::integral_constant<int, short_cache>{});
     else if (
         cache && max_n_res <= long_cache
-        && threads
-               <= annealer_cta_threads * context.props().multiProcessorCount)
+        && threads <= annealer_cta_threads * props.multiProcessorCount)
       run(std::integral_constant<int, long_cache>{});
     else
       run(std::integral_constant<int, 0>{});
-    sort_context.reset();
-    mgpu::segmented_sort(
+
+    annealer_detail::sort_annealer_trajectories<PhaseScore<phase>>(
+        stream,
         scores.data(),
         sorted.data(),
-        count,
-        ws.segment_heads.data(),
         n_poses,
-        mgpu::less_t<PhaseScore<decltype(phase)::value>>(),
-        sort_context);
+        trajectories,
+        ws.sort_data,
+        ws.sort_bytes);
   };
   launch(
       std::integral_constant<Phase, Phase::high>{},
@@ -536,17 +714,18 @@ void run_cuda_annealer(
       ws.sorted_fullquench_traj);
 
   // The caller zeroes assignments for empty poses and padding.
-  auto final_reindexing = [=] MGPU_DEVICE(int tid) {
-    int const pose = tid / 32 / n_fullquench_traj,
-              traj = tid / 32 % n_fullquench_traj;
-    if (tid % 32 == 0)
-      scores_fullquench[pose][traj] = ws.final_scores[pose][traj];
-    if (!ig.n_rotamers(pose)) return;
-    int const source = ws.sorted_fullquench_traj[pose][traj];
-    for (int i = tid % 32; i < ig.n_res(pose); i += 32)
-      rotamer_assignments_final[pose][traj][i] = ws.scratch[pose][source][i];
-  };
-  mgpu::transform<annealer_cta_threads, 1>(
-      final_reindexing, n_fullquench_threads, context);
+  if (n_fullquench_threads > 0) {
+    int const final_blocks =
+        (n_fullquench_threads + annealer_cta_threads - 1)
+        / annealer_cta_threads;
+    annealer_detail::k_final_reindexing<IG>
+        <<<final_blocks, annealer_cta_threads, 0, stream>>>(
+            ig,
+            ws,
+            scores_fullquench,
+            rotamer_assignments_final,
+            n_fullquench_traj,
+            n_fullquench_threads);
+  }
 }
 }  // namespace tmol::pack::compiled

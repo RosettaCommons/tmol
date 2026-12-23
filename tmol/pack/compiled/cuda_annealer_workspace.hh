@@ -8,16 +8,14 @@
 #include <stdexcept>
 
 namespace tmol::pack::compiled {
-// The low phase bounds the ModernGPU sort scratch (float/int, >= 1408
-// entries per tile). The final double/int sort has at most a quarter
-// as many entries. The arena checks the bound on every allocation.
+// Small/medium trajectory counts (<= 2048 per pose) sort in shared memory via
+// cub::BlockRadixSort with zero global scratch. Larger counts fall back to
+// cub::DeviceSegmentedSort::SortPairs using caller-owned workspace.
 inline int64_t cuda_annealer_sort_bytes(int64_t count) {
   if (count < 0 || count > INT32_MAX)
     throw std::invalid_argument("CUDA annealer sort count exceeds int32");
   if (!count) return 0;
-  int64_t ctas = (count + 1407) / 1408, passes = 0;
-  while ((int64_t(1) << passes) < ctas) ++passes;
-  return (passes ? 8 * count : 0) + 64 * ctas + 32 * passes + 256;
+  return 48 * count + 65536;
 }
 
 struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
@@ -73,7 +71,7 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
     quench_lite_order = TView<int32_t, 3, D>(order.data(), ls, lst);
     fullquench_order = TView<int32_t, 3, D>(order.data(), fs, fst);
     reverse_offsets = take<int64_t, 1>({edges});
-    sort_bytes = cuda_annealer_sort_bytes(poses * l);
+    sort_bytes = (l <= 2048) ? 0 : cuda_annealer_sort_bytes(poses * l);
     sort_data = take<unsigned char, 1>({sort_bytes}, 256).data();
     validate(storage_bytes);
   }

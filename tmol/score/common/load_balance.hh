@@ -1,50 +1,10 @@
 #pragma once
-#include <cstdint>
-#include <cstddef>
-#include <limits>
-#include <stdexcept>
-#include <type_traits>
+#include <tmol/score/common/load_balance_core.hh>
 #ifdef __NVCC__
 #include <moderngpu/kernel_load_balance.hxx>
 #endif
 
 namespace tmol::score::common {
-// Map each work item to its generator using exclusive offsets. Callers own
-// storage and validate the nondecreasing offsets starting at zero. Empty
-// generators are permitted anywhere. No framework allocation is performed.
-template <typename Offset, typename Int>
-void load_balancing_search_into_cpu(
-    int n_work_units_total,
-    Offset const* offsets,
-    int n_generators,
-    Int* output) {
-  for (int i = 0; i < n_generators; ++i) {
-    int64_t i_offset = offsets[i];
-    int64_t i_n_work_units =
-        (i + 1 == n_generators ? n_work_units_total : offsets[i + 1])
-        - i_offset;
-    for (int64_t j = 0; j < i_n_work_units; ++j) {
-      output[i_offset + j] = i;
-    }
-  }
-}
-
-// ModernGPU indexes the merged lists and the end of the last full tile with
-// signed ints, even for int64 offsets. Reject overflow before launching.
-inline int64_t checked_load_balance_extent(
-    int total, int generators, int spacing = 1) {
-  if (total < 0 || generators < 0 || (total > 0 && generators == 0))
-    throw std::invalid_argument("invalid load-balancing extent");
-  if (spacing <= 0)
-    throw std::invalid_argument("unsupported load-balancing PTX version");
-  int64_t const combined = int64_t(total) + generators;
-  int const last_tile_end = std::numeric_limits<int>::max() / spacing * spacing;
-  if (total && combined > last_tile_end)
-    throw std::overflow_error(
-        "load-balancing launch exceeds int32; reduce the packing batch size");
-  return combined;
-}
-
 #ifdef __NVCC__
 template <typename Offset, typename Int>
 void load_balancing_search_into_cuda(
