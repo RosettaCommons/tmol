@@ -468,7 +468,8 @@ struct CudaWorkerPool {
 
 // Private per-device CUDA memory pool for stream-ordered CUB scratch.
 // Retaining up to 64 MiB avoids returning small temporary workspaces to the OS
-// driver on every cudaFreeAsync, while leaving the process default pool untouched.
+// driver on every cudaFreeAsync, while leaving the process default pool
+// untouched.
 struct CudaTempMemPool {
   std::mutex mu;
   cudaMemPool_t pools[kMaxDevices] = {};
@@ -485,8 +486,7 @@ struct CudaTempMemPool {
     std::lock_guard<std::mutex> lock(mu);
     if (ready[dev].load(std::memory_order_relaxed)) return pools[dev];
     int supported = 0;
-    if (cudaDeviceGetAttribute(
-            &supported, cudaDevAttrMemoryPoolsSupported, dev)
+    if (cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, dev)
             == cudaSuccess
         && supported) {
       RelaxedCaptureModeGuard capture_guard;

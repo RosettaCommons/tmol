@@ -459,9 +459,8 @@ void execute_whole_pose_plan_typed(
          && cap_status != cudaStreamCaptureStatusNone);
     bool const allow_multistream =
         active_groups >= 2 && (!capturing || (h.poses * h.blocks) >= 192);
-    auto pool = allow_multistream
-                    ? detail::CudaWorkerPool::instance().acquire()
-                    : detail::CudaWorkerPool::Lease{};
+    auto pool = allow_multistream ? detail::CudaWorkerPool::instance().acquire()
+                                  : detail::CudaWorkerPool::Lease{};
     if (pool && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
       struct ForkJoinGuard {
         cudaStream_t main_s;

@@ -114,9 +114,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
         def build():
             pbt = pose_stack.packed_block_types
             bt = pose_stack.block_type_ind64
-            has_na = bool(
-                (pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any()
-            )
+            has_na = bool((pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any())
             if not has_na:
                 shape = pose_stack.block_coord_offset.shape
                 dev = pose_stack.device
@@ -130,15 +128,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
                         dtype=torch.int64,
                         device=dev,
                     ),
-                    torch.zeros(
-                        (*shape, uaids_shape[1]), dtype=torch.bool, device=dev
-                    ),
-                    torch.zeros(
-                        (*shape, ring_shape[1]), dtype=torch.int64, device=dev
-                    ),
-                    torch.zeros(
-                        (*shape, ring_shape[1]), dtype=torch.bool, device=dev
-                    ),
+                    torch.zeros((*shape, uaids_shape[1]), dtype=torch.bool, device=dev),
+                    torch.zeros((*shape, ring_shape[1]), dtype=torch.int64, device=dev),
+                    torch.zeros((*shape, ring_shape[1]), dtype=torch.bool, device=dev),
                     torch.full(shape, -1, dtype=torch.int64, device=dev),
                 )
                 pose_stack.na_torsion_pose_params = params
