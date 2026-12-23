@@ -121,7 +121,7 @@ class LKFraction(torch.autograd.Function):
         if rgrad:
             ctx.args = args
 
-        return torch.tensor(lk_fraction_V(*args)).to(args[0].dtype)
+        return args[0].new_tensor(lk_fraction_V(*args))
 
     @staticmethod
     def backward(ctx, dE_dF: Tensor[float]):

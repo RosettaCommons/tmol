@@ -6,7 +6,6 @@
 
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/accumulate.hh>
-#include <tmol/score/common/gen_coord.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
@@ -47,9 +46,8 @@ TMOL_HOST_DEVICE_FUNC GridVec<Real, 3> water_position(
                : xyz0;
   }
   Real3 const xyz2 = coords[pose][atoms[2]];
-  if (ring) xyz1 = (xyz1 + xyz2) / Real(2);
-  Real3 const result = common::build_coordinate<Real>::V(
-      xyz0, xyz1, xyz2, water_distance, params[1], params[2]);
+  Real3 const result = lk_ball::potentials::build_acc_water<Real>::V(
+      xyz0, xyz1, xyz2, water_distance, params[1], params[2], ring);
   bool const finite = std::isfinite(result[0]) && std::isfinite(result[1])
                       && std::isfinite(result[2]);
   return finite ? result : xyz0;
@@ -80,21 +78,12 @@ TMOL_HOST_DEVICE_FUNC void propagate_water_gradient(
     return;
   }
   Real3 const xyz2 = coords[pose][atoms[2]];
-  if (ring) xyz1 = (xyz1 + xyz2) / Real(2);
-  auto const deriv = common::build_coordinate<Real>::dV(
-      xyz0, xyz1, xyz2, water_distance, params[1], params[2]);
-  common::accumulate<D, Real3>::add(gradient[pose][atoms[0]], deriv.dp * dE_dW);
-  if (ring) {
-    common::accumulate<D, Real3>::add(
-        gradient[pose][atoms[1]], Real(0.5) * deriv.dgp * dE_dW);
-    common::accumulate<D, Real3>::add(
-        gradient[pose][atoms[2]], Real(0.5) * deriv.dgp * dE_dW);
-  } else {
-    common::accumulate<D, Real3>::add(
-        gradient[pose][atoms[1]], deriv.dgp * dE_dW);
-  }
+  auto const deriv = lk_ball::potentials::build_acc_water<Real>::dV(
+      xyz0, xyz1, xyz2, water_distance, params[1], params[2], ring);
+  common::accumulate<D, Real3>::add(gradient[pose][atoms[0]], deriv.dA * dE_dW);
+  common::accumulate<D, Real3>::add(gradient[pose][atoms[1]], deriv.dB * dE_dW);
   common::accumulate<D, Real3>::add(
-      gradient[pose][atoms[2]], deriv.dggp * dE_dW);
+      gradient[pose][atoms[2]], deriv.dB0 * dE_dW);
 }
 
 }  // namespace grid_score_detail

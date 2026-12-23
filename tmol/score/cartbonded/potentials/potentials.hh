@@ -59,39 +59,6 @@ def cbangle_V(Real3 atm1, Real3 atm2, Real3 atm3, Real K, Real x0) -> Real {
   return 0.5 * K * square(angle - x0);
 }
 
-template <typename Real>
-struct PlaneWeight {
-  Real value;
-  Real3 du, dv;
-  bool tapering;
-};
-
-// The sensitivity of the unit normal to the two vectors grows as
-// sqrt(|u|^2 + |v|^2) / |u x v|. Fade the restraint only when its inverse
-// falls below 0.05 Angstrom (a few degrees from collinear at bond lengths).
-template <typename Real>
-def plane_weight(Real3 u, Real3 v) -> PlaneWeight<Real> {
-  constexpr Real width = Real(0.05);
-  auto const n = u.cross(v);
-  Real const area2 = n.squaredNorm();
-  if (area2 == 0) return {};
-  Real const scale = width * width * (u.squaredNorm() + v.squaredNorm());
-  // Leave the missing-coordinate convention to dihedral_angle.
-  if (area2 >= scale || tmol::portable::math::isnan(area2))
-    return {1, {}, {}, false};
-
-  // Smoothstep in squared distance gives zero slope at both endpoints
-  // and suppresses the dihedral's inverse-distance gradient at collapse.
-  Real const q = area2 / scale;
-  Real const factor = 12 * q * (1 - q) / scale;
-  Real const correction = q * width * width;
-  return {
-      q * q * (3 - 2 * q),
-      factor * (v.cross(n) - correction * u),
-      factor * (n.cross(u) - correction * v),
-      true};
-}
-
 // Torsions use three cosine terms, K * (cos(n*x - phi) + 1).
 template <typename Real>
 def cbtorsion_V_dV(
