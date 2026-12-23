@@ -9,6 +9,7 @@ from tmol_core.chemical.default import default_patched_chemical_database
 import hashlib
 import itertools
 import logging
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -1061,6 +1062,29 @@ def _ligand_prep_cache_key(
     )
 
 
+def _ligand_prep_cache_allowed() -> bool:
+    rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
+    if rdkit_backend is not None:
+        for attr_name in (
+            "_generate_coordinates",
+            "_embed_ligand",
+            "_forcefield_minimize",
+            "mmff94_charges",
+            "_eem_partial_charges",
+        ):
+            fn = getattr(rdkit_backend, attr_name, None)
+            if (
+                getattr(fn, "__module__", None) != "tmol_core.ligand._rdkit_backend"
+                or getattr(fn, "__qualname__", None) != attr_name
+            ):
+                return False
+        seeded = getattr(rdkit_backend, "_seeded_coordinates", None)
+        cache_info = getattr(seeded, "cache_info", None)
+        if cache_info is not None and cache_info().currsize == 0:
+            return False
+    return True
+
+
 def _clear_ligand_prep_cache() -> None:
     with _LIGAND_PREP_CACHE_LOCK:
         _LIGAND_PREP_CACHE.clear()
@@ -1120,6 +1144,7 @@ def _prepare_ligand_via_smiles(
     )
 
     cache_key: tuple | None = None
+    allow_cache = seed is not None and _ligand_prep_cache_allowed()
     if seed is not None:
         from tmol_core.ligand.execution import current_conformer_execution
 
@@ -1140,11 +1165,12 @@ def _prepare_ligand_via_smiles(
             input_hydrogen_names=input_hydrogen_names,
             execution=execution,
         )
-        with _LIGAND_PREP_CACHE_LOCK:
-            cached = _LIGAND_PREP_CACHE.get(cache_key)
-            if cached is not None:
-                _LIGAND_PREP_CACHE.move_to_end(cache_key)
-                return cached
+        if allow_cache:
+            with _LIGAND_PREP_CACHE_LOCK:
+                cached = _LIGAND_PREP_CACHE.get(cache_key)
+                if cached is not None:
+                    _LIGAND_PREP_CACHE.move_to_end(cache_key)
+                    return cached
 
     try:
         smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
@@ -1177,7 +1203,7 @@ def _prepare_ligand_via_smiles(
             "source heavy-atom names: "
             f"{', '.join(missing_heavy_names)}"
         )
-    if cache_key is not None:
+    if cache_key is not None and _ligand_prep_cache_allowed():
         with _LIGAND_PREP_CACHE_LOCK:
             _LIGAND_PREP_CACHE[cache_key] = prep
             _LIGAND_PREP_CACHE.move_to_end(cache_key)
