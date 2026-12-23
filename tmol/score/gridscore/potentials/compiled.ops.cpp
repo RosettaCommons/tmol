@@ -1030,6 +1030,7 @@ Tensor grid_score_waters_packed(
     Tensor packed) {
 #ifdef WITH_CUDA
   std::optional<tmol::native::CUDAGuard> guard;
+  if (coords.is_cuda()) guard.emplace(coords.device());
 #endif
   if (packed.defined()) {
     TORCH_CHECK(
@@ -1065,9 +1066,6 @@ Tensor grid_score_waters_packed(
       TORCH_CHECK(
           packed.size(axis) == water_grid.size(axis),
           "packed water dimensions must match");
-#ifdef WITH_CUDA
-    guard.emplace(coords.device());
-#endif
   }
   if (is_low_precision_grid_dtype(water_grid.scalar_type())) {
     return grid_score_waters_scaled(

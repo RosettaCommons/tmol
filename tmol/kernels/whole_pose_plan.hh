@@ -453,10 +453,7 @@ void execute_whole_pose_plan_typed(
     // Small single-pose CUDA graphs spend more time on multi-stream fork/join
     // events than they recover from overlapping tiny kernels (notably on wide
     // GPUs). Keep eager launches and larger pose batches multi-stream.
-    cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-    bool const capturing =
-        (cudaStreamIsCapturing(main_stream, &cap_status) == cudaSuccess
-         && cap_status != cudaStreamCaptureStatusNone);
+    bool const capturing = detail::is_stream_capturing(main_stream);
     bool const allow_multistream =
         active_groups >= 2
         && (!capturing || int64_t(h.poses) * h.blocks >= 192);

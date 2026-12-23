@@ -145,17 +145,21 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
           sy += s * y;
           ss += s * s;
           yy += y * y;
-          for (int j = 0; j + 1 < history; ++j) {
-            s_hist[i][j][k] = s_hist[i][j + 1][k];
-            y_hist[i][j][k] = y_hist[i][j + 1][k];
+          if (history > 0) {
+            for (int j = 0; j + 1 < history; ++j) {
+              s_hist[i][j][k] = s_hist[i][j + 1][k];
+              y_hist[i][j][k] = y_hist[i][j + 1][k];
+            }
+            s_hist[i][history - 1][k] = s;
+            y_hist[i][history - 1][k] = y;
           }
-          s_hist[i][history - 1][k] = s;
-          y_hist[i][history - 1][k] = y;
         }
-        for (int j = 0; j + 1 < history; ++j) rho[i][j] = rho[i][j + 1];
         bool const useful = sy > Real(1e-10) * std::sqrt(ss) * std::sqrt(yy);
-        rho[i][history - 1] =
-            useful ? Real(1) / std::max(sy, Real(1e-30)) : Real(0);
+        if (history > 0) {
+          for (int j = 0; j + 1 < history; ++j) rho[i][j] = rho[i][j + 1];
+          rho[i][history - 1] =
+              useful ? Real(1) / std::max(sy, Real(1e-30)) : Real(0);
+        }
         if (useful) gamma[i] = sy / std::max(yy, Real(1e-30));
 
         Real const new_f = trial_f[i][first];

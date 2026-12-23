@@ -536,10 +536,7 @@ struct StreamTempBuffer {
       ptr = external_ptr;
       return;
     }
-    cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-    bool const capturing =
-        (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess
-         && cap_status != cudaStreamCaptureStatusNone);
+    bool const capturing = detail::is_stream_capturing(stream);
     int dev = -1;
     cudaMemPool_t pool = (!capturing && cudaGetDevice(&dev) == cudaSuccess)
                              ? CudaTempMemPool::instance().get(dev)
