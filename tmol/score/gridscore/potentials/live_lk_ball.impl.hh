@@ -205,10 +205,18 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   if (n_ligand_polar > 0) {
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_polar = [=] TMOL_DEVICE_FUNC(int work) {
-      int const slab = work % n_slabs;
-      int const site_work = work / n_slabs;
-      int const pose = site_work / n_ligand_polar;
-      int const polar_site = site_work % n_ligand_polar;
+      int pose, polar_site, slab;
+      if (D == tmol::Device::CUDA) {
+        pose = work % n_poses;
+        int const item = work / n_poses;
+        polar_site = item / n_slabs;
+        slab = item % n_slabs;
+      } else {
+        slab = work % n_slabs;
+        int const site_work = work / n_slabs;
+        pose = site_work / n_ligand_polar;
+        polar_site = site_work % n_ligand_polar;
+      }
       int const table = pose % n_tables;
       Int const atom = ligand_polar_atoms[table][polar_site];
       if (atom < 0) return;
@@ -234,12 +242,15 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
       Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
       Real3 d2 = Real3::Zero(), d3 = Real3::Zero();
+      bool contributed = false;
+      bool contributed_bridge = false;
 
       auto score_pair = [&] TMOL_DEVICE_FUNC(Int receptor_atom) {
         Real3 const R = receptor_coords[receptor_atom];
         Real3 const diff = L - R;
         Real const dist2 = diff.squaredNorm();
         if (dist2 >= cutoff2) return;
+        contributed = true;
 
         auto const rec = receptor_params[receptor_atom];
         Real const dist = math::sqrt(dist2);
@@ -311,6 +322,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
             Real overlapfrac, w_dscale;
             if (lk_bridge_overlap<Real>(
                     b_exp_sum, anglefrac, overlapfrac, w_dscale)) {
+              contributed_bridge = true;
               Real const bridge_V = overlapfrac * anglefrac;
               Real3 const d_bridge_dL =
                   (Real(2) * overlapfrac * d_angle) * diff;
@@ -373,14 +385,17 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         }
       }
 
+      if (!contributed) return;
       accumulate<D, Real>::add(energies[pose][0], e0);
       accumulate<D, Real>::add(energies[pose][1], e1);
-      accumulate<D, Real>::add(energies[pose][2], e2);
-      accumulate<D, Real>::add(energies[pose][3], e3);
       accumulate<D, Real3>::add(gradients[pose][0][atom], d0);
       accumulate<D, Real3>::add(gradients[pose][1][atom], d1);
-      accumulate<D, Real3>::add(gradients[pose][2][atom], d2);
-      accumulate<D, Real3>::add(gradients[pose][3][atom], d3);
+      if (contributed_bridge) {
+        accumulate<D, Real>::add(energies[pose][2], e2);
+        accumulate<D, Real>::add(energies[pose][3], e3);
+        accumulate<D, Real3>::add(gradients[pose][2][atom], d2);
+        accumulate<D, Real3>::add(gradients[pose][3][atom], d3);
+      }
     };
     DeviceOps<D>::template forall<launch_t>(
         mgr, n_poses * n_ligand_polar * n_slabs, evaluate_polar);
@@ -390,10 +405,18 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   if (n_ligand_heavy > 0) {
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_heavy = [=] TMOL_DEVICE_FUNC(int work) {
-      int const slab = work % n_slabs;
-      int const site_work = work / n_slabs;
-      int const pose = site_work / n_ligand_heavy;
-      int const heavy_site = site_work % n_ligand_heavy;
+      int pose, heavy_site, slab;
+      if (D == tmol::Device::CUDA) {
+        pose = work % n_poses;
+        int const item = work / n_poses;
+        heavy_site = item / n_slabs;
+        slab = item % n_slabs;
+      } else {
+        slab = work % n_slabs;
+        int const site_work = work / n_slabs;
+        pose = site_work / n_ligand_heavy;
+        heavy_site = site_work % n_ligand_heavy;
+      }
       int const table = pose % n_tables;
       Int const atom = ligand_heavy_atoms[table][heavy_site];
       if (atom < 0) return;
@@ -418,6 +441,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
       Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
       Real3 d2 = Real3::Zero(), d3 = Real3::Zero();
+      bool contributed = false;
+      bool contributed_bridge = false;
 
       auto score_pair = [&] TMOL_DEVICE_FUNC(Int receptor_atom) {
         Real3 const R = receptor_coords[receptor_atom];
@@ -440,6 +465,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
           d_J_acc += e * delta;
         }
         if (!rec_has_w) return;
+        contributed = true;
 
         auto const rec = receptor_params[receptor_atom];
         Real const dist = math::sqrt(dist2);
@@ -486,6 +512,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
             Real overlapfrac, w_dscale;
             if (lk_bridge_overlap<Real>(
                     b_exp_sum, anglefrac, overlapfrac, w_dscale)) {
+              contributed_bridge = true;
               Real const bridge_V = overlapfrac * anglefrac;
               Real3 const d_bridge_dL =
                   (Real(2) * overlapfrac * d_angle) * diff;
@@ -548,14 +575,17 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         }
       }
 
+      if (!contributed) return;
       accumulate<D, Real>::add(energies[pose][0], e0);
       accumulate<D, Real>::add(energies[pose][1], e1);
-      accumulate<D, Real>::add(energies[pose][2], e2);
-      accumulate<D, Real>::add(energies[pose][3], e3);
       accumulate<D, Real3>::add(gradients[pose][0][atom], d0);
       accumulate<D, Real3>::add(gradients[pose][1][atom], d1);
-      accumulate<D, Real3>::add(gradients[pose][2][atom], d2);
-      accumulate<D, Real3>::add(gradients[pose][3][atom], d3);
+      if (contributed_bridge) {
+        accumulate<D, Real>::add(energies[pose][2], e2);
+        accumulate<D, Real>::add(energies[pose][3], e3);
+        accumulate<D, Real3>::add(gradients[pose][2][atom], d2);
+        accumulate<D, Real3>::add(gradients[pose][3][atom], d3);
+      }
     };
     DeviceOps<D>::template forall<launch_t>(
         mgr, n_poses * n_ligand_heavy * n_slabs, evaluate_heavy);

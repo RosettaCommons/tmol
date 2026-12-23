@@ -24,13 +24,11 @@ namespace potentials {
 // atom of one pose, with its Cartesian gradient. ``work`` indexes
 // (pose, grid atom); every work item owns its outputs.
 template <tmol::Device D, typename Real, typename Int, typename Ctx>
-TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
-    TMOL_THREAD Ctx const& ctx, int work) {
+TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
+    TMOL_THREAD Ctx const& ctx, int pose, int g) {
   using Real3 = tmol::portable::Vec<Real, 3>;
   namespace math = tmol::portable::math;
 
-  int const pose = work / ctx.n_grid_atoms;
-  int const g = work % ctx.n_grid_atoms;
   int const table = pose % int(ctx.atom_types.size(0));
   Real const voxel_spacing = ctx.voxel_spacing;
   Real const scale = Real(1) / voxel_spacing;
@@ -237,6 +235,14 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
   grad[2] =
       scale * (gz_lin + w1_rep_slope * gz_rep + stencil.penalty_gradient[2]);
   ctx.gradient[pose][atom] = grad;
+}
+
+template <tmol::Device D, typename Real, typename Int, typename Ctx>
+TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
+    TMOL_THREAD Ctx const& ctx, int work) {
+  int const pose = work / ctx.n_grid_atoms;
+  int const g = work % ctx.n_grid_atoms;
+  grid_score_atom_body_at<D, Real, Int>(ctx, pose, g);
 }
 
 }  // namespace potentials

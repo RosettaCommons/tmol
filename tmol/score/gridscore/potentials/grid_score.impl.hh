@@ -481,7 +481,13 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int>::atoms(
     LAUNCH_BOX_128;
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_grid_atoms, [=] TMOL_DEVICE_FUNC(int work) {
-          grid_score_atom_body<D, Real, Int>(ctx, work);
+          if (D == tmol::Device::CUDA) {
+            int const pose = work % n_poses;
+            int const g = work / n_poses;
+            grid_score_atom_body_at<D, Real, Int>(ctx, pose, g);
+          } else {
+            grid_score_atom_body<D, Real, Int>(ctx, work);
+          }
         });
   }
   return {energy_t, gradient_t};
@@ -604,7 +610,13 @@ auto GridScoreStorageDispatch<DeviceOps, D, Real, Storage, Int>::atoms(
   LAUNCH_BOX_128;
   DeviceOps<D>::template forall_grouped<launch_t>(
       mgr, n_poses, n_grid_atoms, [=] TMOL_DEVICE_FUNC(int work) {
-        grid_score_atom_body<D, Real, Int>(ctx, work);
+        if (D == tmol::Device::CUDA) {
+          int const pose = work % n_poses;
+          int const g = work / n_poses;
+          grid_score_atom_body_at<D, Real, Int>(ctx, pose, g);
+        } else {
+          grid_score_atom_body<D, Real, Int>(ctx, work);
+        }
       });
   return {energy_t, gradient_t};
 }
