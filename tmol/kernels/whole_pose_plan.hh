@@ -11,7 +11,11 @@
 #include <vector>
 
 #include <tmol/kernels/host_parallel.hh>
+#ifdef __CUDACC__
+#include <tmol/kernels/plan_layout.hh>
+#else
 #include <tmol/kernels/plan_nonbonded.hh>
+#endif
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
 
@@ -95,6 +99,7 @@ inline uint64_t whole_pose_plan_workspace_bytes(
       });
 }
 
+#ifndef __CUDACC__
 namespace detail {
 
 // The first task owns the already zeroed output. Each other task has a
@@ -251,6 +256,7 @@ void run_cpu_plan(
 }
 
 }  // namespace detail
+#endif
 
 template <Device D, typename Real, bool Precise>
 void execute_whole_pose_plan_typed(
@@ -423,7 +429,8 @@ void execute_whole_pose_plan_typed(
   };
 
 #ifdef __CUDACC__
-  if constexpr (D == Device::CUDA) {
+  static_assert(D == Device::CUDA, "CUDA translation unit executes CUDA plan");
+  {
     auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         acc_g_ptr, {1, deriv ? h.natoms : 0});
     PlanNonbondedCuda<Real, AccumReal> pairs{
@@ -495,8 +502,8 @@ void execute_whole_pose_plan_typed(
       if (use_hb) pairs.hbond();
       if (use_bd) run_bonded(term_mask, acc_e, grad_2d);
     }
-  } else
-#endif
+  }
+#else
   {
     build_neighbors();
     detail::run_cpu_plan(
@@ -511,6 +518,7 @@ void execute_whole_pose_plan_typed(
         deriv ? n_lk_w : 0,
         run_bonded);
   }
+#endif
 
   // Step 3: Single fused finalize kernel (energy + ref + offset + grad
   // downcast).
