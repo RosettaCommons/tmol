@@ -315,8 +315,11 @@ inline void check_cuda(cudaError_t status) {
 inline bool is_stream_capturing(cudaStream_t stream) {
   cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
   cudaError_t err = cudaStreamIsCapturing(stream, &status);
-  return err == cudaErrorStreamCaptureImplicit
-         || (err == cudaSuccess && status != cudaStreamCaptureStatusNone);
+  if (err == cudaErrorStreamCaptureImplicit) {
+    (void)cudaGetLastError();
+    return true;
+  }
+  return err == cudaSuccess && status != cudaStreamCaptureStatusNone;
 }
 
 inline void require_not_capturing(cudaStream_t stream, const char* op_name) {

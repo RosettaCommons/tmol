@@ -526,7 +526,12 @@ def _charge_models_patched() -> bool:
         return True
     rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
     if rdkit_backend is not None:
-        for attr in ("mmff94_charges", "_eem_partial_charges"):
+        for attr in (
+            "mmff94_charges",
+            "_mmff94_partial_charges",
+            "_partial_charges",
+            "_eem_partial_charges",
+        ):
             fn = getattr(rdkit_backend, attr, None)
             if (
                 getattr(fn, "__module__", None) != "tmol_core.ligand._rdkit_backend"

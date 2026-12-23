@@ -1012,6 +1012,9 @@ def _missing_cif_heavy_atom_names(
 _LIGAND_PREP_CACHE_MAXSIZE = 128
 _LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
 _LIGAND_PREP_CACHE_LOCK = threading.RLock()
+_LAST_SEEDED_COORD_GEN = 0
+_DEFAULT_PREPARE_SINGLE_LIGAND = prepare_single_ligand
+_DEFAULT_NONSTANDARD_FROM_SMILES = nonstandard_residue_info_from_smiles_via_mol2
 
 
 def _ligand_prep_cache_key(
@@ -1063,24 +1066,46 @@ def _ligand_prep_cache_key(
 
 
 def _ligand_prep_cache_allowed() -> bool:
+    global _LAST_SEEDED_COORD_GEN
+    if (
+        prepare_single_ligand is not _DEFAULT_PREPARE_SINGLE_LIGAND
+        or nonstandard_residue_info_from_smiles_via_mol2
+        is not _DEFAULT_NONSTANDARD_FROM_SMILES
+    ):
+        return False
     rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
     if rdkit_backend is not None:
-        for attr_name in (
-            "_generate_coordinates",
-            "_embed_ligand",
-            "_forcefield_minimize",
-            "mmff94_charges",
-            "_eem_partial_charges",
+        for attr_name, expected_mod in (
+            ("_generate_coordinates", "tmol_core.ligand._rdkit_backend"),
+            ("_embed_ligand", "tmol_core.ligand._conformer_generation"),
+            ("_forcefield_minimize", "tmol_core.ligand._rdkit_backend"),
+            ("_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("_mmff94_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("mmff94_charges", "tmol_core.ligand._rdkit_backend"),
+            ("_eem_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("smiles_to_charged_mol2", "tmol_core.ligand._rdkit_backend"),
+            ("_seeded_coordinates", "tmol_core.ligand._rdkit_backend"),
         ):
             fn = getattr(rdkit_backend, attr_name, None)
             if (
-                getattr(fn, "__module__", None) != "tmol_core.ligand._rdkit_backend"
+                getattr(fn, "__module__", None) != expected_mod
                 or getattr(fn, "__qualname__", None) != attr_name
             ):
                 return False
-        seeded = getattr(rdkit_backend, "_seeded_coordinates", None)
-        cache_info = getattr(seeded, "cache_info", None)
-        if cache_info is not None and cache_info().currsize == 0:
+        gen = getattr(rdkit_backend, "_SEEDED_COORDINATES_GENERATION", 0)
+        if gen != _LAST_SEEDED_COORD_GEN:
+            with _LIGAND_PREP_CACHE_LOCK:
+                if gen != _LAST_SEEDED_COORD_GEN:
+                    _LIGAND_PREP_CACHE.clear()
+                    _LAST_SEEDED_COORD_GEN = gen
+    conformer_gen = sys.modules.get("tmol_core.ligand._conformer_generation")
+    if conformer_gen is not None:
+        embed_fn = getattr(conformer_gen, "_embed_ligand", None)
+        if (
+            getattr(embed_fn, "__module__", None)
+            != "tmol_core.ligand._conformer_generation"
+            or getattr(embed_fn, "__qualname__", None) != "_embed_ligand"
+        ):
             return False
     return True
 

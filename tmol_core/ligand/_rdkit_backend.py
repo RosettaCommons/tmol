@@ -129,10 +129,31 @@ def _forcefield_minimize(mol: Chem.Mol, *, steps: int) -> None:
     ff.Minimize(maxIts=steps)
 
 
+_SEEDED_COORDINATES_GENERATION = 0
+
+
 @lru_cache(maxsize=128)
-def _seeded_coordinates(smiles: str, seed: int, conformer_execution=None) -> np.ndarray:
+def _seeded_coordinates_cached(
+    smiles: str, seed: int, conformer_execution=None
+) -> np.ndarray:
     with use_conformer_execution(conformer_execution):
         return _generate_coordinates(smiles, seed)
+
+
+def _seeded_coordinates(smiles: str, seed: int, conformer_execution=None) -> np.ndarray:
+    return _seeded_coordinates_cached(smiles, seed, conformer_execution)
+
+
+def _clear_seeded_coordinates_cache() -> None:
+    global _SEEDED_COORDINATES_GENERATION
+    _SEEDED_COORDINATES_GENERATION += 1
+    _seeded_coordinates_cached.cache_clear()
+
+
+_seeded_coordinates.cache_info = _seeded_coordinates_cached.cache_info
+_seeded_coordinates.cache_clear = _clear_seeded_coordinates_cache
+_seeded_coordinates.cache_parameters = _seeded_coordinates_cached.cache_parameters
+_seeded_coordinates.__wrapped__ = _seeded_coordinates_cached.__wrapped__
 
 
 def _generate_coordinates(
