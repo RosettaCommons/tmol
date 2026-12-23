@@ -37,7 +37,9 @@ def test_generic_error_mentions_wheel_tags():
 def test_native_boundary_gradients(torch_device):
     """Exercise strided tensors and derivative graphs through the native ABI."""
     import torch
+    from tmol._cpp_lib import _ensure_loaded
 
+    _ensure_loaded()
     coords = torch.randn(4, 4, 3, dtype=torch.double, device=torch_device)
     coords = coords[::2].requires_grad_(True)
     torsion = torch.ops.tmol_constraint.get_torsion_angle

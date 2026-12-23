@@ -169,8 +169,11 @@ class _DunbrackLookupRaw:
     dunbrack_lookup: Tuple[DunMappingParams, ...]
 
 
+from tmol_core.database.mirrored_dunbrack import _LazyMirroredLibraryMixin
+
+
 @attr.s(auto_attribs=True, slots=True, frozen=True)
-class DunbrackRotamerLibrary:
+class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
     dun_lookup: Tuple[DunMappingParams, ...]
     rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...] = ()
     semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...] = ()
