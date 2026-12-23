@@ -24,6 +24,15 @@
   typedef mgpu::                                                               \
       launch_box_t<mgpu::arch_20_cta<32, 1>, mgpu::arch_70_cta<32, 1, 1, occ>> \
           name;
+#define LAUNCH_BOX_64_OCC_AS(name, occ)                                        \
+  typedef mgpu::                                                               \
+      launch_box_t<mgpu::arch_20_cta<64, 1>, mgpu::arch_70_cta<64, 1, 1, occ>> \
+          name;
+#define LAUNCH_BOX_128_OCC_AS(name, occ)                                     \
+  typedef mgpu::launch_box_t<                                                \
+      mgpu::arch_20_cta<128, 1>,                                             \
+      mgpu::arch_70_cta<128, 1, 1, occ>>                                     \
+      name;
 #else
 // The launch shape a non-CUDA backend reports. CPU workgroups traverse their
 // lanes serially, so one lane is sufficient there; Metal runs a real
@@ -48,6 +57,12 @@ struct launch_t_cpu {
 #define LAUNCH_BOX_128 typedef launch_t_cpu<TMOL_LAUNCH_NT, 1> launch_t;
 #define LAUNCH_BOX_32_OCC_AS(name, occ) \
   typedef launch_t_cpu<TMOL_LAUNCH_NT, 1> name;
+#define LAUNCH_BOX_64_OCC_AS(name, occ) \
+  typedef launch_t_cpu<TMOL_LAUNCH_NT, 1> name;
+#define LAUNCH_BOX_128_OCC_AS(name, occ) \
+  typedef launch_t_cpu<TMOL_LAUNCH_NT, 1> name;
 #endif
 
 #define LAUNCH_BOX_32_OCC(occ) LAUNCH_BOX_32_OCC_AS(launch_t, occ)
+#define LAUNCH_BOX_64_OCC(occ) LAUNCH_BOX_64_OCC_AS(launch_t, occ)
+#define LAUNCH_BOX_128_OCC(occ) LAUNCH_BOX_128_OCC_AS(launch_t, occ)

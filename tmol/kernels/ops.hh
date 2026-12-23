@@ -99,6 +99,15 @@ struct KernelOps<Device::CPU> {
   static void foreach_workgroup(ContextManager&, int n, F f) {
     for (int i = 0; i < n; ++i) f(i);
   }
+  template <typename Launch, typename F>
+  static void foreach_warp_workgroup(ContextManager& ctx, int n, F f) {
+    foreach_workgroup<Launch>(ctx, n, f);
+  }
+  template <typename Launch, typename F>
+  static void foreach_pose_warp_workgroup(
+      ContextManager& ctx, int poses, int groups, F f) {
+    foreach_pose_workgroup<Launch>(ctx, poses, groups, f);
+  }
   template <typename F>
   static void foreach_independent_range(int n, F run) {
     // Adjacent rotamer pairs have different costs. Only independent
@@ -326,6 +335,13 @@ __global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_workgroups(F f) {
   f(blockIdx.x);
 }
 template <typename Launch, typename MathTag, typename F>
+__global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_warp_workgroups(
+    int count, F f) {
+  constexpr int warps = Launch::sm_ptx::nt / 32;
+  int const wg = blockIdx.x * warps + int(threadIdx.x >> 5);
+  if (wg < count) f(wg);
+}
+template <typename Launch, typename MathTag, typename F>
 __global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_independent(int count, F f) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < count) f(i);
@@ -508,6 +524,29 @@ struct KernelOps<Device::CUDA> {
           <<<n, Launch::sm_ptx::nt, 0, detail::tu_cuda_stream()>>>(f);
   }
   template <typename Launch, typename F>
+  static void foreach_warp_workgroup(ContextManager&, int n, F f) {
+    if (n < 0) throw std::invalid_argument("negative CUDA workgroup count");
+    if (n <= 0) return;
+    constexpr int nt = Launch::sm_ptx::nt;
+    static_assert(nt >= 32 && (nt % 32) == 0);
+    constexpr int warps = nt / 32;
+    if constexpr (warps == 1) {
+      detail::kernel_workgroups<Launch, detail::TuMathTag>
+          <<<n, nt, 0, detail::tu_cuda_stream()>>>(f);
+    } else {
+      int const ctas = (n + warps - 1) / warps;
+      detail::kernel_warp_workgroups<Launch, detail::TuMathTag>
+          <<<ctas, nt, 0, detail::tu_cuda_stream()>>>(n, f);
+    }
+  }
+  template <typename Launch, typename F>
+  static void foreach_pose_warp_workgroup(
+      ContextManager& ctx, int poses, int groups, F f) {
+    int n = score::common::checked_dispatch_product(
+        poses, groups, "CUDA workgroups");
+    foreach_warp_workgroup<Launch>(ctx, n, f);
+  }
+  template <typename Launch, typename F>
   static void foreach_independent_workgroup(ContextManager& ctx, int n, F f) {
     foreach_workgroup<Launch>(ctx, n, f);
   }
@@ -525,7 +564,8 @@ struct KernelOps<Device::CUDA> {
       T* __restrict__ src,
       int n,
       score::common::WorkgroupLane<LaneD> = {}) {
-    mgpu::mem_to_shared<N, Width>(src, threadIdx.x, n, dst, false);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    mgpu::mem_to_shared<N, Width>(src, tid, n, dst, false);
   }
   template <
       int N,
@@ -538,12 +578,14 @@ struct KernelOps<Device::CUDA> {
       const U* __restrict__ src,
       int n,
       score::common::WorkgroupLane<LaneD> = {}) {
-    for (int i = threadIdx.x; i < n; i += N) dst[i] = static_cast<T>(src[i]);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    for (int i = tid; i < n; i += N) dst[i] = static_cast<T>(src[i]);
   }
   template <int N, typename F, Device LaneD = Device::CUDA>
   __device__ static void for_each_in_workgroup(
       F f, score::common::WorkgroupLane<LaneD> = {}) {
-    f(threadIdx.x);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    f(tid);
   }
   template <
       int N,
@@ -553,11 +595,25 @@ struct KernelOps<Device::CUDA> {
       Device LaneD = Device::CUDA>
   __device__ static T reduce_in_workgroup(
       T v, Shared& s, Op op, score::common::WorkgroupLane<LaneD> = {}) {
-    return mgpu::cta_reduce_t<N, T>().reduce(threadIdx.x, v, s.reduce, N, op);
+    if constexpr (N == 32 && std::is_arithmetic_v<T>) {
+#pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        v = op(v, __shfl_down_sync(0xffffffffu, v, offset));
+      }
+      return v;
+    } else {
+      return mgpu::cta_reduce_t<N, T>().reduce(threadIdx.x, v, s.reduce, N, op);
+    }
   }
   template <Device LaneD = Device::CUDA>
   __device__ static void synchronize_workgroup(
-      score::common::WorkgroupLane<LaneD> = {}) {
+      score::common::WorkgroupLane<LaneD> lane = {}) {
+    if constexpr (LaneD == Device::CUDA) {
+      if (lane.warp_scoped) {
+        __syncwarp();
+        return;
+      }
+    }
     __syncthreads();
   }
   template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
