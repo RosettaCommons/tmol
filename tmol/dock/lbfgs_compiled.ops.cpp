@@ -121,10 +121,12 @@ Tensor greedy_diverse_mask(Tensor too_close) {
   if (contiguous.is_cuda()) {
 #ifdef WITH_CUDA
     tmol::native::CUDAGuard guard(contiguous.device());
-#endif
     return DiversityDispatch<tmol::Device::CUDA>::greedy_diverse_mask(
                mgr, TCAST(contiguous))
         .tensor;
+#else
+    TORCH_CHECK(false, "greedy_diverse_mask: CUDA support was not compiled in");
+#endif
   }
   return DiversityDispatch<tmol::Device::CPU>::greedy_diverse_mask(
              mgr, TCAST(contiguous))
