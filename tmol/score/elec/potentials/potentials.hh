@@ -34,17 +34,23 @@ def connectivity_weight(Real bonded_path_length) -> Real {
 }
 
 // Sigmoidal distance-dependent dielectric and its radial derivative.
+// Horner form `2 + ds * (2 + ds)` keeps the dielectric polynomial independent
+// of `ds * ds` in the derivative term so FMA contraction matches between
+// energy-only and energy+derivative evaluation on FMA-capable CPUs.
 def eps_deps_ddist(Real dist, Real D, Real D0, Real S) -> tuple<Real, Real> {
   Real const ds = dist * S;
-  Real const ds2 = ds * ds;
   Real const exp_term = tmol::portable::math::exp(-ds);
-  return {
-      D - Real(0.5) * (D - D0) * (Real(2) + Real(2) * ds + ds2) * exp_term,
-      Real(0.5) * (D - D0) * ds2 * S * exp_term};
+  Real const half_dd = Real(0.5) * (D - D0);
+  Real const poly = Real(2) + ds * (Real(2) + ds);
+  return {D - half_dd * poly * exp_term, half_dd * (ds * ds) * S * exp_term};
 }
 
 def eps(Real dist, Real D, Real D0, Real S) -> Real {
-  return get<0>(eps_deps_ddist(dist, D, D0, S));
+  Real const ds = dist * S;
+  Real const exp_term = tmol::portable::math::exp(-ds);
+  Real const half_dd = Real(0.5) * (D - D0);
+  Real const poly = Real(2) + ds * (Real(2) + ds);
+  return D - half_dd * poly * exp_term;
 }
 
 def deps_ddist(Real dist, Real D, Real D0, Real S) -> Real {
@@ -145,12 +151,7 @@ def elec(
         eiej * params.low_score,
         eiej * params.low_deriv);
   } else if (dist < hi_poly_start) {
-    Real const ds = dist * params.S;
-    Real const ds2 = ds * ds;
-    Real const exp_term = tmol::portable::math::exp(-ds);
-    Real const eps_elec = params.D
-                          - Real(0.5) * (params.D - params.D0)
-                                * (Real(2) + Real(2) * ds + ds2) * exp_term;
+    Real const eps_elec = eps(dist, params.D, params.D0, params.S);
     Real const inv_de = Real(1) / (dist * eps_elec);
     elecE = eiej * (Real(322.0637) * inv_de - params.cutoff_offset);
   } else {
