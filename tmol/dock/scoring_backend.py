@@ -46,6 +46,7 @@ from tmol.pose import repeat_pose_stack
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
+from tmol.score.gridscore._common import _SharedReceptorTerms
 from tmol.score.gridscore.grid import _setup_scoring_parameters
 from tmol.score.gridscore.live_hbond import (
     LiveHBondData,
@@ -1197,6 +1198,7 @@ class GridBackend(ScoringBackend):
         extra_excluded_blocks: Sequence[int] = (),
         lk_ball_grid: bool = True,
         device: str | torch.device | None = None,
+        _shared: _SharedReceptorTerms | None = None,
     ) -> GridSet:
         """Receptor grids of the box around ``ligand``, to share across ligands.
 
@@ -1218,6 +1220,7 @@ class GridBackend(ScoringBackend):
             atom_types += list(ligand_metal_atom_types(block_type, param_db.chemical))
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
+        extra_kwargs = {"_shared": _shared} if _shared is not None else {}
         return build_grid(
             pose_stack,
             tuple(sorted(set(atom_types))),
@@ -1237,6 +1240,7 @@ class GridBackend(ScoringBackend):
                 )
             ),
             device=device,
+            **extra_kwargs,
         )
 
     @classmethod
@@ -1368,6 +1372,7 @@ class GridBackend(ScoringBackend):
             else ()
         )
 
+        shared = _SharedReceptorTerms()
         if grids is None:
             grids = cls.pocket_grids(
                 reference_pose_stack,
@@ -1387,10 +1392,13 @@ class GridBackend(ScoringBackend):
                 bbox_padding=bbox_padding,
                 lk_ball_grid=lk_ball_grid,
                 score_function=score_function,
+                _shared=shared,
             )
         else:
             # Reused grids may have been built with a different palette.
-            _setup_scoring_parameters(reference_pose_stack, param_db)
+            shared.ljlk_term, shared.elec_term = _setup_scoring_parameters(
+                reference_pose_stack, param_db
+            )
         missing = (set(ligand_atom_types) | set(metal_atom_types)) - set(
             grids.atom_type_names
         )
@@ -1417,6 +1425,7 @@ class GridBackend(ScoringBackend):
             movable_atoms=grid_atom_indices,
             extra_blocks=metal_blocks,
             ligand_atom_maps=ligand_atom_maps,
+            _shared=shared,
         )
         live_ligand_intra = build_live_ligand_intra_data(
             reference_pose_stack,
@@ -1434,6 +1443,7 @@ class GridBackend(ScoringBackend):
             movable_atoms=grid_atom_indices,
             extra_blocks=metal_blocks,
             ligand_atom_maps=ligand_atom_maps,
+            _shared=shared,
         )
         return cls(
             grids,

@@ -13,6 +13,7 @@ from tmol.score._standard_terms import HBondEnergyTerm
 
 from ._common import (
     LiveData,
+    _SharedReceptorTerms,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -163,6 +164,7 @@ def build_live_hbond_data(
     movable_atoms: Sequence[int] | None = None,
     extra_blocks: tuple[int, ...] = (),
     ligand_atom_maps: dict | None = None,
+    _shared: _SharedReceptorTerms | None = None,
 ) -> LiveHBondData:
     """Build movable-atom topology and shared fixed-receptor hbond cells.
 
@@ -175,9 +177,20 @@ def build_live_hbond_data(
         pose_stack, ligand_block, sidechain_blocks, extra_blocks, movable_atoms, "hbond"
     )
     atom_map = moving.atom_map
-    term = HBondEnergyTerm(param_db, device=device)
-    term.setup_packed_block_types(pose_stack.packed_block_types)
-    donors, acceptors = _hbond_sites(pose_stack, derived_atom_indices(pose_stack))
+    if _shared is not None and _shared.hbond_term is not None:
+        term = _shared.hbond_term
+    else:
+        term = HBondEnergyTerm(param_db, device=device)
+        term.setup_packed_block_types(pose_stack.packed_block_types)
+        if _shared is not None:
+            _shared.hbond_term = term
+    if _shared is not None and _shared.derived_atoms is not None:
+        derived = _shared.derived_atoms
+    else:
+        derived = derived_atom_indices(pose_stack)
+        if _shared is not None:
+            _shared.derived_atoms = derived
+    donors, acceptors = _hbond_sites(pose_stack, derived)
     donor, hydrogen, donor_type = donors
     acceptor, base, base0, acceptor_type = acceptors
 

@@ -22,6 +22,7 @@ from tmol.score._standard_terms import (
 
 from ._common import (
     LiveData,
+    _SharedReceptorTerms,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -115,6 +116,21 @@ def _generate_reference_waters(
     inputs = _water_inputs((coords, *pose_score_inputs(pose_stack)), params, False)
     with torch.no_grad():
         return _load_bridge().water_gen(coords, inputs)
+
+
+def _rescale_reference_waters(
+    pose_stack: PoseStack,
+    reference_waters: torch.Tensor,
+    term: LKBallEnergyTerm,
+    water_distance: float,
+) -> torch.Tensor:
+    """Rescale precomputed reference waters radially from each parent atom."""
+    default_distance = float(term._lk_ball_water_gen_global_params.to(torch.float64)[0, 0])
+    scale = water_distance / default_distance
+    coords = pose_stack.coords.reshape(-1, 3).to(
+        device=reference_waters.device, dtype=torch.float64
+    )
+    return coords[:, None, :] + scale * (reference_waters - coords[:, None, :])
 
 
 def _ligand_water_topology(
@@ -259,6 +275,7 @@ def build_live_lk_ball_data(
     movable_atoms: Sequence[int] | None = None,
     extra_blocks: tuple[int, ...] = (),
     ligand_atom_maps: dict | None = None,
+    _shared: _SharedReceptorTerms | None = None,
 ) -> LiveLKBallData:
     """Build movable water topology and one fixed-receptor cell structure.
 
@@ -275,11 +292,26 @@ def build_live_lk_ball_data(
         movable_atoms,
         "LK-ball",
     )
-    term = LKBallEnergyTerm(param_db, device=device)
-    term.setup_packed_block_types(pose_stack.packed_block_types)
+    if _shared is not None and _shared.lk_ball_term is not None:
+        term = _shared.lk_ball_term
+    else:
+        term = LKBallEnergyTerm(param_db, device=device)
+        term.setup_packed_block_types(pose_stack.packed_block_types)
+        if _shared is not None:
+            _shared.lk_ball_term = term
     type_params = _pack_type_params(term)
-    reference_waters = _generate_reference_waters(pose_stack, term)
-    derived = derived_atom_indices(pose_stack)
+    if _shared is not None and _shared.reference_waters is not None:
+        reference_waters = _shared.reference_waters
+    else:
+        reference_waters = _generate_reference_waters(pose_stack, term)
+        if _shared is not None:
+            _shared.reference_waters = reference_waters
+    if _shared is not None and _shared.derived_atoms is not None:
+        derived = _shared.derived_atoms
+    else:
+        derived = derived_atom_indices(pose_stack)
+        if _shared is not None:
+            _shared.derived_atoms = derived
     pbt = pose_stack.packed_block_types
     is_hydrogen = pbt.hbpbt_params.is_hydrogen.to(torch.bool)
 

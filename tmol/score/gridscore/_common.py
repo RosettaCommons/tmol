@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from functools import partial
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import torch
 
@@ -173,3 +173,15 @@ def derived_atom_indices(pose_stack) -> torch.Tensor:
     return _hbond_base_indices(
         pose_stack, pose_stack.packed_block_types.hbpbt_params
     ).long()
+
+
+@dataclass
+class _SharedReceptorTerms:
+    """Per-build cache sharing receptor terms and geometry across grid and live data."""
+
+    ljlk_term: Any = None
+    elec_term: Any = None
+    hbond_term: Any = None
+    lk_ball_term: Any = None
+    derived_atoms: torch.Tensor | None = None
+    reference_waters: torch.Tensor | None = None

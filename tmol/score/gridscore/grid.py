@@ -30,8 +30,8 @@ from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEne
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
-from ._common import build_cell_list, cell_grid
-from .live_lk_ball import _generate_reference_waters
+from ._common import _SharedReceptorTerms, build_cell_list, cell_grid
+from .live_lk_ball import _generate_reference_waters, _rescale_reference_waters
 
 DEFAULT_VOXEL_SPACING = 0.25
 DEFAULT_BBOX_PADDING = 4.0
@@ -51,20 +51,62 @@ def ixform_rep(transformed_rep: torch.Tensor) -> torch.Tensor:
     return torch.pow(transformed_rep, -4) - 1
 
 
-def _mirror_spline_inverse(n: int) -> torch.Tensor:
-    """Inverse of the cubic B-spline interpolation matrix with mirror boundaries.
+_THOMAS_MIRROR_FACTORS: dict[
+    tuple[int, torch.device], tuple[torch.Tensor, tuple[float, ...], tuple[float, ...]]
+] = {}
 
-    Row ``k`` is ``(c[k-1] + 4 c[k] + c[k+1]) / 6`` with ``c[-1] = c[1]`` and
-    ``c[n] = c[n-2]`` (Rosetta's mirror boundary).
+
+def _thomas_mirror_factors(
+    n: int, device: torch.device
+) -> tuple[torch.Tensor, tuple[float, ...], tuple[float, ...]]:
+    """Precompute O(n) Thomas LU factors for mirror-boundary cubic B-splines.
+
+    Solves ``T c = 6 v`` where row ``k`` of ``T`` is ``[1, 4, 1]`` for interior
+    nodes, ``[4, 2]`` at ``k = 0``, and ``[2, 4]`` at ``k = n - 1`` (Rosetta's
+    mirror boundary ``c[-1] = c[1]``, ``c[n] = c[n-2]``).
     """
-    matrix = torch.zeros((n, n), dtype=torch.float64)
-    index = torch.arange(n)
-    matrix[index, index] = 4.0 / 6.0
-    matrix[index[:-1], index[:-1] + 1] = 1.0 / 6.0
-    matrix[index[1:], index[1:] - 1] = 1.0 / 6.0
-    matrix[0, 1] *= 2
-    matrix[-1, -2] *= 2
-    return torch.linalg.inv(matrix)
+    key = (n, device)
+    cached = _THOMAS_MIRROR_FACTORS.get(key)
+    if cached is not None:
+        return cached
+    c_prime = [0.0] * n
+    w = [0.0] * n
+    s = [0.0] * n
+    s[0] = 1.5
+    c_prime[0] = 0.5
+    for k in range(1, n):
+        lk = 2.0 if k == n - 1 else 1.0
+        uk = 0.0 if k == n - 1 else 1.0
+        inv_d = 1.0 / (4.0 - lk * c_prime[k - 1])
+        s[k] = 6.0 * inv_d
+        w[k] = lk * inv_d
+        c_prime[k] = uk * inv_d
+    result = (
+        torch.tensor(s, dtype=torch.float64, device=device),
+        tuple(w),
+        tuple(c_prime),
+    )
+    _THOMAS_MIRROR_FACTORS[key] = result
+    return result
+
+
+def _thomas_bspline_inplace(coefficients: torch.Tensor) -> torch.Tensor:
+    """Apply separable O(N) mirror-boundary Thomas solve in-place on float64."""
+    ndim = coefficients.ndim
+    for axis in (ndim - 3, ndim - 2, ndim - 1):
+        n = coefficients.shape[axis]
+        if n <= 1:
+            continue
+        s, w, c_prime = _thomas_mirror_factors(n, coefficients.device)
+        shape = [1] * ndim
+        shape[axis] = n
+        coefficients.mul_(s.view(shape))
+        slices = coefficients.unbind(axis)
+        for k in range(1, n):
+            slices[k].add_(slices[k - 1], alpha=-w[k])
+        for k in range(n - 2, -1, -1):
+            slices[k].add_(slices[k + 1], alpha=-c_prime[k])
+    return coefficients
 
 
 def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
@@ -72,31 +114,20 @@ def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
 
     The final three tensor axes are the spatial ``(x, y, z)`` axes. Leading
     axes, such as the grid atom-type axis, index independent grids. Runs on the
-    device of ``values`` (float64 internally, cast back) as three batched
-    matrix products, and does not preserve autograd.
+    device of ``values`` (float64 internally, cast back) via an exact O(N)
+    separable tridiagonal Thomas solver, and does not preserve autograd.
     """
-    return _spline_coefficients(values, {})
+    return _spline_coefficients(values)
 
 
-def _spline_coefficients(
-    values: torch.Tensor, inverses: dict[tuple[int, torch.device], torch.Tensor]
-) -> torch.Tensor:
+def _spline_coefficients(values: torch.Tensor) -> torch.Tensor:
     if values.ndim < 3:
         raise ValueError("grid values must have at least three dimensions")
     if any(size <= 0 for size in values.shape[-3:]):
         raise ValueError("spatial grid dimensions must be positive")
 
-    coefficients = values.detach().to(torch.float64)
-    for axis in range(coefficients.ndim - 3, coefficients.ndim):
-        n = coefficients.shape[axis]
-        if n > 1:
-            key = (n, values.device)
-            if key not in inverses:
-                inverses[key] = _mirror_spline_inverse(n).to(values.device)
-            inverse = inverses[key]
-            coefficients = (coefficients.movedim(axis, -1) @ inverse.T).movedim(
-                -1, axis
-            )
+    coefficients = values.detach().to(dtype=torch.float64, copy=True)
+    _thomas_bspline_inplace(coefficients)
     return coefficients.contiguous().to(values.dtype)
 
 
@@ -186,21 +217,6 @@ class GridSet:
         if self.atom_type_indices.shape != (len(self.atom_type_names),):
             raise ValueError("atom_type_indices must have one entry per grid type")
 
-        inverses = {}
-
-        def check_coefficients(grid_name: str, coefficient_name: str) -> None:
-            grid = getattr(self, grid_name)
-            coefficients = getattr(self, coefficient_name)
-            if coefficients is None:
-                coefficients = _spline_coefficients(grid, inverses)
-                object.__setattr__(self, coefficient_name, coefficients)
-            # Only the coefficients are interpolated, so they may sit on
-            # another device than the values they were fitted to.
-            if coefficients.shape != grid.shape:
-                raise ValueError(f"{coefficient_name} must match {grid_name} shape")
-
-        for name in ("fa_atr", "fa_rep", "fa_sol", "fa_elec"):
-            check_coefficients(name, f"{name}_coeffs")
         lk_fields = (
             ("lk_ball", "lk_ball_coeffs"),
             ("lk_ball_water", "lk_ball_water_coeffs"),
@@ -209,13 +225,64 @@ class GridSet:
         lk_present = [getattr(self, name) is not None for name, _ in lk_fields]
         if any(lk_present) and not all(lk_present):
             raise ValueError("all three LK-ball grid families must be present together")
+
+        all_fields = [
+            ("fa_atr", "fa_atr_coeffs"),
+            ("fa_rep", "fa_rep_coeffs"),
+            ("fa_sol", "fa_sol_coeffs"),
+            ("fa_elec", "fa_elec_coeffs"),
+        ]
         for grid_name, coefficient_name in lk_fields:
             grid = getattr(self, grid_name)
             if grid is None:
                 if getattr(self, coefficient_name) is not None:
                     raise ValueError(f"{coefficient_name} requires {grid_name}")
                 continue
-            check_coefficients(grid_name, coefficient_name)
+            all_fields.append((grid_name, coefficient_name))
+
+        # Batch missing coefficient solves across grids sharing device, dtype,
+        # and spatial dimensions so the separable Thomas pass launches once.
+        pending: dict[
+            tuple[torch.device, torch.dtype, tuple[int, int, int]],
+            list[tuple[str, torch.Tensor]],
+        ] = {}
+        for grid_name, coefficient_name in all_fields:
+            grid = getattr(self, grid_name)
+            coefficients = getattr(self, coefficient_name)
+            if coefficients is not None:
+                # Only the coefficients are interpolated, so they may sit on
+                # another device than the values they were fitted to.
+                if coefficients.shape != grid.shape:
+                    raise ValueError(f"{coefficient_name} must match {grid_name} shape")
+                continue
+            if grid.ndim < 3:
+                raise ValueError("grid values must have at least three dimensions")
+            if any(size <= 0 for size in grid.shape[-3:]):
+                raise ValueError("spatial grid dimensions must be positive")
+            key = (grid.device, grid.dtype, tuple(grid.shape[-3:]))
+            if key not in pending:
+                pending[key] = []
+            pending[key].append((coefficient_name, grid))
+
+        for (_device, dtype, spatial), items in pending.items():
+            if len(items) == 1:
+                coefficient_name, grid = items[0]
+                object.__setattr__(self, coefficient_name, _spline_coefficients(grid))
+                continue
+            chunks = [
+                grid.detach().to(dtype=torch.float64).reshape(-1, *spatial)
+                for _, grid in items
+            ]
+            sizes = [chunk.shape[0] for chunk in chunks]
+            batched = torch.cat(chunks, dim=0)
+            _thomas_bspline_inplace(batched)
+            batched = batched.to(dtype)
+            for (coefficient_name, grid), coeff in zip(
+                items, torch.split(batched, sizes, dim=0), strict=True
+            ):
+                object.__setattr__(
+                    self, coefficient_name, coeff.reshape(grid.shape).contiguous()
+                )
 
     @property
     def atom_type_to_grid(self) -> dict[str, int]:
@@ -603,6 +670,7 @@ def build_grid(
     excluded_receptor_blocks: tuple[int, ...] = (),
     build_lk_ball: bool = False,
     device: str | torch.device | None = None,
+    _shared: _SharedReceptorTerms | None = None,
 ) -> GridSet:
     """Build beta16 all-atom grids and optional Rosetta-style LK-ball grids.
 
@@ -624,7 +692,17 @@ def build_grid(
     if not atom_type_names:
         raise ValueError("at least one probe atom type is required")
 
-    ljlk_term, elec_term = _setup_scoring_parameters(pose_stack, param_db)
+    if (
+        _shared is not None
+        and _shared.ljlk_term is not None
+        and _shared.elec_term is not None
+    ):
+        ljlk_term, elec_term = _shared.ljlk_term, _shared.elec_term
+    else:
+        ljlk_term, elec_term = _setup_scoring_parameters(pose_stack, param_db)
+        if _shared is not None:
+            _shared.ljlk_term = ljlk_term
+            _shared.elec_term = elec_term
     # Type parameter rows follow the scoring database's atom type order.
     type_rows = {atom.name: i for i, atom in enumerate(param_db.chemical.atom_types)}
     unknown = [name for name in atom_type_names if name not in type_rows]
@@ -636,17 +714,32 @@ def build_grid(
 
     reference_waters = lk_ball_weights = None
     if build_lk_ball:
-        lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
-        lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
-        reference_waters = _generate_reference_waters(
-            pose_stack,
-            lk_ball_term,
-            water_distance=GRID_LK_BALL_WATER_DISTANCE,
-        )
-        if score_function is None:
-            score_function = beta2016_score_function(
-                device=torch.device("cpu"), param_db=param_db
+        if _shared is not None and _shared.lk_ball_term is not None:
+            lk_ball_term = _shared.lk_ball_term
+        else:
+            lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
+            lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
+            if _shared is not None:
+                _shared.lk_ball_term = lk_ball_term
+        if _shared is not None:
+            if _shared.reference_waters is None:
+                _shared.reference_waters = _generate_reference_waters(
+                    pose_stack, lk_ball_term
+                )
+            reference_waters = _rescale_reference_waters(
+                pose_stack,
+                _shared.reference_waters,
+                lk_ball_term,
+                GRID_LK_BALL_WATER_DISTANCE,
             )
+        else:
+            reference_waters = _generate_reference_waters(
+                pose_stack,
+                lk_ball_term,
+                water_distance=GRID_LK_BALL_WATER_DISTANCE,
+            )
+        if score_function is None:
+            score_function = beta2016_score_function(device=torch.device("cpu"))
         lk_ball_weights = torch.stack(
             [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
         ).to(dtype=torch.float64, device="cpu")
