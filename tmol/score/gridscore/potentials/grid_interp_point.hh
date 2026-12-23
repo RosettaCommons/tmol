@@ -10,10 +10,101 @@
 
 #include <tmol/score/common/diamond_macros.hh>
 
+#if defined(__CUDA_ARCH__)
+#include <cuda_fp16.h>
+#elif !defined(__METAL_VERSION__)
+#include <cstdint>
+#include <cstring>
+#endif
+
 namespace tmol {
 namespace score {
 namespace gridscore {
 namespace potentials {
+
+#if !defined(__METAL_VERSION__)
+struct GridHalf {
+  uint16_t bits;
+};
+
+struct GridBFloat16 {
+  uint16_t bits;
+};
+
+struct GridFP8E4M3 {
+  uint8_t bits;
+};
+
+namespace detail {
+
+TMOL_HOST_DEVICE_FUNC float grid_bits_to_float(uint32_t u) {
+#if defined(__CUDA_ARCH__)
+  return __uint_as_float(u);
+#else
+  float f;
+  std::memcpy(&f, &u, sizeof(f));
+  return f;
+#endif
+}
+
+TMOL_HOST_DEVICE_FUNC float half_bits_to_float(uint16_t h) {
+#if defined(__CUDA_ARCH__)
+  return __half2float(__ushort_as_half(h));
+#else
+  uint32_t const sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+  uint32_t const exp = (h >> 10) & 0x1Fu;
+  uint32_t const mant = h & 0x03FFu;
+  if (exp == 0u) {
+    if (mant == 0u) return grid_bits_to_float(sign);
+    float const val = static_cast<float>(mant) * (1.0f / 16777216.0f);
+    return (h & 0x8000u) ? -val : val;
+  }
+  if (exp == 31u) {
+    return grid_bits_to_float(sign | 0x7F800000u | (mant << 13));
+  }
+  return grid_bits_to_float(sign | ((exp + 112u) << 23) | (mant << 13));
+#endif
+}
+
+TMOL_HOST_DEVICE_FUNC float bf16_bits_to_float(uint16_t b) {
+  return grid_bits_to_float(static_cast<uint32_t>(b) << 16);
+}
+
+// OCP FP8 E4M3FN (matches torch.float8_e4m3fn) -> IEEE float32 (branchless).
+TMOL_HOST_DEVICE_FUNC float fp8_e4m3_bits_to_float(uint8_t b) {
+  uint32_t const sign = static_cast<uint32_t>(b & 0x80u) << 24;
+  uint32_t const em = static_cast<uint32_t>(b & 0x7Fu);
+  uint32_t const normal_bits = sign | ((em + (120u << 3)) << 20);
+  uint32_t const norm_or_nan = (em == 0x7Fu) ? 0x7FC00000u : normal_bits;
+  float const sub =
+      grid_bits_to_float(sign | 0x3B000000u) * static_cast<float>(em);
+  return (em >= 0x08u) ? grid_bits_to_float(norm_or_nan) : sub;
+}
+
+}  // namespace detail
+#endif
+
+template <typename Real, typename Storage>
+TMOL_HOST_DEVICE_FUNC Real load_grid_coeff(Storage v) {
+  return static_cast<Real>(v);
+}
+
+#if !defined(__METAL_VERSION__)
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real load_grid_coeff(GridHalf v) {
+  return static_cast<Real>(detail::half_bits_to_float(v.bits));
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real load_grid_coeff(GridBFloat16 v) {
+  return static_cast<Real>(detail::bf16_bits_to_float(v.bits));
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real load_grid_coeff(GridFP8E4M3 v) {
+  return static_cast<Real>(detail::fp8_e4m3_bits_to_float(v.bits));
+}
+#endif
 
 template <typename Int>
 TMOL_HOST_DEVICE_FUNC Int mirror_grid_index(Int index, Int size) {
@@ -160,10 +251,10 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
 #endif
     for (int j = 0; j < 4; ++j) {
       auto const row = slice[select4(j, iy0, iy1, iy2, iy3)];
-      Real const c0 = static_cast<Real>(row[iz0]);
-      Real const c1 = static_cast<Real>(row[iz1]);
-      Real const c2 = static_cast<Real>(row[iz2]);
-      Real const c3 = static_cast<Real>(row[iz3]);
+      Real const c0 = load_grid_coeff<Real>(row[iz0]);
+      Real const c1 = load_grid_coeff<Real>(row[iz1]);
+      Real const c2 = load_grid_coeff<Real>(row[iz2]);
+      Real const c3 = load_grid_coeff<Real>(row[iz3]);
       Real const cz = wz0 * c0 + wz1 * c1 + wz2 * c2 + wz3 * c3;
       Real const dz_ij = dwz0 * c0 + dwz1 * c1 + dwz2 * c2 + dwz3 * c3;
       Real const wy_j = select4(j, wy0, wy1, wy2, wy3);

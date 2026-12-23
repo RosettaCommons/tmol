@@ -194,11 +194,194 @@ std::vector<Tensor> build_grid(
   return {atr, rep, sol, elec_grid};
 }
 
+namespace {
+
+template <typename Storage, tmol::Device Dev>
+TView<Storage, 4, Dev> view_grid_storage_4d(Tensor const& t) {
+  TORCH_CHECK(t.dim() == 4, "grid coefficient tensor must be 4D");
+  TORCH_CHECK(t.is_contiguous(), "grid coefficient tensor must be contiguous");
+  TORCH_CHECK(
+      Dev == t.device().type(), "grid coefficient tensor device mismatch");
+  if constexpr (std::is_same_v<Storage, float>) {
+    TORCH_CHECK(
+        t.scalar_type() == tmol::native::ScalarType::Float,
+        "expected float32 grid tensor");
+  } else if constexpr (std::is_same_v<Storage, GridHalf>) {
+    TORCH_CHECK(
+        t.scalar_type() == tmol::native::ScalarType::Half,
+        "expected float16 grid tensor");
+  } else if constexpr (std::is_same_v<Storage, GridBFloat16>) {
+    TORCH_CHECK(
+        t.scalar_type() == tmol::native::ScalarType::BFloat16,
+        "expected bfloat16 grid tensor");
+  } else if constexpr (std::is_same_v<Storage, GridFP8E4M3>) {
+    TORCH_CHECK(
+        t.scalar_type() == tmol::native::ScalarType::Float8_e4m3fn,
+        "expected float8_e4m3fn grid tensor");
+  }
+  int64_t sizes[4] = {t.size(0), t.size(1), t.size(2), t.size(3)};
+  int64_t strides[4] = {t.stride(0), t.stride(1), t.stride(2), t.stride(3)};
+  return TView<Storage, 4, Dev>(
+      reinterpret_cast<Storage*>(t.data_ptr()), sizes, strides);
+}
+
+template <tmol::Device Dev>
+TView<float, 1, Dev> view_optional_scale_1d(Tensor const& t) {
+  if (!t.defined() || t.numel() == 0) return TView<float, 1, Dev>();
+  TORCH_CHECK(
+      t.dim() == 1 && t.is_contiguous()
+          && t.scalar_type() == tmol::native::ScalarType::Float
+          && Dev == t.device().type(),
+      "grid scale tensor must be contiguous 1D float32 on the compute device");
+  int64_t sizes[1] = {t.size(0)};
+  int64_t strides[1] = {t.stride(0)};
+  return TView<float, 1, Dev>(
+      reinterpret_cast<float*>(t.data_ptr()), sizes, strides);
+}
+
+inline bool is_low_precision_grid_dtype(tmol::native::ScalarType st) {
+  return st == tmol::native::ScalarType::Half
+         || st == tmol::native::ScalarType::BFloat16
+         || st == tmol::native::ScalarType::Float8_e4m3fn;
+}
+
+template <typename T>
+struct StorageTag {};
+
+template <tmol::Device Dev>
+struct DeviceTag {};
+
+template <typename Fn>
+void dispatch_grid_storage(tmol::native::ScalarType st, Fn&& fn) {
+  switch (st) {
+    case tmol::native::ScalarType::Float:
+      fn(StorageTag<float>{});
+      break;
+    case tmol::native::ScalarType::Half:
+      fn(StorageTag<GridHalf>{});
+      break;
+    case tmol::native::ScalarType::BFloat16:
+      fn(StorageTag<GridBFloat16>{});
+      break;
+    case tmol::native::ScalarType::Float8_e4m3fn:
+      fn(StorageTag<GridFP8E4M3>{});
+      break;
+    default:
+      TORCH_CHECK(
+          false,
+          "unsupported grid coefficient dtype (expected float32, float16, "
+          "bfloat16, or float8_e4m3fn)");
+  }
+}
+
+template <typename Fn>
+void dispatch_cpu_cuda_device(tmol::native::DeviceType dt, Fn&& fn) {
+  if (dt == tmol::native::kCPU) {
+    fn(DeviceTag<tmol::Device::CPU>{});
+  } else if (dt == tmol::native::kCUDA) {
+#ifdef WITH_CUDA
+    fn(DeviceTag<tmol::Device::CUDA>{});
+#else
+    TORCH_CHECK(false, "CUDA backend not enabled");
+#endif
+  } else {
+    TORCH_CHECK(
+        false, "low-precision grid storage is supported on CPU and CUDA");
+  }
+}
+
+}  // namespace
+
+std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives_scaled(
+    Tensor coefficients,
+    Tensor scales,
+    Tensor indices,
+    Tensor grid_indices,
+    double out_of_bounds_penalty) {
+  TORCH_CHECK(
+      coefficients.dim() == 4,
+      "coefficients must have shape [n_grids, nx, ny, nz]");
+  TORCH_CHECK(
+      indices.dim() == 2 && indices.size(1) == 3,
+      "indices must have shape [n_points, 3]");
+  TORCH_CHECK(
+      grid_indices.dim() == 1 && grid_indices.size(0) == indices.size(0),
+      "grid_indices must have shape [n_points]");
+  TORCH_CHECK(
+      coefficients.is_contiguous() && indices.is_contiguous()
+          && grid_indices.is_contiguous(),
+      "interpolation inputs must be contiguous");
+  TORCH_CHECK(
+      indices.scalar_type() == tmol::native::ScalarType::Float,
+      "scaled/low-precision grid interpolation requires float32 indices");
+  TORCH_CHECK(
+      grid_indices.scalar_type() == tmol::native::ScalarType::Long,
+      "grid_indices must be int64");
+  TORCH_CHECK(
+      coefficients.device() == indices.device()
+          && coefficients.device() == grid_indices.device(),
+      "interpolation inputs must be on the same device");
+  TORCH_CHECK(
+      coefficients.size(0) > 0 && coefficients.size(1) > 0
+          && coefficients.size(2) > 0 && coefficients.size(3) > 0,
+      "coefficient dimensions must be positive");
+  TORCH_CHECK(
+      indices.size(0) <= std::numeric_limits<int>::max(),
+      "too many interpolation points");
+  TORCH_CHECK(
+      std::isfinite(out_of_bounds_penalty) && out_of_bounds_penalty >= 0.0,
+      "out_of_bounds_penalty must be finite and nonnegative");
+
+  Tensor values, derivatives, penalties, penalty_derivatives;
+  dispatch_cpu_cuda_device(indices.device().type(), [&](auto dev_tag) {
+    constexpr tmol::Device Dev =
+        std::is_same_v<decltype(dev_tag), DeviceTag<tmol::Device::CPU>>
+            ? tmol::Device::CPU
+            : tmol::Device::CUDA;
+    dispatch_grid_storage(coefficients.scalar_type(), [&](auto storage_tag) {
+      using S = typename std::conditional_t<
+          std::is_same_v<decltype(storage_tag), StorageTag<float>>,
+          float,
+          std::conditional_t<
+              std::is_same_v<decltype(storage_tag), StorageTag<GridHalf>>,
+              GridHalf,
+              std::conditional_t<
+                  std::is_same_v<
+                      decltype(storage_tag),
+                      StorageTag<GridBFloat16>>,
+                  GridBFloat16,
+                  GridFP8E4M3>>>;
+      auto result = GridInterpStorageDispatch<
+          common::DeviceOperations,
+          Dev,
+          float,
+          S,
+          int64_t>::
+          forward_with_derivatives(
+              interpolation_context,
+              view_grid_storage_4d<S, Dev>(coefficients),
+              view_optional_scale_1d<Dev>(scales),
+              view_tensor<Vec<float, 3>, 1, Dev>(indices),
+              view_tensor<int64_t, 1, Dev>(grid_indices),
+              float(out_of_bounds_penalty));
+      values = std::get<0>(result).tensor;
+      derivatives = std::get<1>(result).tensor;
+      penalties = std::get<2>(result).tensor;
+      penalty_derivatives = std::get<3>(result).tensor;
+    });
+  });
+  return std::make_tuple(values, derivatives, penalties, penalty_derivatives);
+}
+
 std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives(
     Tensor coefficients,
     Tensor indices,
     Tensor grid_indices,
     double out_of_bounds_penalty) {
+  if (is_low_precision_grid_dtype(coefficients.scalar_type())) {
+    return interpolate_with_derivatives_scaled(
+        coefficients, Tensor(), indices, grid_indices, out_of_bounds_penalty);
+  }
   TORCH_CHECK(
       coefficients.dim() == 4,
       "coefficients must have shape [n_grids, nx, ny, nz]");
@@ -545,6 +728,94 @@ std::tuple<Tensor, Tensor> live_lk_ball(
   return std::make_tuple(energies, gradients);
 }
 
+std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
+    Tensor coords,
+    Tensor grid_atoms,
+    Tensor atom_types,
+    Tensor charges,
+    Tensor atr,
+    Tensor rep,
+    Tensor sol,
+    Tensor elec,
+    Tensor lk_ball,
+    Tensor atr_scale,
+    Tensor rep_scale,
+    Tensor sol_scale,
+    Tensor elec_scale,
+    Tensor lk_ball_scale,
+    Tensor origin,
+    double voxel_spacing,
+    Tensor weights,
+    double out_of_bounds_penalty) {
+  TORCH_CHECK(
+      coords.scalar_type() == tmol::native::ScalarType::Float,
+      "scaled/low-precision grid_score_atoms requires float32 coords");
+  TORCH_CHECK(
+      atom_types.dim() == 2 && charges.dim() == 2
+          && atom_types.size(0) == charges.size(0)
+          && atom_types.size(1) == grid_atoms.size(0)
+          && charges.size(1) == grid_atoms.size(0),
+      "atom_types and charges must have shape [table pose, grid atom]");
+  TORCH_CHECK(
+      atom_types.size(0) > 0 && coords.size(0) % atom_types.size(0) == 0,
+      "grid atom tables need one row per pool pose, dividing the batch");
+  auto const st = atr.scalar_type();
+  TORCH_CHECK(
+      rep.scalar_type() == st && sol.scalar_type() == st
+          && elec.scalar_type() == st && lk_ball.scalar_type() == st,
+      "all coefficient grids must share the same storage dtype");
+  Tensor energy, gradient;
+  dispatch_cpu_cuda_device(coords.device().type(), [&](auto dev_tag) {
+    constexpr tmol::Device Dev =
+        std::is_same_v<decltype(dev_tag), DeviceTag<tmol::Device::CPU>>
+            ? tmol::Device::CPU
+            : tmol::Device::CUDA;
+    dispatch_grid_storage(st, [&](auto storage_tag) {
+      using S = typename std::conditional_t<
+          std::is_same_v<decltype(storage_tag), StorageTag<float>>,
+          float,
+          std::conditional_t<
+              std::is_same_v<decltype(storage_tag), StorageTag<GridHalf>>,
+              GridHalf,
+              std::conditional_t<
+                  std::is_same_v<
+                      decltype(storage_tag),
+                      StorageTag<GridBFloat16>>,
+                  GridBFloat16,
+                  GridFP8E4M3>>>;
+      auto result = GridScoreStorageDispatch<
+          common::DeviceOperations,
+          Dev,
+          float,
+          S,
+          int64_t>::
+          atoms(
+              interpolation_context,
+              view_tensor<GridVec<float, 3>, 2, Dev>(coords),
+              view_tensor<int64_t, 1, Dev>(grid_atoms),
+              view_tensor<int64_t, 2, Dev>(atom_types),
+              view_tensor<float, 2, Dev>(charges),
+              view_grid_storage_4d<S, Dev>(atr),
+              view_grid_storage_4d<S, Dev>(rep),
+              view_grid_storage_4d<S, Dev>(sol),
+              view_grid_storage_4d<S, Dev>(elec),
+              view_grid_storage_4d<S, Dev>(lk_ball),
+              view_optional_scale_1d<Dev>(atr_scale),
+              view_optional_scale_1d<Dev>(rep_scale),
+              view_optional_scale_1d<Dev>(sol_scale),
+              view_optional_scale_1d<Dev>(elec_scale),
+              view_optional_scale_1d<Dev>(lk_ball_scale),
+              view_tensor<float, 1, Dev>(origin),
+              float(voxel_spacing),
+              view_tensor<float, 1, Dev>(weights),
+              float(out_of_bounds_penalty));
+      energy = std::get<0>(result).tensor;
+      gradient = std::get<1>(result).tensor;
+    });
+  });
+  return {energy, gradient};
+}
+
 std::tuple<Tensor, Tensor> grid_score_atoms(
     Tensor coords,
     Tensor grid_atoms,
@@ -559,6 +830,27 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
     double voxel_spacing,
     Tensor weights,
     double out_of_bounds_penalty) {
+  if (is_low_precision_grid_dtype(atr.scalar_type())) {
+    return grid_score_atoms_scaled(
+        coords,
+        grid_atoms,
+        atom_types,
+        charges,
+        atr,
+        rep,
+        sol,
+        elec,
+        lk_ball,
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        origin,
+        voxel_spacing,
+        weights,
+        out_of_bounds_penalty);
+  }
   TORCH_CHECK(
       atom_types.dim() == 2 && charges.dim() == 2
           && atom_types.size(0) == charges.size(0)
@@ -596,6 +888,99 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
   return {energy, gradient};
 }
 
+Tensor grid_score_waters_scaled(
+    Tensor coords,
+    Tensor polar_atoms,
+    Tensor water_kinds,
+    Tensor water_atoms,
+    Tensor water_params,
+    Tensor water_is_ring,
+    Tensor polar_types,
+    Tensor water_grid,
+    Tensor bridge_grid,
+    Tensor water_scale,
+    Tensor bridge_scale,
+    Tensor origin,
+    double voxel_spacing,
+    double water_distance,
+    double fade,
+    bool bridge_enabled,
+    Tensor energy,
+    Tensor gradient) {
+  TORCH_CHECK(
+      coords.scalar_type() == tmol::native::ScalarType::Float,
+      "scaled/low-precision grid_score_waters requires float32 coords");
+  int64_t const n_tables = water_kinds.size(0);
+  int64_t const n_polar = polar_atoms.dim() == 2 ? polar_atoms.size(1) : -1;
+  TORCH_CHECK(
+      polar_atoms.dim() == 2 && polar_types.dim() == 2 && water_kinds.dim() == 3
+          && water_atoms.dim() == 4 && water_params.dim() == 4
+          && water_is_ring.dim() == 3,
+      "grid LK-ball water tables must carry a leading table-pose axis");
+  TORCH_CHECK(
+      polar_atoms.size(0) == n_tables && polar_types.size(0) == n_tables
+          && water_atoms.size(0) == n_tables && water_params.size(0) == n_tables
+          && water_is_ring.size(0) == n_tables && polar_types.size(1) == n_polar
+          && water_kinds.size(1) == n_polar && water_atoms.size(1) == n_polar
+          && water_params.size(1) == n_polar
+          && water_is_ring.size(1) == n_polar,
+      "grid LK-ball water tables have inconsistent shapes");
+  TORCH_CHECK(
+      n_tables > 0 && coords.size(0) % n_tables == 0,
+      "grid LK-ball tables need one row per pool pose, dividing the batch");
+  auto const st = water_grid.scalar_type();
+  TORCH_CHECK(
+      bridge_grid.scalar_type() == st,
+      "water_grid and bridge_grid must share the same storage dtype");
+  dispatch_cpu_cuda_device(coords.device().type(), [&](auto dev_tag) {
+    constexpr tmol::Device Dev =
+        std::is_same_v<decltype(dev_tag), DeviceTag<tmol::Device::CPU>>
+            ? tmol::Device::CPU
+            : tmol::Device::CUDA;
+    dispatch_grid_storage(st, [&](auto storage_tag) {
+      using S = typename std::conditional_t<
+          std::is_same_v<decltype(storage_tag), StorageTag<float>>,
+          float,
+          std::conditional_t<
+              std::is_same_v<decltype(storage_tag), StorageTag<GridHalf>>,
+              GridHalf,
+              std::conditional_t<
+                  std::is_same_v<
+                      decltype(storage_tag),
+                      StorageTag<GridBFloat16>>,
+                  GridBFloat16,
+                  GridFP8E4M3>>>;
+      GridScoreStorageDispatch<
+          common::DeviceOperations,
+          Dev,
+          float,
+          S,
+          int64_t>::
+          waters(
+              interpolation_context,
+              view_tensor<GridVec<float, 3>, 2, Dev>(coords),
+              view_tensor<int64_t, 2, Dev>(polar_atoms),
+              view_tensor<int64_t, 3, Dev>(water_kinds),
+              view_tensor<int64_t, 4, Dev>(water_atoms),
+              view_tensor<GridVec<float, 3>, 3, Dev>(water_params),
+              view_tensor<int64_t, 3, Dev>(water_is_ring),
+              view_tensor<int64_t, 2, Dev>(polar_types),
+              view_grid_storage_4d<S, Dev>(water_grid),
+              view_grid_storage_4d<S, Dev>(bridge_grid),
+              view_optional_scale_1d<Dev>(water_scale),
+              view_optional_scale_1d<Dev>(bridge_scale),
+              view_tensor<float, 1, Dev>(origin),
+              float(voxel_spacing),
+              float(water_distance),
+              float(fade),
+              bridge_enabled,
+              view_tensor<float, 1, Dev>(energy),
+              view_tensor<GridVec<float, 3>, 2, Dev>(gradient));
+    });
+  });
+  return energy;
+}
+
 // Adds the gridded LK-ball water terms to ``energy`` and ``gradient`` in place.
 Tensor grid_score_waters(
     Tensor coords,
@@ -614,6 +999,27 @@ Tensor grid_score_waters(
     bool bridge_enabled,
     Tensor energy,
     Tensor gradient) {
+  if (is_low_precision_grid_dtype(water_grid.scalar_type())) {
+    return grid_score_waters_scaled(
+        coords,
+        polar_atoms,
+        water_kinds,
+        water_atoms,
+        water_params,
+        water_is_ring,
+        polar_types,
+        water_grid,
+        bridge_grid,
+        Tensor(),
+        Tensor(),
+        origin,
+        voxel_spacing,
+        water_distance,
+        fade,
+        bridge_enabled,
+        energy,
+        gradient);
+  }
   int64_t const n_tables = water_kinds.size(0);
   int64_t const n_polar = polar_atoms.dim() == 2 ? polar_atoms.size(1) : -1;
   TORCH_CHECK(
@@ -661,10 +1067,15 @@ Tensor grid_score_waters(
 TMOL_LIBRARY(tmol_gridscore, m) {
   m.def("build_grid", TMOL_FN(&build_grid));
   m.def("interpolate_with_derivatives", TMOL_FN(&interpolate_with_derivatives));
+  m.def(
+      "interpolate_with_derivatives_scaled",
+      TMOL_FN(&interpolate_with_derivatives_scaled));
   m.def("live_hbond", TMOL_FN(&live_hbond));
   m.def("live_lk_ball", TMOL_FN(&live_lk_ball));
   m.def("grid_score_atoms", TMOL_FN(&grid_score_atoms));
+  m.def("grid_score_atoms_scaled", TMOL_FN(&grid_score_atoms_scaled));
   m.def("grid_score_waters", TMOL_FN(&grid_score_waters));
+  m.def("grid_score_waters_scaled", TMOL_FN(&grid_score_waters_scaled));
 }
 
 }  // namespace potentials

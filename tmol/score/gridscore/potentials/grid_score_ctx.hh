@@ -18,6 +18,7 @@ namespace potentials {
 // One work item per (pose, grid-scored atom).
 template <template <typename, int> class View, typename Real, typename Int>
 struct GridScoreAtomsCtxT {
+  static constexpr bool has_scales = false;
   View<tmol::portable::Vec<Real, 3>, 2> coords;
   View<Int, 1> grid_atoms;
   // [table pose, grid atom]; batch pose p reads row p % rows. Type -1 marks a
@@ -71,6 +72,42 @@ struct GridScoreAtomsCtxT {
     f(voxel_spacing);
     f(out_of_bounds_penalty);
   }
+};
+
+// Variant with explicit coefficient storage type (FP16/BF16/FP8-E4M3) and
+// optional per-grid dequantization scales; compute remains in Real (FP32).
+template <
+    template <typename, int> class View,
+    typename Real,
+    typename Storage,
+    typename Int>
+struct GridScoreAtomsStorageCtxT {
+  static constexpr bool has_scales = true;
+  View<tmol::portable::Vec<Real, 3>, 2> coords;
+  View<Int, 1> grid_atoms;
+  View<Int, 2> atom_types;
+  View<Real, 2> charges;
+  View<Storage, 4> atr;
+  View<Storage, 4> rep;
+  View<Storage, 4> sol;
+  View<Storage, 4> elec;
+  View<Storage, 4> lk_ball;
+  View<Real, 1> atr_scale;
+  View<Real, 1> rep_scale;
+  View<Real, 1> sol_scale;
+  View<Real, 1> elec_scale;
+  View<Real, 1> lk_ball_scale;
+  View<Real, 1> origin;
+  View<Real, 1> weights;
+  View<Real, 2> energy;
+  View<tmol::portable::Vec<Real, 3>, 2> gradient;
+
+  int n_items = {};
+  int n_grid_atoms = {};
+  int n_types = {};
+  bool with_lk_ball = {};
+  Real voxel_spacing = {};
+  Real out_of_bounds_penalty = {};
 };
 
 }  // namespace potentials

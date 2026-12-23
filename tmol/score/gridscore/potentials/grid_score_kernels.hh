@@ -68,10 +68,21 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
     return;
   }
   Real const charge = ctx.charges[table][g];
-  Real const w0 = ctx.weights[0];
+  int const t = int(type);
+  bool const with_lk = ctx.with_lk_ball;
+  Real w0 = ctx.weights[0];
   Real const w1 = ctx.weights[1];
-  Real const w2 = ctx.weights[2];
-  Real const w3_charge = ctx.weights[3] * charge;
+  Real w2 = ctx.weights[2];
+  Real w3_charge = ctx.weights[3] * charge;
+  Real w_lk = Real(1);
+  Real rep_scale = Real(1);
+  if constexpr (Ctx::has_scales) {
+    if (ctx.atr_scale.size(0) > 0) w0 *= ctx.atr_scale[t];
+    if (ctx.rep_scale.size(0) > 0) rep_scale = ctx.rep_scale[t];
+    if (ctx.sol_scale.size(0) > 0) w2 *= ctx.sol_scale[t];
+    if (ctx.elec_scale.size(0) > 0) w3_charge *= ctx.elec_scale[0];
+    if (with_lk && ctx.lk_ball_scale.size(0) > 0) w_lk = ctx.lk_ball_scale[t];
+  }
 
   // Fuse linear channels (w0*atr + w2*sol + w3*charge*elec [+ lk_ball]) and
   // nonlinear rep into a single 3-stage separable contraction (z -> y -> x).
@@ -102,9 +113,6 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
              dwz2 = stencil.weight_derivative[2][2],
              dwz3 = stencil.weight_derivative[2][3];
 
-  int const t = int(type);
-  bool const with_lk = ctx.with_lk_ball;
-
   Real v_lin = Real(0), gx_lin = Real(0), gy_lin = Real(0), gz_lin = Real(0);
   Real v_rep = Real(0), gx_rep = Real(0), gy_rep = Real(0), gz_rep = Real(0);
 
@@ -124,31 +132,38 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
       Real l0, l1, l2, l3;
       {
         auto const r = ctx.atr[t][ix][iy];
-        l0 = w0 * static_cast<Real>(r[iz0]);
-        l1 = w0 * static_cast<Real>(r[iz1]);
-        l2 = w0 * static_cast<Real>(r[iz2]);
-        l3 = w0 * static_cast<Real>(r[iz3]);
+        l0 = w0 * load_grid_coeff<Real>(r[iz0]);
+        l1 = w0 * load_grid_coeff<Real>(r[iz1]);
+        l2 = w0 * load_grid_coeff<Real>(r[iz2]);
+        l3 = w0 * load_grid_coeff<Real>(r[iz3]);
       }
       {
         auto const r = ctx.sol[t][ix][iy];
-        l0 += w2 * static_cast<Real>(r[iz0]);
-        l1 += w2 * static_cast<Real>(r[iz1]);
-        l2 += w2 * static_cast<Real>(r[iz2]);
-        l3 += w2 * static_cast<Real>(r[iz3]);
+        l0 += w2 * load_grid_coeff<Real>(r[iz0]);
+        l1 += w2 * load_grid_coeff<Real>(r[iz1]);
+        l2 += w2 * load_grid_coeff<Real>(r[iz2]);
+        l3 += w2 * load_grid_coeff<Real>(r[iz3]);
       }
       {
         auto const r = ctx.elec[0][ix][iy];
-        l0 += w3_charge * static_cast<Real>(r[iz0]);
-        l1 += w3_charge * static_cast<Real>(r[iz1]);
-        l2 += w3_charge * static_cast<Real>(r[iz2]);
-        l3 += w3_charge * static_cast<Real>(r[iz3]);
+        l0 += w3_charge * load_grid_coeff<Real>(r[iz0]);
+        l1 += w3_charge * load_grid_coeff<Real>(r[iz1]);
+        l2 += w3_charge * load_grid_coeff<Real>(r[iz2]);
+        l3 += w3_charge * load_grid_coeff<Real>(r[iz3]);
       }
       if (with_lk) {
         auto const r = ctx.lk_ball[t][ix][iy];
-        l0 += static_cast<Real>(r[iz0]);
-        l1 += static_cast<Real>(r[iz1]);
-        l2 += static_cast<Real>(r[iz2]);
-        l3 += static_cast<Real>(r[iz3]);
+        if constexpr (Ctx::has_scales) {
+          l0 += w_lk * load_grid_coeff<Real>(r[iz0]);
+          l1 += w_lk * load_grid_coeff<Real>(r[iz1]);
+          l2 += w_lk * load_grid_coeff<Real>(r[iz2]);
+          l3 += w_lk * load_grid_coeff<Real>(r[iz3]);
+        } else {
+          l0 += load_grid_coeff<Real>(r[iz0]);
+          l1 += load_grid_coeff<Real>(r[iz1]);
+          l2 += load_grid_coeff<Real>(r[iz2]);
+          l3 += load_grid_coeff<Real>(r[iz3]);
+        }
       }
 
       Real const cz_lin = wz0 * l0 + wz1 * l1 + wz2 * l2 + wz3 * l3;
@@ -157,10 +172,10 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
       Real rp0, rp1, rp2, rp3;
       {
         auto const r = ctx.rep[t][ix][iy];
-        rp0 = static_cast<Real>(r[iz0]);
-        rp1 = static_cast<Real>(r[iz1]);
-        rp2 = static_cast<Real>(r[iz2]);
-        rp3 = static_cast<Real>(r[iz3]);
+        rp0 = load_grid_coeff<Real>(r[iz0]);
+        rp1 = load_grid_coeff<Real>(r[iz1]);
+        rp2 = load_grid_coeff<Real>(r[iz2]);
+        rp3 = load_grid_coeff<Real>(r[iz3]);
       }
       Real const cz_rep = wz0 * rp0 + wz1 * rp1 + wz2 * rp2 + wz3 * rp3;
       Real const dz_rep_ij = dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
@@ -184,6 +199,13 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
     gx_rep += dwx_i * cy_rep;
     gy_rep += wx_i * dy_rep;
     gz_rep += wx_i * dz_rep;
+  }
+
+  if constexpr (Ctx::has_scales) {
+    v_rep *= rep_scale;
+    gx_rep *= rep_scale;
+    gy_rep *= rep_scale;
+    gz_rep *= rep_scale;
   }
 
   if (stencil.outside[0]) {

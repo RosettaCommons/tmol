@@ -22,6 +22,7 @@ from .grid import (
     GRID_LK_BALL_WATER_DISTANCE,
     GRID_SCORE_TYPES,
     LK_BALL_SCORE_TYPES,
+    LOW_PRECISION_GRID_DTYPES,
     OUT_OF_BOUNDS_PENALTY,
     GridSet,
     ixform_rep,
@@ -35,8 +36,11 @@ from .live_ligand_intra import (
 from .live_lk_ball import LiveLKBallData, score_ligand_lk_ball_with_gradients
 from .potentials.compiled import (
     grid_score_atoms,
+    grid_score_atoms_scaled,
     grid_score_waters,
+    grid_score_waters_scaled,
     interpolate_with_derivatives,
+    interpolate_with_derivatives_scaled,
 )
 
 
@@ -112,13 +116,16 @@ class GridScorer:
         live_lk_ball: LiveLKBallData | None = None,
         live_ligand_intra: LiveLigandIntraData | None = None,
         grid_atoms: torch.Tensor | None = None,
+        grid_dtype: torch.dtype | None = None,
         lk_ball_grid: bool = False,
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> None:
         device = torch.empty(0, device=device).device
         dtype = torch.get_default_dtype() if dtype is None else dtype
-        self.grids = grids.on(device=device, dtype=dtype)
+        self.grids = grids.on(device=device, dtype=dtype, grid_dtype=grid_dtype)
+        self.grid_dtype = self.grids.fa_atr_coeffs.dtype
+        self._empty_scale = torch.empty(0, dtype=torch.float32, device=device)
         self.live_hbond = live_hbond and live_hbond.to(device, dtype)
         self.live_lk_ball = live_lk_ball and live_lk_ball.to(device, dtype)
         self.live_ligand_intra = live_ligand_intra and live_ligand_intra.to(
@@ -264,6 +271,8 @@ class GridScorer:
 
         if self.device.type != "cpu" or self._charges.dtype != torch.float32:
             return None
+        if self.grid_dtype in LOW_PRECISION_GRID_DTYPES or self.grids.has_coeff_scales:
+            return None
         if not mps_offload_enabled():
             return None
         mps = torch.device("mps")
@@ -321,17 +330,31 @@ class GridScorer:
         keep = atom_type >= 0
         atom_type = atom_type.clamp(min=0)
 
-        atr, d_atr, penalty, d_penalty = interpolate_with_derivatives(
-            grids.fa_atr_coeffs, indices, atom_type, OUT_OF_BOUNDS_PENALTY
+        def interp(coeffs, scales, grid_idx, penalty_val):
+            if scales is not None or coeffs.dtype in LOW_PRECISION_GRID_DTYPES:
+                return interpolate_with_derivatives_scaled(
+                    coeffs,
+                    self._empty_scale if scales is None else scales,
+                    indices,
+                    grid_idx,
+                    penalty_val,
+                )
+            return interpolate_with_derivatives(coeffs, indices, grid_idx, penalty_val)
+
+        atr, d_atr, penalty, d_penalty = interp(
+            grids.fa_atr_coeffs, grids.fa_atr_scales, atom_type, OUT_OF_BOUNDS_PENALTY
         )
-        rep, d_rep, _, _ = interpolate_with_derivatives(
-            grids.fa_rep_coeffs, indices, atom_type, 0.0
+        rep, d_rep, _, _ = interp(
+            grids.fa_rep_coeffs, grids.fa_rep_scales, atom_type, 0.0
         )
-        sol, d_sol, _, _ = interpolate_with_derivatives(
-            grids.fa_sol_coeffs, indices, atom_type, 0.0
+        sol, d_sol, _, _ = interp(
+            grids.fa_sol_coeffs, grids.fa_sol_scales, atom_type, 0.0
         )
-        elec, d_elec, _, _ = interpolate_with_derivatives(
-            grids.fa_elec_coeffs[None], indices, torch.zeros_like(atom_type), 0.0
+        elec, d_elec, _, _ = interp(
+            grids.fa_elec_coeffs[None],
+            grids.fa_elec_scales,
+            torch.zeros_like(atom_type),
+            0.0,
         )
         scale = 1.0 / grids.geometry.voxel_spacing
         values = torch.stack((atr, ixform_rep(rep), sol, charge * elec), dim=1)
@@ -509,6 +532,37 @@ class GridScorer:
                 _commit_mps()
                 live = self._live_terms(coords, need_gradient)
                 atom_energies, grad = (t.cpu() for t in pending)
+            elif grids.has_coeff_scales:
+                empty = self._empty_scale
+                lk_scale = (
+                    grids.lk_ball_scales
+                    if (
+                        self._lk_heavy_coeffs.shape[0]
+                        and grids.lk_ball_scales is not None
+                    )
+                    else empty
+                )
+                atom_energies, grad = grid_score_atoms_scaled(
+                    coords,
+                    self._grid_atom_index,
+                    self._type_table,
+                    self._charge_table,
+                    grids.fa_atr_coeffs,
+                    grids.fa_rep_coeffs,
+                    grids.fa_sol_coeffs,
+                    grids.fa_elec_coeffs[None],
+                    self._lk_heavy_coeffs,
+                    empty if grids.fa_atr_scales is None else grids.fa_atr_scales,
+                    empty if grids.fa_rep_scales is None else grids.fa_rep_scales,
+                    empty if grids.fa_sol_scales is None else grids.fa_sol_scales,
+                    empty if grids.fa_elec_scales is None else grids.fa_elec_scales,
+                    lk_scale,
+                    grids.geometry.origin,
+                    grids.geometry.voxel_spacing,
+                    self._weights,
+                    OUT_OF_BOUNDS_PENALTY,
+                )
+                live = None
             else:
                 atom_energies, grad = grid_score_atoms(
                     coords,
@@ -531,20 +585,47 @@ class GridScorer:
                 self._lk_heavy_coeffs.shape[0]
                 and self.live_lk_ball.ligand_polar_atoms.numel()
             ):
-                grid_score_waters(
-                    coords,
-                    *self._lk_tables,
-                    self._polar_type_table,
-                    grids.lk_ball_water_coeffs,
-                    grids.lk_bridge_coeffs,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    GRID_LK_BALL_WATER_DISTANCE,
-                    GRID_LK_BALL_FADE,
-                    grids.lk_bridge_enabled,
-                    energies,
-                    grad,
-                )
+                if grids.has_coeff_scales:
+                    empty = self._empty_scale
+                    grid_score_waters_scaled(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        (
+                            empty
+                            if grids.lk_ball_water_scales is None
+                            else grids.lk_ball_water_scales
+                        ),
+                        (
+                            empty
+                            if grids.lk_bridge_scales is None
+                            else grids.lk_bridge_scales
+                        ),
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        grad,
+                    )
+                else:
+                    grid_score_waters(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        grad,
+                    )
 
             if live is None:
                 live = self._live_terms(coords, need_gradient)
