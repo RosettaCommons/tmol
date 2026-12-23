@@ -270,7 +270,9 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
         else:
             line_search_closure = closure
         ctx = self._step_setup(closure)
+        return self._run_step_loop(ctx, closure, line_search_closure)
 
+    def _run_step_loop(self, ctx, closure, line_search_closure):
         def linefn(alpha_vec):
             """Evaluate every segment at its own step size."""
             self.ls_func_evals += 1

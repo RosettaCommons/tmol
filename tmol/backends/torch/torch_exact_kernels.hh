@@ -1696,6 +1696,102 @@ void ExactDispatch<D>::lbfgs_op(
           int(i0),
           int(i1),
           has_keep);
+    } else if (op == 2) {
+      TORCH_CHECK(args.size() == 22, "lbfgs_op(2) requires 22 tensors");
+      Tensor flat_grad = ensure_contig(args[3]);
+      for (size_t i = 0; i < 22; ++i)
+        if (i != 3)
+          TORCH_CHECK(
+              args[i].is_contiguous(), "lbfgs_op(2) buffers must be contiguous");
+      TORCH_CHECK(args[0].dim() == 2, "lbfgs_op(2) x must be 2D [P, N]");
+      int64_t const P = args[0].size(0), N = args[0].size(1);
+      int64_t const M_cap = args[6].size(0);
+      kernels::lbfgs_step_prep_cuda_native<D, Real>(
+          args[0].data_ptr<Real>(),
+          args[1].data_ptr<Real>(),
+          args[2].data_ptr<Real>(),
+          flat_grad.data_ptr<Real>(),
+          args[4].data_ptr<Real>(),
+          args[5].data_ptr<Real>(),
+          args[6].data_ptr<Real>(),
+          args[7].data_ptr<Real>(),
+          args[8].data_ptr<double>(),
+          args[9].data_ptr<double>(),
+          args[10].data_ptr<double>(),
+          args[11].data_ptr<double>(),
+          args[12].data_ptr<double>(),
+          args[13].data_ptr<Real>(),
+          args[14].data_ptr<Real>(),
+          args[15].data_ptr<bool>(),
+          args[16].data_ptr<bool>(),
+          args[17].data_ptr<bool>(),
+          args[18].data_ptr<bool>(),
+          args[19].data_ptr<bool>(),
+          args[20].data_ptr<int32_t>(),
+          args[21].data_ptr<double>(),
+          int(P),
+          int(M_cap),
+          int(N),
+          int(i0),
+          int(i1));
+    } else if (op == 3) {
+      TORCH_CHECK(args.size() == 17, "lbfgs_op(3) requires 17 tensors");
+      Tensor flat_grad = ensure_contig(args[3]);
+      Tensor phi_eval = ensure_contig(args[5]);
+      for (size_t i = 0; i < 17; ++i)
+        if (i != 3 && i != 5)
+          TORCH_CHECK(
+              args[i].is_contiguous(), "lbfgs_op(3) buffers must be contiguous");
+      int64_t const P = args[0].size(0), N = args[0].size(1);
+      kernels::lbfgs_armijo_classify_cuda_native<D, Real>(
+          args[0].data_ptr<Real>(),
+          args[1].data_ptr<Real>(),
+          args[2].data_ptr<Real>(),
+          flat_grad.data_ptr<Real>(),
+          args[4].data_ptr<Real>(),
+          phi_eval.data_ptr<Real>(),
+          args[6].data_ptr<Real>(),
+          args[7].data_ptr<int64_t>(),
+          args[8].data_ptr<bool>(),
+          args[9].data_ptr<Real>(),
+          args[10].data_ptr<bool>(),
+          args[11].data_ptr<bool>(),
+          args[12].data_ptr<bool>(),
+          args[13].data_ptr<bool>(),
+          args[14].data_ptr<int64_t>(),
+          args[15].data_ptr<int32_t>(),
+          args[16].data_ptr<double>(),
+          int(P),
+          int(N));
+    } else if (op == 4) {
+      TORCH_CHECK(args.size() == 18, "lbfgs_op(4) requires 18 tensors");
+      Tensor phi_eval = ensure_contig(args[6]);
+      for (size_t i = 0; i < 18; ++i)
+        if (i != 6)
+          TORCH_CHECK(
+              args[i].is_contiguous(), "lbfgs_op(4) buffers must be contiguous");
+      int64_t const P = args[0].size(0), N = args[0].size(1);
+      kernels::lbfgs_armijo_update_cuda_native<D, Real>(
+          args[0].data_ptr<Real>(),
+          args[1].data_ptr<Real>(),
+          args[2].data_ptr<Real>(),
+          args[3].data_ptr<Real>(),
+          args[4].data_ptr<Real>(),
+          args[5].data_ptr<Real>(),
+          phi_eval.data_ptr<Real>(),
+          args[7].data_ptr<Real>(),
+          args[8].data_ptr<int64_t>(),
+          args[9].data_ptr<bool>(),
+          args[10].data_ptr<Real>(),
+          args[11].data_ptr<bool>(),
+          args[12].data_ptr<bool>(),
+          args[13].data_ptr<bool>(),
+          args[14].data_ptr<bool>(),
+          args[15].data_ptr<int64_t>(),
+          args[16].data_ptr<int32_t>(),
+          args[17].data_ptr<double>(),
+          int(P),
+          int(N));
     } else {
       TORCH_CHECK(false, "invalid lbfgs_op");
     }
