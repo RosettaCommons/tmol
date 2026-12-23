@@ -17,28 +17,6 @@ namespace potentials {
 
 namespace live_lk_ball_detail {
 
-template <tmol::Device D>
-TMOL_HOST_DEVICE_FUNC void decode_work(
-    int work,
-    int n_poses,
-    int n_sites,
-    int n_slabs,
-    int& pose,
-    int& site,
-    int& slab) {
-  if constexpr (D == tmol::Device::CUDA) {
-    pose = work % n_poses;
-    int const item = work / n_poses;
-    site = item / n_slabs;
-    slab = item % n_slabs;
-  } else {
-    slab = work % n_slabs;
-    int const item = work / n_slabs;
-    pose = item / n_sites;
-    site = item % n_sites;
-  }
-}
-
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real square(Real x) {
   return x * x;
@@ -114,6 +92,49 @@ TMOL_HOST_DEVICE_FUNC bool lk_bridge_overlap(
   return true;
 }
 
+// The subitem is a water slot in stages 1/3 or a cell slab in stage 2.
+template <tmol::Device D>
+TMOL_HOST_DEVICE_FUNC void decode_work(
+    int work, int poses, int sites, int count, int& pose, int& site, int& subitem) {
+  if constexpr (D == tmol::Device::CUDA) {
+    pose = work % poses;
+    int const item = work / poses;
+    site = item / count;
+    subitem = item % count;
+  } else {
+    subitem = work % count;
+    int const item = work / count;
+    pose = item / sites;
+    site = item % sites;
+  }
+}
+
+// The neighboring z cells in each xy slab occupy one contiguous range.
+template <typename Real, typename Int, tmol::Device D>
+TMOL_HOST_DEVICE_FUNC bool slab_entries(
+    LKBVec<Real, 3> const& xyz,
+    Real cutoff,
+    int slab,
+    TView<Real, 1, D> origin,
+    TView<Int, 1, D> dims,
+    TView<Int, 1, D> offsets,
+    Int& begin,
+    Int& end) {
+  namespace math = tmol::portable::math;
+  Real const inv_cutoff = Real(1) / cutoff;
+  Int const x = static_cast<Int>(math::floor((xyz[0] - origin[0]) * inv_cutoff))
+      + (slab / 3 - 1);
+  Int const y = static_cast<Int>(math::floor((xyz[1] - origin[1]) * inv_cutoff))
+      + (slab % 3 - 1);
+  if (x < 0 || x >= dims[0] || y < 0 || y >= dims[1]) return false;
+  Int const z = static_cast<Int>(math::floor((xyz[2] - origin[2]) * inv_cutoff));
+  if (z < -1 || z > dims[2]) return false;
+  Int const xy = (x * dims[1] + y) * dims[2];
+  begin = offsets[xy + (z > 0 ? z - 1 : 0)];
+  end = offsets[xy + (z < dims[2] - 1 ? z + 2 : dims[2])];
+  return begin < end;
+}
+
 }  // namespace live_lk_ball_detail
 
 template <
@@ -165,10 +186,14 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   int const n_tables = ligand_atom_params.size(0);
   int const n_ligand_heavy = ligand_heavy_atoms.size(1);
   int const n_ligand_polar = ligand_polar_atoms.size(1);
-  auto energies_t = TPack<Real, 2, D>::zeros({n_poses, 4});
+  bool const build_sites = n_atoms > 0 && n_ligand_polar > 0;
+  auto energies_t = build_sites ? TPack<Real, 2, D>::empty({n_poses, 4})
+                                : TPack<Real, 2, D>::zeros({n_poses, 4});
   auto gradients_t = TPack<Real3, 3, D>::zeros({n_poses, 4, n_atoms});
   auto energies = energies_t.view;
   auto gradients = gradients_t.view;
+
+  if (!n_poses || !n_atoms) return std::make_tuple(energies_t, gradients_t);
 
   // Scratch buffers for precomputed ligand waters and accumulated water
   // gradients (channels 1=lkball, 2=lkbridge, 3=lkbridge_uncpl; channel 0
@@ -176,19 +201,22 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   auto ligand_waters_t =
       TPack<Real3, 3, D>::empty({n_poses, n_ligand_polar, 4});
   auto d_ligand_waters_t =
-      TPack<Real3, 4, D>::zeros({n_poses, n_ligand_polar, 3, 4});
+      TPack<Real3, 4, D>::empty({n_poses, n_ligand_polar, 3, 4});
   auto ligand_waters = ligand_waters_t.view;
   auto d_ligand_waters = d_ligand_waters_t.view;
 
   LAUNCH_BOX_128;
 
   // Stage 1: Build each ligand water coordinate once (1 thread per water slot).
-  if (n_ligand_polar > 0) {
+  if (build_sites) {
     auto build_waters = [=] TMOL_DEVICE_FUNC(int work) {
-      int const slot = work & 3;
-      int const polar_work = work >> 2;
-      int const pose = polar_work / n_ligand_polar;
-      int const polar_site = polar_work % n_ligand_polar;
+      int pose, polar_site, slot;
+      decode_work<D>(
+          work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
+      if (polar_site == 0) energies[pose][slot] = Real(0);
+      d_ligand_waters[pose][polar_site][0][slot] = Real3::Zero();
+      d_ligand_waters[pose][polar_site][1][slot] = Real3::Zero();
+      d_ligand_waters[pose][polar_site][2][slot] = Real3::Zero();
       int const table = pose % n_tables;
       Int const atom = ligand_polar_atoms[table][polar_site];
       Int const kind =
@@ -228,28 +256,35 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_polar = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, polar_site, slab;
-      live_lk_ball_detail::decode_work<D>(
+      decode_work<D>(
           work, n_poses, n_ligand_polar, n_slabs, pose, polar_site, slab);
       int const table = pose % n_tables;
       Int const atom = ligand_polar_atoms[table][polar_site];
       if (atom < 0) return;
-
-      // Skip immediately if this polar site has no active waters.
-      bool has_w = false;
-      for (int w = 0; w < 4; ++w) {
-        if (!math::isnan(ligand_waters[pose][polar_site][w][0])) {
-          has_w = true;
-          break;
-        }
-      }
-      if (!has_w) return;
-
+      Real3 const L = ligand_coords[pose][atom];
       auto const globals = global_params[0];
       Real const cutoff = globals.distance_threshold;
+      Int entry_begin = 0, entry_end = receptor_cell_indices.size(0);
+      if (use_cell_list
+          && !slab_entries(
+              L,
+              cutoff,
+              slab,
+              cell_origin,
+              cell_dims,
+              receptor_cell_offsets,
+              entry_begin,
+              entry_end)) {
+        return;
+      }
+      bool has_w = false;
+      for (int w = 0; w < 4; ++w) {
+        has_w |= ligand_water_kinds[table][polar_site][w] != 0;
+      }
+      if (!has_w) return;
       Real const cutoff2 = cutoff * cutoff;
       Real const rw = lkball_globals<Real>::ramp_width_A2();
       Real const og = lkball_globals<Real>::overlap_gap_A2();
-      Real3 const L = ligand_coords[pose][atom];
       auto const lig = ligand_atom_params[table][atom];
 
       Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
@@ -369,33 +404,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         }
       };
 
-      Int cell_xy = 0, cz = 0, dim_z = 0;
-      if (use_cell_list) {
-        Int const cx = static_cast<Int>(
-            math::floor((L[0] - cell_origin[0]) / cutoff))
-            + (slab / 3 - 1);
-        Int const cy = static_cast<Int>(
-            math::floor((L[1] - cell_origin[1]) / cutoff))
-            + (slab % 3 - 1);
-        if (cx < 0 || cx >= cell_dims[0] || cy < 0 || cy >= cell_dims[1])
-          return;
-        cz = static_cast<Int>(math::floor((L[2] - cell_origin[2]) / cutoff));
-        dim_z = cell_dims[2];
-        cell_xy = (cx * cell_dims[1] + cy) * dim_z;
-      }
-      int const dz_lo = use_cell_list ? -1 : 0;
-      int const dz_hi = use_cell_list ? 1 : 0;
-      for (Int dz = dz_lo; dz <= dz_hi; ++dz) {
-        Int const z = cz + dz;
-        if (use_cell_list && (z < 0 || z >= dim_z)) continue;
-        Int const entry_begin =
-            use_cell_list ? receptor_cell_offsets[cell_xy + z] : Int(0);
-        Int const entry_end = use_cell_list
-                                  ? receptor_cell_offsets[cell_xy + z + 1]
-                                  : receptor_cell_indices.size(0);
-        for (Int entry = entry_begin; entry < entry_end; ++entry) {
-          score_pair(receptor_cell_indices[entry]);
-        }
+      for (Int entry = entry_begin; entry < entry_end; ++entry) {
+        score_pair(receptor_cell_indices[entry]);
       }
 
       if (!contributed) return;
@@ -419,19 +429,31 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_heavy = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, heavy_site, slab;
-      live_lk_ball_detail::decode_work<D>(
+      decode_work<D>(
           work, n_poses, n_ligand_heavy, n_slabs, pose, heavy_site, slab);
       int const table = pose % n_tables;
       Int const atom = ligand_heavy_atoms[table][heavy_site];
       if (atom < 0) return;
-
-      Int const polar_site = ligand_atom_to_polar[table][atom];
+      Real3 const L = ligand_coords[pose][atom];
       auto const globals = global_params[0];
       Real const cutoff = globals.distance_threshold;
+      Int entry_begin = 0, entry_end = receptor_polar_cell_indices.size(0);
+      if (use_cell_list
+          && !slab_entries(
+              L,
+              cutoff,
+              slab,
+              cell_origin,
+              cell_dims,
+              receptor_polar_cell_offsets,
+              entry_begin,
+              entry_end)) {
+        return;
+      }
+      Int const polar_site = ligand_atom_to_polar[table][atom];
       Real const cutoff2 = cutoff * cutoff;
       Real const rw = lkball_globals<Real>::ramp_width_A2();
       Real const og = lkball_globals<Real>::overlap_gap_A2();
-      Real3 const L = ligand_coords[pose][atom];
       auto const lig = ligand_atom_params[table][atom];
       Real d2_low = square(Real(1.4) + lig.lj_radius) - rw;
       if (d2_low < Real(0)) d2_low = Real(0);
@@ -550,33 +572,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         }
       };
 
-      Int cell_xy = 0, cz = 0, dim_z = 0;
-      if (use_cell_list) {
-        Int const cx = static_cast<Int>(
-            math::floor((L[0] - cell_origin[0]) / cutoff))
-            + (slab / 3 - 1);
-        Int const cy = static_cast<Int>(
-            math::floor((L[1] - cell_origin[1]) / cutoff))
-            + (slab % 3 - 1);
-        if (cx < 0 || cx >= cell_dims[0] || cy < 0 || cy >= cell_dims[1])
-          return;
-        cz = static_cast<Int>(math::floor((L[2] - cell_origin[2]) / cutoff));
-        dim_z = cell_dims[2];
-        cell_xy = (cx * cell_dims[1] + cy) * dim_z;
-      }
-      int const dz_lo = use_cell_list ? -1 : 0;
-      int const dz_hi = use_cell_list ? 1 : 0;
-      for (Int dz = dz_lo; dz <= dz_hi; ++dz) {
-        Int const z = cz + dz;
-        if (use_cell_list && (z < 0 || z >= dim_z)) continue;
-        Int const entry_begin =
-            use_cell_list ? receptor_polar_cell_offsets[cell_xy + z] : Int(0);
-        Int const entry_end = use_cell_list
-                                  ? receptor_polar_cell_offsets[cell_xy + z + 1]
-                                  : receptor_polar_cell_indices.size(0);
-        for (Int entry = entry_begin; entry < entry_end; ++entry) {
-          score_pair(receptor_polar_cell_indices[entry]);
-        }
+      for (Int entry = entry_begin; entry < entry_end; ++entry) {
+        score_pair(receptor_polar_cell_indices[entry]);
       }
 
       if (!contributed) return;
@@ -599,10 +596,9 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
   // per water slot (1 thread per pose/polar_site/slot).
   if (n_ligand_polar > 0) {
     auto propagate_waters = [=] TMOL_DEVICE_FUNC(int work) {
-      int const slot = work & 3;
-      int const polar_work = work >> 2;
-      int const pose = polar_work / n_ligand_polar;
-      int const polar_site = polar_work % n_ligand_polar;
+      int pose, polar_site, slot;
+      decode_work<D>(
+          work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
       int const table = pose % n_tables;
       if (ligand_polar_atoms[table][polar_site] < 0) return;
       Int const kind = ligand_water_kinds[table][polar_site][slot];
