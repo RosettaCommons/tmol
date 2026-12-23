@@ -91,7 +91,7 @@ def prepare_atom_copy_plan(packed_block_types, samplers):
         packed_block_types,
         samplers,
         packed_block_types.chem_db,
-        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        keyed_types=(DunbrackChiSampler, OptHSampler, NaChiRotamerSampler),
     )
 
 

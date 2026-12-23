@@ -15,6 +15,7 @@ from tmol.pack.rotamer._samplers import (
     ChiSampler,
     DunbrackChiSampler,
     NaChiRotamerSampler,
+    OptHSampler,
     _annotate_residue_type_with_sampler_fingerprints,
     _check_task_sample_budget,
     _coalesce_single_residue_kinforests,
@@ -531,7 +532,7 @@ def _annotate_everything(
         pbt,
         samplers,
         chem_db,
-        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        keyed_types=(DunbrackChiSampler, OptHSampler, NaChiRotamerSampler),
         annotate_samplers=True,
     )
 
