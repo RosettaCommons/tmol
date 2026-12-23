@@ -406,7 +406,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 and loss.numel() == self._n_segments
             ):
                 self._last_loss_vec = loss.detach().reshape(self._n_segments)
-                return loss.sum()
+                return loss
             self._last_loss_vec = None
             return loss
 
@@ -446,7 +446,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     _any_true = staticmethod(_any_true)
     _line_search = staticmethod(_armijo_linesearch_segmented)
     _finalize_search = staticmethod(_armijo_finalize)
-    _steepest_direction = staticmethod(lambda d, g: d.copy_(g).neg_())
+    _steepest_direction = staticmethod(lambda d, g: torch.neg(g, out=d))
     _count_true = staticmethod(lambda m: int(m.sum().item()))
     _total_loss = staticmethod(lambda loss: float(loss.detach().sum()))
     _cap_step = staticmethod(lambda step, maximum: step.clamp(max=maximum))
@@ -457,7 +457,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         return torch.full((self._n_segments,), value, dtype=x.dtype, device=x.device)
 
     def _update_trial(self, ctx, step):
-        if self._n_segments == 1:
+        if self._n_segments == 1 and step.device.type == "cpu":
             torch.add(ctx.x_backup, ctx.d, alpha=float(step.item()), out=ctx.x)
             return
         if step.device != ctx.x.device:
@@ -472,7 +472,16 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 )
             self._step_gpu_buf.copy_(step, non_blocking=True)
             step = self._step_gpu_buf
-        torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
+        if self._segments_are_dense:
+            shape = (self._n_segments, self._segment_size)
+            torch.addcmul(
+                ctx.x_backup.view(shape),
+                ctx.d.view(shape),
+                step.view(-1, 1),
+                out=ctx.x.view(shape),
+            )
+        else:
+            torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
 
     def _segment_line_search(self, ctx, linefn_vec):
         # On CUDA with <= 64 segments, run the tiny Armijo state machine on CPU
@@ -484,9 +493,10 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             and not torch.is_grad_enabled()
         ):
             searching, start_t = self._search_prep(ctx)
-            scalars_c = torch.stack((ctx.gtd_seg, ctx.prev_loss_vec, start_t)).cpu()
-            gtd_c, phi0_c, start_c = scalars_c[0], scalars_c[1], scalars_c[2]
-            searching_c = searching.cpu()
+            gtd_c, phi0_c, start_c, mask_c = torch.stack(
+                (ctx.gtd_seg, ctx.prev_loss_vec, start_t, searching)
+            ).cpu()
+            searching_c = mask_c.bool()
 
             def linefn_cpu(alpha_c):
                 return linefn_vec(alpha_c).cpu()
@@ -800,6 +810,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         return bufs
 
     def _run_step_loop(self, ctx, closure, line_search_closure):
+        # Only the initial evaluation needs a scalar return for Optimizer.step.
+        if ctx.loss_vec is not None:
+            ctx.orig_loss = ctx.orig_loss.sum()
         if not self._can_use_cuda_fast_path(ctx):
             return super()._run_step_loop(ctx, closure, line_search_closure)
 
@@ -932,7 +945,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 0,
                 0,
             )
-            flags = int(hist_meta[3].item())
+            # The required control read also carries the final ring indices.
+            hist_meta_host.copy_(hist_meta)
+            flags = int(hist_meta_host[3])
             while flags & 1:
                 closure()
                 ls_evals += 1
@@ -962,7 +977,8 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                     0,
                     0,
                 )
-                flags = int(hist_meta[3].item())
+                hist_meta_host.copy_(hist_meta)
+                flags = int(hist_meta_host[3])
                 if flags & 2:
                     report_inaccurate_gradient(
                         ls_bools[2],
@@ -978,9 +994,8 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 break
 
         if n_iter > 0:
-            meta = hist_meta[:2].cpu().tolist()
-            ctx.history_count = int(meta[0])
-            ctx.history_start = int(meta[1])
+            ctx.history_count = int(hist_meta_host[0])
+            ctx.history_start = int(hist_meta_host[1])
             ctx.any_needs_reset = bool(last_flags & 8)
             ctx.any_was_reset = bool(last_flags & 16)
             ctx.any_inactive = bool(last_flags & 32)

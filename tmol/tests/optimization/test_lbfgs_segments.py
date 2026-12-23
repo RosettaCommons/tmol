@@ -9,6 +9,52 @@ from tmol.optimization._lbfgs_armijo import LBFGS_Armijo, _lbfgs_two_loop
 from tmol.tests import requires_cuda
 
 
+@pytest.mark.parametrize("starts", [(0.0,), (0.125,), (0.0, 0.125, -2.5)])
+def test_trial_trajectory_matches_expanded_steps(torch_device, starts):
+    """Compare every trial, including negative curvature and stationary blocks."""
+
+    class ExpandedSteps(LBFGS_Armijo):
+        def _update_trial(self, ctx, step):
+            if len(starts) == 1:
+                torch.add(ctx.x_backup, ctx.d, alpha=float(step.item()), out=ctx.x)
+            else:
+                torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
+
+        def _steepest_direction(self, d, g):
+            return d.copy_(g).neg_()
+
+    def run(cls):
+        x = torch.nn.Parameter(
+            torch.tensor(starts, device=torch_device, dtype=torch.float64)
+            .repeat_interleave(4)
+        )
+        opt = cls(
+            [x],
+            segment_ids=torch.arange(len(starts), device=torch_device).repeat_interleave(4),
+            history_size=2,
+            max_iter=10,
+            value_only_line_search=True,
+        )
+        trials = []
+
+        def values():
+            loss = (x.square() - 1).square().view(-1, 4).sum(1)
+            trials.append(loss.detach().clone())
+            return loss
+
+        def closure():
+            opt.zero_grad()
+            loss = values()
+            loss.sum().backward()
+            return loss
+
+        initial = opt.step(closure, values)
+        assert torch.equal(initial, trials[0].sum())
+        return torch.stack(trials), x.detach(), opt.state[x]["n_iter"]
+
+    torch.testing.assert_close(run(LBFGS_Armijo), run(ExpandedSteps), rtol=0, atol=0)
+
+
 def test_dense_segment_layout_helpers(torch_device):
     """Contiguous equal segments need no indexed padding or gathering."""
     x = torch.nn.Parameter(torch.zeros(12, device=torch_device))
