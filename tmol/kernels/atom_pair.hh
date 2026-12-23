@@ -36,10 +36,19 @@ struct AtomPairKernel {
 
     TMOL_DEVICE_FUNC void operator()(
         int cta, int shard = 0, int partitions = 1) const {
+      using WG = score::common::WarpGroupConfig<D, Launch>;
+      LAUNCH_BOX_32;
       SHARED_MEMORY
-      score::common::AtomPairSharedMem<typename Ctx::Scalar, Launch> shared;
+      score::common::AtomPairSharedMem<typename Ctx::Scalar, launch_t>
+          shared[WG::warps];
       score::common::evaluate_atom_pair_block<M, Ops, D, Potential>(
-          ctx, shared, cta, cpu_totals, {}, shard, partitions);
+          ctx,
+          shared[WG::warp_id()],
+          cta,
+          cpu_totals,
+          WG::lane(),
+          shard,
+          partitions);
     }
   };
 
@@ -51,20 +60,25 @@ struct AtomPairKernel {
       int poses,
       bool gradients,
       double* cpu_totals) {
-    LAUNCH_BOX_32;
-    LAUNCH_BOX_32_OCC_AS(high, 32);
-    using Launch = std::conditional_t<charged, high, launch_t>;
+    LAUNCH_BOX_128_OCC_AS(fwd_launch_t, 6);
+    LAUNCH_BOX_128_OCC_AS(bwd_launch_t, 5);
+    using BwdLaunch =
+        std::conditional_t<charged, fwd_launch_t, bwd_launch_t>;
     int const max_atoms = c.params.max_atoms();
-    auto launch = [&](auto const& evaluate) {
-      score::common::sphere_overlap::launch_pose_pairs<Ops, D, Launch, high>(
+    auto launch = [&](auto launch_tag, auto const& evaluate) {
+      using Launch = decltype(launch_tag);
+      score::common::sphere_overlap::launch_pose_pairs<Ops, D, Launch, Launch>(
           mgr, neighbors, poses, max_atoms, evaluate);
     };
     if (gradients && !c.output_block_pair_energies)
       launch(
-          Evaluate<Mode::EnergyAndDerivatives, Ops, D, Launch, Ctx>{
+          BwdLaunch{},
+          Evaluate<Mode::EnergyAndDerivatives, Ops, D, BwdLaunch, Ctx>{
               c, cpu_totals});
     else
-      launch(Evaluate<Mode::Energy, Ops, D, Launch, Ctx>{c, cpu_totals});
+      launch(
+          fwd_launch_t{},
+          Evaluate<Mode::Energy, Ops, D, fwd_launch_t, Ctx>{c, cpu_totals});
 
     if constexpr (!charged && D == Device::CPU) {
       if (!c.output_block_pair_energies)

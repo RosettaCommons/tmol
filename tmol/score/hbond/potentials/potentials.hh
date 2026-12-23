@@ -160,15 +160,13 @@ def BAH_angle_V_dV(
     tie(PxH0, dPxH0_dB0, dPxH0_dA, dPxH0_dH) =
         _BAH_angle_base_form_V_dV(B0, A, H, cosBAH_poly);
 
-    Real PxHfade =
-        log(exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade))
-        / hb_sp3_softmax_fade;
-    Real dPxHfade_dPxH =
-        exp(PxH * hb_sp3_softmax_fade)
-        / (exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade));
-    Real dPxHfade_dPxH0 =
-        exp(PxH0 * hb_sp3_softmax_fade)
-        / (exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade));
+    Real const e0 = exp(PxH * hb_sp3_softmax_fade);
+    Real const e1 = exp(PxH0 * hb_sp3_softmax_fade);
+    Real const sum_e = e0 + e1;
+    Real const inv_sum_e = Real(1) / sum_e;
+    Real const PxHfade = log(sum_e) / hb_sp3_softmax_fade;
+    Real const dPxHfade_dPxH = e0 * inv_sum_e;
+    Real const dPxHfade_dPxH0 = e1 * inv_sum_e;
 
     return {
         PxHfade,

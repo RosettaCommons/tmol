@@ -71,12 +71,13 @@ inline Tensor nb_pose_bwd_typed(
         c.max_n_upper_triangle_inds = triangle;
         c.output_block_pair_energies = true;
         c.accumulate_derivs = true;
-        LAUNCH_BOX_32;
+        LAUNCH_BOX_128_OCC(4);
         HBondEvaluator<
             decltype(potential),
             PairEvaluationMode::Backward,
             KernelOps,
             D,
+            launch_t,
             decltype(c)>
             eval{c};
         score::common::sphere_overlap::

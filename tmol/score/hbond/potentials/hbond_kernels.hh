@@ -49,7 +49,7 @@ TMOL_DEVICE_FUNC bool has_hbond_contact(
     for (int j = 0; j * TILE_SIZE < ctx.block_type_n_atoms[p.type2]; ++j) {
       bool contact = false;
       common::for_each_directed_pair<TILE_SIZE>(
-          threadIdx.x,
+          int(threadIdx.x & 31u),
           dh,
           acc,
           ctx.block_type_tile_n_donH[p.type2][j],
@@ -108,7 +108,7 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
       static_assert(nt == 32);
       if (!detail::has_hbond_contact(ctx, pair)) {
         if constexpr (Mode != PairEvaluationMode::Backward) {
-          if (threadIdx.x == 0) {
+          if ((threadIdx.x & 31u) == 0) {
             if constexpr (Ctx::is_rotamer)
               ctx.output[0][cta] = Real(0);
             else if (ctx.output_block_pair_energies)

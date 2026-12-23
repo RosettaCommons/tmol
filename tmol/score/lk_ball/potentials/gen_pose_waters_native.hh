@@ -2,6 +2,7 @@
 
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
+#include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/score/common/tview_binder.hh>
@@ -32,12 +33,15 @@ void water_gen_forward(
     TView<Vec<Real, 3>, 2, Dev> waters) {
   WaterGenCtxT<common::TViewBinder<Dev>::template View, Real, Int> ctx{
       inputs, waters};
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128_OCC(5);
+  using WG = common::WarpGroupConfig<Dev, launch_t>;
   auto evaluate = [=] TMOL_DEVICE_FUNC(int rot) {
-    SHARED_MEMORY WaterGenSharedData<Real, lk_tile_size> shared;
-    water_gen_for_rot<DeviceOps, Dev, launch_t>(ctx, shared, rot);
+    LAUNCH_BOX_32;
+    SHARED_MEMORY WaterGenSharedData<Real, lk_tile_size> shared[WG::warps];
+    water_gen_for_rot<DeviceOps, Dev, launch_t>(
+        ctx, shared[WG::warp_id()], rot, WG::lane());
   };
-  DeviceOps<Dev>::template foreach_independent_workgroup<launch_t>(
+  DeviceOps<Dev>::template foreach_warp_workgroup<launch_t>(
       mgr, ctx.inputs.rot_coord_offset.size(0), evaluate);
 }
 
@@ -53,7 +57,8 @@ void water_gen_backward(
     WaterGenInputs<Real, Int, Dev> inputs,
     TView<Vec<WaterReal, 3>, 2, Dev> dE_dWxyz,
     TView<Vec<GradReal, 3>, 1, Dev> dE_d_pose_coords) {
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128_OCC(4);
+  using WG = common::WarpGroupConfig<Dev, launch_t>;
   WaterGenDerivCtxT<
       common::TViewBinder<Dev>::template View,
       Real,
@@ -62,10 +67,12 @@ void water_gen_backward(
       WaterReal>
       ctx{inputs, dE_dWxyz, dE_d_pose_coords};
   auto evaluate = [=] TMOL_DEVICE_FUNC(int rot) {
-    SHARED_MEMORY WaterGenSharedData<Real, lk_tile_size> shared;
-    water_gen_for_rot<DeviceOps, Dev, launch_t>(ctx, shared, rot);
+    LAUNCH_BOX_32;
+    SHARED_MEMORY WaterGenSharedData<Real, lk_tile_size> shared[WG::warps];
+    water_gen_for_rot<DeviceOps, Dev, launch_t>(
+        ctx, shared[WG::warp_id()], rot, WG::lane());
   };
-  DeviceOps<Dev>::template foreach_workgroup<launch_t>(
+  DeviceOps<Dev>::template foreach_warp_workgroup<launch_t>(
       mgr, ctx.inputs.rot_coord_offset.size(0), evaluate);
 }
 }  // namespace potentials
