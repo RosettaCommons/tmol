@@ -270,6 +270,88 @@ struct dihedral_angle {
   }
 };
 
+template <typename Real>
+struct PlaneWeight {
+  Real value;
+  Real3 du, dv;
+  bool tapering;
+};
+
+// The sensitivity of the unit normal to the two vectors grows as
+// sqrt(|u|^2 + |v|^2) / |u x v|. Fade the restraint only when its inverse
+// falls below 0.05 Angstrom (a few degrees from collinear at bond lengths).
+template <typename Real>
+def plane_weight(Real3 u, Real3 v) -> PlaneWeight<Real> {
+  constexpr Real width = Real(0.05);
+  auto const n = u.cross(v);
+  Real const area2 = n.squaredNorm();
+  if (area2 == 0) return {};
+  Real const scale = width * width * (u.squaredNorm() + v.squaredNorm());
+  // Leave the missing-coordinate convention to dihedral_angle.
+  if (area2 >= scale || tmol::portable::math::isnan(area2))
+    return {1, {}, {}, false};
+
+  // Smoothstep in squared distance gives zero slope at both endpoints
+  // and suppresses the dihedral's inverse-distance gradient at collapse.
+  Real const q = area2 / scale;
+  Real const factor = 12 * q * (1 - q) / scale;
+  Real const correction = q * width * width;
+  return {
+      q * q * (3 - 2 * q),
+      factor * (v.cross(n) - correction * u),
+      factor * (n.cross(u) - correction * v),
+      true};
+}
+
+template <typename Real>
+struct weighted_dihedral {
+  struct Value {
+    Real angle, weight;
+  };
+  using Grad = Vec<Real3, 4>;
+  struct V_dV_T {
+    Value value;
+    Grad dangle, dweight;
+
+    def apply(Real energy, Real slope) const -> tuple<Real, Grad> {
+      Grad grad;
+      for (int i = 0; i < 4; ++i)
+        grad[i] = (value.weight * slope) * dangle[i] + energy * dweight[i];
+      return {value.weight * energy, grad};
+    }
+  };
+
+  static def V(Real3 I, Real3 J, Real3 K, Real3 L) -> Value {
+    auto const axis = J - K;
+    Real const weight =
+        plane_weight(I - J, axis).value * plane_weight(L - K, axis).value;
+    if (weight == 0) return {};
+    return {dihedral_angle<Real>::V(I, J, K, L), weight};
+  }
+
+  static def V_dV(Real3 I, Real3 J, Real3 K, Real3 L) -> V_dV_T {
+    auto const axis = J - K;
+    auto const a = plane_weight(I - J, axis);
+    auto const b = plane_weight(L - K, axis);
+    Real const weight = a.value * b.value;
+    if (weight == 0) return {};
+    auto const theta = dihedral_angle<Real>::V_dV(I, J, K, L);
+    Grad dw{};
+    // The weight may round to one before its derivative reaches zero.
+    if (a.tapering || b.tapering) {
+      auto const middle = b.value * a.dv + a.value * b.dv;
+      dw[0] = b.value * a.du;
+      dw[3] = a.value * b.du;
+      dw[1] = middle - dw[0];
+      dw[2] = -middle - dw[3];
+    }
+    return {
+        {theta.V, weight},
+        {theta.dV_dI, theta.dV_dJ, theta.dV_dK, theta.dV_dL},
+        dw};
+  }
+};
+
 #undef Real3
 #undef def
 

@@ -706,8 +706,8 @@ template <Device D, typename Real>
 std::vector<Tensor> torsion_angle_typed(const Tensor& coords_in) {
   Tensor coords = ensure_contig(coords_in);
   int64_t const n = coords.size(0);
-  auto ang = TPack<Real, 1, D>::empty({n});
-  auto dang = TPack<Vec<Real, 3>, 2, D>::empty({n, 4});
+  auto ang = TPack<Real, 2, D>::empty({2, n});
+  auto dang = TPack<Vec<Real, 3>, 3, D>::empty({2, n, 4});
   ContextManager mgr;
   score::constraint::potentials::
       launch_torsion_angle_native<KernelOps, D, Real>(
