@@ -58,52 +58,46 @@ class NativeBuildExt(build_ext):
         ]
         commands = []
         sources = extension.sources
-        if cuda:
-            objects = []
-            temporary = Path(self.build_temp).resolve()
-            temporary.mkdir(parents=True, exist_ok=True)
-            for source in sources:
-                obj = temporary / (Path(source).stem + ".o")
-                # Torch applies this policy to LJ/LK and electrostatic kernels.
-                # Never apply it to torsion, bonded or kinematic execution.
-                math_flags = (
-                    ["--use_fast_math"]
-                    if source == "xla_bridge_nonbonded.cuda.cu"
-                    else []
-                )
-                commands.append(
-                    [
-                        *compiler,
-                        *flags,
-                        *math_flags,
-                        *includes,
-                        "-c",
-                        source,
-                        "-o",
-                        str(obj),
-                    ]
-                )
-                objects.append(str(obj))
-            with ThreadPoolExecutor(max_workers=len(commands)) as pool:
-                list(pool.map(lambda inv: subprocess.run(inv, check=True), commands))
-            command = [*compiler, "-shared", *objects, "-o", str(output)]
-            subprocess.run(command, check=True)
-            commands.append(command)
-        else:
-            command = [
-                *compiler,
-                *flags,
-                "-shared",
-                *includes,
-                *sources,
-                "-o",
-                str(output),
-            ]
-            commands.append(command)
-            subprocess.run(command, check=True)
+        objects = []
+        temporary = Path(self.build_temp).resolve()
+        temporary.mkdir(parents=True, exist_ok=True)
+        for source in sources:
+            obj = temporary / (Path(source).stem + ".o")
+            # Torch applies this policy to LJ/LK and electrostatic kernels.
+            # Never apply it to torsion, bonded or kinematic execution.
+            math_flags = (
+                ["--use_fast_math"]
+                if cuda and source == "xla_bridge_nonbonded.cuda.cu"
+                else []
+            )
+            commands.append(
+                [
+                    *compiler,
+                    *flags,
+                    *math_flags,
+                    *includes,
+                    "-c",
+                    source,
+                    "-o",
+                    str(obj),
+                ]
+            )
+            objects.append(str(obj))
+        with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+            list(pool.map(lambda inv: subprocess.run(inv, check=True), commands))
+        link_compiler = (
+            compiler[1:]
+            if not cuda and len(compiler) > 1 and Path(compiler[0]).name in {"ccache", "sccache"}
+            else compiler
+        )
+        command = [*link_compiler, "-shared", *objects, "-o", str(output)]
+        if not cuda:
+            command.insert(1, "-pthread")
+        subprocess.run(command, check=True)
+        commands.append(command)
         manifest = {
             "compiler": subprocess.check_output(
-                [*compiler, "--version"], text=True
+                [*link_compiler, "--version"], text=True
             ).strip(),
             "command": command,
             "commands": commands,

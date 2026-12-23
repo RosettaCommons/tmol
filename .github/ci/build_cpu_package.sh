@@ -29,9 +29,10 @@ python scripts/build_packages.py core --no-isolation --outdir "${core_dist}"
 
 export CMAKE_PREFIX_PATH
 CMAKE_PREFIX_PATH=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')
+build_tests="${TMOL_BUILD_TESTS:-ON}"
 cmake_args=(
   -Ccmake.define.TMOL_ENABLE_CUDA=OFF
-  -Ccmake.define.TMOL_BUILD_TESTS=ON
+  -Ccmake.define.TMOL_BUILD_TESTS="${build_tests}"
 )
 if command -v ccache >/dev/null; then
   ccache --max-size="${CCACHE_MAXSIZE:-750M}"
@@ -41,6 +42,8 @@ if command -v ccache >/dev/null; then
   )
 fi
 extras="${TMOL_INSTALL_EXTRAS:-dev}"
-MAX_JOBS="${MAX_JOBS:-4}" uv pip install --find-links "${core_dist}" \
+build_jobs="${MAX_JOBS:-4}"
+CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-${build_jobs}}" \
+  MAX_JOBS="${build_jobs}" uv pip install --find-links "${core_dist}" \
   --no-build-isolation-package tmol -e ".[${extras}]" \
   "${cmake_args[@]}"

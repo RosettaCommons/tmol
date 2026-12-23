@@ -58,6 +58,7 @@ jobs:
       - name: build CPU-only package
         env:
           MAX_JOBS: 4
+          TMOL_BUILD_TESTS: "OFF"
           TMOL_INSTALL_EXTRAS: dev,docs
         run: .github/ci/build_cpu_package.sh
 

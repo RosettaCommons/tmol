@@ -402,18 +402,26 @@ jobs:
 
       - name: Build wheel
         run: |
-          # Full-architecture nvcc compilations can exhaust standard hosted
-          # runners when two translation units compile concurrently. Keep those
-          # builds serial so the runner service retains CPU and memory headroom.
-          # Native/local builds retain the faster two-job default.
-          BUILD_MAX_JOBS=2
-          if [ "${{ inputs.use-manylinux-build }}" = "true" ] && \
-             [ "${{ inputs.enable-cuda }}" = "true" ] && \
-             [ "${{ inputs.runs-on }}" != "self-hosted" ]; then
-            BUILD_MAX_JOBS=1
+          # Size concurrent build jobs and per-nvcc threads to the runner while
+          # passing CMAKE_BUILD_PARALLEL_LEVEL (honored by scikit-build-core)
+          # alongside MAX_JOBS. Split CUDA TUs keep per-TU memory bounded so
+          # hosted runners can utilize all 4 vCPUs (2 jobs x 2 nvcc threads)
+          # and self-hosted builders can run 8 concurrent jobs.
+          BUILD_MAX_JOBS=4
+          BUILD_NVCC_THREADS=2
+          if [ "${{ inputs.enable-cuda }}" = "true" ]; then
+            if [ "${{ inputs.runs-on }}" = "self-hosted" ]; then
+              BUILD_MAX_JOBS=8
+              BUILD_NVCC_THREADS=2
+            else
+              BUILD_MAX_JOBS=2
+              BUILD_NVCC_THREADS=2
+            fi
           fi
           $CONTAINER_EXEC \
             "$CONTAINER_ENV_FLAG" MAX_JOBS="$BUILD_MAX_JOBS" \
+            "$CONTAINER_ENV_FLAG" CMAKE_BUILD_PARALLEL_LEVEL="$BUILD_MAX_JOBS" \
+            "$CONTAINER_ENV_FLAG" BUILD_NVCC_THREADS="$BUILD_NVCC_THREADS" \
             "$CONTAINER_ENV_FLAG" CUDA_ARCHS_OVERRIDE="${{ inputs.cuda-archs }}" \
             "$CONTAINER_ENV_FLAG" CUDA_HOME="${CUDA_HOME}" \
             "$CONTAINER_ENV_FLAG" CUDAToolkit_ROOT="${CUDA_HOME}" \
@@ -457,7 +465,7 @@ jobs:
                 -Ccmake.define.CMAKE_CUDA_FLAGS=--compress-mode=size \
                 "${CUDA_COMPILER_DEFINE[@]}" \
                 -Ccmake.define.pybind11_DIR="${PYBIND11_CMAKE_DIR}" \
-                -Ccmake.define.TMOL_NVCC_THREADS=1
+                -Ccmake.define.TMOL_NVCC_THREADS="${BUILD_NVCC_THREADS}"
             else
               '"${TARGET_VENV}"'/bin/pip wheel -v . --no-build-isolation --no-deps -w dist \
                 -Ccmake.define.TMOL_ENABLE_CUDA=OFF \
