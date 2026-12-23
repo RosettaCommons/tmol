@@ -128,7 +128,7 @@ class WholePosePlan:
 
     def _reset_caches(self):
         self._vg_graphs: OrderedDict = OrderedDict()
-        self._ag_hits: dict = {}
+        self._ag_hits: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
         )
@@ -168,8 +168,11 @@ class WholePosePlan:
 
     def _plan_weights(self, weights: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
         # CUDA Graph replay must include the gather so it sees current weights.
-        capturing = weights.is_cuda and torch.cuda.is_current_stream_capturing()
-        if not capturing:
+        cacheable = not (torch.is_inference_mode_enabled() or weights.is_inference())
+        if cacheable and weights.is_cuda:
+            with torch.cuda.device(weights.device):
+                cacheable = not torch.cuda.is_current_stream_capturing()
+        if cacheable:
             cached, ver = self._pw_cache, weights._version
             if (
                 cached is not None
@@ -180,7 +183,7 @@ class WholePosePlan:
                 return cached[3]
         pw = weights.view(-1)[self._slot_src] * self._slot_mask
         pw = pw.to(dtype).contiguous()
-        if not capturing:
+        if cacheable:
             self._pw_cache = (weights, ver, dtype, pw)
         return pw
 
@@ -201,17 +204,46 @@ class WholePosePlan:
             compute_grad and self.precise_gradient,
         )
 
+    def _value_and_grad(self, coords, weights, frozen_offset, *, auto, copy_grad):
+        if (
+            coords.is_cuda
+            and not torch.is_inference_mode_enabled()
+            and not coords.is_inference()
+            and not weights.is_inference()
+            and (frozen_offset is None or not frozen_offset.is_inference())
+        ):
+            with torch.cuda.device(coords.device):
+                if not torch.cuda.is_current_stream_capturing():
+                    key = (
+                        coords.shape,
+                        coords.dtype,
+                        frozen_offset.shape if frozen_offset is not None else None,
+                        self.precise_gradient,
+                    )
+                    seen = self._ag_hits.pop(key, False)
+                    if not auto or seen or key in self._vg_graphs:
+                        with torch.no_grad():
+                            return self._run_vg_graph(
+                                coords, weights, frozen_offset, key, copy_grad=copy_grad
+                            )
+                    self._ag_hits[key] = True
+                    if len(self._ag_hits) > 4:
+                        self._ag_hits.popitem(last=False)
+        return self._run(
+            coords, self._plan_weights(weights, coords.dtype), frozen_offset, True
+        )
+
     def _run_vg_graph(
         self,
         coords: torch.Tensor,
         weights: torch.Tensor,
         frozen_offset: torch.Tensor | None,
+        key: tuple,
         *,
         copy_grad: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dtype = coords.dtype
         has_off = frozen_offset is not None
-        key = (coords.shape, dtype, has_off, self.precise_gradient)
         entry = self._vg_graphs.get(key)
         if entry is not None:
             self._vg_graphs.move_to_end(key)
@@ -232,7 +264,12 @@ class WholePosePlan:
             with torch.cuda.stream(stream):
                 run()
                 graph = torch.cuda.CUDAGraph()
-                with capture_guard(), torch.cuda.graph(graph, stream=stream):
+                with (
+                    capture_guard(),
+                    torch.cuda.graph(
+                        graph, stream=stream, capture_error_mode="thread_local"
+                    ),
+                ):
                     s_e, s_g = run()
             torch.cuda.current_stream(coords.device).wait_stream(stream)
             state = [
@@ -271,26 +308,8 @@ class WholePosePlan:
         weights: torch.Tensor,
         frozen_offset: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        dtype = coords.dtype
-        if (
-            coords.is_cuda
-            and not torch.cuda.is_current_stream_capturing()
-            and not coords.is_inference()
-            and (frozen_offset is None or not frozen_offset.is_inference())
-        ):
-            key = (coords.shape, dtype, frozen_offset is not None, self.precise_gradient)
-            if key in self._vg_graphs:
-                return self._run_vg_graph(
-                    coords, weights, frozen_offset, copy_grad=True
-                )
-            hits = self._ag_hits.get(key, 0) + 1
-            self._ag_hits[key] = hits
-            if hits >= 2:
-                return self._run_vg_graph(
-                    coords, weights, frozen_offset, copy_grad=True
-                )
-        return self._run(
-            coords, self._plan_weights(weights, dtype), frozen_offset, True
+        return self._value_and_grad(
+            coords, weights, frozen_offset, auto=True, copy_grad=True
         )
 
     def value_and_grad(
@@ -305,19 +324,12 @@ class WholePosePlan:
         if self._extra_terms:
             return None
         self._validate_inputs(coords, weights, frozen_offset)
-        dtype = coords.dtype
-        if (
-            use_graph
-            and coords.is_cuda
-            and not torch.cuda.is_current_stream_capturing()
-            and (frozen_offset is None or not frozen_offset.is_inference())
-        ):
-            return self._run_vg_graph(
-                coords, weights, frozen_offset, copy_grad=copy_grad
+        if use_graph:
+            return self._value_and_grad(
+                coords, weights, frozen_offset, auto=False, copy_grad=copy_grad
             )
-
         return self._run(
-            coords, self._plan_weights(weights, dtype), frozen_offset, True
+            coords, self._plan_weights(weights, coords.dtype), frozen_offset, True
         )
 
     @classmethod

@@ -21,6 +21,7 @@ from tmol.pack import PreparedOptHTask
 from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
 from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
+from tmol.score._whole_pose_plan import WholePosePlan
 from tmol_core.runtime import backend_for_pose
 from tmol.tests import requires_cuda
 from tmol.tests.ligand.complexes import load_target_pose
@@ -609,3 +610,47 @@ def test_batch_stream_ownership():
     pool = [object(), object(), object()]
     streams = _pose_streams(keys, pool)
     assert streams == [pool[0], pool[1], pool[2], pool[1], pool[0]]
+
+
+def test_value_and_grad_inference_and_graph_buffers(torch_device):
+    def score(inputs, *args):
+        coords, weights, offset = inputs
+        return coords.sum() * weights + offset, coords * weights
+
+    plan = WholePosePlan(
+        score,
+        term_mask=0,
+        base_flags=0,
+        shared_reach=0,
+        slot_src=torch.zeros(1, dtype=torch.long, device=torch_device),
+        slot_mask=torch.ones(1, device=torch_device),
+        head_f32=(),
+        tail_f32=(),
+        extra_terms=(),
+        device=torch_device,
+    )
+    coords = torch.ones(2, 1, 3, device=torch_device, requires_grad=True)
+    weights = coords.new_ones(1)
+    offset = coords.new_ones(2)
+
+    def run(x, w, off):
+        energy, grad = plan.value_and_grad(x, w, frozen_offset=off, use_graph=True)
+        torch.testing.assert_close(energy, x.detach().sum() * w + off)
+        torch.testing.assert_close(grad, x.detach() * w)
+
+    with torch.inference_mode():
+        run(coords, weights, offset)
+        inferred = coords.clone(), weights.clone(), offset.clone()
+    run(inferred[0], weights, offset)
+    run(coords, inferred[1], offset)
+    run(coords, weights, inferred[2])
+    assert not plan._vg_graphs
+    if coords.is_cuda:
+        with torch.enable_grad():
+            run(coords, weights, offset)
+            weights.add_(1)
+            run(coords * 2, weights, offset)
+            run(coords, weights, offset[:, None])
+        assert len(plan._vg_graphs) == 2
+        for entry in plan._vg_graphs.values():
+            assert not entry[1].requires_grad and entry[1].grad_fn is None

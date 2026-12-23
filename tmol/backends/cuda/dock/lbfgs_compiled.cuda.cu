@@ -330,6 +330,7 @@ lbfgs_direction_cuda(
             n_dofs,
             history,
             int(n_trials));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
   }
   return {trial_x_t, alpha_t, gd_t};
 }
@@ -385,6 +386,7 @@ void lbfgs_update_cuda(
       n_dofs,
       history,
       n_trials);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 __global__ void greedy_diverse_mask_kernel(
@@ -553,6 +555,7 @@ DiversityDispatch<tmol::Device::CUDA>::greedy_diverse_mask(
   constexpr int kThreads = 256;
   greedy_diverse_mask_kernel<<<1, kThreads, 0, stream>>>(
       too_close.data(), kept.view.data(), rejected.view.data(), n);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
   return kept;
 }
 

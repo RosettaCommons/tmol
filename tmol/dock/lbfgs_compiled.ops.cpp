@@ -1,4 +1,8 @@
 #include <tmol/utility/tensor/native_library.hh>
+#ifdef WITH_CUDA
+#include <optional>
+#include <tmol/utility/tensor/native_cuda.hh>
+#endif
 
 #include <tmol/dock/lbfgs_compiled.hh>
 #include <tmol/score/common/device_operations.hh>
@@ -20,6 +24,12 @@ std::tuple<Tensor, Tensor, Tensor> lbfgs_direction(
     Tensor gamma,
     Tensor shrink,
     int64_t n_trials) {
+  TORCH_CHECK(n_trials > 0, "n_trials must be positive");
+#ifdef WITH_CUDA
+  // TView drops the device index, so guard before CUDA dispatch.
+  std::optional<tmol::native::CUDAGuard> guard;
+  if (x.is_cuda()) guard.emplace(x.device());
+#endif
   TORCH_CHECK(s_hist.size(1) <= MAX_HISTORY, "L-BFGS history is too long");
   Tensor trial_x, alpha, gd;
   TMOL_DISPATCH_FLOATING_DEVICE(
@@ -65,6 +75,12 @@ Tensor lbfgs_update(
     double c1,
     double atol,
     int64_t patience) {
+  TORCH_CHECK(trial_f.size(0) > 0, "n_trials must be positive");
+#ifdef WITH_CUDA
+  // TView drops the device index, so guard before CUDA dispatch.
+  std::optional<tmol::native::CUDAGuard> guard;
+  if (x.is_cuda()) guard.emplace(x.device());
+#endif
   TORCH_CHECK(s_hist.size(1) <= MAX_HISTORY, "L-BFGS history is too long");
   TMOL_DISPATCH_FLOATING_DEVICE(
       x.options(), "lbfgs_update", ([&] {
@@ -103,6 +119,9 @@ Tensor greedy_diverse_mask(Tensor too_close) {
       "too_close must have bool dtype");
   auto contiguous = too_close.contiguous();
   if (contiguous.is_cuda()) {
+#ifdef WITH_CUDA
+    tmol::native::CUDAGuard guard(contiguous.device());
+#endif
     return DiversityDispatch<tmol::Device::CUDA>::greedy_diverse_mask(
                mgr, TCAST(contiguous))
         .tensor;

@@ -728,6 +728,18 @@ std::tuple<Tensor, Tensor> live_lk_ball(
   return std::make_tuple(energies, gradients);
 }
 
+static void check_grid_layout(std::initializer_list<Tensor const*> grids) {
+  auto const& first = **grids.begin();
+  for (auto grid : grids) {
+    TORCH_CHECK(grid->dim() == 4, "grid coefficients must be 4D");
+    TORCH_CHECK(grid->is_contiguous(), "grid coefficients must be contiguous");
+    TORCH_CHECK(
+        grid->size(1) == first.size(1) && grid->size(2) == first.size(2)
+            && grid->size(3) == first.size(3),
+        "grid spatial dimensions must match");
+  }
+}
+
 std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
     Tensor coords,
     Tensor grid_atoms,
@@ -747,6 +759,7 @@ std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
     double voxel_spacing,
     Tensor weights,
     double out_of_bounds_penalty) {
+  check_grid_layout({&atr, &rep, &sol, &elec, &lk_ball});
   TORCH_CHECK(
       coords.scalar_type() == tmol::native::ScalarType::Float,
       "scaled/low-precision grid_score_atoms requires float32 coords");
@@ -851,6 +864,7 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
         weights,
         out_of_bounds_penalty);
   }
+  check_grid_layout({&atr, &rep, &sol, &elec, &lk_ball});
   TORCH_CHECK(
       atom_types.dim() == 2 && charges.dim() == 2
           && atom_types.size(0) == charges.size(0)
@@ -907,6 +921,7 @@ Tensor grid_score_waters_scaled(
     bool bridge_enabled,
     Tensor energy,
     Tensor gradient) {
+  check_grid_layout({&water_grid, &bridge_grid});
   TORCH_CHECK(
       coords.scalar_type() == tmol::native::ScalarType::Float,
       "scaled/low-precision grid_score_waters requires float32 coords");
@@ -1020,6 +1035,7 @@ Tensor grid_score_waters(
         energy,
         gradient);
   }
+  check_grid_layout({&water_grid, &bridge_grid});
   int64_t const n_tables = water_kinds.size(0);
   int64_t const n_polar = polar_atoms.dim() == 2 ? polar_atoms.size(1) : -1;
   TORCH_CHECK(

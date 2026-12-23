@@ -295,6 +295,36 @@ Tensor kin_deriv_typed(
   return ddofs;
 }
 
+#ifdef __CUDACC__
+inline auto checked_batched_generations(
+    const Tensor& gens,
+    const Tensor& nodes,
+    const Tensor& scans,
+    const Tensor& kintree,
+    int64_t count) {
+  TORCH_CHECK(
+      kintree.is_cuda()
+          && kintree.scalar_type() == tmol::native::ScalarType::Int
+          && kintree.dim() == 2 && kintree.size(0) == count
+          && kintree.size(1) == 6,
+      "kintree must be CUDA int32 with shape (count, 6)");
+  TORCH_CHECK(
+      gens.device().is_cpu()
+          && gens.scalar_type() == tmol::native::ScalarType::Int
+          && gens.dim() == 2 && gens.size(1) == 2 && gens.size(0) >= 1
+          && gens.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
+      "gens_0 must be a CPU int32 generation table with a sentinel");
+  // generation_view checks the zero origin and monotonicity of both columns.
+  auto view = kernels::generation_view(
+      gens.const_data_ptr<int32_t>(), size_t(gens.numel()));
+  auto last = view[view.size(0) - 1];
+  TORCH_CHECK(
+      last.node_start <= nodes.size(0) && last.scan_start <= scans.size(0),
+      "gens_0 offsets exceed nodes_0 or scans_0");
+  return view;
+}
+#endif
+
 template <Device D, typename Real>
 std::vector<Tensor> kin_forward_batched_typed(
     const Tensor& dofs_in,
@@ -319,16 +349,11 @@ std::vector<Tensor> kin_forward_batched_typed(
     TORCH_CHECK(
         atoms_per_pose <= max_atoms,
         "kin_fwd_batched: atoms_per_pose exceeds shared memory limit");
-    TORCH_CHECK(
-        gens_0.device().is_cpu() && gens_0.dim() == 2 && gens_0.size(1) == 2
-            && gens_0.size(0) >= 2
-            && gens_0.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
-        "kin_fwd_batched: invalid gens_0");
+    auto gens_v =
+        checked_batched_generations(gens_0, nodes_0, scans_0, kintree, count);
     auto opts = dofs.options();
     auto xyz = tmol::native::empty({count, 3}, opts);
     auto hts = tmol::native::empty({count, 4, 4}, opts);
-    auto gens_v = kernels::generation_view(
-        gens_0.const_data_ptr<int32_t>(), size_t(gens_0.numel()));
     cudaStream_t stream = kernels::detail::tu_cuda_stream();
     kinematics::forward_kinematics_batched_cuda_native<Real, int32_t>(
         stream,
@@ -369,6 +394,7 @@ Tensor kin_deriv_batched_typed(
            gens_0 = ensure_contig(gens_0_in),
            kintree = ensure_contig(kintree_in);
     int64_t const count = dVdx.size(0);
+    TORCH_CHECK(dofs.size(0) == count, "dofs and dVdx counts must match");
     TORCH_CHECK(
         n_poses > 0 && atoms_per_pose > 0
             && count == 1 + n_poses * atoms_per_pose,
@@ -376,15 +402,10 @@ Tensor kin_deriv_batched_typed(
     TORCH_CHECK(
         atoms_per_pose <= 128,
         "kin_deriv_batched: atoms_per_pose exceeds shared memory limit");
-    TORCH_CHECK(
-        gens_0.device().is_cpu() && gens_0.dim() == 2 && gens_0.size(1) == 2
-            && gens_0.size(0) >= 2
-            && gens_0.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
-        "kin_deriv_batched: invalid gens_0");
+    auto gens_v =
+        checked_batched_generations(gens_0, nodes_0, scans_0, kintree, count);
     auto opts = dofs.options();
     auto ddofs = tmol::native::empty({count, 9}, opts);
-    auto gens_v = kernels::generation_view(
-        gens_0.const_data_ptr<int32_t>(), size_t(gens_0.numel()));
     cudaStream_t stream = kernels::detail::tu_cuda_stream();
     kinematics::kin_derivatives_batched_cuda_native<Real, int32_t, double>(
         stream,

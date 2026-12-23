@@ -130,7 +130,7 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   for (int i = 0; i < 4; ++i) {
     int const ix = select4(i, ix0, ix1, ix2, ix3);
 #if defined(__CUDA_ARCH__)
-    int const x_base = ix * ny;
+    int64_t const x_base = int64_t(ix) * ny;
 #endif
     Real cy_lin = Real(0), dy_lin = Real(0), dz_lin = Real(0);
     Real cy_rep = Real(0), dy_rep = Real(0), dz_rep = Real(0);
@@ -143,11 +143,11 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       Real l0, l1, l2, l3;
       Real rp0, rp1, rp2, rp3;
 #if defined(__CUDA_ARCH__)
-      int const row_off = (x_base + iy) * nz;
-      int const o0 = row_off + iz0;
-      int const o1 = row_off + iz1;
-      int const o2 = row_off + iz2;
-      int const o3 = row_off + iz3;
+      int64_t const row_off = (x_base + iy) * nz;
+      int64_t const o0 = row_off + iz0;
+      int64_t const o1 = row_off + iz1;
+      int64_t const o2 = row_off + iz2;
+      int64_t const o3 = row_off + iz3;
       l0 = w0 * ldg_grid_coeff<Real>(atr_p + o0);
       l1 = w0 * ldg_grid_coeff<Real>(atr_p + o1);
       l2 = w0 * ldg_grid_coeff<Real>(atr_p + o2);

@@ -271,7 +271,7 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
   for (int i = 0; i < 4; ++i) {
     int const ix = select4(i, ix0, ix1, ix2, ix3);
 #if defined(__CUDA_ARCH__)
-    int const x_base = ix * ny;
+    int64_t const x_base = int64_t(ix) * ny;
 #else
     auto const slice = plane[ix];
 #endif
@@ -284,7 +284,7 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
     for (int j = 0; j < 4; ++j) {
       int const iy = select4(j, iy0, iy1, iy2, iy3);
 #if defined(__CUDA_ARCH__)
-      int const row_off = (x_base + iy) * nz;
+      int64_t const row_off = (x_base + iy) * nz;
       Real const c0 = ldg_grid_coeff<Real>(base_p + row_off + iz0);
       Real const c1 = ldg_grid_coeff<Real>(base_p + row_off + iz1);
       Real const c2 = ldg_grid_coeff<Real>(base_p + row_off + iz2);

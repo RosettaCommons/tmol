@@ -880,9 +880,9 @@ __global__ void k_fwd_batched_warp(
               value = Affine43<Real>::compose(value, prefix);
             }
           }
-          if (valid && (base_k != start || lane != 0)) {
+          if (valid && local_node > 0 && (base_k != start || lane != 0)) {
             smem_ht[local_node] = value;
-            int const gnode = (local_node == 0) ? 0 : (base + local_node);
+            int const gnode = base + local_node;
             value.store_full(HTs[gnode].data());
             xs[gnode] = value.translation();
           }

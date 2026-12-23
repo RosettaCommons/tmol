@@ -17,6 +17,28 @@ namespace potentials {
 
 namespace live_lk_ball_detail {
 
+template <tmol::Device D>
+TMOL_HOST_DEVICE_FUNC void decode_work(
+    int work,
+    int n_poses,
+    int n_sites,
+    int n_slabs,
+    int& pose,
+    int& site,
+    int& slab) {
+  if constexpr (D == tmol::Device::CUDA) {
+    pose = work % n_poses;
+    int const item = work / n_poses;
+    site = item / n_slabs;
+    slab = item % n_slabs;
+  } else {
+    slab = work % n_slabs;
+    int const item = work / n_slabs;
+    pose = item / n_sites;
+    site = item % n_sites;
+  }
+}
+
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real square(Real x) {
   return x * x;
@@ -206,17 +228,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_polar = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, polar_site, slab;
-      if (D == tmol::Device::CUDA) {
-        pose = work % n_poses;
-        int const item = work / n_poses;
-        polar_site = item / n_slabs;
-        slab = item % n_slabs;
-      } else {
-        slab = work % n_slabs;
-        int const site_work = work / n_slabs;
-        pose = site_work / n_ligand_polar;
-        polar_site = site_work % n_ligand_polar;
-      }
+      live_lk_ball_detail::decode_work<D>(
+          work, n_poses, n_ligand_polar, n_slabs, pose, polar_site, slab);
       int const table = pose % n_tables;
       Int const atom = ligand_polar_atoms[table][polar_site];
       if (atom < 0) return;
@@ -406,17 +419,8 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
     int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_heavy = [=] TMOL_DEVICE_FUNC(int work) {
       int pose, heavy_site, slab;
-      if (D == tmol::Device::CUDA) {
-        pose = work % n_poses;
-        int const item = work / n_poses;
-        heavy_site = item / n_slabs;
-        slab = item % n_slabs;
-      } else {
-        slab = work % n_slabs;
-        int const site_work = work / n_slabs;
-        pose = site_work / n_ligand_heavy;
-        heavy_site = site_work % n_ligand_heavy;
-      }
+      live_lk_ball_detail::decode_work<D>(
+          work, n_poses, n_ligand_heavy, n_slabs, pose, heavy_site, slab);
       int const table = pose % n_tables;
       Int const atom = ligand_heavy_atoms[table][heavy_site];
       if (atom < 0) return;

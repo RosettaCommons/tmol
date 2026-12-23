@@ -11,6 +11,7 @@ iteration is captured once as a CUDA graph and replayed.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Callable
 
 import torch
@@ -37,6 +38,8 @@ class BatchedLBFGS:
         c1: float = 1e-4,
         graph: bool = False,
     ) -> None:
+        if n_trials <= 0:
+            raise ValueError("n_trials must be positive")
         self.evaluate = evaluate
         self.n_trials, self.history = n_trials, history
         self.atol, self.patience, self.c1 = atol, patience, c1
@@ -56,7 +59,8 @@ class BatchedLBFGS:
         self._reset_graph = None
         self._reset(x0)
         if graph:
-            self._capture()
+            with torch.cuda.device(self.x.device):
+                self._capture()
 
     def _reset_body(self) -> None:
         for state in (self.s_hist, self.y_hist, self.rho):
@@ -150,7 +154,12 @@ class BatchedLBFGS:
         self, x0: torch.Tensor, max_iter: int, check_every: int = 10
     ) -> torch.Tensor:
         """Run up to ``max_iter`` iterations from ``x0``; returns the final DOFs."""
-        with torch.no_grad():
+        device = (
+            torch.cuda.device(self.x.device)
+            if self._graph is not None
+            else nullcontext()
+        )
+        with device, torch.no_grad():
             self._reset(x0)
             for iteration in range(1, max_iter + 1):
                 if self._graph is not None:

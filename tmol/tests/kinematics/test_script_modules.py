@@ -16,6 +16,10 @@ from tmol.types._torch import Tensor
 from tmol import FoldForest, EdgeType
 from tmol.kinematics import PoseStackKinematicsModule, inverseKin
 
+from tmol.kinematics.compiled._compiled_ops import (
+    _forward_with_ht_batched_op,
+    _kin_deriv_batched_op,
+)
 from tmol.tests import requires_cuda
 
 
@@ -432,3 +436,30 @@ def test_kinematics_module_caches_forest_and_invalidates_on_change(
         if int(pose_diff.block_type_ind[0, 0].item()) != orig:
             mod_diff = PoseStackKinematicsModule(pose_diff, ff)
             assert mod_diff.kmd is not mod1.kmd
+
+
+@requires_cuda
+def test_batched_root_only_and_invalid_generations():
+    dofs = torch.zeros(3, 9, device="cuda")
+    tree = torch.zeros(3, 6, dtype=torch.int32, device="cuda")
+    empty = tree.new_empty(0)
+    gens = torch.zeros(1, 2, dtype=torch.int32)
+    args = (dofs, empty, empty, gens, tree, 2, 1)
+    xyz, hts = _forward_with_ht_batched_op(*args)
+    torch.testing.assert_close(xyz, torch.zeros_like(xyz))
+    grad = torch.ones_like(xyz)
+    torch.testing.assert_close(
+        _kin_deriv_batched_op(grad, hts, *args), torch.zeros_like(dofs)
+    )
+    for table, forest, message in (
+        (gens.long(), tree, "gens_0"),
+        (gens, tree.long(), "kintree"),
+        (gens, tree[:, :5], "kintree"),
+        (gens.new_tensor([[0, 0], [1, 0]]), tree, "offsets"),
+        (gens.new_tensor([[0, 0], [0, 1], [0, 0]]), tree, "monotonic"),
+    ):
+        bad = (dofs, empty, empty, table, forest, 2, 1)
+        with pytest.raises((RuntimeError, ValueError), match=message):
+            _forward_with_ht_batched_op(*bad)
+        with pytest.raises((RuntimeError, ValueError), match=message):
+            _kin_deriv_batched_op(grad, hts, *bad)

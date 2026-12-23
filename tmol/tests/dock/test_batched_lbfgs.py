@@ -2,6 +2,7 @@ import pytest
 import torch
 
 from tmol.dock._batched_lbfgs import BatchedLBFGS
+from tmol.dock._lbfgs_compiled import lbfgs_direction
 
 
 def _quadratic_evaluate(centers, scales):
@@ -56,3 +57,13 @@ def test_capture_preserves_gc_state(monkeypatch, enabled, fails):
         assert gc.isenabled() == enabled
     finally:
         (gc.enable if original else gc.disable)()
+
+
+def test_zero_trials_rejected_before_evaluation(torch_device):
+    x = torch.zeros(2, 3, device=torch_device)
+    with pytest.raises(ValueError, match="n_trials"):
+        BatchedLBFGS(_quadratic_evaluate(x, x), x, n_trials=0)
+    hist = x[:, None, :]
+    scale = x.new_ones(2)
+    with pytest.raises(RuntimeError, match="n_trials"):
+        lbfgs_direction(x, x, hist, hist, hist[:, :, 0], scale, scale, 0)
