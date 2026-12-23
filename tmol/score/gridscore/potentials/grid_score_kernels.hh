@@ -115,10 +115,23 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   Real v_rep = Real(0), gx_rep = Real(0), gy_rep = Real(0), gz_rep = Real(0);
 
 #if defined(__CUDA_ARCH__)
+  auto const* __restrict__ atr_p = &ctx.atr[t][0][0][0];
+  auto const* __restrict__ sol_p = &ctx.sol[t][0][0][0];
+  auto const* __restrict__ elec_p = &ctx.elec[0][0][0][0];
+  auto const* __restrict__ rep_p = &ctx.rep[t][0][0][0];
+  auto const* __restrict__ lk_p = with_lk ? &ctx.lk_ball[t][0][0][0] : nullptr;
+  int const ny = dims[1];
+  int const nz = dims[2];
+#endif
+
+#if defined(__CUDA_ARCH__)
 #pragma unroll 1
 #endif
   for (int i = 0; i < 4; ++i) {
     int const ix = select4(i, ix0, ix1, ix2, ix3);
+#if defined(__CUDA_ARCH__)
+    int const x_base = ix * ny;
+#endif
     Real cy_lin = Real(0), dy_lin = Real(0), dz_lin = Real(0);
     Real cy_rep = Real(0), dy_rep = Real(0), dz_rep = Real(0);
 #if defined(__CUDA_ARCH__)
@@ -128,6 +141,47 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       int const iy = select4(j, iy0, iy1, iy2, iy3);
 
       Real l0, l1, l2, l3;
+      Real rp0, rp1, rp2, rp3;
+#if defined(__CUDA_ARCH__)
+      int const row_off = (x_base + iy) * nz;
+      int const o0 = row_off + iz0;
+      int const o1 = row_off + iz1;
+      int const o2 = row_off + iz2;
+      int const o3 = row_off + iz3;
+      l0 = w0 * ldg_grid_coeff<Real>(atr_p + o0);
+      l1 = w0 * ldg_grid_coeff<Real>(atr_p + o1);
+      l2 = w0 * ldg_grid_coeff<Real>(atr_p + o2);
+      l3 = w0 * ldg_grid_coeff<Real>(atr_p + o3);
+
+      l0 += w2 * ldg_grid_coeff<Real>(sol_p + o0);
+      l1 += w2 * ldg_grid_coeff<Real>(sol_p + o1);
+      l2 += w2 * ldg_grid_coeff<Real>(sol_p + o2);
+      l3 += w2 * ldg_grid_coeff<Real>(sol_p + o3);
+
+      l0 += w3_charge * ldg_grid_coeff<Real>(elec_p + o0);
+      l1 += w3_charge * ldg_grid_coeff<Real>(elec_p + o1);
+      l2 += w3_charge * ldg_grid_coeff<Real>(elec_p + o2);
+      l3 += w3_charge * ldg_grid_coeff<Real>(elec_p + o3);
+
+      if (with_lk) {
+        if constexpr (Ctx::has_scales) {
+          l0 += w_lk * ldg_grid_coeff<Real>(lk_p + o0);
+          l1 += w_lk * ldg_grid_coeff<Real>(lk_p + o1);
+          l2 += w_lk * ldg_grid_coeff<Real>(lk_p + o2);
+          l3 += w_lk * ldg_grid_coeff<Real>(lk_p + o3);
+        } else {
+          l0 += ldg_grid_coeff<Real>(lk_p + o0);
+          l1 += ldg_grid_coeff<Real>(lk_p + o1);
+          l2 += ldg_grid_coeff<Real>(lk_p + o2);
+          l3 += ldg_grid_coeff<Real>(lk_p + o3);
+        }
+      }
+
+      rp0 = ldg_grid_coeff<Real>(rep_p + o0);
+      rp1 = ldg_grid_coeff<Real>(rep_p + o1);
+      rp2 = ldg_grid_coeff<Real>(rep_p + o2);
+      rp3 = ldg_grid_coeff<Real>(rep_p + o3);
+#else
       {
         auto const r = ctx.atr[t][ix][iy];
         l0 = w0 * load_grid_coeff<Real>(r[iz0]);
@@ -164,10 +218,6 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
         }
       }
 
-      Real const cz_lin = wz0 * l0 + wz1 * l1 + wz2 * l2 + wz3 * l3;
-      Real const dz_lin_ij = dwz0 * l0 + dwz1 * l1 + dwz2 * l2 + dwz3 * l3;
-
-      Real rp0, rp1, rp2, rp3;
       {
         auto const r = ctx.rep[t][ix][iy];
         rp0 = load_grid_coeff<Real>(r[iz0]);
@@ -175,6 +225,11 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
         rp2 = load_grid_coeff<Real>(r[iz2]);
         rp3 = load_grid_coeff<Real>(r[iz3]);
       }
+#endif
+
+      Real const cz_lin = wz0 * l0 + wz1 * l1 + wz2 * l2 + wz3 * l3;
+      Real const dz_lin_ij = dwz0 * l0 + dwz1 * l1 + dwz2 * l2 + dwz3 * l3;
+
       Real const cz_rep = wz0 * rp0 + wz1 * rp1 + wz2 * rp2 + wz3 * rp3;
       Real const dz_rep_ij = dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
 

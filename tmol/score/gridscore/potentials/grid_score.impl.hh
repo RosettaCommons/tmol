@@ -144,8 +144,8 @@ void waters_impl(
         mgr, n_poses, n_polar * 4, [=] TMOL_DEVICE_FUNC(int work) {
           int const polar_work = work >> 2;
           int const slot = work & 3;
-          int const pose = polar_work / n_polar;
-          int const polar = polar_work % n_polar;
+          int const pose = polar_work % n_poses;
+          int const polar = polar_work / n_poses;
           int const table = pose % n_tables;
           Real const scale = Real(1) / voxel_spacing;
           unsigned const mask = __activemask();
@@ -442,7 +442,7 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int>::atoms(
   int const n_grid_atoms = grid_atoms.size(0);
   int const n_types = atr.size(0);
   bool const with_lk_ball = lk_ball.size(0) > 0;
-  auto energy_t = TPack<Real, 2, D>::zeros({n_poses, n_grid_atoms});
+  auto energy_t = TPack<Real, 2, D>::empty({n_poses, n_grid_atoms});
   auto gradient_t = TPack<GridVec<Real, 3>, 2, D>::zeros({n_poses, n_atoms});
   auto energy = energy_t.view;
   auto gradient = gradient_t.view;
@@ -571,7 +571,7 @@ auto GridScoreStorageDispatch<DeviceOps, D, Real, Storage, Int>::atoms(
   int const n_grid_atoms = grid_atoms.size(0);
   int const n_types = atr.size(0);
   bool const with_lk_ball = lk_ball.size(0) > 0;
-  auto energy_t = TPack<Real, 2, D>::zeros({n_poses, n_grid_atoms});
+  auto energy_t = TPack<Real, 2, D>::empty({n_poses, n_grid_atoms});
   auto gradient_t = TPack<GridVec<Real, 3>, 2, D>::zeros({n_poses, n_atoms});
   auto energy = energy_t.view;
   auto gradient = gradient_t.view;

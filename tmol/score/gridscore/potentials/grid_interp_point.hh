@@ -104,6 +104,28 @@ template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real load_grid_coeff(GridFP8E4M3 v) {
   return static_cast<Real>(detail::fp8_e4m3_bits_to_float(v.bits));
 }
+
+#if defined(__CUDA_ARCH__)
+template <typename Real, typename Storage>
+__device__ __forceinline__ Real ldg_grid_coeff(Storage const* p) {
+  return static_cast<Real>(__ldg(p));
+}
+
+template <typename Real>
+__device__ __forceinline__ Real ldg_grid_coeff(GridHalf const* p) {
+  return static_cast<Real>(detail::half_bits_to_float(__ldg(&p->bits)));
+}
+
+template <typename Real>
+__device__ __forceinline__ Real ldg_grid_coeff(GridBFloat16 const* p) {
+  return static_cast<Real>(detail::bf16_bits_to_float(__ldg(&p->bits)));
+}
+
+template <typename Real>
+__device__ __forceinline__ Real ldg_grid_coeff(GridFP8E4M3 const* p) {
+  return static_cast<Real>(detail::fp8_e4m3_bits_to_float(__ldg(&p->bits)));
+}
+#endif
 #endif
 
 template <typename Int>
@@ -233,6 +255,11 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
              dwz2 = s.weight_derivative[2][2], dwz3 = s.weight_derivative[2][3];
 
   auto const plane = coefficients[grid];
+#if defined(__CUDA_ARCH__)
+  auto const* __restrict__ base_p = &plane[0][0][0];
+  int const ny = int(coefficients.size(2));
+  int const nz = int(coefficients.size(3));
+#endif
   Real val = Real(0);
   Real gx = Real(0);
   Real gy = Real(0);
@@ -242,7 +269,12 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
 #pragma unroll 1
 #endif
   for (int i = 0; i < 4; ++i) {
-    auto const slice = plane[select4(i, ix0, ix1, ix2, ix3)];
+    int const ix = select4(i, ix0, ix1, ix2, ix3);
+#if defined(__CUDA_ARCH__)
+    int const x_base = ix * ny;
+#else
+    auto const slice = plane[ix];
+#endif
     Real cy = Real(0);
     Real dy_i = Real(0);
     Real dz_i = Real(0);
@@ -250,11 +282,20 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
 #pragma unroll 1
 #endif
     for (int j = 0; j < 4; ++j) {
-      auto const row = slice[select4(j, iy0, iy1, iy2, iy3)];
+      int const iy = select4(j, iy0, iy1, iy2, iy3);
+#if defined(__CUDA_ARCH__)
+      int const row_off = (x_base + iy) * nz;
+      Real const c0 = ldg_grid_coeff<Real>(base_p + row_off + iz0);
+      Real const c1 = ldg_grid_coeff<Real>(base_p + row_off + iz1);
+      Real const c2 = ldg_grid_coeff<Real>(base_p + row_off + iz2);
+      Real const c3 = ldg_grid_coeff<Real>(base_p + row_off + iz3);
+#else
+      auto const row = slice[iy];
       Real const c0 = load_grid_coeff<Real>(row[iz0]);
       Real const c1 = load_grid_coeff<Real>(row[iz1]);
       Real const c2 = load_grid_coeff<Real>(row[iz2]);
       Real const c3 = load_grid_coeff<Real>(row[iz3]);
+#endif
       Real const cz = wz0 * c0 + wz1 * c1 + wz2 * c2 + wz3 * c3;
       Real const dz_ij = dwz0 * c0 + dwz1 * c1 + dwz2 * c2 + dwz3 * c3;
       Real const wy_j = select4(j, wy0, wy1, wy2, wy3);
