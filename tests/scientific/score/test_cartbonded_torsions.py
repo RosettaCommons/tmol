@@ -30,8 +30,12 @@ def torsion(request, backend, ubq_pdb, default_database, monkeypatch):
         ).all_terms()
 
         def render(block_pairs):
-            params = backend.array([[0.25, 0.5, 1.25]], np.float32)
-            return lambda x: term.circularharmonic(x, params).sum()
+            def score(x):
+                dtype = np.float64 if str(x.dtype).endswith("64") else np.float32
+                params = backend.array([[0.25, 0.5, 1.25]], dtype)
+                return term.circularharmonic(x, params).sum()
+
+            return score
 
         return (
             render,
