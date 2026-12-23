@@ -196,27 +196,39 @@ struct lk_isotropic_pair {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0};
     }
-    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
     Real cpoly_far_dmax = max_dis;
+    if (dist > cpoly_far_dmax) {
+      return {0.0, 0.0};
+    }
     Real cpoly_far_dmin = max_dis - Real(1.5);
-
     Real weight = connectivity_weight<Real>(bonded_path_length);
 
     Real lk, d_lk_d_dist;
-
-    if (dist < close.lower) {
-      lk = f_desolv<Real>::V_precomputed(
-          close.minimum,
+    if (dist > cpoly_far_dmin) {
+      auto f_desolv_at_dmin = f_desolv<Real>::V_dV_precomputed(
+          cpoly_far_dmin,
           lj_radius_i,
           lk_coeff_i,
           lk_inv_lambda2_i,
           lk_volume_j);
-      d_lk_d_dist = 0;
+      tie(lk, d_lk_d_dist) = interpolate_to_zero_V_dV(
+          dist,
+          cpoly_far_dmin,
+          f_desolv_at_dmin.V,
+          f_desolv_at_dmin.dV_ddist,
+          cpoly_far_dmax);
+      return {weight * lk, weight * d_lk_d_dist};
+    }
 
-    } else if (dist < close.upper) {
+    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
+    if (dist > close.upper) {
+      auto f_desolv_at_dist = f_desolv<Real>::V_dV_precomputed(
+          dist, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
+      lk = f_desolv_at_dist.V;
+      d_lk_d_dist = f_desolv_at_dist.dV_ddist;
+    } else if (dist > close.lower) {
       auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
           close.upper, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
-
       tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
           dist,
           close.lower,
@@ -230,31 +242,14 @@ struct lk_isotropic_pair {
           close.upper,
           f_desolv_at_dmax.V,
           f_desolv_at_dmax.dV_ddist);
-
-    } else if (dist < cpoly_far_dmin) {
-      auto f_desolv_at_dist = f_desolv<Real>::V_dV_precomputed(
-          dist, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
-
-      lk = f_desolv_at_dist.V;
-      d_lk_d_dist = f_desolv_at_dist.dV_ddist;
-    } else if (dist < cpoly_far_dmax) {
-      auto f_desolv_at_dmin = f_desolv<Real>::V_dV_precomputed(
-          cpoly_far_dmin,
+    } else {
+      lk = f_desolv<Real>::V_precomputed(
+          close.minimum,
           lj_radius_i,
           lk_coeff_i,
           lk_inv_lambda2_i,
           lk_volume_j);
-
-      tie(lk, d_lk_d_dist) = interpolate_to_zero_V_dV(
-          dist,
-          cpoly_far_dmin,
-          f_desolv_at_dmin.V,
-          f_desolv_at_dmin.dV_ddist,
-          cpoly_far_dmax);
-
-    } else {
-      lk = 0.0;
-      d_lk_d_dist = 0.0;
+      d_lk_d_dist = 0;
     }
 
     return {weight * lk, weight * d_lk_d_dist};
@@ -285,29 +280,23 @@ struct lk_isotropic_score {
 
     Real lk;
     if (dist > cpoly_far_dmin) {
-      auto f_desolv_at_dmin = f_desolv<Real>::V_dV_precomputed(
+      auto f_ij = f_desolv<Real>::V_dV_precomputed(
           cpoly_far_dmin,
           i.lj_radius,
           i.lk_coeff,
           i.lk_inv_lambda2,
           j.lk_volume);
-      lk = interpolate_to_zero(
-          dist,
-          cpoly_far_dmin,
-          f_desolv_at_dmin.V,
-          f_desolv_at_dmin.dV_ddist,
-          cpoly_far_dmax);
-      f_desolv_at_dmin = f_desolv<Real>::V_dV_precomputed(
+      auto f_ji = f_desolv<Real>::V_dV_precomputed(
           cpoly_far_dmin,
           j.lj_radius,
           j.lk_coeff,
           j.lk_inv_lambda2,
           i.lk_volume);
-      lk += interpolate_to_zero(
+      lk = interpolate_to_zero(
           dist,
           cpoly_far_dmin,
-          f_desolv_at_dmin.V,
-          f_desolv_at_dmin.dV_ddist,
+          f_ij.V + f_ji.V,
+          f_ij.dV_ddist + f_ji.dV_ddist,
           cpoly_far_dmax);
       return weight * lk;
     }
@@ -324,37 +313,31 @@ struct lk_isotropic_score {
            + f_desolv<Real>::V_precomputed(
                dist, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
     } else if (dist > close.lower) {
-      auto f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
+      auto f_ij_max = f_desolv<Real>::V_dV_precomputed(
           close.upper, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
-      lk = interpolate<Real>(
-          dist,
-          close.lower,
+      auto f_ji_max = f_desolv<Real>::V_dV_precomputed(
+          close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
+      Real f_min =
           f_desolv<Real>::V_precomputed(
               close.minimum,
               i.lj_radius,
               i.lk_coeff,
               i.lk_inv_lambda2,
-              j.lk_volume),
-          0.0,
-          close.upper,
-          f_desolv_at_dmax.V,
-          f_desolv_at_dmax.dV_ddist);
-      f_desolv_at_dmax = f_desolv<Real>::V_dV_precomputed(
-          close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
-      lk += interpolate<Real>(
-          dist,
-          close.lower,
-          f_desolv<Real>::V_precomputed(
+              j.lk_volume)
+          + f_desolv<Real>::V_precomputed(
               close.minimum,
               j.lj_radius,
               j.lk_coeff,
               j.lk_inv_lambda2,
-              i.lk_volume),
+              i.lk_volume);
+      lk = interpolate<Real>(
+          dist,
+          close.lower,
+          f_min,
           0.0,
           close.upper,
-          f_desolv_at_dmax.V,
-          f_desolv_at_dmax.dV_ddist);
-
+          f_ij_max.V + f_ji_max.V,
+          f_ij_max.dV_ddist + f_ji_max.dV_ddist);
     } else {
       lk = f_desolv<Real>::V_precomputed(
                close.minimum,
@@ -381,34 +364,91 @@ struct lk_isotropic_score {
     if (bonded_path_length < Real(4)) {
       return {0.0, 0.0};
     }
-    Real sigma = lj_sigma<Real>(i, j, global);
+    if (dist > global.max_dis) {
+      return {0.0, 0.0};
+    }
+
+    Real cpoly_far_dmax = global.max_dis;
+    Real cpoly_far_dmin = global.max_dis - Real(1.5);
+    Real weight = connectivity_weight<Real>(bonded_path_length);
+
+    Real lk, d_lk_d_dist;
+    if (dist > cpoly_far_dmin) {
+      auto f_ij = f_desolv<Real>::V_dV_precomputed(
+          cpoly_far_dmin,
+          i.lj_radius,
+          i.lk_coeff,
+          i.lk_inv_lambda2,
+          j.lk_volume);
+      auto f_ji = f_desolv<Real>::V_dV_precomputed(
+          cpoly_far_dmin,
+          j.lj_radius,
+          j.lk_coeff,
+          j.lk_inv_lambda2,
+          i.lk_volume);
+      tie(lk, d_lk_d_dist) = interpolate_to_zero_V_dV(
+          dist,
+          cpoly_far_dmin,
+          f_ij.V + f_ji.V,
+          f_ij.dV_ddist + f_ji.dV_ddist,
+          cpoly_far_dmax);
+      return {weight * lk, weight * d_lk_d_dist};
+    }
+
+    Real lj_sigma_ij = lj_sigma<Real>(i, j, global);
     bool is_cc_pair = ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
                        & LJLK_FLAG_IS_CARBON_LK)
                       != 0u;
-
-    auto ij = lk_isotropic_pair<Real>::V_dV(
-        dist,
-        bonded_path_length,
-        sigma,
-        i.lj_radius,
-        j.lk_volume,
-        i.lk_coeff,
-        i.lk_inv_lambda2,
-        global.max_dis,
-        is_cc_pair);
-
-    auto ji = lk_isotropic_pair<Real>::V_dV(
-        dist,
-        bonded_path_length,
-        sigma,
-        j.lj_radius,
-        i.lk_volume,
-        j.lk_coeff,
-        j.lk_inv_lambda2,
-        global.max_dis,
-        is_cc_pair);
-
-    return {ij.V + ji.V, ij.dV_ddist + ji.dV_ddist};
+    auto const close = lk_close_range<Real>(lj_sigma_ij, is_cc_pair);
+    if (dist > close.upper) {
+      auto f_ij = f_desolv<Real>::V_dV_precomputed(
+          dist, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
+      auto f_ji = f_desolv<Real>::V_dV_precomputed(
+          dist, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
+      lk = f_ij.V + f_ji.V;
+      d_lk_d_dist = f_ij.dV_ddist + f_ji.dV_ddist;
+    } else if (dist > close.lower) {
+      auto f_ij_max = f_desolv<Real>::V_dV_precomputed(
+          close.upper, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
+      auto f_ji_max = f_desolv<Real>::V_dV_precomputed(
+          close.upper, j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume);
+      Real f_min =
+          f_desolv<Real>::V_precomputed(
+              close.minimum,
+              i.lj_radius,
+              i.lk_coeff,
+              i.lk_inv_lambda2,
+              j.lk_volume)
+          + f_desolv<Real>::V_precomputed(
+              close.minimum,
+              j.lj_radius,
+              j.lk_coeff,
+              j.lk_inv_lambda2,
+              i.lk_volume);
+      tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
+          dist,
+          close.lower,
+          f_min,
+          0.0,
+          close.upper,
+          f_ij_max.V + f_ji_max.V,
+          f_ij_max.dV_ddist + f_ji_max.dV_ddist);
+    } else {
+      lk = f_desolv<Real>::V_precomputed(
+               close.minimum,
+               i.lj_radius,
+               i.lk_coeff,
+               i.lk_inv_lambda2,
+               j.lk_volume)
+           + f_desolv<Real>::V_precomputed(
+               close.minimum,
+               j.lj_radius,
+               j.lk_coeff,
+               j.lk_inv_lambda2,
+               i.lk_volume);
+      d_lk_d_dist = 0;
+    }
+    return {weight * lk, weight * d_lk_d_dist};
   }
 };
 

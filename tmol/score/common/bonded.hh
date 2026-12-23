@@ -8,6 +8,7 @@
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tuple.hh>
+#include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
@@ -89,20 +90,24 @@ struct BondedOutput {
   }
 
   template <template <Device> class Ops>
-  TMOL_DEVICE_FUNC void reduce() {
+  TMOL_DEVICE_FUNC void reduce(WorkgroupLane<D> lane = {}) {
     LAUNCH_BOX_32;
     CTA_REAL_REDUCE_T_TYPEDEF;
+#ifdef __NVCC__
+    int shared = 0;
+#else
     SHARED_MEMORY union shared_mem_union {
       shared_mem_union() {}
       int stub;
       CTA_REAL_REDUCE_T_VARIABLE;
     } shared;
+#endif
     auto write = [&](int tid) {
       Vec<Real, Channels> sums;
 #pragma unroll
       for (int ch = 0; ch < Channels; ++ch)
         sums[ch] = Ops<D>::template reduce_in_workgroup<nt>(
-            scores[ch], shared, portable::plus_t<Real>());
+            scores[ch], shared, portable::plus_t<Real>(), lane);
       if (tid != 0) return;
       if (weights.size(0)) {
         Energy total = Energy(sums[0]) * Energy(weights[0]);
@@ -119,7 +124,7 @@ struct BondedOutput {
                 slot[ch * stride], Energy(sums[ch]));
       }
     };
-    Ops<D>::template for_each_in_workgroup<nt>(write);
+    Ops<D>::template for_each_in_workgroup<nt>(write, lane);
   }
 };
 
@@ -140,16 +145,17 @@ TMOL_DEVICE_FUNC void score_bonded(
     int64_t stride,
     TView<Vec<Grad, 3>, 2, D> const& gradient,
     bool derivatives,
-    TView<Real, 1, D> weights = {}) {
+    TView<Real, 1, D> weights = {},
+    WorkgroupLane<D> lane = {}) {
   BondedOutput<Backward, Tables::channels, D, Real, Energy, Grad> out{
       &slot, stride, gradient, weights, Backward || derivatives};
   LAUNCH_BOX_32;
   CTA_LAUNCH_T_PARAMS;
-  auto lane = [&](int tid) {
+  auto lane_fn = [&](int tid) {
     tables.template evaluate<nt>(tid, coords, a, b, out);
   };
-  Ops<D>::template for_each_in_workgroup<nt>(lane);
-  if constexpr (!Backward) out.template reduce<Ops>();
+  Ops<D>::template for_each_in_workgroup<nt>(lane_fn, lane);
+  if constexpr (!Backward) out.template reduce<Ops>(lane);
 }
 
 template <typename T, typename = void>
@@ -191,10 +197,25 @@ void bonded_pose(
   bool const pairs = Backward || block_pairs;
   if (pairs) weights = {};
   bool const deriv = compute_derivs && !pairs;
+  int const n_poses = first_rot.size(0);
+  int const n_blocks = first_rot.size(1);
+  int const block_count =
+      checked_dispatch_product(n_poses, n_blocks, "bonded pose blocks");
+  LAUNCH_BOX_128_OCC_AS(pose_launch_t, 5);
+  using WG = WarpGroupConfig<D, pose_launch_t>;
   auto score = [=] TMOL_DEVICE_FUNC(int cta) {
+#ifdef __NVCC__
+    // Order connections outermost so all warps in a multi-warp CTA share the
+    // same connection slot and empty/skipped connection CTAs retire together.
+    int const conn = cta / block_count;
+    int const rem = cta - conn * block_count;
+    int const pose = rem / n_blocks;
+    int const i = rem - pose * n_blocks;
+#else
     int const pose = cta / groups;
     int const i = (cta % groups) / (ports + 1);
     int const conn = (cta % groups) % (ports + 1);
+#endif
     int const type = first_type[pose][i];
     if (type < 0) return;
     int const j = conn == ports ? i : connections[pose][i][conn][0];
@@ -220,18 +241,11 @@ void bonded_pose(
         values.stride(0),
         gradient,
         deriv,
-        weights);
+        weights,
+        WG::lane());
   };
-  // Preserve the Cartesian forward kernel's 64-register budget on Volta+.
-  if constexpr (!Backward && Tables::limit_forward_registers) {
-    LAUNCH_BOX_32_OCC(32);
-    Ops<D>::template foreach_pose_workgroup<launch_t>(
-        mgr, first_rot.size(0), groups, score);
-  } else {
-    LAUNCH_BOX_32;
-    Ops<D>::template foreach_pose_workgroup<launch_t>(
-        mgr, first_rot.size(0), groups, score);
-  }
+  Ops<D>::template foreach_pose_warp_workgroup<pose_launch_t>(
+      mgr, first_rot.size(0), groups, score);
 }
 
 // Entries are (pose, rotamer, partner). Forward writes per-entry or

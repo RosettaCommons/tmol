@@ -259,8 +259,34 @@ struct accumulate<
     T,
     typename tmol::portable::enable_if<
         tmol::portable::is_arithmetic<T>::value>::type> {
-  static def add(TMOL_THREAD T& target, TMOL_THREAD const T& val) -> T {
-    return atomicAdd(&target, val);
+  static def add(TMOL_THREAD T& target, TMOL_THREAD const T& val) ->
+      typename std::conditional<std::is_floating_point<T>::value, void, T>::type {
+    if constexpr (std::is_floating_point_v<T>) {
+#ifdef __CUDA_ARCH__
+#if __CUDA_ARCH__ >= 700
+      if (__isGlobal(&target)) {
+        if constexpr (std::is_same_v<T, float>) {
+          asm volatile("red.relaxed.gpu.global.add.f32 [%0], %1;"
+                       :
+                       : "l"(&target), "f"(val));
+          return;
+        } else if constexpr (std::is_same_v<T, double>) {
+          asm volatile("red.relaxed.gpu.global.add.f64 [%0], %1;"
+                       :
+                       : "l"(&target), "d"(val));
+          return;
+        }
+      }
+#endif
+      atomicAdd(&target, val);
+#endif
+    } else {
+#ifdef __CUDA_ARCH__
+      return atomicAdd(&target, val);
+#else
+      return T{};
+#endif
+    }
   }
 
   // Use this function to accummulate into an array, target, at a position,
@@ -286,7 +312,7 @@ struct accumulate<
     auto g2 = cooperative_groups::labeled_partition(g, ind);
     T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
     if (g2.thread_rank() == 0 && warp_sum != 0) {
-      atomicAdd(&target[ind], warp_sum);
+      add(target[ind], warp_sum);
     }
 #else
     int min_ind = reduce_tile_shfl(g, ind, tmol::portable::minimum_t<int>());
@@ -299,7 +325,7 @@ struct accumulate<
         auto g2 = cooperative_groups::coalesced_threads();
         T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
         if (g2.thread_rank() == 0 && warp_sum != 0) {
-          atomicAdd(&target[ind], warp_sum);
+          add(target[ind], warp_sum);
         }
       }
       g.sync();
@@ -323,7 +349,7 @@ struct accumulate<
     auto g2 = cooperative_groups::labeled_partition(g, ind0);
     T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
     if (g2.thread_rank() == 0 && warp_sum != 0) {
-      atomicAdd(&target[ind0][ind1], warp_sum);
+      add(target[ind0][ind1], warp_sum);
     }
 #else
     int min_ind0 = reduce_tile_shfl(g, ind0, tmol::portable::minimum_t<int>());
@@ -336,7 +362,7 @@ struct accumulate<
         auto g2 = cooperative_groups::coalesced_threads();
         T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
         if (g2.thread_rank() == 0 && warp_sum != 0) {
-          atomicAdd(&target[ind0][ind1], warp_sum);
+          add(target[ind0][ind1], warp_sum);
         }
       }
       g.sync();

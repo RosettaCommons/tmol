@@ -73,18 +73,29 @@ __global__ __launch_bounds__(256) void score_gradient_sum(
     int64_t pose = i / values_per_pose;
     Real total = 0;
     for (int term = terms.count - 1; term >= 0; --term) {
-      Real partial[4] = {0, 0, 0, 0};
+      Real p0 = 0, p1 = 0, p2 = 0, p3 = 0;
       for (int channel = 0; channel < terms.channels[term]; ++channel) {
         Real scale = rounded_product(
             weights[(terms.offsets[term] + channel) * weight_stride],
             upstream[pose * upstream_stride]);
         Real product = rounded_product(
             terms.derivatives[term][channel * n_values + i], scale);
-        partial[channel % 4] = rounded_sum(partial[channel % 4], product);
+        switch (channel & 3) {
+          case 0:
+            p0 = rounded_sum(p0, product);
+            break;
+          case 1:
+            p1 = rounded_sum(p1, product);
+            break;
+          case 2:
+            p2 = rounded_sum(p2, product);
+            break;
+          default:
+            p3 = rounded_sum(p3, product);
+            break;
+        }
       }
-      Real sum = rounded_sum(
-          rounded_sum(rounded_sum(partial[0], partial[1]), partial[2]),
-          partial[3]);
+      Real sum = rounded_sum(rounded_sum(rounded_sum(p0, p1), p2), p3);
       total = rounded_sum(total, sum);
     }
     output[i] = total;

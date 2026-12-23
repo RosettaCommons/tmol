@@ -37,6 +37,37 @@ struct WorkgroupLane {};
 // widening means auditing the tile algorithms first, not just this constant.
 enum { TMOL_MPS_THREADGROUP_SIZE = 32 };
 
+#ifdef __CUDACC__
+template <>
+struct WorkgroupLane<tmol::Device::CUDA> {
+  bool warp_scoped = false;
+};
+#endif
+
+template <tmol::Device D, typename Launch>
+struct WarpGroupConfig {
+  static constexpr int warps = 1;
+  static constexpr int lane_nt = Launch::sm_ptx::nt;
+  static TMOL_HOST_DEVICE_FUNC WorkgroupLane<D> lane() { return {}; }
+  static TMOL_HOST_DEVICE_FUNC int warp_id() { return 0; }
+};
+
+#ifdef __CUDACC__
+template <typename Launch>
+struct WarpGroupConfig<tmol::Device::CUDA, Launch> {
+  static constexpr int warps =
+      Launch::sm_ptx::nt >= 32 ? (Launch::sm_ptx::nt / 32) : 1;
+  static constexpr int lane_nt = 32;
+  static __device__ WorkgroupLane<tmol::Device::CUDA> lane() { return {true}; }
+  static __device__ int warp_id() {
+    if constexpr (warps > 1)
+      return int(threadIdx.x >> 5);
+    else
+      return 0;
+  }
+};
+#endif
+
 #if TMOL_PORTABLE_METAL
 template <>
 struct WorkgroupLane<tmol::Device::MPS> {

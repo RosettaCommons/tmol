@@ -43,11 +43,36 @@ TMOL_DEVICE_FUNC void for_each_directed_pair(
   } else {
     int const forward = rows1 * cols2;
     int const total = forward + rows2 * cols1;
-    for (int i = tid; i < total; i += nt) {
-      bool const first = i < forward;
-      int const k = first ? i : i - forward;
-      int const count = first ? cols2 : cols1;
-      visit(first, k / count, k % count);
+    if (tid >= total) return;
+    bool first = tid < forward;
+    int count = first ? cols2 : cols1;
+    int rows = first ? rows1 : rows2;
+    int const k = first ? tid : (tid - forward);
+    int row = k / count;
+    int col = k - row * count;
+    int step_row = nt / count;
+    int step_col = nt - step_row * count;
+    for (;;) {
+      visit(first, row, col);
+      row += step_row;
+      col += step_col;
+      if (col >= count) {
+        col -= count;
+        ++row;
+      }
+      if (row >= rows) {
+        if (!first || rows2 == 0 || cols1 == 0) break;
+        int const next_i = row * count + col;
+        int const k2 = next_i - forward;
+        if (k2 >= rows2 * cols1) break;
+        first = false;
+        count = cols1;
+        rows = rows2;
+        row = k2 / count;
+        col = k2 - row * count;
+        step_row = nt / count;
+        step_col = nt - step_row * count;
+      }
     }
   }
 }
@@ -99,11 +124,19 @@ TMOL_DEVICE_FUNC Scores evaluate_atom_pairs(
     // or checking the diagonal for every pair.
     for (int i = 0; i < n1; ++i)
       for (int j = diagonal ? i + 1 : 0; j < n2; ++j) visit(i, j);
-  } else {
-    for (int i = tid; i < n1 * n2; i += stride) {
-      int const atom1 = i / n2;
-      int const atom2 = i % n2;
+  } else if (n1 > 0 && n2 > 0) {
+    int atom1 = tid / n2;
+    int atom2 = tid - atom1 * n2;
+    int const step_row = stride / n2;
+    int const step_col = stride - step_row * n2;
+    while (atom1 < n1) {
       if (!diagonal || atom1 < atom2) visit(atom1, atom2);
+      atom1 += step_row;
+      atom2 += step_col;
+      if (atom2 >= n2) {
+        atom2 -= n2;
+        ++atom1;
+      }
     }
   }
   return total;

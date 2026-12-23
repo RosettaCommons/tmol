@@ -35,7 +35,7 @@ void disulfide_pose(
     TView<Real, 4, D> energy,
     TView<Vec<Real, 3>, 2, D> gradient) {
   int const blocks = first_rot.size(1);
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
   auto evaluate = [=] TMOL_DEVICE_FUNC(int index) {
     int const pose = index / blocks, first = index % blocks;
     int const rot1 = first_rot[pose][first], type1 = block_types[pose][first];

@@ -39,22 +39,25 @@ void launch_block_spheres(
     ContextManager& mgr,
     BlockSpheresCtx<D, Real, Int> const& ctx,
     Int* count_to_reset = nullptr) {
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128_OCC(4);
+  using WG = WarpGroupConfig<D, launch_t>;
   int const n =
       checked_dispatch_size(ctx.block_ind_for_rot.size(0), "block spheres");
   auto compute_spheres = ([=] TMOL_DEVICE_FUNC(int cta) {
+    LAUNCH_BOX_32;
     CTA_LAUNCH_T_PARAMS;
+    auto const lane = WG::lane();
     // Define this outside the constexpr branch so NVCC captures the pointer
     // in an ordinary extended-lambda context.
     auto reset_count = ([=] TMOL_DEVICE_FUNC(int tid) {
       if (cta == 0 && tid == 0) count_to_reset[0] = 0;
     });
     if constexpr (ResetCount) {
-      Ops<D>::template for_each_in_workgroup<nt>(reset_count);
+      Ops<D>::template for_each_in_workgroup<nt>(reset_count, lane);
     }
-    compute_sphere_body<Ops, D, Real, launch_t>(ctx, cta);
+    compute_sphere_body<Ops, D, Real, launch_t>(ctx, cta, lane);
   });
-  Ops<D>::template foreach_workgroup<launch_t>(mgr, n, compute_spheres);
+  Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, n, compute_spheres);
 }
 
 template <typename Real, typename Int>

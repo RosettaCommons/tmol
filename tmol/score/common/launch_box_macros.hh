@@ -17,6 +17,10 @@ struct launch_t_cpu {
 #define LAUNCH_BOX_128 typedef launch_t_cpu<128, 1, 0> launch_t;
 #define LAUNCH_BOX_32_OCC_AS(name, occ) \
   typedef launch_t_cpu<32, 1, (occ)> name;
+#define LAUNCH_BOX_64_OCC_AS(name, occ) \
+  typedef launch_t_cpu<64, 1, (occ)> name;
+#define LAUNCH_BOX_128_OCC_AS(name, occ) \
+  typedef launch_t_cpu<128, 1, (occ)> name;
 #else
 #if TMOL_PORTABLE_METAL
 // One lane per Metal thread. 32 matches the simdgroup width on Apple silicon,
@@ -31,6 +35,12 @@ struct launch_t_cpu {
 #define LAUNCH_BOX_128 typedef launch_t_cpu<TMOL_LAUNCH_NT, 1, 0> launch_t;
 #define LAUNCH_BOX_32_OCC_AS(name, occ) \
   typedef launch_t_cpu<TMOL_LAUNCH_NT, 1, 0> name;
+#define LAUNCH_BOX_64_OCC_AS(name, occ) \
+  typedef launch_t_cpu<TMOL_LAUNCH_NT, 1, 0> name;
+#define LAUNCH_BOX_128_OCC_AS(name, occ) \
+  typedef launch_t_cpu<TMOL_LAUNCH_NT, 1, 0> name;
 #endif
 
 #define LAUNCH_BOX_32_OCC(occ) LAUNCH_BOX_32_OCC_AS(launch_t, occ)
+#define LAUNCH_BOX_64_OCC(occ) LAUNCH_BOX_64_OCC_AS(launch_t, occ)
+#define LAUNCH_BOX_128_OCC(occ) LAUNCH_BOX_128_OCC_AS(launch_t, occ)
