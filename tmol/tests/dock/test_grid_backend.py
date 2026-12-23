@@ -639,6 +639,48 @@ def test_grid_minimize_lowers_every_energy_and_returns_consistent_genes(
     )
 
 
+@pytest.mark.parametrize("per_pose_tables", [False, True])
+def test_armijo_batch_matches_separate_trials(cpu_grid_case, per_pose_tables):
+    # Use distinct coordinates, grid chemistry and fixed DOFs so an incorrect
+    # flatten, table lookup or repeat cannot pass by symmetry.
+    case = cpu_grid_case
+    pose = movable_pose_stack(case.population, case.ligand_block)
+    pose.coords = pose.coords.clone()
+    pose.coords[1, 0, 0] += 0.125
+    backend = case.backend.for_ligand_block(0)
+    backend._scorers = {}
+    backend._minimizers = {}
+    if per_pose_tables:
+        scorer = backend._scorer(pose.device, pose.coords.dtype)
+        types = scorer._type_table.repeat(2, 1)
+        charges = scorer._charge_table.repeat(2, 1)
+        charges[1] += 0.5
+        backend._pose_atom_state = (
+            types,
+            charges,
+            torch.ones_like(types, dtype=torch.bool),
+        )
+    dofs = build_ligand_docking_dofs(pose, 0)
+    objective, minimizer = backend._objective_and_minimizer_for(
+        pose, dofs, pose.coords.dtype, None
+    )
+    assert minimizer.pose_major == (not per_pose_tables)
+    rows = [0, 1, 0, 1] if per_pose_tables else [0, 0, 1, 1]
+    torch.testing.assert_close(
+        minimizer.objective.pose_stack.coords, pose.coords[rows], rtol=0, atol=0
+    )
+    x = objective.initial_masked_dofs.reshape(2, -1)
+    # Simulate reuse with changed bond lengths that are not minimized.
+    objective.full_dofs[1:, 0].add_(0.01)
+    minimizer.minimize(objective.full_dofs, x, 0)
+    trials = torch.stack((x, x + 0.017), dim=1)
+    energies, gradients = minimizer.lbfgs.evaluate(trials)
+    for t in range(2):
+        e, g = objective.energy_and_gradient(trials[:, t].reshape(-1))
+        torch.testing.assert_close(energies[:, t], e, rtol=0, atol=1e-12)
+        torch.testing.assert_close(gradients[:, t], g.reshape_as(x), rtol=0, atol=1e-12)
+
+
 def test_grid_backend_reuse_after_block_reordering(cpu_grid_case, torch_device):
     import attr
     from tmol import PoseStackBuilder

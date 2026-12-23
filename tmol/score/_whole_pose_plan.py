@@ -128,6 +128,7 @@ class WholePosePlan:
 
     def _reset_caches(self):
         self._vg_graphs: OrderedDict = OrderedDict()
+        self._last_vg = None
         self._ag_hits: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
@@ -170,8 +171,11 @@ class WholePosePlan:
         # CUDA Graph replay must include the gather so it sees current weights.
         cacheable = not (torch.is_inference_mode_enabled() or weights.is_inference())
         if cacheable and weights.is_cuda:
-            with torch.cuda.device(weights.device):
+            if weights.device.index == torch.cuda.current_device():
                 cacheable = not torch.cuda.is_current_stream_capturing()
+            else:
+                with torch.cuda.device(weights.device):
+                    cacheable = not torch.cuda.is_current_stream_capturing()
         if cacheable:
             cached, ver = self._pw_cache, weights._version
             if (
@@ -212,23 +216,44 @@ class WholePosePlan:
             and not weights.is_inference()
             and (frozen_offset is None or not frozen_offset.is_inference())
         ):
+            if coords.device.index == torch.cuda.current_device():
+                return self._value_and_grad_cuda(
+                    coords, weights, frozen_offset, auto, copy_grad
+                )
             with torch.cuda.device(coords.device):
-                if not torch.cuda.is_current_stream_capturing():
-                    key = (
-                        coords.shape,
-                        coords.dtype,
-                        frozen_offset.shape if frozen_offset is not None else None,
-                        self.precise_gradient,
+                return self._value_and_grad_cuda(
+                    coords, weights, frozen_offset, auto, copy_grad
+                )
+        return self._run(
+            coords, self._plan_weights(weights, coords.dtype), frozen_offset, True
+        )
+
+    def _value_and_grad_cuda(self, coords, weights, frozen_offset, auto, copy_grad):
+        if not torch.cuda.is_current_stream_capturing():
+            shape, dtype = coords.shape, coords.dtype
+            off_shape = None if frozen_offset is None else frozen_offset.shape
+            if self._last_vg is not None:
+                last, entry = self._last_vg
+                if (
+                    shape == last[0]
+                    and dtype == last[1]
+                    and off_shape == last[2]
+                    and self.precise_gradient == last[3]
+                ):
+                    with torch.no_grad():
+                        return self._replay_vg(
+                            entry, coords, weights, frozen_offset, copy_grad
+                        )
+            key = (shape, dtype, off_shape, self.precise_gradient)
+            seen = self._ag_hits.pop(key, False)
+            if not auto or seen or key in self._vg_graphs:
+                with torch.no_grad():
+                    return self._run_vg_graph(
+                        coords, weights, frozen_offset, key, copy_grad=copy_grad
                     )
-                    seen = self._ag_hits.pop(key, False)
-                    if not auto or seen or key in self._vg_graphs:
-                        with torch.no_grad():
-                            return self._run_vg_graph(
-                                coords, weights, frozen_offset, key, copy_grad=copy_grad
-                            )
-                    self._ag_hits[key] = True
-                    if len(self._ag_hits) > 4:
-                        self._ag_hits.popitem(last=False)
+            self._ag_hits[key] = True
+            if len(self._ag_hits) > 4:
+                self._ag_hits.popitem(last=False)
         return self._run(
             coords, self._plan_weights(weights, coords.dtype), frozen_offset, True
         )
@@ -289,10 +314,15 @@ class WholePosePlan:
             )
             while len(self._vg_graphs) > 4:
                 self._vg_graphs.popitem(last=False)
+        # Replaying the most recently used entry also leaves LRU order intact.
+        self._last_vg = (key, entry)
+        return self._replay_vg(entry, coords, weights, frozen_offset, copy_grad)
+
+    def _replay_vg(self, entry, coords, weights, frozen_offset, copy_grad):
         graph, s_coords, s_plan_w, s_off, s_e, s_g, state = entry
         s_coords.copy_(coords)
         if state[0] is not weights or state[1] != weights._version:
-            s_plan_w.copy_(self._plan_weights(weights, dtype))
+            s_plan_w.copy_(self._plan_weights(weights, coords.dtype))
             state[0], state[1] = weights, weights._version
         if s_off is not None and (
             state[2] is not frozen_offset or state[3] != frozen_offset._version

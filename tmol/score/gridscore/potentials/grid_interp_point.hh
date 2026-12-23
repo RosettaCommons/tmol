@@ -128,13 +128,12 @@ __device__ __forceinline__ Real ldg_grid_coeff(GridFP8E4M3 const* p) {
 #endif
 #endif
 
-template <typename Int>
-TMOL_HOST_DEVICE_FUNC Int mirror_grid_index(Int index, Int size) {
+TMOL_HOST_DEVICE_FUNC int mirror_grid_index(int index, int size) {
   if (size <= 1) return 0;
-  Int const period = 2 * size - 2;
-  index %= period;
-  if (index < 0) index += period;
-  return index < size ? index : period - index;
+  // The period may exceed INT_MAX even when the voxel offset fits int.
+  unsigned const period = 2u * unsigned(size - 1);
+  unsigned const tap = unsigned(index < 0 ? -index : index) % period;
+  return int(tap < unsigned(size) ? tap : period - tap);
 }
 
 template <typename Real>
@@ -226,6 +225,100 @@ TMOL_HOST_DEVICE_FUNC T select4(int i, T v0, T v1, T v2, T v3) {
   return i == 0 ? v0 : (i == 1 ? v1 : (i == 2 ? v2 : v3));
 }
 
+#ifdef __CUDACC__
+// A contiguous allocation can start at an odd voxel (or row). Check the
+// actual address and mirrored taps before reading 16 bytes at a time.
+__device__ __forceinline__ void load_pair_row(
+    float2 const* row, int z0, int z1, int z2, int z3, float2 (&v)[4]) {
+  if (z3 == z0 + 3 && (reinterpret_cast<uintptr_t>(row + z0) & 15) == 0) {
+    // Adjacent mirrored indices differ by at most one, so all four ascend.
+    auto p = reinterpret_cast<float4 const*>(row + z0);
+    float4 a = __ldg(p), b = __ldg(p + 1);
+    v[0] = {a.x, a.y};
+    v[1] = {a.z, a.w};
+    v[2] = {b.x, b.y};
+    v[3] = {b.z, b.w};
+  } else {
+    v[0] = __ldg(row + z0);
+    v[1] = __ldg(row + z1);
+    v[2] = __ldg(row + z2);
+    v[3] = __ldg(row + z3);
+  }
+}
+
+// Contract both channels with the same separable stencil. Keep scalar tap
+// selections outside the z dot products so nvcc can keep the stencil in GPRs.
+__device__ __forceinline__ void contract_grid_pair(
+    float2 const* plane,
+    int ny,
+    int nz,
+    GridStencil<float> const& s,
+    float& water,
+    float (&sw)[3],
+    float& bridge,
+    float (&sb)[3]) {
+  using Pair = tmol::portable::Vec<float, 2>;
+  Pair val{}, gx{}, gy{}, gz{};
+#pragma unroll 1
+  for (int i = 0; i < 4; ++i) {
+    int const ix =
+        select4(i, s.index[0][0], s.index[0][1], s.index[0][2], s.index[0][3]);
+    Pair cy{}, dy{}, dz{};
+#pragma unroll 1
+    for (int j = 0; j < 4; ++j) {
+      int const iy = select4(
+          j, s.index[1][0], s.index[1][1], s.index[1][2], s.index[1][3]);
+      int const row_off = (ix * ny + iy) * nz;
+      float2 v[4];
+      load_pair_row(
+          plane + row_off,
+          s.index[2][0],
+          s.index[2][1],
+          s.index[2][2],
+          s.index[2][3],
+          v);
+      Pair const c0{{v[0].x, v[0].y}}, c1{{v[1].x, v[1].y}},
+          c2{{v[2].x, v[2].y}}, c3{{v[3].x, v[3].y}};
+      auto const& w = s.weight[2];
+      auto const& dw = s.weight_derivative[2];
+      Pair const cz = w[0] * c0 + w[1] * c1 + w[2] * c2 + w[3] * c3;
+      Pair const dz_ij = dw[0] * c0 + dw[1] * c1 + dw[2] * c2 + dw[3] * c3;
+      float const wy = select4(
+          j, s.weight[1][0], s.weight[1][1], s.weight[1][2], s.weight[1][3]);
+      float const dwy = select4(
+          j,
+          s.weight_derivative[1][0],
+          s.weight_derivative[1][1],
+          s.weight_derivative[1][2],
+          s.weight_derivative[1][3]);
+      cy += wy * cz;
+      dy += dwy * cz;
+      dz += wy * dz_ij;
+    }
+    float const wx = select4(
+        i, s.weight[0][0], s.weight[0][1], s.weight[0][2], s.weight[0][3]);
+    float const dwx = select4(
+        i,
+        s.weight_derivative[0][0],
+        s.weight_derivative[0][1],
+        s.weight_derivative[0][2],
+        s.weight_derivative[0][3]);
+    val += wx * cy;
+    gx += dwx * cy;
+    gy += wx * dy;
+    gz += wx * dz;
+  }
+  water = val[0];
+  bridge = val[1];
+  sw[0] = s.outside[0] ? 0 : gx[0];
+  sb[0] = s.outside[0] ? 0 : gx[1];
+  sw[1] = s.outside[1] ? 0 : gy[0];
+  sb[1] = s.outside[1] ? 0 : gy[1];
+  sw[2] = s.outside[2] ? 0 : gz[0];
+  sb[2] = s.outside[2] ? 0 : gz[1];
+}
+#endif
+
 // Value and index-space gradient of one coefficient grid at a stencil,
 // factored into 3-stage separable 1D contractions (z -> y -> x).
 template <tmol::Device D, typename Real, typename Coefficients>
@@ -254,11 +347,13 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
   Real const dwz0 = s.weight_derivative[2][0], dwz1 = s.weight_derivative[2][1],
              dwz2 = s.weight_derivative[2][2], dwz3 = s.weight_derivative[2][3];
 
-  auto const plane = coefficients[grid];
 #if defined(__CUDA_ARCH__)
-  auto const* __restrict__ base_p = &plane[0][0][0];
+  auto const* __restrict__ base_p =
+      coefficients.data() + int64_t(grid) * coefficients.stride(0);
   int const ny = int(coefficients.size(2));
   int const nz = int(coefficients.size(3));
+#else
+  auto const plane = coefficients[grid];
 #endif
   Real val = Real(0);
   Real gx = Real(0);
@@ -271,7 +366,7 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
   for (int i = 0; i < 4; ++i) {
     int const ix = select4(i, ix0, ix1, ix2, ix3);
 #if defined(__CUDA_ARCH__)
-    int64_t const x_base = int64_t(ix) * ny;
+    int const x_base = ix * ny;
 #else
     auto const slice = plane[ix];
 #endif
@@ -284,11 +379,11 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
     for (int j = 0; j < 4; ++j) {
       int const iy = select4(j, iy0, iy1, iy2, iy3);
 #if defined(__CUDA_ARCH__)
-      int64_t const row_off = (x_base + iy) * nz;
-      Real const c0 = ldg_grid_coeff<Real>(base_p + row_off + iz0);
-      Real const c1 = ldg_grid_coeff<Real>(base_p + row_off + iz1);
-      Real const c2 = ldg_grid_coeff<Real>(base_p + row_off + iz2);
-      Real const c3 = ldg_grid_coeff<Real>(base_p + row_off + iz3);
+      int const row_off = (x_base + iy) * nz;
+      Real const c0 = ldg_grid_coeff<Real>(base_p + (row_off + iz0));
+      Real const c1 = ldg_grid_coeff<Real>(base_p + (row_off + iz1));
+      Real const c2 = ldg_grid_coeff<Real>(base_p + (row_off + iz2));
+      Real const c3 = ldg_grid_coeff<Real>(base_p + (row_off + iz3));
 #else
       auto const row = slice[iy];
       Real const c0 = load_grid_coeff<Real>(row[iz0]);

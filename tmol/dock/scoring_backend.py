@@ -45,7 +45,6 @@ from tmol.optimization._minimizers import _build_kinforest_network, _run_min
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose import repeat_pose_stack
-from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore._common import (
@@ -858,7 +857,7 @@ class _LightweightGridObjective:
         """Flat indices of the freed DOFs, one equal-length run per pose.
 
         Poses holding different metal variants free different numbers of DOFs,
-        and the batched line search reads its vector as ``[trial, pose, dof]``.
+        but the batched line search needs a fixed-width vector for each pose.
         Short poses are padded with an unused slot of a bond node, which the
         kinematics never reads, so every pose contributes the same width.
         """
@@ -1159,41 +1158,6 @@ def _candidate_variants(
     )
 
 
-def _tiled_candidates(pose_stack: PoseStack, n_trials: int) -> PoseStack:
-    """``n_trials`` copies of the pool, pose-major, each keeping its own type.
-
-    The line search scores every pose at several step sizes at once and reads
-    the result as ``[trial, pose]``. Replicating one pose would give the whole
-    batch that pose's topology, which is wrong as soon as detection leaves the
-    pool holding different metal variants of the ligand.
-    """
-    if pose_stack.n_poses == 1:
-        return repeat_pose_stack(pose_stack, n_trials)
-
-    def tile(value: torch.Tensor) -> torch.Tensor:
-        return value.repeat((n_trials,) + (1,) * (value.ndim - 1))
-
-    tensors = (
-        "coords",
-        "block_coord_offset",
-        "block_coord_offset64",
-        "inter_residue_connections",
-        "inter_residue_connections64",
-        "block_type_ind",
-        "block_type_ind64",
-        "chain_id",
-        "chain_id64",
-    )
-    bondsep = pose_stack.inter_block_bondsep
-    return attrs.evolve(
-        pose_stack,
-        **{name: tile(getattr(pose_stack, name)) for name in tensors},
-        inter_block_bondsep=InterBlockBondsep.concatenate(
-            [bondsep] * n_trials, bondsep.max_n_blocks, bondsep.max_n_conn
-        ),
-    )
-
-
 def _write_into(buffers: Optional[tuple], values: Optional[tuple]) -> Optional[tuple]:
     """``values`` copied into ``buffers`` when every shape matches, else ``values``."""
     if values is None or buffers is None or len(buffers) != len(values):
@@ -1354,7 +1318,35 @@ class _PopulationMinimizer:
     ) -> None:
         cuda = pose_stack.device.type == "cuda"
         n_trials, n_poses = (4 if cuda else 2), pose_stack.n_poses
-        candidates = _tiled_candidates(pose_stack, n_trials)
+        # Per-pose chemistry tables use flat_pose % pool_size. Metal scoring
+        # likewise takes whole-pool chunks. Keep both in trial-major order.
+        scorer = backend._scorer(pose_stack.device, kin_dtype)
+        self.pose_major = (
+            not backend.ligand_variants
+            and backend._metal_module is None
+            and scorer._type_table.size(0) == 1
+            and backend._pose_intra_state is None
+            and scorer._intra_packing is None
+            and all(
+                data is None or data._pose_tables()[0].size(0) == 1
+                for data in (scorer.live_hbond, scorer.live_lk_ball)
+            )
+            and torch.equal(
+                pose_stack.block_type_ind,
+                pose_stack.block_type_ind[:1].expand_as(pose_stack.block_type_ind),
+            )
+        )
+        if n_poses == 1:
+            candidates = repeat_pose_stack(pose_stack, n_trials)
+        else:
+            rows = list(range(n_poses))
+            candidates = pose_stack[
+                (
+                    [p for p in rows for _ in range(n_trials)]
+                    if self.pose_major
+                    else rows * n_trials
+                )
+            ]
         candidate_variants = _candidate_variants(
             backend,
             candidates,
@@ -1379,19 +1371,23 @@ class _PopulationMinimizer:
             variants=candidate_variants,
         )
         self.n_trials = n_trials
-        shape = (n_trials, n_poses, -1)
+        pose_major = self.pose_major
+        shape = (n_poses, n_trials) if pose_major else (n_trials, n_poses)
         # Capture the objective, not its owner: owner -> lbfgs -> evaluate ->
-        # owner otherwise keeps old CUDA graphs alive until cyclic GC, which
-        # can run during a subsequent capture and invalidate its stream.
+        # owner otherwise keeps old CUDA graphs alive until cyclic GC.
         objective = self.objective
 
         def evaluate(x):
-            energy, gradient = objective.energy_and_gradient(x.reshape(-1))
-            return energy.reshape(n_trials, n_poses).to(x.dtype), gradient.reshape(
-                shape
-            )
+            ordered = x if pose_major else x.transpose(0, 1)
+            energy, gradient = objective.energy_and_gradient(ordered.reshape(-1))
+            energy = energy.reshape(shape).to(x.dtype)
+            gradient = gradient.reshape(*shape, -1)
+            if pose_major:
+                return energy, gradient
+            return energy.transpose(0, 1), gradient.transpose(0, 1)
 
-        x0 = self.objective.initial_masked_dofs.reshape(n_trials, n_poses, -1)[0]
+        initial = objective.initial_masked_dofs.reshape(*shape, -1)
+        x0 = initial[:, 0] if pose_major else initial[0]
         self.lbfgs = BatchedLBFGS(
             evaluate,
             x0.clone(),
@@ -1406,9 +1402,15 @@ class _PopulationMinimizer:
 
         Returns the final freed DOFs and the objective values there.
         """
-        self.objective.full_dofs.copy_(
-            torch.cat((fixed_dofs[:1], fixed_dofs[1:].repeat(self.n_trials, 1)))
-        )
+        dest = self.objective.full_dofs
+        dest[:1].copy_(fixed_dofs[:1])  # shared forest root
+        if self.pose_major:
+            per_pose = fixed_dofs[1:].reshape(x0.size(0), -1, fixed_dofs.size(1))
+            dest[1:].view(x0.size(0), self.n_trials, *per_pose.shape[1:]).copy_(
+                per_pose[:, None]
+            )
+        else:
+            dest[1:].view(self.n_trials, *fixed_dofs[1:].shape).copy_(fixed_dofs[1:])
         x = self.lbfgs.minimize(x0, max_iter)
         return x, self.lbfgs.f.clone()
 

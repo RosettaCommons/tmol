@@ -9,6 +9,8 @@ host synchronisation or host-to-device copy: it can be captured in a CUDA graph.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from typing import Sequence
 
 import torch
@@ -38,6 +40,7 @@ from .potentials.compiled import (
     grid_score_atoms,
     grid_score_atoms_scaled,
     grid_score_waters,
+    grid_score_waters_packed,
     grid_score_waters_scaled,
     interpolate_with_derivatives,
     interpolate_with_derivatives_scaled,
@@ -218,6 +221,51 @@ class GridScorer:
         self._refresh_polar_tables()
 
         self._mps = self._mps_grid_tensors()
+        self._water_pair_cache = None
+
+    def _packed_waters(self) -> torch.Tensor | None:
+        """Cache an eager FP32 CUDA water/bridge pair on its producing stream."""
+        water, bridge = self.grids.lk_ball_water_coeffs, self.grids.lk_bridge_coeffs
+        if (
+            not self.grids.lk_bridge_enabled
+            or self.grid_dtype != torch.float32
+            or water.device.type != "cuda"
+            or self._charges.dtype != torch.float32
+            or water.numel() * 8 > 256 * 1024**2
+            or torch.compiler.is_compiling()
+            or torch.is_inference_mode_enabled()
+            or water.is_inference()
+            or bridge.is_inference()
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            # Graph replay must still observe mutations of the original grids.
+            return None
+        # set_ and ordinary mutations bump the version. Include the pointer
+        # and layout as .data replacement need not change that counter.
+        key = (
+            torch.cuda.current_stream(water.device).cuda_stream,
+            *(
+                (id(t), t.data_ptr(), t._version, t.shape, t.stride())
+                for t in (water, bridge)
+            ),
+        )
+        if self._water_pair_cache is not None and self._water_pair_cache[0] == key:
+            return self._water_pair_cache[1]
+        if water.shape != bridge.shape or not all(
+            t.ndim == 4
+            and t.dtype == torch.float32
+            and t.device == self.device
+            and t.is_contiguous()
+            for t in (water, bridge)
+        ):
+            raise ValueError(
+                "water and bridge must be matching contiguous 4D float32 grids on the scoring device"
+            )
+        packed = torch.stack((water, bridge), dim=-1)
+        # Keep the sources alive so neither their ids nor their storage can
+        # be recycled into the key while the packed tensor is retained.
+        self._water_pair_cache = (key, packed, water, bridge)
+        return packed
 
     def _refresh_polar_tables(self) -> None:
         """Polar types and LK-ball water tables at the grid tables' row count.
@@ -505,7 +553,12 @@ class GridScorer:
             raise TypeError(
                 f"scorer works on {self.device} {self._charges.dtype} coordinates"
             )
-        with torch.no_grad():
+        device_guard = (
+            torch.cuda.device(coords.device)
+            if coords.is_cuda and coords.device.index != torch.cuda.current_device()
+            else nullcontext()
+        )
+        with device_guard, torch.no_grad():
             coords = coords.detach().contiguous()
             grids = self.grids
             if self._mps is not None:
@@ -612,7 +665,11 @@ class GridScorer:
                         grad,
                     )
                 else:
-                    grid_score_waters(
+                    pair = self._packed_waters()
+                    waters_op = (
+                        grid_score_waters if pair is None else grid_score_waters_packed
+                    )
+                    waters_op(
                         coords,
                         *self._lk_tables,
                         self._polar_type_table,
@@ -625,6 +682,7 @@ class GridScorer:
                         grids.lk_bridge_enabled,
                         energies,
                         grad,
+                        *((pair,) if pair is not None else ()),
                     )
 
             if live is None:

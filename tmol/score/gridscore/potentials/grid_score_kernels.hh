@@ -115,11 +115,14 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   Real v_rep = Real(0), gx_rep = Real(0), gy_rep = Real(0), gz_rep = Real(0);
 
 #if defined(__CUDA_ARCH__)
-  auto const* __restrict__ atr_p = &ctx.atr[t][0][0][0];
-  auto const* __restrict__ sol_p = &ctx.sol[t][0][0][0];
-  auto const* __restrict__ elec_p = &ctx.elec[0][0][0][0];
-  auto const* __restrict__ rep_p = &ctx.rep[t][0][0][0];
-  auto const* __restrict__ lk_p = with_lk ? &ctx.lk_ball[t][0][0][0] : nullptr;
+  // Only the channel base can exceed the host-checked 3D index range.
+  int64_t const plane_offset = int64_t(t) * dims[0] * dims[1] * dims[2];
+  auto const* __restrict__ atr_p = ctx.atr.data() + plane_offset;
+  auto const* __restrict__ sol_p = ctx.sol.data() + plane_offset;
+  auto const* __restrict__ elec_p = ctx.elec.data();
+  auto const* __restrict__ rep_p = ctx.rep.data() + plane_offset;
+  auto const* __restrict__ lk_p =
+      with_lk ? ctx.lk_ball.data() + plane_offset : nullptr;
   int const ny = dims[1];
   int const nz = dims[2];
 #endif
@@ -130,7 +133,7 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   for (int i = 0; i < 4; ++i) {
     int const ix = select4(i, ix0, ix1, ix2, ix3);
 #if defined(__CUDA_ARCH__)
-    int64_t const x_base = int64_t(ix) * ny;
+    int const x_base = ix * ny;
 #endif
     Real cy_lin = Real(0), dy_lin = Real(0), dz_lin = Real(0);
     Real cy_rep = Real(0), dy_rep = Real(0), dz_rep = Real(0);
@@ -143,11 +146,11 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       Real l0, l1, l2, l3;
       Real rp0, rp1, rp2, rp3;
 #if defined(__CUDA_ARCH__)
-      int64_t const row_off = (x_base + iy) * nz;
-      int64_t const o0 = row_off + iz0;
-      int64_t const o1 = row_off + iz1;
-      int64_t const o2 = row_off + iz2;
-      int64_t const o3 = row_off + iz3;
+      int const row_off = (x_base + iy) * nz;
+      int const o0 = row_off + iz0;
+      int const o1 = row_off + iz1;
+      int const o2 = row_off + iz2;
+      int const o3 = row_off + iz3;
       l0 = w0 * ldg_grid_coeff<Real>(atr_p + o0);
       l1 = w0 * ldg_grid_coeff<Real>(atr_p + o1);
       l2 = w0 * ldg_grid_coeff<Real>(atr_p + o2);

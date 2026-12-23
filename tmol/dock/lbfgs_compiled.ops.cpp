@@ -75,7 +75,15 @@ Tensor lbfgs_update(
     double c1,
     double atol,
     int64_t patience) {
-  TORCH_CHECK(trial_f.size(0) > 0, "n_trials must be positive");
+  TORCH_CHECK(
+      trial_f.dim() == 2 && trial_f.size(1) > 0, "n_trials must be positive");
+  TORCH_CHECK(
+      trial_f.size(0) == x.size(0) && alpha.sizes() == trial_f.sizes()
+          && trial_x.dim() == 3 && trial_x.size(0) == x.size(0)
+          && trial_x.size(1) == trial_f.size(1) && trial_x.size(2) == x.size(1)
+          && trial_g.sizes() == trial_x.sizes(),
+      "expected trial coordinates/gradients [pose, trial, dof] and "
+      "energies/steps [pose, trial]");
 #ifdef WITH_CUDA
   // TView drops the device index, so guard before CUDA dispatch.
   std::optional<tmol::native::CUDAGuard> guard;

@@ -107,47 +107,48 @@ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
 
     Real step = scale;
     for (int t = 0; t < n_trials; ++t) {
-      if (lane == 0) alpha[t][i] = step;
+      if (lane == 0) alpha[i][t] = step;
       if (in_dof) {
-        trial_x[t][i][lane] = x_val + step * d_val;
+        trial_x[i][t][lane] = x_val + step * d_val;
       }
       step *= Real(0.5);
     }
     return;
   }
 
-  // General warp-coalesced path for n_dofs > 32 (uses trial_x[0] as d scratch).
+  // General warp-coalesced path for n_dofs > 32 (uses each pose's first trial
+  // as d scratch).
   for (int k = lane; k < n_dofs; k += 32) {
-    trial_x[0][i][k] = g[i][k];
+    trial_x[i][0][k] = g[i][k];
   }
   for (int j = history - 1; j >= 0; --j) {
     Real const rho_j = __shfl_sync(0xffffffffu, rho_lane, j);
     if (rho_j != Real(0)) {
       Real acc = Real(0);
       for (int k = lane; k < n_dofs; k += 32) {
-        acc += s_hist[i][j][k] * trial_x[0][i][k];
+        acc += s_hist[i][j][k] * trial_x[i][0][k];
       }
       Real const a_j = rho_j * warp_reduce_sum(acc);
       if (lane == j) a_lane = a_j;
       for (int k = lane; k < n_dofs; k += 32) {
-        trial_x[0][i][k] -= a_j * y_hist[i][j][k];
+        trial_x[i][0][k] -= a_j * y_hist[i][j][k];
       }
     }
   }
   for (int k = lane; k < n_dofs; k += 32) {
-    trial_x[0][i][k] *= gamma_i;
+    trial_x[i][0][k] *= gamma_i;
   }
   for (int j = 0; j < history; ++j) {
     Real const rho_j = __shfl_sync(0xffffffffu, rho_lane, j);
     if (rho_j != Real(0)) {
       Real acc = Real(0);
       for (int k = lane; k < n_dofs; k += 32) {
-        acc += y_hist[i][j][k] * trial_x[0][i][k];
+        acc += y_hist[i][j][k] * trial_x[i][0][k];
       }
       Real const b = rho_j * warp_reduce_sum(acc);
       Real const diff = __shfl_sync(0xffffffffu, a_lane, j) - b;
       for (int k = lane; k < n_dofs; k += 32) {
-        trial_x[0][i][k] += s_hist[i][j][k] * diff;
+        trial_x[i][0][k] += s_hist[i][j][k] * diff;
       }
     }
   }
@@ -155,8 +156,8 @@ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
   Real local_gmax = Real(1);
   for (int k = lane; k < n_dofs; k += 32) {
     Real const gk = g[i][k];
-    Real const dk = -trial_x[0][i][k];
-    trial_x[0][i][k] = dk;
+    Real const dk = -trial_x[i][0][k];
+    trial_x[i][0][k] = dk;
     gdv_acc += gk * dk;
     Real const ag = std::abs(gk);
     if (ag > local_gmax) local_gmax = ag;
@@ -167,7 +168,7 @@ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
     for (int k = lane; k < n_dofs; k += 32) {
       Real const gk = g[i][k];
       Real const dk = -gk;
-      trial_x[0][i][k] = dk;
+      trial_x[i][0][k] = dk;
       gdv_acc += gk * dk;
     }
     gdv = warp_reduce_sum(gdv_acc);
@@ -185,9 +186,9 @@ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_direction_warp_kernel(
     Real factor = Real(1);
     for (int s = 0; s < t; ++s) factor *= Real(0.5);
     Real const step = scale * factor;
-    if (lane == 0) alpha[t][i] = step;
+    if (lane == 0) alpha[i][t] = step;
     for (int k = lane; k < n_dofs; k += 32) {
-      trial_x[t][i][k] = x[i][k] + step * trial_x[0][i][k];
+      trial_x[i][t][k] = x[i][k] + step * trial_x[i][0][k];
     }
   }
 }
@@ -225,7 +226,7 @@ __global__ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_update_warp_kernel(
     Real const fi = f[i];
     Real const c1_gd = c1 * gd[i];
     for (int t = 0; t < n_trials && first < 0; ++t) {
-      if (trial_f[t][i] <= fi + c1_gd * alpha[t][i]) first = t;
+      if (trial_f[i][t] <= fi + c1_gd * alpha[i][t]) first = t;
     }
   }
   first = __shfl_sync(0xffffffffu, first, 0);
@@ -241,8 +242,8 @@ __global__ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_update_warp_kernel(
 
   Real sy_acc = Real(0), ss_acc = Real(0), yy_acc = Real(0);
   for (int k = lane; k < n_dofs; k += 32) {
-    Real const tx = trial_x[first][i][k];
-    Real const tg = trial_g[first][i][k];
+    Real const tx = trial_x[i][first][k];
+    Real const tg = trial_g[i][first][k];
     Real const s = tx - x[i][k];
     Real const y = tg - g[i][k];
     sy_acc += s * y;
@@ -281,7 +282,7 @@ __global__ __launch_bounds__(kLbfgsBlockThreads) void lbfgs_update_warp_kernel(
     if (useful) {
       gamma[i] = sy / (yy > Real(1e-30) ? yy : Real(1e-30));
     }
-    Real const new_f = trial_f[first][i];
+    Real const new_f = trial_f[i][first];
     int64_t const next_small =
         std::abs(new_f - f[i]) <= atol ? (small[i] + 1) : 0;
     small[i] = next_small;
@@ -308,8 +309,8 @@ lbfgs_direction_cuda(
   int const n_dofs = x.size(1);
   int const history = s_hist.size(1);
   auto trial_x_t =
-      TPack<Real, 3, tmol::Device::CUDA>::empty({n_trials, n_poses, n_dofs});
-  auto alpha_t = TPack<Real, 2, tmol::Device::CUDA>::empty({n_trials, n_poses});
+      TPack<Real, 3, tmol::Device::CUDA>::empty({n_poses, n_trials, n_dofs});
+  auto alpha_t = TPack<Real, 2, tmol::Device::CUDA>::empty({n_poses, n_trials});
   auto gd_t = TPack<Real, 1, tmol::Device::CUDA>::empty({n_poses});
   if (n_poses > 0 && n_trials > 0) {
     int const n_blocks =
@@ -359,7 +360,7 @@ void lbfgs_update_cuda(
   int const n_poses = x.size(0);
   int const n_dofs = x.size(1);
   int const history = s_hist.size(1);
-  int const n_trials = trial_f.size(0);
+  int const n_trials = trial_f.size(1);
   if (n_poses == 0) return;
   int const n_blocks =
       (n_poses + kLbfgsWarpsPerBlock - 1) / kLbfgsWarpsPerBlock;

@@ -19,7 +19,7 @@ import torch
 from tmol.dock._lbfgs_compiled import lbfgs_direction, lbfgs_update
 from tmol.score.common._cuda_graph import capture_guard
 
-# evaluate(x[trial, pose, dof]) -> (energy[trial, pose], gradient[trial, pose, dof])
+# evaluate(x[pose, trial, dof]) -> (energy[pose, trial], gradient[pose, trial, dof])
 Evaluate = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
 
 
@@ -69,9 +69,9 @@ class BatchedLBFGS:
         self.shrink.fill_(1)
         self.small.zero_()
         self.active.fill_(True)
-        energy, gradient = self.evaluate(self.x[None].expand(self.n_trials, -1, -1))
-        self.f.copy_(energy[0])
-        self.g.copy_(gradient[0])
+        energy, gradient = self.evaluate(self.x[:, None].expand(-1, self.n_trials, -1))
+        self.f.copy_(energy[:, 0])
+        self.g.copy_(gradient[:, 0])
 
     def _reset(self, x0: torch.Tensor) -> None:
         """Start a minimization from ``x0``: fresh history, energy and gradient."""

@@ -105,10 +105,21 @@ def test_single_block_intra_rep_scale(cdk2_grid_and_ligand, torch_device):
         torch.testing.assert_close(data.score_function.weights_tensor(), configured)
 
 
-@pytest.mark.parametrize("error", ["contiguous", "spatial dimensions"])
+@pytest.mark.parametrize(
+    "error", ["contiguous", "spatial dimensions", "4D", "32-bit voxel"]
+)
 def test_grid_layout_checked_before_dispatch(torch_device, error):
     grid = torch.zeros(1, 5, 5, 5, device=torch_device)
-    bad = grid.transpose(1, 2) if error == "contiguous" else grid[:, :4]
+    if error == "32-bit voxel":
+        # Empty channel axis: check the 3D bound without allocating 8 GiB.
+        grid = grid.new_empty(0, 2048, 2048, 512)
+        bad = grid
+    else:
+        bad = {
+            "contiguous": grid.transpose(1, 2),
+            "spatial dimensions": grid[:, :4],
+            "4D": grid[0],
+        }[error]
     x = grid.new_zeros(1, 1, 3)
     indices = torch.zeros(1, dtype=torch.int32, device=torch_device)
     with pytest.raises(RuntimeError, match=error):

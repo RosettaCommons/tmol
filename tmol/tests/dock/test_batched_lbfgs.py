@@ -6,9 +6,9 @@ from tmol.dock._lbfgs_compiled import lbfgs_direction
 
 
 def _quadratic_evaluate(centers, scales):
-    def evaluate(x):  # x [trial, pose, dof]
-        delta = x - centers
-        return (scales * delta**2).sum(-1), 2 * scales * delta
+    def evaluate(x):  # x [pose, trial, dof]
+        delta = x - centers[:, None]
+        return (scales[:, None] * delta**2).sum(-1), 2 * scales[:, None] * delta
 
     return evaluate
 
@@ -67,3 +67,24 @@ def test_zero_trials_rejected_before_evaluation(torch_device):
     scale = x.new_ones(2)
     with pytest.raises(RuntimeError, match="n_trials"):
         lbfgs_direction(x, x, hist, hist, hist[:, :, 0], scale, scale, 0)
+
+
+@pytest.mark.parametrize("n_dofs", [7, 35])
+def test_direction_emits_contiguous_pose_major_trials(torch_device, n_dofs):
+    # Exercise both CUDA direction paths and a non-square pose/trial layout.
+    x = torch.arange(3 * n_dofs, device=torch_device, dtype=torch.float64).reshape(
+        3, -1
+    )
+    g = x + 1
+    hist = torch.zeros_like(x[:, None])
+    scale = x.new_ones(3)
+    trial, alpha, gd = lbfgs_direction(x, g, hist, hist, hist[:, :, 0], scale, scale, 4)
+    expected = 0.5 ** torch.arange(4, device=torch_device, dtype=x.dtype) / g.amax(
+        1, keepdim=True
+    )
+    assert trial.stride() == (4 * n_dofs, n_dofs, 1) and alpha.stride() == (4, 1)
+    torch.testing.assert_close(alpha, expected, rtol=0, atol=1e-12)
+    torch.testing.assert_close(
+        trial, x[:, None] - expected[..., None] * g[:, None], rtol=0, atol=1e-12
+    )
+    torch.testing.assert_close(gd, -g.square().sum(1), rtol=0, atol=1e-12)

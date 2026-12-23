@@ -649,7 +649,9 @@ def test_value_and_grad_inference_and_graph_buffers(torch_device):
         with torch.enable_grad():
             run(coords, weights, offset)
             weights.add_(1)
+            offset.add_(3)
             run(coords * 2, weights, offset)
+            run(coords + 1, weights.clone(), offset.clone())
             run(coords, weights, offset[:, None])
         assert len(plan._vg_graphs) == 2
         for entry in plan._vg_graphs.values():

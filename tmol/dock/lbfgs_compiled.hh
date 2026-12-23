@@ -21,8 +21,8 @@ template <
 struct LBFGSDispatch {
   // Two-loop recursion, descent safeguard and the trial points x + a_t d for
   // a_t = scale * 2^-t, t < n_trials. Resets the history (rho) of poses whose
-  // direction is not a descent direction. Returns (trial_x [t, pose, dof],
-  // alpha [t, pose], g.d [pose]).
+  // direction is not a descent direction. Returns (trial_x [pose, t, dof],
+  // alpha [pose, t], g.d [pose]).
   static std::tuple<TPack<Real, 3, D>, TPack<Real, 2, D>, TPack<Real, 1, D>>
   direction(
       ContextManager& mgr,

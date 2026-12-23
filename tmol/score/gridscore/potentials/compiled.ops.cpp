@@ -7,6 +7,10 @@
 #include <functional>
 #include <limits>
 #include <vector>
+#ifdef WITH_CUDA
+#include <optional>
+#include <tmol/utility/tensor/native_cuda.hh>
+#endif
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/device_operations.hh>
@@ -31,6 +35,16 @@ using tmol::score::ljlk::potentials::LJGlobalParams;
 ContextManager interpolation_context;
 
 namespace {
+
+// Only offsets inside one channel are narrowed in the CUDA stencil loops.
+void check_grid_plane(Tensor const& grid) {
+  int64_t const nx = grid.size(1), ny = grid.size(2), nz = grid.size(3);
+  TORCH_CHECK(
+      nx > 0 && ny > 0 && nz > 0, "grid spatial dimensions must be positive");
+  TORCH_CHECK(
+      nx <= std::numeric_limits<int>::max() / ny / nz,
+      "grid channel exceeds signed 32-bit voxel index range");
+}
 
 struct LiveInputs {
   tmol::native::Device device;
@@ -322,9 +336,8 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives_scaled(
           && coefficients.device() == grid_indices.device(),
       "interpolation inputs must be on the same device");
   TORCH_CHECK(
-      coefficients.size(0) > 0 && coefficients.size(1) > 0
-          && coefficients.size(2) > 0 && coefficients.size(3) > 0,
-      "coefficient dimensions must be positive");
+      coefficients.size(0) > 0, "coefficient dimensions must be positive");
+  check_grid_plane(coefficients);
   TORCH_CHECK(
       indices.size(0) <= std::numeric_limits<int>::max(),
       "too many interpolation points");
@@ -406,9 +419,8 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives(
           && coefficients.device() == grid_indices.device(),
       "interpolation inputs must be on the same device");
   TORCH_CHECK(
-      coefficients.size(0) > 0 && coefficients.size(1) > 0
-          && coefficients.size(2) > 0 && coefficients.size(3) > 0,
-      "coefficient dimensions must be positive");
+      coefficients.size(0) > 0, "coefficient dimensions must be positive");
+  check_grid_plane(coefficients);
   TORCH_CHECK(
       indices.size(0) <= std::numeric_limits<int>::max(),
       "too many interpolation points");
@@ -738,6 +750,7 @@ static void check_grid_layout(std::initializer_list<Tensor const*> grids) {
             && grid->size(3) == first.size(3),
         "grid spatial dimensions must match");
   }
+  check_grid_plane(first);
 }
 
 std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
@@ -997,7 +1010,7 @@ Tensor grid_score_waters_scaled(
 }
 
 // Adds the gridded LK-ball water terms to ``energy`` and ``gradient`` in place.
-Tensor grid_score_waters(
+Tensor grid_score_waters_packed(
     Tensor coords,
     Tensor polar_atoms,
     Tensor water_kinds,
@@ -1013,7 +1026,49 @@ Tensor grid_score_waters(
     double fade,
     bool bridge_enabled,
     Tensor energy,
-    Tensor gradient) {
+    Tensor gradient,
+    Tensor packed) {
+#ifdef WITH_CUDA
+  std::optional<tmol::native::CUDAGuard> guard;
+#endif
+  if (packed.defined()) {
+    TORCH_CHECK(
+        coords.is_cuda() && coords.scalar_type() == tmol::native::kFloat32
+            && packed.scalar_type() == coords.scalar_type() && bridge_enabled,
+        "packed water grids require active float32 CUDA bridge coefficients");
+    for (auto input :
+         {&packed,
+          &polar_atoms,
+          &water_kinds,
+          &water_atoms,
+          &water_params,
+          &water_is_ring,
+          &polar_types,
+          &water_grid,
+          &bridge_grid,
+          &origin,
+          &energy,
+          &gradient})
+      TORCH_CHECK(
+          input->device() == coords.device(),
+          "packed water input device mismatch");
+    TORCH_CHECK(
+        packed.dim() == 5 && packed.size(4) == 2 && packed.is_contiguous()
+            && (reinterpret_cast<uintptr_t>(packed.data_ptr()) & 7) == 0,
+        "expected an aligned contiguous [types, nx, ny, nz, 2] water grid");
+    TORCH_CHECK(
+        water_grid.dim() == 4 && bridge_grid.sizes() == water_grid.sizes()
+            && water_grid.scalar_type() == coords.scalar_type()
+            && bridge_grid.scalar_type() == coords.scalar_type(),
+        "water and bridge grids must be matching 4D float32 grids");
+    for (int axis = 0; axis < 4; ++axis)
+      TORCH_CHECK(
+          packed.size(axis) == water_grid.size(axis),
+          "packed water dimensions must match");
+#ifdef WITH_CUDA
+    guard.emplace(coords.device());
+#endif
+  }
   if (is_low_precision_grid_dtype(water_grid.scalar_type())) {
     return grid_score_waters_scaled(
         coords,
@@ -1075,12 +1130,51 @@ Tensor grid_score_waters(
             Real(fade),
             bridge_enabled,
             TCAST(energy),
-            TCAST(gradient));
+            TCAST(gradient),
+            packed.defined() ? packed.data_ptr<float>() : nullptr);
       }));
   return energy;
 }
 
+Tensor grid_score_waters(
+    Tensor coords,
+    Tensor polar_atoms,
+    Tensor water_kinds,
+    Tensor water_atoms,
+    Tensor water_params,
+    Tensor water_is_ring,
+    Tensor polar_types,
+    Tensor water_grid,
+    Tensor bridge_grid,
+    Tensor origin,
+    double voxel_spacing,
+    double water_distance,
+    double fade,
+    bool bridge_enabled,
+    Tensor energy,
+    Tensor gradient) {
+  return grid_score_waters_packed(
+      coords,
+      polar_atoms,
+      water_kinds,
+      water_atoms,
+      water_params,
+      water_is_ring,
+      polar_types,
+      water_grid,
+      bridge_grid,
+      origin,
+      voxel_spacing,
+      water_distance,
+      fade,
+      bridge_enabled,
+      energy,
+      gradient,
+      Tensor());
+}
+
 TMOL_LIBRARY(tmol_gridscore, m) {
+  m.def("grid_score_waters_packed", TMOL_FN(&grid_score_waters_packed));
   m.def("build_grid", TMOL_FN(&build_grid));
   m.def("interpolate_with_derivatives", TMOL_FN(&interpolate_with_derivatives));
   m.def(

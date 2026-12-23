@@ -47,14 +47,19 @@ struct build_don_water {
   }
 
   static TMOL_HOST_DEVICE_FUNC dV_t dV(Real3 D, Real3 H, Real dist) {
-    Real dhx = -D[0] + H[0];
+    Real3 const delta = H - D;
+    Real const dh2 = delta.squaredNorm();
+    return dV_from_frame(delta, dh2, dist / tmol::portable::math::sqrt(dh2));
+  }
+
+  static TMOL_HOST_DEVICE_FUNC dV_t
+  dV_from_frame(Real3 delta, Real dh2, Real dist_norm) {
+    Real dhx = delta[0];
     Real dhx2 = dhx * dhx;
-    Real dhy = -D[1] + H[1];
+    Real dhy = delta[1];
     Real dhy2 = dhy * dhy;
-    Real dhz = -D[2] + H[2];
+    Real dhz = delta[2];
     Real dhz2 = dhz * dhz;
-    Real dh2 = dhx2 + dhy2 + dhz2;
-    Real dist_norm = dist / tmol::portable::math::sqrt(dh2);
     Real dist_norm_deriv = dist_norm / dh2;
 
     tmol::portable::Mat<Real, 3, 3> dW_dD;

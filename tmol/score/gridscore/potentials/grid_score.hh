@@ -68,7 +68,8 @@ struct GridScoreDispatch {
       Real fade,
       bool bridge_enabled,
       TView<Real, 1, D> energy,
-      TView<GridVec<Real, 3>, 2, D> gradient);
+      TView<GridVec<Real, 3>, 2, D> gradient,
+      float const* packed = nullptr);
 };
 
 // Low-precision coefficient storage (FP16 / BF16 / FP8-E4M3 with optional

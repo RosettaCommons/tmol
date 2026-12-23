@@ -28,8 +28,8 @@ LBFGSDispatch<DeviceDispatch, D, Real>::direction(
   int const n_poses = x.size(0);
   int const n_dofs = x.size(1);
   int const history = s_hist.size(1);
-  auto trial_x_t = TPack<Real, 3, D>::empty({n_trials, n_poses, n_dofs});
-  auto alpha_t = TPack<Real, 2, D>::empty({n_trials, n_poses});
+  auto trial_x_t = TPack<Real, 3, D>::empty({n_poses, n_trials, n_dofs});
+  auto alpha_t = TPack<Real, 2, D>::empty({n_poses, n_trials});
   auto gd_t = TPack<Real, 1, D>::empty({n_poses});
   auto trial_x = trial_x_t.view;
   auto alpha = alpha_t.view;
@@ -39,7 +39,7 @@ LBFGSDispatch<DeviceDispatch, D, Real>::direction(
   DeviceDispatch<D>::template forall_independent<launch_t>(
       mgr, n_poses, [=] TMOL_DEVICE_FUNC(int i) {
         // d is built in the first trial slot, then scaled into every trial.
-        auto d = [&](int k) -> Real& { return trial_x[0][i][k]; };
+        auto d = [&](int k) -> Real& { return trial_x[i][0][k]; };
         Real a[MAX_HISTORY];
         for (int k = 0; k < n_dofs; ++k) d(k) = g[i][k];
         for (int j = history - 1; j >= 0; --j) {
@@ -81,9 +81,9 @@ LBFGSDispatch<DeviceDispatch, D, Real>::direction(
         // t = 0 last: it overwrites the direction held in its own slot.
         for (int t = n_trials - 1; t >= 0; --t) {
           Real const step = scale * std::pow(Real(0.5), Real(t));
-          alpha[t][i] = step;
+          alpha[i][t] = step;
           for (int k = 0; k < n_dofs; ++k) {
-            trial_x[t][i][k] = x[i][k] + step * trial_x[0][i][k];
+            trial_x[i][t][k] = x[i][k] + step * trial_x[i][0][k];
           }
         }
       });
@@ -117,7 +117,7 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
   int const n_poses = x.size(0);
   int const n_dofs = x.size(1);
   int const history = s_hist.size(1);
-  int const n_trials = trial_f.size(0);
+  int const n_trials = trial_f.size(1);
 
   LAUNCH_BOX_32;
   DeviceDispatch<D>::template forall_independent<launch_t>(
@@ -127,7 +127,7 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
         // backtracking from the first trial would accept.
         int first = -1;
         for (int t = 0; t < n_trials && first < 0; ++t) {
-          if (trial_f[t][i] <= f[i] + c1 * alpha[t][i] * gd[i]) first = t;
+          if (trial_f[i][t] <= f[i] + c1 * alpha[i][t] * gd[i]) first = t;
         }
         if (first < 0) {
           // No acceptable step: restart from steepest descent, with a smaller
@@ -140,8 +140,8 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
         shrink[i] = 1;
         Real sy = 0, ss = 0, yy = 0;
         for (int k = 0; k < n_dofs; ++k) {
-          Real const s = trial_x[first][i][k] - x[i][k];
-          Real const y = trial_g[first][i][k] - g[i][k];
+          Real const s = trial_x[i][first][k] - x[i][k];
+          Real const y = trial_g[i][first][k] - g[i][k];
           sy += s * y;
           ss += s * s;
           yy += y * y;
@@ -158,11 +158,11 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
             useful ? Real(1) / std::max(sy, Real(1e-30)) : Real(0);
         if (useful) gamma[i] = sy / std::max(yy, Real(1e-30));
 
-        Real const new_f = trial_f[first][i];
+        Real const new_f = trial_f[i][first];
         small[i] = std::abs(new_f - f[i]) <= atol ? small[i] + 1 : 0;
         for (int k = 0; k < n_dofs; ++k) {
-          x[i][k] = trial_x[first][i][k];
-          g[i][k] = trial_g[first][i][k];
+          x[i][k] = trial_x[i][first][k];
+          g[i][k] = trial_g[i][first][k];
         }
         f[i] = new_f;
         if (small[i] >= patience) active[i] = false;
