@@ -6,7 +6,10 @@ import torch
 from torch.optim import Optimizer
 
 from tmol._load_ext import _load_bridge
-from tmol_core.optimization.armijo import armijo_linesearch_segmented
+from tmol_core.optimization.armijo import (
+    armijo_linesearch_segmented,
+    report_inaccurate_gradient,
+)
 from tmol_core.optimization.lbfgs import compact_lbfgs_direction
 from tmol_core.optimization.segmented import SegmentedLBFGSPolicy
 from tmol_core.optimization.setup import (
@@ -260,6 +263,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         self._lbfgs_q_buf = None
         self._lbfgs_small_buf = None
         self._step_gpu_buf = None
+        self._cuda_fast_bufs = None
         param = self._params[0]
         if segment_ids is None:
             segment_ids = torch.zeros(
@@ -736,6 +740,256 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 )
             )
         )
+
+    def _can_use_cuda_fast_path(self, ctx) -> bool:
+        return (
+            ctx.x.device.type == "cuda"
+            and self._segments_are_dense
+            and ctx.loss_vec is not None
+            and ctx.loss_vec.device == ctx.x.device
+            and not self.value_only_line_search
+            and not self.verbose
+            and not (
+                torch.is_grad_enabled()
+                and (
+                    ctx.x.requires_grad
+                    or ctx.flat_grad.requires_grad
+                    or ctx.old_dirs_mat.requires_grad
+                )
+            )
+            and ctx.x.dtype in (torch.float32, torch.float64)
+            and ctx.x.is_contiguous()
+            and ctx.flat_grad.is_contiguous()
+            and 1 <= self._n_segments <= 65535
+            and self._segment_size > 0
+            and 1 <= ctx.history_size <= 256
+        )
+
+    def _ensure_cuda_fast_bufs(self, ctx):
+        dev = ctx.x.device
+        dtype = ctx.x.dtype
+        poses = self._n_segments
+        seg_size = self._segment_size
+        bufs = self._cuda_fast_bufs
+        if (
+            bufs is None
+            or bufs[0].device != dev
+            or bufs[0].dtype != dtype
+            or bufs[0].shape != (8, poses)
+            or bufs[3].numel() != poses * seg_size
+        ):
+            ls_scalars = torch.empty((8, poses), dtype=dtype, device=dev)
+            status = torch.empty((poses,), dtype=torch.int64, device=dev)
+            ls_bools = torch.empty((4, poses), dtype=torch.bool, device=dev)
+            grad_accepted = torch.empty((poses * seg_size,), dtype=dtype, device=dev)
+            hist_meta = torch.empty((4,), dtype=torch.int32, device=dev)
+            params_dev = torch.empty((10,), dtype=torch.float64, device=dev)
+            hist_meta_host = torch.empty((4,), dtype=torch.int32, pin_memory=True)
+            params_host = torch.empty((10,), dtype=torch.float64, pin_memory=True)
+            bufs = (
+                ls_scalars,
+                status,
+                ls_bools,
+                grad_accepted,
+                hist_meta,
+                params_dev,
+                hist_meta_host,
+                params_host,
+            )
+            self._cuda_fast_bufs = bufs
+        return bufs
+
+    def _run_step_loop(self, ctx, closure, line_search_closure):
+        if not self._can_use_cuda_fast_path(ctx):
+            return super()._run_step_loop(ctx, closure, line_search_closure)
+
+        poses = self._n_segments
+        seg_size = self._segment_size
+        m_cap = ctx.history_size
+        dev = ctx.x.device
+
+        Y, S, SY, _ = self._ensure_sy_cache(ctx)
+        q_buf = self._lbfgs_q_buf
+        if q_buf is None or q_buf.shape != (poses, seg_size) or q_buf.device != dev:
+            q_buf = torch.empty((poses, seg_size), dtype=torch.float64, device=dev)
+            self._lbfgs_q_buf = q_buf
+        small_need = 4 * poses * Y.shape[1]
+        small_buf = self._lbfgs_small_buf
+        if (
+            small_buf is None
+            or small_buf.numel() < small_need
+            or small_buf.device != dev
+        ):
+            small_buf = torch.empty((small_need,), dtype=torch.float64, device=dev)
+            self._lbfgs_small_buf = small_buf
+
+        if ctx.prev_flat_grad is None:
+            ctx.prev_flat_grad = torch.empty_like(ctx.flat_grad)
+        if ctx.t is None:
+            ctx.t = torch.empty((poses,), dtype=ctx.x.dtype, device=dev)
+
+        (
+            ls_scalars,
+            status,
+            ls_bools,
+            grad_accepted,
+            hist_meta,
+            params_dev,
+            hist_meta_host,
+            params_host,
+        ) = self._ensure_cuda_fast_bufs(ctx)
+
+        ls_scalars[4].copy_(ctx.loss_vec)
+        hist_meta_host[0] = int(ctx.history_count)
+        hist_meta_host[1] = int(ctx.history_start)
+        hist_meta_host[2] = -1
+        hist_meta_host[3] = 0
+        hist_meta.copy_(hist_meta_host, non_blocking=True)
+
+        nan = float("nan")
+        params_host[0] = float(ctx.lr)
+        params_host[1] = float(self._minstep)
+        params_host[2] = 0.5
+        params_host[3] = 0.1
+        params_host[4] = 0.8
+        params_host[5] = nan if ctx.gradtol is None else float(ctx.gradtol)
+        params_host[6] = nan if ctx.atol is None else float(ctx.atol)
+        params_host[7] = nan if ctx.rtol is None else float(ctx.rtol)
+        params_host[8] = float(ctx.patience)
+        params_host[9] = 1.0 if ctx.fixed_iterations else 0.0
+        params_dev.copy_(params_host, non_blocking=True)
+
+        x_2d = ctx.x.view(poses, seg_size)
+        x_backup_2d = ctx.x_backup.view(poses, seg_size)
+        x_ref_2d = ctx.x_ref.view(poses, seg_size)
+        d_2d = ctx.d.view(poses, seg_size)
+        prev_g_2d = ctx.prev_flat_grad.view(poses, seg_size)
+        grad_acc_2d = grad_accepted.view(poses, seg_size)
+
+        start_hist_count = int(ctx.history_count)
+        n_iter = 0
+        last_flags = 0
+        flat_grad = ctx.flat_grad
+
+        while n_iter < ctx.max_iter:
+            n_iter += 1
+            ctx.state["n_iter"] += 1
+            global_iter = int(ctx.state["n_iter"])
+            m_bound = min(m_cap, start_hist_count + n_iter)
+            _bridge.lbfgs_op(
+                2,
+                [
+                    x_2d,
+                    x_backup_2d,
+                    x_ref_2d,
+                    flat_grad,
+                    prev_g_2d,
+                    d_2d,
+                    ctx.old_dirs_mat,
+                    ctx.old_stps_mat,
+                    Y,
+                    S,
+                    SY,
+                    q_buf,
+                    small_buf,
+                    ctx.t,
+                    ls_scalars,
+                    ctx.converged,
+                    ctx.stalled,
+                    ctx.needs_reset,
+                    ctx.was_reset,
+                    ls_bools,
+                    hist_meta,
+                    params_dev,
+                ],
+                global_iter,
+                m_bound,
+            )
+            closure()
+            ls_evals = 1
+            flat_grad = ctx.param.grad.data.view(-1)
+            _bridge.lbfgs_op(
+                3,
+                [
+                    x_2d,
+                    x_backup_2d,
+                    d_2d,
+                    flat_grad,
+                    grad_acc_2d,
+                    self._last_loss_vec,
+                    ls_scalars,
+                    status,
+                    ls_bools,
+                    ctx.t,
+                    ctx.converged,
+                    ctx.stalled,
+                    ctx.needs_reset,
+                    ctx.was_reset,
+                    ctx.small_steps,
+                    hist_meta,
+                    params_dev,
+                ],
+                0,
+                0,
+            )
+            flags = int(hist_meta[3].item())
+            while flags & 1:
+                closure()
+                ls_evals += 1
+                flat_grad = ctx.param.grad.data.view(-1)
+                _bridge.lbfgs_op(
+                    4,
+                    [
+                        x_2d,
+                        x_backup_2d,
+                        d_2d,
+                        flat_grad,
+                        prev_g_2d,
+                        grad_acc_2d,
+                        self._last_loss_vec,
+                        ls_scalars,
+                        status,
+                        ls_bools,
+                        ctx.t,
+                        ctx.converged,
+                        ctx.stalled,
+                        ctx.needs_reset,
+                        ctx.was_reset,
+                        ctx.small_steps,
+                        hist_meta,
+                        params_dev,
+                    ],
+                    0,
+                    0,
+                )
+                flags = int(hist_meta[3].item())
+                if flags & 2:
+                    report_inaccurate_gradient(
+                        ls_bools[2],
+                        ls_scalars[2],
+                        ls_scalars[5],
+                        ls_scalars[7],
+                        ls_scalars[0],
+                        _TorchArmijoExecution,
+                    )
+            ctx.state["func_evals"] += ls_evals
+            last_flags = flags
+            if flags & 4:
+                break
+
+        if n_iter > 0:
+            meta = hist_meta[:2].cpu().tolist()
+            ctx.history_count = int(meta[0])
+            ctx.history_start = int(meta[1])
+            ctx.any_needs_reset = bool(last_flags & 8)
+            ctx.any_was_reset = bool(last_flags & 16)
+            ctx.any_inactive = bool(last_flags & 32)
+            ctx.prev_loss_vec = ls_scalars[7].clone()
+            ctx.loss_vec = ls_scalars[4].clone()
+            ctx.flat_grad = flat_grad
+
+        ctx.state.update((name, getattr(ctx, name)) for name in self._step_fields)
+        return ctx.orig_loss
 
     def _reset_history(self, ctx):
         reset = ctx.needs_reset.nonzero(as_tuple=False).squeeze(-1)

@@ -4,6 +4,8 @@ import math
 
 import torch
 
+from tmol.dock._lbfgs_compiled import greedy_diverse_mask as _greedy_diverse_mask_op
+
 
 def ligand_heavy_atom_rms(coords1: torch.Tensor, coords2: torch.Tensor) -> torch.Tensor:
     """Unsymmetrized heavy-atom coordinate RMS with broadcasting."""
@@ -12,13 +14,16 @@ def ligand_heavy_atom_rms(coords1: torch.Tensor, coords2: torch.Tensor) -> torch
 
 
 def _greedy_diverse_mask(too_close: torch.Tensor) -> torch.Tensor:
-    """Greedy independent set over a conflict matrix, in rank order.
+    """Greedy independent set over a symmetric conflict matrix, in rank order.
 
     Accepting every undecided candidate that no better-ranked undecided
     candidate conflicts with, then rejecting that candidate's neighbors, picks
     the same set as a sequential walk down the ranking: the priority order is
     fixed, so a candidate's fate never depends on the order decisions are made.
     """
+    if too_close.device.type in ("cpu", "cuda"):
+        return _greedy_diverse_mask_op(too_close)
+
     n_candidates = too_close.shape[0]
     device = too_close.device
     rank = torch.arange(n_candidates, device=device)
@@ -60,9 +65,6 @@ def select_diverse_low_energy(
     too_close.fill_diagonal_(False)
 
     kept = _greedy_diverse_mask(too_close)
-    kept_ranks = torch.nonzero(kept).flatten()[:npool]
-    n_kept = int(kept_ranks.numel())
-    if n_kept < npool:
-        rejected = torch.nonzero(~kept).flatten()[: npool - n_kept]
-        kept_ranks = torch.cat((kept_ranks, rejected))
-    return order[kept_ranks], torch.tensor(n_kept, device=energies.device)
+    kept_ranks = torch.argsort(~kept, stable=True)[:npool]
+    n_kept = kept.sum(dtype=torch.int64).clamp(max=npool)
+    return order[kept_ranks], n_kept

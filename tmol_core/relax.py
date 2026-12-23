@@ -180,21 +180,28 @@ def fast_relax(
 
     fa_rep_start = float(sfxn.get_weight(score_type.fa_ljrep))
 
-    wpsm = sfxn.render_whole_pose_scoring_module(pose_stack)
-    best_score = wpsm(pose_stack.coords)
-    del wpsm
     best_ps = pose_stack.clone_sharing_topology()
+    accept_scorer = sfxn.render_whole_pose_scoring_module(best_ps)
+    accept_scorer_refs = _pose_topology_refs(best_ps)
+    best_score = accept_scorer(best_ps.coords)
+    if release_between_stages:
+        accept_scorer = None
+        accept_scorer_refs = None
 
     if minimizer is None:
         minimizer = CartesianRelaxMinimizer()
     if packer_palette is None:
         packer_palette = PackerPalette()
 
-    ps = pose_stack
+    backend = backend_for_pose(best_ps)
+    ps = best_ps
     # Ramps can change both weights and active terms. Keep acceptance and
-    # concurrent callers on the original objective throughout.
+    # concurrent callers on the original objective throughout, while retaining
+    # zero-weight terms on the private stage copy so minimizer plans and CUDA
+    # graphs survive weight ramps to zero.
     stage_sfxn = sfxn.clone()
-    for _ in range(num_repeats):
+    stage_sfxn._retain_zero_weight_terms = True
+    for repeat_idx in range(num_repeats):
         for pack_frac, min_frac, cst_frac, min_rtol in steps:
             ps = relax_pack_min_step(
                 execution=execution,
@@ -210,8 +217,19 @@ def fast_relax(
                 verbose=verbose,
                 release_between_stages=release_between_stages,
             )
-        best_ps, best_score = accept_best(sfxn, best_ps, best_score, ps, verbose)
-        ps = best_ps.clone_sharing_topology()
+        reusable_scorer = (
+            accept_scorer
+            if accept_scorer is not None
+            and _same_pose_topology_refs(accept_scorer_refs, ps, check_values=True)
+            else None
+        )
+        best_ps, best_score = accept_best(
+            sfxn, best_ps, best_score, ps, verbose, scorer=reusable_scorer
+        )
+        if repeat_idx + 1 < num_repeats and backend.is_mutable:
+            ps = best_ps.replace(coords=backend.clone(backend.detach(best_ps.coords)))
+        else:
+            ps = best_ps
     return ps
 
 
@@ -282,19 +300,116 @@ def relax_pack_min_step(
     return minimized_pose_stack
 
 
+def _pose_topology_refs(pose_stack):
+    backend = backend_for_pose(pose_stack)
+    bti = pose_stack.block_type_ind
+    bco = pose_stack.block_coord_offset
+    irc = pose_stack.inter_residue_connections
+    ver = backend.array_version
+    bti_v, bco_v, irc_v = ver(bti), ver(bco), ver(irc)
+    if bti_v is None or bco_v is None or irc_v is None:
+        return None
+    return (
+        pose_stack.packed_block_types,
+        pose_stack.coords.shape,
+        pose_stack.device,
+        pose_stack.constraint_set,
+        bti,
+        bti_v,
+        bco,
+        bco_v,
+        irc,
+        irc_v,
+        pose_stack.inter_block_bondsep,
+    )
+
+
+def _same_pose_topology_refs(
+    left_refs, pose_stack, *, check_values: bool = False
+) -> bool:
+    if left_refs is None:
+        return False
+    pbt, shape, device, cs, bti, bti_v, bco, bco_v, irc, irc_v, ibb = left_refs
+    if (
+        pose_stack.packed_block_types is not pbt
+        or pose_stack.coords.shape != shape
+        or pose_stack.device != device
+        or pose_stack.constraint_set is not cs
+    ):
+        return False
+    backend = backend_for_pose(pose_stack)
+    ver = backend.array_version
+    if ver(bti) != bti_v or ver(bco) != bco_v or ver(irc) != irc_v:
+        return False
+    if (
+        pose_stack.block_type_ind is bti
+        and pose_stack.block_coord_offset is bco
+        and pose_stack.inter_residue_connections is irc
+        and pose_stack.inter_block_bondsep is ibb
+    ):
+        return True
+    if not check_values:
+        return False
+    all_eq = None
+    for old, new in (
+        (bti, pose_stack.block_type_ind),
+        (bco, pose_stack.block_coord_offset),
+        (irc, pose_stack.inter_residue_connections),
+    ):
+        if old is new:
+            continue
+        if old.shape != new.shape:
+            return False
+        eq = (old == new).all()
+        all_eq = eq if all_eq is None else (all_eq & eq)
+    if all_eq is None:
+        return True
+    return bool(backend.to_numpy(all_eq))
+
+
 def accept_best(
     sfxn,
     best_pose_stack,
     best_pose_score,
     candidate_pose_stack,
     verbose=False,
+    *,
+    scorer=None,
 ):
     """Compare the rendered objective and accept independently for each pose."""
-    scorer = sfxn.render_whole_pose_scoring_module(candidate_pose_stack)
+    if scorer is None:
+        scorer = sfxn.render_whole_pose_scoring_module(candidate_pose_stack)
     candidate_score = scorer(candidate_pose_stack.coords)
     better = candidate_score < best_pose_score
-    # Pose metadata needs the host mask too. Transfer it just once per repeat.
     backend = backend_for_pose(best_pose_stack)
+    # When topology and host PDB metadata are identical and logging is off,
+    # merge per-pose winners purely on-device with zero host-device syncs.
+    if (
+        not verbose
+        and best_pose_stack.packed_block_types
+        is candidate_pose_stack.packed_block_types
+        and best_pose_stack.pdb_info is candidate_pose_stack.pdb_info
+        and best_pose_stack.block_type_ind is candidate_pose_stack.block_type_ind
+        and best_pose_stack.block_coord_offset
+        is candidate_pose_stack.block_coord_offset
+        and best_pose_stack.inter_residue_connections
+        is candidate_pose_stack.inter_residue_connections
+        and best_pose_stack.inter_block_bondsep
+        is candidate_pose_stack.inter_block_bondsep
+        and best_pose_stack.coords.shape == candidate_pose_stack.coords.shape
+    ):
+        new_score = backend.where(
+            better, candidate_score, backend.detach(best_pose_score)
+        )
+        coord_mask = better.reshape((-1, 1, 1))
+        new_coords = backend.where(
+            coord_mask,
+            candidate_pose_stack.coords,
+            backend.detach(best_pose_stack.coords),
+        )
+        with backend.device_scope(best_pose_stack.device):
+            return best_pose_stack.replace(coords=new_coords), new_score
+    # Pose metadata needs the host mask too. Transfer it just once per repeat.
     better_np = backend.to_numpy(better)
     if not better_np.any():
         return best_pose_stack, best_pose_score
@@ -529,6 +644,15 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
             )
         super().__init__(move_map, cuda_graph, options)
         self.fold_forest = fold_forest
+        self._default_topo_refs = None
+        self._default_move_map = None
+        self._default_fold_forest = None
+
+    def release_retained_state(self) -> None:
+        super().release_retained_state()
+        self._default_topo_refs = None
+        self._default_move_map = None
+        self._default_fold_forest = None
 
     def _create_minimizer(self, runtime: Any) -> Any:
         return runtime.create_kinematic_minimizer()
@@ -544,15 +668,27 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
         from tmol_core.kinematics.fold_forest import FoldForest
 
         runtime = backend_for_pose(pose_stack)
-        move_map = self.move_map
-        if move_map is None:
-            move_map = runtime.move_map_from_pose(pose_stack)
-            move_map.move_all_mc = True
-            move_map.move_all_sc = True
-            move_map.move_all_jumps = True
-        fold_forest = self.fold_forest
-        if fold_forest is None:
-            fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
+        need_mm = self.move_map is None
+        need_ff = self.fold_forest is None
+        if (need_mm or need_ff) and _same_pose_topology_refs(
+            self._default_topo_refs, pose_stack
+        ):
+            move_map = self._default_move_map if need_mm else self.move_map
+            fold_forest = self._default_fold_forest if need_ff else self.fold_forest
+        else:
+            move_map = self.move_map
+            if move_map is None:
+                move_map = runtime.move_map_from_pose(pose_stack)
+                move_map.move_all_mc = True
+                move_map.move_all_sc = True
+                move_map.move_all_jumps = True
+            fold_forest = self.fold_forest
+            if fold_forest is None:
+                fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
+            if need_mm or need_ff:
+                self._default_topo_refs = _pose_topology_refs(pose_stack)
+                self._default_move_map = move_map if need_mm else None
+                self._default_fold_forest = fold_forest if need_ff else None
         return runtime.run_relax_min(
             self,
             pose_stack,

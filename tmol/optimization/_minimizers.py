@@ -255,6 +255,8 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
 
 
 def _same_fold_forest(left: FoldForest, right: FoldForest) -> bool:
+    if left is right:
+        return True
     return (
         left.max_n_edges == right.max_n_edges
         and numpy.array_equal(left.n_edges, right.n_edges)
@@ -263,14 +265,53 @@ def _same_fold_forest(left: FoldForest, right: FoldForest) -> bool:
 
 
 def _same_move_map(left: MoveMap, right: MoveMap) -> bool:
+    if left is right:
+        return True
     for field in attrs.fields(MoveMap):
         lv, rv = getattr(left, field.name), getattr(right, field.name)
+        if lv is rv:
+            continue
         if isinstance(lv, torch.Tensor):
             if not (
                 lv.shape == rv.shape and lv.device == rv.device and torch.equal(lv, rv)
             ):
                 return False
         elif lv != rv:
+            return False
+    return True
+
+
+def _snapshot_move_map(move_map: MoveMap) -> list[tuple[str, bool, object, int | None]]:
+    snap = []
+    for field in attrs.fields(MoveMap):
+        v = getattr(move_map, field.name)
+        if isinstance(v, torch.Tensor):
+            snap.append(
+                (field.name, True, v, None if v.is_inference() else int(v._version))
+            )
+        else:
+            snap.append((field.name, False, v, None))
+    return snap
+
+
+def _matches_move_map_snapshot(
+    move_map: MoveMap,
+    ref: MoveMap | None,
+    snap: list[tuple[str, bool, object, int | None]] | None,
+) -> bool:
+    if ref is None or snap is None or move_map is not ref:
+        return False
+    for name, is_tensor, saved, ver in snap:
+        cur = getattr(move_map, name)
+        if is_tensor:
+            if (
+                cur is not saved
+                or ver is None
+                or cur.is_inference()
+                or int(cur._version) != ver
+            ):
+                return False
+        elif cur != saved:
             return False
     return True
 
@@ -355,6 +396,10 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self._frozen_indices = _frozen_atom_indices(pose_stack, movable_blocks)
         self.fold_forest_copy = None if fold_forest is None else deepcopy(fold_forest)
         self.move_map_copy = None if move_map is None else deepcopy(move_map)
+        self._move_map_ref = move_map
+        self._move_map_snapshot = (
+            None if move_map is None else _snapshot_move_map(move_map)
+        )
         self.kin_module = kin_module
         self.kin_dtype = kin_dtype
         self.orig_coords_shape = pose_stack.coords.shape
@@ -571,7 +616,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             and self.fold_forest_copy is not None
             and self.move_map_copy is not None
             and _same_fold_forest(fold_forest, self.fold_forest_copy)
-            and _same_move_map(move_map, self.move_map_copy)
+            and (
+                _matches_move_map_snapshot(
+                    move_map, self._move_map_ref, self._move_map_snapshot
+                )
+                or _same_move_map(move_map, self.move_map_copy)
+            )
         )
 
     def _reset(

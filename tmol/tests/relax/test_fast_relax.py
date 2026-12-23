@@ -327,3 +327,91 @@ def test_fast_relax_for_different_shapes(
         packer_palette=PackerPalette(),
         verbose=True,
     )
+
+
+def test_fast_relax_retains_zero_weight_terms_and_cuda_imposition(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
+    from tmol.score.constraint._utility import constrain_all_ca
+
+    # Slice without histidine so block_type_ind stays fixed across all stages.
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_start=0, residue_end=20
+    )
+    pose = constrain_all_ca(pose)
+    sfxn = relax_score(tmol, default_database, torch_device)
+    sfxn.set_weight(tmol.ScoreType.constraint, 1.0)
+    assert not sfxn._retain_zero_weight_terms
+
+    builds = 0
+    orig_init = CartesianSfxnNetwork.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    CartesianSfxnNetwork.__init__ = count_init
+    try:
+        out = tmol.fast_relax(
+            pose,
+            sfxn,
+            num_repeats=2,
+            seed=0,
+            schedule=(
+                {
+                    "fa_rep_pack_frac": 0.1,
+                    "fa_rep_min_frac": 0.2,
+                    "cst_frac": 1.0,
+                    "min_rtol": 1e-2,
+                },
+                {
+                    "fa_rep_pack_frac": 0.5,
+                    "fa_rep_min_frac": 1.0,
+                    "cst_frac": 0.0,
+                    "min_rtol": 1e-2,
+                },
+            ),
+            release_between_stages=False,
+        )
+    finally:
+        CartesianSfxnNetwork.__init__ = orig_init
+
+    assert builds == 1
+    assert not sfxn._retain_zero_weight_terms
+    assert torch.isfinite(out.coords).all()
+
+    if torch_device.type == "cuda":
+        # Verify CUDA same-types imposition matches the general host-planned path.
+        import tmol.pack._pack_rotamers as pr
+        from tmol_core.relax import default_relax_task_operation
+
+        task = tmol.PackerTask(pose, PackerPalette())
+        default_relax_task_operation(pose, sfxn)(task)
+        fast_hits = 0
+        orig_fast = pr._impose_top_rotamer_assignments_cuda_same_types
+
+        def count_fast(*args, **kwargs):
+            nonlocal fast_hits
+            res = orig_fast(*args, **kwargs)
+            if res is not None:
+                fast_hits += 1
+            return res
+
+        pr._impose_top_rotamer_assignments_cuda_same_types = count_fast
+        try:
+            fast_pose = tmol.pack_rotamers(pose, sfxn, task, seed=0)
+        finally:
+            pr._impose_top_rotamer_assignments_cuda_same_types = orig_fast
+        assert fast_hits == 1
+
+        pr._impose_top_rotamer_assignments_cuda_same_types = lambda *a, **kw: None
+        try:
+            ref_pose = tmol.pack_rotamers(pose, sfxn, task, seed=0)
+        finally:
+            pr._impose_top_rotamer_assignments_cuda_same_types = orig_fast
+
+        assert torch.equal(fast_pose.block_type_ind, ref_pose.block_type_ind)
+        assert torch.equal(fast_pose.block_coord_offset, ref_pose.block_coord_offset)
+        assert torch.allclose(fast_pose.coords, ref_pose.coords, atol=0.0, rtol=0.0)

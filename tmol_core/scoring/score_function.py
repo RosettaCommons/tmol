@@ -111,6 +111,7 @@ class ScoreTermLifecycle:
         self._terms_version = 0
         self._ordered = None
         self._by_body = None
+        self._retain_zero_weight_terms = False
 
     @property
     def param_db(self) -> ParameterDatabase:
@@ -215,8 +216,10 @@ class ScoreTermLifecycle:
         if not self.score_type_covered_by_contained_term(score_type):
             if weight != 0:
                 self.retrieve_term_for_score_type(score_type)
-        elif weight == 0 and self.term_for_score_type_has_no_other_non_zero_weights(
-            score_type
+        elif (
+            not self._retain_zero_weight_terms
+            and weight == 0
+            and self.term_for_score_type_has_no_other_non_zero_weights(score_type)
         ):
             self.remove_term_for_score_type(score_type)
 

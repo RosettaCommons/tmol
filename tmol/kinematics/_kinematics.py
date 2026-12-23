@@ -1,5 +1,6 @@
 """Torch kinematic datatypes, scan ordering, move maps, modules, and torsion updates."""
 
+from collections import OrderedDict
 import attr
 import attrs
 import numpy
@@ -285,8 +286,18 @@ class KinForestScanOrdering(ValidateAttrs):
         )
 
 
+_KMD_CACHE_MAX_ENTRIES = 32
+
+
 def _annotate_packed_block_type_with_gen_scan_path_segs(pbt):
     if hasattr(pbt, "gen_seg_scan_path_segs"):
+        if not hasattr(pbt, "_kin_host_meta"):
+            pbt._kin_host_meta = (
+                pbt.n_atoms.cpu(),
+                pbt.n_conn.cpu().to(torch.int32),
+                pbt.polymeric_conn_inds.cpu().to(torch.int32),
+                pbt.gen_seg_scan_path_segs.scan_path_seg_that_builds_output_conn.cpu(),
+            )
         return
     arrays = _prepare_packed_kinematic_stencils(
         pbt.active_block_types,
@@ -297,32 +308,144 @@ def _annotate_packed_block_type_with_gen_scan_path_segs(pbt):
     pbt.gen_seg_scan_path_segs = PBTGenerationalSegScanPathSegs.from_numpy(
         arrays, pbt.device
     )
+    pbt._kin_host_meta = (
+        pbt.n_atoms.cpu(),
+        pbt.n_conn.cpu().to(torch.int32),
+        pbt.polymeric_conn_inds.cpu().to(torch.int32),
+        torch.from_numpy(arrays["scan_path_seg_that_builds_output_conn"]),
+    )
 
 
-@_validate_args
-def _construct_kin_module_data_for_pose(
+def _stack_kinforest_tensor(kmd: KinematicModuleData, device: torch.device) -> torch.Tensor:
+    return torch.stack(
+        [
+            t.to(torch.int32)
+            for t in (
+                kmd.forest.id,
+                kmd.forest.doftype,
+                kmd.forest.parent,
+                kmd.forest.frame_x,
+                kmd.forest.frame_y,
+                kmd.forest.frame_z,
+            )
+        ],
+        dim=1,
+    ).to(device)
+
+
+def _tensor_version_or_none(tensor: torch.Tensor) -> int | None:
+    if not isinstance(tensor, torch.Tensor) or tensor.is_inference():
+        return None
+    return int(tensor._version)
+
+
+def _get_or_build_kin_module_data(
     pose_stack: PoseStack,
     fold_forest_edges: Tensor[torch.int32][:, :, 4],
-):
-    """Construct the indexed forest and scan order for batched poses."""
+) -> tuple[KinematicModuleData, torch.Tensor]:
+    """Construct or reuse cached kinematic forest, scan data, and stacked table."""
     from tmol.kinematics.compiled._compiled_ops import _assemble_pose
     from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
 
     device = pose_stack.device
     pbt = pose_stack.packed_block_types
     _annotate_packed_block_type_with_gen_scan_path_segs(pbt)
+
+    ff_edges_cpu = (
+        fold_forest_edges.detach()
+        if fold_forest_edges.device.type == "cpu"
+        and fold_forest_edges.dtype == torch.int32
+        else fold_forest_edges.detach().cpu().to(torch.int32)
+    )
+    ff_edges_np = ff_edges_cpu.numpy()
+    edges_sig = (ff_edges_np.shape, ff_edges_np.tobytes())
+
+    bti = pose_stack.block_type_ind
+    bco = pose_stack.block_coord_offset
+    irc = pose_stack.inter_residue_connections
+    bti_ver = _tensor_version_or_none(bti)
+    bco_ver = _tensor_version_or_none(bco)
+    irc_ver = _tensor_version_or_none(irc)
+    can_cache = bti_ver is not None and bco_ver is not None and irc_ver is not None
+
+    cache = getattr(pbt, "_kmd_cache", None)
+    if cache is None:
+        cache = OrderedDict()
+        pbt._kmd_cache = cache
+    irc_cache = getattr(pbt, "_kmd_by_irc", None)
+    if irc_cache is None:
+        irc_cache = OrderedDict()
+        pbt._kmd_by_irc = irc_cache
+
+    fast_key = None
+    irc_key = None
+    if can_cache:
+        fast_key = (
+            device,
+            pose_stack.max_n_pose_atoms,
+            id(bti),
+            bti_ver,
+            id(bco),
+            bco_ver,
+            id(irc),
+            irc_ver,
+            edges_sig,
+        )
+        hit = cache.get(fast_key)
+        if hit is not None:
+            h_bti, h_bti_v, h_bco, h_bco_v, h_irc, h_irc_v, kmd, kinforest = hit
+            if (
+                h_bti is bti
+                and h_bti._version == h_bti_v
+                and h_bco is bco
+                and h_bco._version == h_bco_v
+                and h_irc is irc
+                and h_irc._version == h_irc_v
+            ):
+                cache.move_to_end(fast_key)
+                return kmd, kinforest
+            del cache[fast_key]
+
+        irc_key = (device, pose_stack.max_n_pose_atoms, id(irc), irc_ver, edges_sig)
+        irc_hit = irc_cache.get(irc_key)
+        if irc_hit is not None:
+            h_bti, h_bti_v, h_bco, h_bco_v, h_irc, h_irc_v, kmd, kinforest = irc_hit
+            if (
+                h_irc is irc
+                and h_irc._version == h_irc_v
+                and h_bti._version == h_bti_v
+                and h_bco._version == h_bco_v
+                and h_bti.shape == bti.shape
+                and h_bco.shape == bco.shape
+                and torch.equal(h_bti, bti)
+                and torch.equal(h_bco, bco)
+            ):
+                irc_cache.move_to_end(irc_key)
+                cache[fast_key] = (
+                    bti,
+                    bti_ver,
+                    bco,
+                    bco_ver,
+                    irc,
+                    irc_ver,
+                    kmd,
+                    kinforest,
+                )
+                if len(cache) > _KMD_CACHE_MAX_ENTRIES:
+                    cache.popitem(last=False)
+                return kmd, kinforest
+
     stencils = pbt.gen_seg_scan_path_segs
-    ff_edges_cpu = fold_forest_edges.cpu()
-    block_type_cpu = pose_stack.block_type_ind.cpu()
-    connections_cpu = pose_stack.inter_residue_connections.cpu().to(torch.int32)
-    n_conn_cpu = pbt.n_conn.cpu().to(torch.int32)
-    polymeric_conn_cpu = pbt.polymeric_conn_inds.cpu().to(torch.int32)
+    n_atoms_cpu, n_conn_cpu, polymeric_conn_cpu, scan_seg_out_cpu = pbt._kin_host_meta
+    block_type_cpu = bti.cpu()
+    block_coord_offset_cpu = bco.cpu()
+    connections_cpu = irc.cpu().to(torch.int32)
     validate_pose_kinematics_inputs(
         block_type_cpu.numpy(),
-        pose_stack.block_coord_offset.cpu().numpy(),
+        block_coord_offset_cpu.numpy(),
         connections_cpu.numpy(),
-        ff_edges_cpu.numpy(),
-        pbt.n_atoms.cpu().numpy(),
+        ff_edges_np,
+        n_atoms_cpu.numpy(),
         n_conn_cpu.numpy(),
         polymeric_conn_cpu.numpy(),
         pose_stack.max_n_pose_atoms,
@@ -346,9 +469,9 @@ def _construct_kin_module_data_for_pose(
         atom_for_root_jump,
     ) = _assemble_pose(
         pose_stack.max_n_pose_atoms,
-        pose_stack.block_coord_offset,
-        pose_stack.block_type_ind,
-        pose_stack.inter_residue_connections,
+        bco,
+        bti,
+        irc,
         fold_forest_edges.to(device),
         pbt.n_atoms,
         pbt.atom_is_real,
@@ -369,11 +492,11 @@ def _construct_kin_module_data_for_pose(
         ff_edges_cpu,
         block_type_cpu,
         connections_cpu,
-        stencils.scan_path_seg_that_builds_output_conn.cpu(),
+        scan_seg_out_cpu,
         polymeric_conn_cpu,
         n_conn_cpu,
     )
-    return KinematicModuleData(
+    kmd = KinematicModuleData(
         forest=KinForest(
             id=ids,
             doftype=doftype,
@@ -393,6 +516,28 @@ def _construct_kin_module_data_for_pose(
         pose_stack_atom_for_jump=atom_for_jump,
         pose_stack_atom_for_root_jump=atom_for_root_jump,
     )
+    kinforest = _stack_kinforest_tensor(kmd, device)
+
+    if can_cache:
+        entry = (bti, bti_ver, bco, bco_ver, irc, irc_ver, kmd, kinforest)
+        cache[fast_key] = entry
+        if len(cache) > _KMD_CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
+        irc_cache[irc_key] = entry
+        if len(irc_cache) > _KMD_CACHE_MAX_ENTRIES:
+            irc_cache.popitem(last=False)
+
+    return kmd, kinforest
+
+
+@_validate_args
+def _construct_kin_module_data_for_pose(
+    pose_stack: PoseStack,
+    fold_forest_edges: Tensor[torch.int32][:, :, 4],
+):
+    """Construct the indexed forest and scan order for batched poses."""
+    kmd, _ = _get_or_build_kin_module_data(pose_stack, fold_forest_edges)
+    return kmd
 
 
 @_validate_args
@@ -417,22 +562,9 @@ class PoseStackKinematicsModule(torch.nn.Module):
             pose_stack.packed_block_types
         )
         ff_edges_cpu = torch.from_numpy(fold_forest.edges).to(torch.int32)
-        kmd = _construct_kin_module_data_for_pose(pose_stack, ff_edges_cpu)
+        kmd, kinforest = _get_or_build_kin_module_data(pose_stack, ff_edges_cpu)
         self.kmd = kmd
-        self.kinforest = torch.stack(
-            [
-                t.to(torch.int32)
-                for t in (
-                    kmd.forest.id,
-                    kmd.forest.doftype,
-                    kmd.forest.parent,
-                    kmd.forest.frame_x,
-                    kmd.forest.frame_y,
-                    kmd.forest.frame_z,
-                )
-            ],
-            dim=1,
-        ).to(device)
+        self.kinforest = kinforest
         self.nodes_f = kmd.scan_data_fw.nodes.to(device)
         self.scans_f = kmd.scan_data_fw.scans.to(device)
         self.gens_f = kmd.scan_data_fw.gens
