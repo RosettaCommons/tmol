@@ -59,17 +59,16 @@ def main():
 
     if args.also_torch:
         import torch
-        from tmol import pose_stack_from_file
-        from tmol.score import beta2016_score_function as torch_score_function
 
-        torch_pose = pose_stack_from_file(args.pdb, device=torch.device("cpu"))
+        api = tmol_jax.get_backend("torch")
+        torch_pose = api.pose_stack_from_file(args.pdb, device=torch.device("cpu"))
         # Torch's loader may place polar hydrogens differently, so compare the
         # two scorers on one set of coordinates.
         coordinates = np.asarray(torch_pose.coords.detach())
         assert coordinates.shape == tuple(pose.coords.shape)
         energy, gradient = score_function.jitted_value_and_grad(pose)(coordinates)
         torch_coords = torch_pose.coords.detach().clone().requires_grad_(True)
-        torch_scorer = torch_score_function(
+        torch_scorer = api.beta2016_score_function(
             device=torch.device("cpu")
         ).render_whole_pose_scoring_module(
             torch_pose,
