@@ -188,8 +188,9 @@ if(TMOL_HAS_CUDA)
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 endif()
+# A wheel build needs the Torch headers and libraries, without loading its runtime.
 execute_process(
-  COMMAND ${Python_EXECUTABLE} -c "import pathlib, torch; print(pathlib.Path(torch.__file__).parent)"
+  COMMAND ${Python_EXECUTABLE} -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('torch').origin).parent)"
   OUTPUT_VARIABLE _TMOL_TORCH_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY
 )
 set(TMOL_STABLE_HEADERS "${_TMOL_TORCH_DIR}/include" CACHE PATH "PyTorch 2.14+ headers for production stable ABI modules")

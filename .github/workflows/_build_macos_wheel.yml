@@ -27,7 +27,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source-ref }}
-          submodules: recursive
 
       - uses: actions/setup-python@v6
         with:
@@ -48,8 +47,6 @@ jobs:
         env:
           MAX_JOBS: 2
         run: |
-          export CMAKE_PREFIX_PATH
-          CMAKE_PREFIX_PATH=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')
           python -m pip wheel . --no-build-isolation --no-deps -w dist \
             -Ccmake.define.TMOL_ENABLE_CUDA=OFF
 
