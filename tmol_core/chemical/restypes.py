@@ -139,6 +139,8 @@ def _get_element_from_atom_name(atom_name: str) -> str:
 class RefinedResidueType(RawResidueType):
     """Residue type augmented with indexed atoms, bonds, and kinematic metadata."""
 
+    _tmol_host_only = True
+
     @property
     def n_atoms(self) -> int:
         return len(self.atoms)
@@ -683,6 +685,7 @@ def cached_refined_from_raw(raw, *, copy_derived: bool = True):
 class ResidueTypeSet:
     """A set of residue types grouped by their ``name3`` code."""
 
+    _tmol_host_only = True
     _copy_derived = True
     _refine = staticmethod(refined_from_raw)
 

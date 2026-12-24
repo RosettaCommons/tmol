@@ -1,6 +1,7 @@
 """Weak identity cache publication must respect owner and CUDA lifetimes."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import threading
 
 import pytest
@@ -8,7 +9,90 @@ import torch
 
 from tests.scientific.database import Owner, cached_resolver
 from tmol.tests._torch import requires_cuda
-from tmol.utility.weak_identity_cache import WeakIdentityLRU
+from tmol.utility.weak_identity_cache import WeakIdentityLRU, _cuda_devices
+
+
+def test_cuda_devices_skips_uninitialized_cuda(monkeypatch):
+    @dataclass
+    class _Forbidden:
+        x: int = 1
+
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    monkeypatch.setattr(
+        "tmol.utility.weak_identity_cache._plan_for_type",
+        lambda cls: (_ for _ in ()).throw(AssertionError("should not plan types")),
+    )
+    assert _cuda_devices(_Forbidden()) == set()
+
+
+def test_cuda_devices_host_only_marker_applies_to_exact_class_only(monkeypatch):
+    @dataclass
+    class _HostOnly:
+        _tmol_host_only = True
+        payload: object
+
+    @dataclass
+    class _HostOnlySubclass(_HostOnly):
+        extra: object = None
+
+    class _FakeCudaTensor(torch.Tensor):
+        pass
+
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+
+    class _MockTensor:
+        device = torch.device("cuda:0")
+
+    monkeypatch.setattr(
+        "tmol.utility.weak_identity_cache._plan_for_type",
+        lambda cls, _orig=_cuda_devices.__globals__["_plan_for_type"]: (
+            (1, None) if cls is _MockTensor else _orig(cls)
+        ),
+    )
+    fake = _MockTensor()
+
+    # Exact host-only class is skipped without descending into its fields.
+    assert _cuda_devices(_HostOnly(fake)) == set()
+    # A subclass inheriting _tmol_host_only must still be traversed.
+    assert _cuda_devices(_HostOnlySubclass(None, [fake])) == {torch.device("cuda:0")}
+    # Cyclic graphs terminate and still discover CUDA tensors.
+    cycle = []
+    cycle.append(cycle)
+    cycle.append({"t": fake})
+    assert _cuda_devices(cycle) == {torch.device("cuda:0")}
+
+
+@requires_cuda
+def test_cuda_hit_waits_for_subclass_of_host_only_marker(cuda_waits):
+    @dataclass
+    class _HostBase:
+        _tmol_host_only = True
+
+    @dataclass
+    class _DeviceChild(_HostBase):
+        tensor: torch.Tensor
+
+    cache = WeakIdentityLRU()
+    owner = Owner("host-subclass")
+    producer = torch.cuda.Stream()
+    consumer = torch.cuda.Stream()
+
+    with torch.cuda.stream(producer):
+        tensor = torch.zeros(1, device="cuda")
+        tensor.fill_(41)
+        value = cache.get_or_create(owner, "child", lambda: _DeviceChild(tensor))
+
+    with torch.cuda.stream(consumer):
+        cached = cache.get_or_create(owner, "child", pytest.fail)
+        observed = cached.tensor.clone()
+        consumed = torch.cuda.Event()
+        consumed.record(consumer)
+
+    assert cached is value
+    consumed.synchronize()
+    readiness = next(event for stream, event in cuda_waits if stream == producer)
+    assert (consumer, readiness) in cuda_waits
+    assert observed.item() == 41
 
 
 @pytest.fixture

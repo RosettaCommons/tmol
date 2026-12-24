@@ -932,6 +932,8 @@ def _patch_residue(res, variants, graph_builder):
 class PatchedChemicalDatabase:
     """Chemical database containing residue types after variant application."""
 
+    _tmol_host_only = True
+
     element_types: Tuple[Element, ...]
     atom_types: Tuple[AtomType, ...]
     residues: Tuple[RawResidueType, ...]

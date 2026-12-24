@@ -1,13 +1,83 @@
 """Chemical retained-atom identities and sampler-owned packing copy plans."""
 
+import math
+
 import attr
 import numpy
 from typing import Generic, Mapping, Tuple, TypeVar, Union
 from tmol_core.cache import AnnotationKey, _cached_annotation, _store_annotation
-from tmol_core.geometry import numpy_coord_dihedrals
 from tmol_core.pack.sidechain import sidechain_region
+from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 IndexArray = TypeVar("IndexArray")
+
+_CHEM_DB_ATOMIC_NUMBERS_CACHE = WeakIdentityLRU(capacity=32)
+
+
+def _atomic_number_for_atom_type(chem_db) -> dict[str, int]:
+    """Map atom type names to atomic numbers for ``chem_db``."""
+
+    def build() -> dict[str, int]:
+        # Preserve the first record for each name, matching scalar lookups.
+        element_for_type: dict[str, str] = {}
+        for at in chem_db.atom_types:
+            element_for_type.setdefault(at.name, at.element)
+        number_for_element: dict[str, int] = {}
+        for element in chem_db.element_types:
+            number_for_element.setdefault(element.name, element.atomic_number)
+        return {
+            name: number_for_element[element]
+            for name, element in element_for_type.items()
+            if element in number_for_element
+        }
+
+    return _CHEM_DB_ATOMIC_NUMBERS_CACHE.get_or_create(chem_db, "atom_type_z", build)
+
+
+def _scalar_dihedral_degrees(a, b, c, d) -> float:
+    """Compute the dihedral angle in degrees for four 3D points."""
+    bax = float(a[0] - b[0])
+    bay = float(a[1] - b[1])
+    baz = float(a[2] - b[2])
+    bcx = float(c[0] - b[0])
+    bcy = float(c[1] - b[1])
+    bcz = float(c[2] - b[2])
+    cdx = float(d[0] - c[0])
+    cdy = float(d[1] - c[1])
+    cdz = float(d[2] - c[2])
+    bc_norm = math.sqrt(bcx * bcx + bcy * bcy + bcz * bcz)
+    if bc_norm == 0.0:
+        return float("nan")
+    inv_norm = 1.0 / bc_norm
+    ux = bcx * inv_norm
+    uy = bcy * inv_norm
+    uz = bcz * inv_norm
+    ba_dot_u = bax * ux + bay * uy + baz * uz
+    vx = bax - ba_dot_u * ux
+    vy = bay - ba_dot_u * uy
+    vz = baz - ba_dot_u * uz
+    cd_dot_u = cdx * ux + cdy * uy + cdz * uz
+    wx = cdx - cd_dot_u * ux
+    wy = cdy - cd_dot_u * uy
+    wz = cdz - cd_dot_u * uz
+    x = vx * wx + vy * wy + vz * wz
+    cx = uy * vz - uz * vy
+    cy = uz * vx - ux * vz
+    cz = ux * vy - uy * vx
+    y = cx * wx + cy * wy + cz * wz
+    return math.degrees(math.atan2(y, x))
+
+
+def _atom_fingerprint_key(
+    af: "AtomFingerprint",
+) -> tuple[int, int, int, int, int]:
+    return (
+        af.mc_ind,
+        af.mc_bond_dist,
+        af.chirality,
+        af.element,
+        af.duplicate_index,
+    )
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -19,6 +89,8 @@ class AtomFingerprint:
     disambiguate atoms with the same descriptor independently of sampler roots.
     """
 
+    _tmol_host_only = True
+
     mc_ind: int
     mc_bond_dist: int
     chirality: int
@@ -29,6 +101,8 @@ class AtomFingerprint:
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class MCFingerprint:
     """Main-chain atom fingerprint and its residue-local atom mapping."""
+
+    _tmol_host_only = True
 
     mc_ats: numpy.ndarray
     mc_at_fingerprints: Tuple[AtomFingerprint, ...]
@@ -51,36 +125,35 @@ def create_non_sidechain_fingerprint(  # noqa: C901
     chem_db,
 ):
     non_sc_atoms = numpy.nonzero(sc_atoms == 0)[0]
-    # Preserve the first record for each name, matching the scalar lookups.
-    element_for_type = {}
-    for at in chem_db.atom_types:
-        element_for_type.setdefault(at.name, at.element)
-    number_for_element = {}
-    for element in chem_db.element_types:
-        number_for_element.setdefault(element.name, element.atomic_number)
+    atomic_number_for_type = _atomic_number_for_atom_type(chem_db)
     mc_at_names = rt.properties.polymer.mainchain_atoms
     mc_atoms = numpy.array(
         [rt.atom_to_idx[at] for at in mc_at_names], dtype=numpy.int32
     )
     # mc_ind: which mainchain atom [0..n_mc_atoms) is a particular
     # atom by atom index
-    mc_ind = numpy.full(rt.n_atoms, -1, dtype=numpy.int32)
-    mc_ind[mc_atoms] = numpy.arange(mc_atoms.shape[0], dtype=numpy.int32)
+    n_atoms = rt.n_atoms
+    mc_ind = [-1] * n_atoms
+    for idx, atom_idx in enumerate(mc_atoms.tolist()):
+        mc_ind[atom_idx] = idx
 
     # A kinematic parent tree has to cut cycles. For polymer rings branching
     # from the mainchain (notably the nucleotide sugar), following parents can
     # therefore reach the tree root without ever visiting a declared mainchain
     # atom. Keep the parent-tree path as the normal definition, but fall back to
     # the shortest chemical-bond path for those atoms.
-    bonded_neighbors = [[] for _ in range(rt.n_atoms)]
-    for atom1, atom2 in rt.bond_indices:
-        bonded_neighbors[atom1].append(atom2)
-        bonded_neighbors[atom2].append(atom1)
+    bonded_neighbors = None
 
     def closest_mainchain_atom(atom):
+        nonlocal bonded_neighbors
+        if bonded_neighbors is None:
+            bonded_neighbors = [[] for _ in range(n_atoms)]
+            for atom1, atom2 in rt.bond_indices.tolist():
+                bonded_neighbors[atom1].append(atom2)
+                bonded_neighbors[atom2].append(atom1)
         visited = {atom}
         frontier = [atom]
-        for bond_distance in range(rt.n_atoms):
+        for bond_distance in range(n_atoms):
             mainchain = sorted(a for a in frontier if mc_ind[a] >= 0)
             if mainchain:
                 return mainchain[0], bond_distance
@@ -98,8 +171,10 @@ def create_non_sidechain_fingerprint(  # noqa: C901
     # Each directed internal edge and each external connection is one neighbour.
     n_bonds = numpy.bincount(
         numpy.concatenate((rt.bond_indices[:, 0], rt.ordered_connection_atoms)),
-        minlength=rt.n_atoms,
-    )
+        minlength=n_atoms,
+    ).tolist()
+    parents_list = parents.tolist()
+    at_to_icoor = rt.at_to_icoor_ind.tolist()
     icoor_coords = rt.ideal_coords
     chiral_frames = {}
 
@@ -112,8 +187,9 @@ def create_non_sidechain_fingerprint(  # noqa: C901
     #    apart, and counting over the whole residue keeps it a property of the
     #    residue type: a sampler that calls an atom sidechain must not renumber
     #    the atoms it shares with a sampler that calls it backbone.
-    is_non_sc = sc_atoms == 0
-    for nsc_at in range(rt.n_atoms):
+    is_non_sc = (sc_atoms == 0).tolist()
+    atoms = rt.atoms
+    for nsc_at in range(n_atoms):
         # a protein's non-sidechain atoms all lie within one bond of the
         #    mainchain, so the branches below set this. A nucleotide's do not:
         #    its sugar is backbone and reaches two bonds out, where there is
@@ -126,10 +202,10 @@ def create_non_sidechain_fingerprint(  # noqa: C901
         mc_anc = mc_ind[nsc_at]
         bonds_from_mc = 0
         atom = nsc_at
-        for _ in range(rt.n_atoms):
+        for _ in range(n_atoms):
             if mc_anc != -1:
                 break
-            par = parents[atom]
+            par = parents_list[atom]
             if par < 0 or par == atom:
                 break
             mc_anc = mc_ind[par]
@@ -147,37 +223,32 @@ def create_non_sidechain_fingerprint(  # noqa: C901
                     rt, mc_atoms, mc_anc
                 )
             first, second = chiral_frames[mc_anc]
-            dihe = numpy.degrees(
-                numpy_coord_dihedrals(
-                    icoor_coords[rt.at_to_icoor_ind[nsc_at]],
-                    icoor_coords[rt.at_to_icoor_ind[atom]],
-                    icoor_coords[first],
-                    icoor_coords[second],
-                )
+            dihe = _scalar_dihedral_degrees(
+                icoor_coords[at_to_icoor[nsc_at]],
+                icoor_coords[at_to_icoor[atom]],
+                icoor_coords[first],
+                icoor_coords[second],
             )
             # some atoms are going to be placed in the plane
             # defined by the three "main chain" atoms. If the
             # atoms are within an epsilon of a dihedral angle of 0 or 180
             # then we will label their "chirality" as 3
             epsilon = 1  # 1 degree of fudge for planarity
-            abs_dihe = numpy.absolute(dihe)
-            if abs_dihe < epsilon or numpy.absolute(180 - abs_dihe) < epsilon:
+            abs_dihe = abs(dihe)
+            if abs_dihe < epsilon or abs(180.0 - abs_dihe) < epsilon:
                 chirality = 3
             elif dihe > 0:
                 chirality = 1
             else:
                 chirality = 2
 
-        atom_type_name = rt.atoms[nsc_at].atom_type
-        atomic_number = number_for_element[element_for_type[atom_type_name]]
-        base_fp = AtomFingerprint(
-            mc_ind=mc_anc,
-            mc_bond_dist=bonds_from_mc,
-            chirality=chirality,
-            element=atomic_number,
-        )
-        dup_idx = fp_seen_count.get(base_fp, 0)
-        fp_seen_count[base_fp] = dup_idx + 1
+        atomic_number = atomic_number_for_type[atoms[nsc_at].atom_type]
+        base_key = (mc_anc, bonds_from_mc, chirality, atomic_number)
+        dup_idx = fp_seen_count.get(base_key, 0)
+        fp_seen_count[base_key] = dup_idx + 1
+
+        if not is_non_sc[nsc_at]:
+            continue
         at_fingerprint = AtomFingerprint(
             mc_ind=mc_anc,
             mc_bond_dist=bonds_from_mc,
@@ -185,9 +256,6 @@ def create_non_sidechain_fingerprint(  # noqa: C901
             element=atomic_number,
             duplicate_index=dup_idx,
         )
-
-        if not is_non_sc[nsc_at]:
-            continue
         non_sc_atom_fingerprints.append(at_fingerprint)
         at_for_fingerprint[at_fingerprint] = nsc_at
     return non_sc_atoms, tuple(non_sc_atom_fingerprints), at_for_fingerprint
@@ -290,7 +358,7 @@ def annotate_residue_type_with_sampler_fingerprints(
                     MCFingerprint(
                         mc_ats=mc_ats,
                         mc_at_fingerprints=mc_at_fps,
-                        fingerprint=tuple(sorted(mc_at_fps)),
+                        fingerprint=tuple(sorted(mc_at_fps, key=_atom_fingerprint_key)),
                         at_for_fingerprint=at_for_fp,
                     ),
                 )
@@ -345,34 +413,62 @@ def pack_fingerprint_rows(rows, sampler_mapping):
             if fp is None:
                 continue
             for atom_fp, atom in fp.at_for_fingerprint.items():
-                if atom_fp in source and source[atom_fp] != atom:
+                prev = source.get(atom_fp)
+                if prev is not None and prev != atom:
                     raise ValueError(
                         "Sampler fingerprints disagree on an atom identity"
                     )
                 source[atom_fp] = atom
         sources.append(source)
-    source_fps = [tuple(sorted(source)) for source in sources]
-    fp_sets = sorted(set(fp for fp in source_fps if fp))
+    source_fps = [
+        tuple(sorted(source, key=_atom_fingerprint_key)) for source in sources
+    ]
+    fp_sets = sorted(
+        {fp for fp in source_fps if fp},
+        key=lambda fps: tuple(_atom_fingerprint_key(at) for at in fps),
+    )
     fp_to_ind = {fp: i for i, fp in enumerate(fp_sets)}
     max_n_mc_atoms = max((len(fp) for fp in fp_sets), default=0)
     source_indices = numpy.full((n_types, max_n_mc_atoms), -1, dtype=numpy.int32)
     source_fp_indices = numpy.full(n_types, -1, dtype=numpy.int32)
     for i, (source, fp) in enumerate(zip(sources, source_fps)):
-        source_indices[i, : len(fp)] = [source[atom_fp] for atom_fp in fp]
-        source_fp_indices[i] = fp_to_ind.get(fp, -1)
+        if fp:
+            source_indices[i, : len(fp)] = [source[atom_fp] for atom_fp in fp]
+            source_fp_indices[i] = fp_to_ind[fp]
 
-    atom_mapping = numpy.full(
-        (n_samplers, len(fp_sets), n_types, max_n_mc_atoms),
-        -1,
-        dtype=numpy.int32,
-    )
-    for ti, row in enumerate(rows):
-        for si, fingerprint in enumerate(row):
-            if fingerprint is None:
-                continue
-            lookup = fingerprint.at_for_fingerprint
-            for fi, fp in enumerate(fp_sets):
-                atom_mapping[si, fi, ti, : len(fp)] = [lookup.get(at, -1) for at in fp]
+    n_fp_sets = len(fp_sets)
+    if n_samplers > 0 and n_fp_sets > 0 and n_types > 0 and max_n_mc_atoms > 0:
+        atom_fp_to_id: dict[AtomFingerprint, int] = {}
+        fp_set_rows = [
+            [atom_fp_to_id.setdefault(at, len(atom_fp_to_id)) for at in fp]
+            for fp in fp_sets
+        ]
+        pad_id = len(atom_fp_to_id)
+        fp_set_ids = numpy.full((n_fp_sets, max_n_mc_atoms), pad_id, dtype=numpy.int32)
+        for fi, id_row in enumerate(fp_set_rows):
+            fp_set_ids[fi, : len(id_row)] = id_row
+
+        # Column ``pad_id`` remains -1 so padded entries in ``fp_set_ids`` map to -1.
+        lut = numpy.full((n_samplers, n_types, pad_id + 1), -1, dtype=numpy.int32)
+        for ti, row in enumerate(rows):
+            for si, fingerprint in enumerate(row):
+                if fingerprint is None:
+                    continue
+                lut_row = lut[si, ti]
+                for atom_fp, atom_idx in fingerprint.at_for_fingerprint.items():
+                    aid = atom_fp_to_id.get(atom_fp)
+                    if aid is not None:
+                        lut_row[aid] = atom_idx
+
+        atom_mapping = numpy.ascontiguousarray(
+            lut[:, :, fp_set_ids].transpose(0, 2, 1, 3)
+        )
+    else:
+        atom_mapping = numpy.full(
+            (n_samplers, n_fp_sets, n_types, max_n_mc_atoms),
+            -1,
+            dtype=numpy.int32,
+        )
 
     return MCFingerprints(
         atom_mapping=atom_mapping,

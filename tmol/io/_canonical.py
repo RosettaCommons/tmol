@@ -79,6 +79,8 @@ class CanonicalOrdering(CoreCanonicalOrdering):
     context that builds the pose.
     """
 
+    _tmol_host_only = True
+
     def create_src_2_tmol_mappings(
         self,
         src_aa_name3s: Sequence[str],

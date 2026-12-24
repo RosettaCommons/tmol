@@ -2,46 +2,35 @@
 
 import numpy
 
-from tmol_core.array import host_offsets
-
 
 def sidechain_atoms_from_parents(parents, sc_roots):
     n_atoms = parents.shape[0]
-    n_children = numpy.zeros(n_atoms, dtype=numpy.int32)
-    for i in range(n_atoms):
-        n_children[parents[i]] += 1
-    children_start = host_offsets(n_children)
+    if len(sc_roots) == 0:
+        return numpy.zeros(n_atoms, dtype=numpy.int32)
 
-    child_count = numpy.zeros(n_atoms, dtype=numpy.int32)
-    children = numpy.full(n_atoms, -1, dtype=numpy.int32)
-    for i in range(n_atoms):
-        parent = parents[i]
-        children[children_start[parent] + child_count[parent]] = i
-        child_count[parent] += 1
+    parents_list = parents.tolist()
+    children = [[] for _ in range(n_atoms)]
+    for i, parent in enumerate(parents_list):
+        children[parent].append(i)
 
-    bfs_count_end = 0
-    bfs_curr = 0
-    bfs_list = numpy.full(n_atoms, -1, dtype=numpy.int32)
-    visited = numpy.zeros(n_atoms, dtype=numpy.int32)
+    visited = [0] * n_atoms
+    queue = []
     # Mark atoms when enqueued: overlapping roots must not enqueue a subtree
     # twice or overflow the one-entry-per-atom queue.
     for root in sc_roots:
-        if not visited[root]:
-            visited[root] = 1
-            bfs_list[bfs_count_end] = root
-            bfs_count_end += 1
-    while bfs_curr < bfs_count_end:
-        node = bfs_list[bfs_curr]
-        bfs_curr += 1
-        for child_ind in range(
-            children_start[node], children_start[node] + child_count[node]
-        ):
-            child = children[child_ind]
+        r = int(root)
+        if not visited[r]:
+            visited[r] = 1
+            queue.append(r)
+    head = 0
+    while head < len(queue):
+        node = queue[head]
+        head += 1
+        for child in children[node]:
             if not visited[child]:
                 visited[child] = 1
-                bfs_list[bfs_count_end] = child
-                bfs_count_end += 1
-    return visited
+                queue.append(child)
+    return numpy.array(visited, dtype=numpy.int32)
 
 
 def sidechain_region(restype, sc_roots):
