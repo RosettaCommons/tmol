@@ -1285,7 +1285,11 @@ class _PopulationMinimizer:
             )
         else:
             dest[1:].view(self.n_trials, *fixed_dofs[1:].shape).copy_(fixed_dofs[1:])
-        x = self.lbfgs.minimize(x0, max_iter)
+        # Inactive rows are frozen by lbfgs_update. Amortize the active-mask
+        # readback across replays for a GPU population, keeping eager CPU
+        # early stopping responsive.
+        interval = 32 if x0.is_cuda else 10
+        x = self.lbfgs.minimize(x0, max_iter, check_every=interval)
         return x, self.lbfgs.f.clone()
 
 
@@ -1599,7 +1603,7 @@ class GridBackend(ScoringBackend):
             else ()
         )
 
-        shared = _SharedReceptorTerms()
+        shared = _SharedReceptorTerms(moving=moving)
         if grids is None:
             grids = cls.pocket_grids(
                 reference_pose_stack,

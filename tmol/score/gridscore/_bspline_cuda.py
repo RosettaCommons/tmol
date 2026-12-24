@@ -6,12 +6,21 @@ import triton.language as tl
 
 
 @triton.jit
-def _pass(data, factors, n, stride, lines, BACK: tl.constexpr, TILE: tl.constexpr):
+def _pass(
+    data,
+    factors,
+    n,
+    stride,
+    lines,
+    BACK: tl.constexpr,
+    TILE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
     # Adjacent lanes own adjacent lines for x/y. For z, load four adjacent
     # doubles per line so each segment fills an entire memory sector.
-    line = tl.program_id(0).to(tl.int64) * 128 + tl.arange(0, 128)
+    line = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     base = data + (line // stride) * (tl.cast(stride, tl.int64) * n) + line % stride
-    carry = tl.full((128,), 0.0, tl.float64)
+    carry = tl.full((BLOCK,), 0.0, tl.float64)
     tiles = tl.cdiv(n, TILE)
     for step in range(tiles):
         start = (tiles - 1 - step if BACK else step) * TILE
@@ -20,7 +29,7 @@ def _pass(data, factors, n, stride, lines, BACK: tl.constexpr, TILE: tl.constexp
             ptr = base[:, None] + col[None, :]
             mask = (line[:, None] < lines) & (col[None, :] < n)
             block = tl.load(ptr, mask, other=0.0)
-            even, odd = tl.split(tl.reshape(block, (128, 2, 2)))
+            even, odd = tl.split(tl.reshape(block, (BLOCK, 2, 2)))
             a, c = tl.split(even)
             b, d = tl.split(odd)
             values = (a, b, c, d)
@@ -42,16 +51,16 @@ def _pass(data, factors, n, stride, lines, BACK: tl.constexpr, TILE: tl.constexp
                 out += (carry,)
         if TILE == 4:
             pairs = tl.join(tl.join(out[0], out[2]), tl.join(out[1], out[3]))
-            tl.store(ptr, tl.reshape(pairs, (128, 4)), mask)
+            tl.store(ptr, tl.reshape(pairs, (BLOCK, 4)), mask)
         else:
             tl.store(ptr, out[0], mask)
 
 
 @triton.jit
-def _solve(data, factors, n, stride, lines, TILE: tl.constexpr):
-    _pass(data, factors, n, stride, lines, False, TILE)
+def _solve(data, factors, n, stride, lines, TILE: tl.constexpr, BLOCK: tl.constexpr):
+    _pass(data, factors, n, stride, lines, False, TILE, BLOCK)
     tl.debug_barrier()
-    _pass(data, factors, n, stride, lines, True, TILE)
+    _pass(data, factors, n, stride, lines, True, TILE, BLOCK)
 
 
 def _solve_axis(data: torch.Tensor, factors: torch.Tensor, axis: int) -> None:
@@ -73,6 +82,20 @@ def _solve_axis(data: torch.Tensor, factors: torch.Tensor, axis: int) -> None:
     lines = data.numel() // n
     stride = data.stride(axis)
     with torch.cuda.device(data.device):
-        _solve[(triton.cdiv(lines, 128),)](
-            data, factors, n, stride, lines, 4 if stride == 1 else 1
+        # A single warp owns each tile of adjacent z rows. The strided
+        # axes retain four warps with consecutive lanes on consecutive lines.
+        block = (
+            32
+            if stride == 1 and torch.cuda.get_device_capability(data.device) == (8, 6)
+            else 128
+        )
+        _solve[(triton.cdiv(lines, block),)](
+            data,
+            factors,
+            n,
+            stride,
+            lines,
+            4 if stride == 1 else 1,
+            block,
+            num_warps=block // 32,
         )

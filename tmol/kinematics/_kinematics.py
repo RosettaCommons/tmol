@@ -374,13 +374,13 @@ def _get_or_build_kin_module_data(
     if cache is None:
         cache = OrderedDict()
         pbt._kmd_cache = cache
-    irc_cache = getattr(pbt, "_kmd_by_irc", None)
-    if irc_cache is None:
-        irc_cache = OrderedDict()
-        pbt._kmd_by_irc = irc_cache
+    layout_cache = getattr(pbt, "_kmd_by_layout", None)
+    if layout_cache is None:
+        layout_cache = OrderedDict()
+        pbt._kmd_by_layout = layout_cache
 
     fast_key = None
-    irc_key = None
+    layout_key = None
     if can_cache:
         fast_key = (
             device,
@@ -408,21 +408,31 @@ def _get_or_build_kin_module_data(
                 return kmd, kinforest
             del cache[fast_key]
 
-        irc_key = (device, pose_stack.max_n_pose_atoms, id(irc), irc_ver, edges_sig)
-        irc_hit = irc_cache.get(irc_key)
-        if irc_hit is not None:
-            h_bti, h_bti_v, h_bco, h_bco_v, h_irc, h_irc_v, kmd, kinforest = irc_hit
+        # A new docking population owns new tensors even when its topology
+        # exactly matches the last population. Compare the last compatible
+        # layout in one readback before rebuilding its scan tables.
+        layout_key = (
+            device,
+            pose_stack.max_n_pose_atoms,
+            bti.shape,
+            bco.shape,
+            irc.shape,
+            edges_sig,
+        )
+        layout_hit = layout_cache.get(layout_key)
+        if layout_hit is not None:
+            h_bti, h_bti_v, h_bco, h_bco_v, h_irc, h_irc_v, kmd, kinforest = layout_hit
             if (
-                h_irc is irc
-                and h_irc._version == h_irc_v
+                h_irc._version == h_irc_v
                 and h_bti._version == h_bti_v
                 and h_bco._version == h_bco_v
-                and h_bti.shape == bti.shape
-                and h_bco.shape == bco.shape
-                and torch.equal(h_bti, bti)
-                and torch.equal(h_bco, bco)
+                and bool(
+                    (h_bti == bti).all()
+                    & (h_bco == bco).all()
+                    & (True if h_irc is irc else (h_irc == irc).all())
+                )
             ):
-                irc_cache.move_to_end(irc_key)
+                layout_cache.move_to_end(layout_key)
                 cache[fast_key] = (
                     bti,
                     bti_ver,
@@ -525,9 +535,9 @@ def _get_or_build_kin_module_data(
         cache[fast_key] = entry
         if len(cache) > _KMD_CACHE_MAX_ENTRIES:
             cache.popitem(last=False)
-        irc_cache[irc_key] = entry
-        if len(irc_cache) > _KMD_CACHE_MAX_ENTRIES:
-            irc_cache.popitem(last=False)
+        layout_cache[layout_key] = entry
+        if len(layout_cache) > _KMD_CACHE_MAX_ENTRIES:
+            layout_cache.popitem(last=False)
 
     return kmd, kinforest
 

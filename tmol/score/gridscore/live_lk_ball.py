@@ -157,7 +157,7 @@ def _ligand_water_topology(
     params = torch.zeros((polar.shape[0], MAX_N_WATER, 3), dtype=torch.float64)
     rings = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64)
 
-    water_globals = term._lk_ball_water_gen_global_params[0].to(torch.float64)
+    water_globals = term._lk_ball_water_gen_global_params[0].tolist()
     water_dist = float(water_globals[0])
     for tile in range(hb.tile_n_donH.shape[0]):
         for site in range(int(hb.tile_n_donH[tile])):
@@ -175,9 +175,15 @@ def _ligand_water_topology(
             atoms[polar_site, slot, :2] = torch.tensor((donor, hydrogen))
             params[polar_site, slot, 0] = water_dist
 
-    torsions = dict(
-        enumerate(_water_torsions(term.ljlk_param_resolver.global_params), start=1)
-    )
+    # These loops fill CPU topology tables. Read the block's base atoms and
+    # torsion parameters once, rather than synchronizing for each water slot.
+    bases = derived_atom_inds[offset:end, 1:3].tolist()
+    torsions = {
+        i: values.tolist()
+        for i, values in enumerate(
+            _water_torsions(term.ljlk_param_resolver.global_params), start=1
+        )
+    }
     acceptors = {}
     for tile in range(hb.tile_n_acc.shape[0]):
         for site in range(int(hb.tile_n_acc[tile])):
@@ -188,9 +194,7 @@ def _ligand_water_topology(
             )
     for acceptor in hb.acc_inds.tolist():
         hybridization, water_offset = acceptors[int(acceptor)]
-        global_acceptor = offset + int(acceptor)
-        base = int(derived_atom_inds[global_acceptor, 1])
-        base0 = int(derived_atom_inds[global_acceptor, 2])
+        base, base0 = bases[int(acceptor)]
         if base < 0 or base0 < 0 or base == base0:
             continue
         if not (offset <= base < end and offset <= base0 < end):
@@ -220,7 +224,8 @@ def _ligand_water_topology(
     # so it stays on the host; only its result reaches the pose's device.
     device = pose_stack.device
     return tuple(
-        t.to(device) for t in (polar, atom_to_polar, kinds, atoms, params, rings)
+        t.to(device, non_blocking=device.type == "cuda")
+        for t in (polar, atom_to_polar, kinds, atoms, params, rings)
     )
 
 
@@ -292,6 +297,7 @@ def build_live_lk_ball_data(
         extra_blocks,
         movable_atoms,
         "LK-ball",
+        _shared.moving if _shared is not None else None,
     )
     if _shared is not None and _shared.lk_ball_term is not None:
         term = _shared.lk_ball_term
@@ -327,11 +333,12 @@ def build_live_lk_ball_data(
         block_polar, _, *topology = _ligand_water_topology(
             pose_stack, source, term, derived
         )
-        keep = is_query[block_polar + offset]
-        block_kinds, block_atoms, block_params, block_rings = (
-            t[keep] for t in topology
-        )
-        polar.append(block_polar[keep] + offset)
+        if movable_atoms is not None:
+            keep = is_query[block_polar + offset].nonzero().flatten()
+            block_polar = block_polar[keep]
+            topology = [t[keep] for t in topology]
+        block_kinds, block_atoms, block_params, block_rings = topology
+        polar.append(block_polar + offset)
         kinds.append(block_kinds)
         water_atoms.append(torch.where(block_atoms >= 0, block_atoms + offset, -1))
         water_params.append(block_params)

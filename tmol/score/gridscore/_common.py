@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from functools import partial
-from typing import Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import torch
+
+if TYPE_CHECKING:
+    from ._movable import MovableAtoms
 
 
 def cell_grid(
@@ -45,7 +48,7 @@ def build_cell_list(
             torch.empty(0, dtype=torch.int64, device=anchors.device),
         )
     cells = torch.floor((anchors - origin) / cell_width).to(torch.int64)
-    if bool(torch.any(cells < 0) or torch.any(cells >= dims)):
+    if bool(((cells < 0) | (cells >= dims)).any()):
         raise RuntimeError(f"{label} fell outside its cell structure")
     linear = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
     order = torch.argsort(linear, stable=True)
@@ -291,3 +294,4 @@ class _SharedReceptorTerms:
     lk_ball_term: Any = None
     derived_atoms: torch.Tensor | None = None
     reference_waters: torch.Tensor | None = None
+    moving: MovableAtoms | None = None

@@ -164,7 +164,12 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
         parameters = self.parameter_sets()
         self._parameter_names = tuple(parameters)
         for name, fields in parameters.items():
-            values = {k: torch.as_tensor(v, device=device) for k, v in fields.items()}
+            values = {
+                k: torch.as_tensor(v, device="cpu").to(
+                    device, non_blocking=device.type == "cuda"
+                )
+                for k, v in fields.items()
+            }
             setattr(self, name, SimpleNamespace(**values))
         self._max_dis = self.reach()
         self._palette_key = AnnotationKey.from_sources(param_db, settings=(device,))

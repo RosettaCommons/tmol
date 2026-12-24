@@ -1143,13 +1143,6 @@ def _empirical_torsion_signs(
     responses = torch.stack(response_rows, dim=1)
     self_slopes = torch.diagonal(responses, dim1=1, dim2=2)
 
-    if not bool(torch.all(torch.isfinite(responses))):
-        raise _TorsionResponseError(
-            "ligand torsion raw-DOF perturbation must have finite declared-"
-            "dihedral responses; measured ",
-            responses,
-        )
-
     # Require UNIT magnitude, not merely non-degeneracy. The gene<->raw affine
     # mapping (LigandTorsionDOF: logical = wrap(sign*raw + offset), with sign in
     # {-1,+1} and a single-pose offset) carries NO scale term, so the public
@@ -1159,18 +1152,34 @@ def _empirical_torsion_signs(
     # a genuinely non-unit isolated response would silently miscalibrate the
     # logical chi and must be rejected.
     unit_tolerance = 5.0e-3
-    if not bool(torch.all(torch.abs(torch.abs(self_slopes) - 1.0) <= unit_tolerance)):
+    isolation_tolerance = 1.0e-2
+    off_diagonal = ~torch.eye(
+        responses.shape[1], dtype=torch.bool, device=responses.device
+    )
+    positive = self_slopes > 0
+    finite, unit, coupled, mixed_signs = torch.stack(
+        (
+            torch.isfinite(responses).all(),
+            ((self_slopes.abs() - 1).abs() <= unit_tolerance).all(),
+            ((responses.abs() > isolation_tolerance) & off_diagonal).any(),
+            (positive != positive[0:1]).any(),
+        )
+    ).tolist()
+    if not finite:
+        raise _TorsionResponseError(
+            "ligand torsion raw-DOF perturbation must have finite declared-"
+            "dihedral responses; measured ",
+            responses,
+        )
+
+    if not unit:
         raise _TorsionResponseError(
             "ligand torsion raw-DOF perturbation must change its declared "
             f"dihedral with unit magnitude (tol {unit_tolerance}); measured ",
             self_slopes,
         )
 
-    isolation_tolerance = 1.0e-2
-    off_diagonal = ~torch.eye(
-        responses.shape[1], dtype=torch.bool, device=responses.device
-    )
-    if bool(torch.any(torch.abs(responses[:, off_diagonal]) > isolation_tolerance)):
+    if coupled:
         raise _TorsionResponseError(
             "ligand torsion raw-DOF perturbation changes another declared "
             f"dihedral by more than {isolation_tolerance} rad/rad; measured "
@@ -1178,8 +1187,7 @@ def _empirical_torsion_signs(
             responses,
         )
 
-    positive = self_slopes > 0
-    if bool(torch.any(positive != positive[0:1])):
+    if mixed_signs:
         raise _TorsionResponseError(
             "ligand torsion raw-DOF slope has inconsistent signs across poses: ",
             self_slopes,
@@ -1429,14 +1437,17 @@ def build_ligand_docking_dofs(
         raise ValueError(f"ligand block {ligand_block} is out of range")
 
     block_type_indices = pose_stack.block_type_ind64[:, ligand_block]
-    if bool(torch.any(block_type_indices < 0)):
+    # The Python block-type lookup already needs a host index. Read its
+    # validation data in the same transfer, including for a single-pose GA.
+    indices = block_type_indices.tolist()
+    if any(i < 0 for i in indices):
         raise ValueError(
             f"ligand block {ligand_block} is absent from at least one pose"
         )
-    if bool(torch.any(block_type_indices != block_type_indices[0])):
+    block_type_index = indices[0]
+    if any(i != block_type_index for i in indices):
         raise ValueError("all poses must use the same ligand block type")
 
-    block_type_index = int(block_type_indices[0])
     block_type = pose_stack.packed_block_types.active_block_types[block_type_index]
     if block_type.properties.polymer.is_polymer:
         raise ValueError(f"block {ligand_block} ({block_type.name}) is polymeric")
@@ -1491,15 +1502,24 @@ def build_ligand_docking_dofs(
     )
     raw_nodes = ligand_nodes[:, raw_atoms]
 
-    reversed_nodes = raw_nodes[:, use_reversed]
-    reversed_parents = parent_nodes[:, use_reversed]
-    if bool(torch.any(kmd.forest.parent[reversed_nodes] != reversed_parents)):
+    bad_parent, bad_node, fixed_end = torch.stack(
+        (
+            ((kmd.forest.parent[raw_nodes] != parent_nodes) & use_reversed).any(),
+            (
+                (kmd.forest.doftype[raw_nodes] != int(NodeType.bond)) & use_reversed
+            ).any(),
+            (
+                kmd.keep_atom_fixed[raw_nodes, int(BondDOFTypes.phi_p)] & use_reversed
+            ).any(),
+        )
+    ).tolist()
+    if bad_parent:
         raise ValueError(
             "a reversed ligand torsion endpoint is not a child of its central atom"
         )
-    if bool(torch.any(kmd.forest.doftype[reversed_nodes] != int(NodeType.bond))):
+    if bad_node:
         raise ValueError("a reversed ligand torsion controller is not a bond node")
-    if bool(torch.any(kmd.keep_atom_fixed[reversed_nodes, int(BondDOFTypes.phi_p)])):
+    if fixed_end:
         raise ValueError("both ends of a ligand torsion are fixed by the fold forest")
 
     raw_atoms = _resolve_ligand_ring_controllers(

@@ -206,3 +206,22 @@ def test_low_precision_grid_dtype_validation(cdk2_lk_grids_and_ligand):
         cpu_grids.to("cpu", dtype=torch.float32, grid_dtype=torch.int8)
     with pytest.raises(ValueError, match="requires float32 compute dtype"):
         cpu_grids.to("cpu", dtype=torch.float64, grid_dtype=torch.float16)
+
+
+@pytest.mark.parametrize("offset,nz", [(0, 8), (1, 8), (1, 5), (1, 2), (1, 1)])
+def test_fp8_row_taps_match_decoded_grid(torch_device, offset, nz):
+    # Odd rows and a one-byte storage offset force unaligned loads. Sample
+    # both mirror planes, interior runs, and a clamped point outside the grid.
+    raw = torch.arange(2 * 3 * 4 * nz + offset, device=torch_device)
+    packed = ((raw % 37 - 18).float() / 64).to(torch.float8_e4m3fn)
+    grids = packed[offset:].view(2, 3, 4, nz)
+    z = torch.arange(-1, nz + 1, device=torch_device, dtype=torch.float32) + 0.25
+    xyz = torch.stack((z.new_full(z.shape, 1.25), z.new_full(z.shape, 1.75), z), 1)
+    channels = torch.arange(z.numel(), device=torch_device) % 2
+    scales = torch.tensor([0.5, 2.0], device=torch_device)
+    actual = interpolate_with_derivatives_scaled(grids, scales, xyz, channels, 1.0)
+    expected = interpolate_with_derivatives(
+        grids.float() * scales[:, None, None, None], xyz, channels, 1.0
+    )
+    for low_precision, decoded in zip(actual, expected, strict=True):
+        torch.testing.assert_close(low_precision, decoded, atol=0, rtol=0)

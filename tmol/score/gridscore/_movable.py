@@ -314,14 +314,21 @@ def movable_atoms(
 
 
 def live_query_atoms(
-    pose_stack, ligand_block, sidechain_blocks, extra_blocks, chosen_atoms, label
+    pose_stack,
+    ligand_block,
+    sidechain_blocks,
+    extra_blocks,
+    chosen_atoms,
+    label,
+    moving=None,
 ):
     """Return compact atom indices and the subset queried by a live grid term."""
     if pose_stack.n_poses != 1:
         raise ValueError(f"live {label} construction requires one pose")
     if sidechain_blocks and chosen_atoms is None:
         raise ValueError("sidechain_blocks require the compact movable_atoms")
-    moving = movable_atoms(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
+    if moving is None:
+        moving = movable_atoms(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
     if chosen_atoms is None:
         is_query = torch.ones(
             moving.n_atoms, dtype=torch.bool, device=pose_stack.device
@@ -331,7 +338,13 @@ def live_query_atoms(
             moving.n_atoms, dtype=torch.bool, device=pose_stack.device
         )
         chosen = torch.as_tensor(
-            list(chosen_atoms), dtype=torch.int64, device=pose_stack.device
+            (
+                chosen_atoms
+                if isinstance(chosen_atoms, torch.Tensor)
+                else list(chosen_atoms)
+            ),
+            dtype=torch.int64,
+            device=pose_stack.device,
         )
         is_query[chosen] = True
 
@@ -366,10 +379,11 @@ def pose_atom_table(pose_stack: PoseStack) -> tuple[torch.Tensor, ...]:
     block_types = pose_stack.block_type_ind64[0]
     blocks = torch.nonzero(block_types >= 0).squeeze(1)
     counts = pose_stack.packed_block_types.n_atoms.to(torch.int64)[block_types[blocks]]
-    block = blocks.repeat_interleave(counts)
+    n_atoms = int(counts.sum())
+    block = blocks.repeat_interleave(counts, output_size=n_atoms)
     first = torch.cumsum(counts, 0) - counts
-    local = torch.arange(
-        int(counts.sum()), device=counts.device
-    ) - first.repeat_interleave(counts)
+    local = torch.arange(n_atoms, device=counts.device) - first.repeat_interleave(
+        counts, output_size=n_atoms
+    )
     atom = pose_stack.block_coord_offset64[0, block] + local
     return atom, block, block_types[block], local

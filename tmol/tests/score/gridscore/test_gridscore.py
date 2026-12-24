@@ -9,8 +9,11 @@ from tmol.score import ElecEnergyTerm
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore.grid import (
     GridGeometry,
+    _pack_parameter_tensors,
+    _setup_scoring_parameters,
     compute_cubic_bspline_coefficients,
     compute_grid_geometry,
+    compute_receptor_grids,
     ixform_rep,
     probe_atom_types_from_name3,
     xform_rep,
@@ -422,3 +425,41 @@ def test_grids_built_on_cuda_match_cpu():
             rtol=1e-10,
             atol=1e-10,
         )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    "dims,n_probes,with_waters", [((1, 1, 1), 1, False), ((3, 5, 7), 3, True)]
+)
+def test_partial_spatial_and_probe_tiles(dims, n_probes, with_waters):
+    # Include empty CSR rows, padded lanes in all three axes, and a final
+    # probe tile with only one valid lane. Compare every voxel and channel.
+    pose, database = load_target_pose()
+    params = _pack_parameter_tensors(*_setup_scoring_parameters(pose, database))
+    types = torch.unique(pose.packed_block_types.atom_types.long())
+    types = types[types >= 0][:3]
+    coords = torch.tensor(
+        [[0.2, 0.3, -1.0], [19.0, 0.0, 0.0], [2.8, 1.3, 0.1]], dtype=torch.float64
+    )
+    charges = coords.new_tensor([0.5, -0.4, 0.3])
+    args = (
+        coords,
+        types,
+        charges,
+        types[:n_probes],
+        coords.new_zeros(3),
+        dims,
+        0.5,
+        *params,
+    )
+    waters = coords.new_full((3, 4, 3), float("nan"))
+    waters[:, 0] = coords + 1
+    options = (
+        dict(receptor_waters=waters, lk_ball_weights=coords.new_ones(4))
+        if with_waters
+        else {}
+    )
+    reference = compute_receptor_grids(*args, **options, device="cpu")
+    result = compute_receptor_grids(*args, **options, device="cuda")
+    for actual, expected in zip(result, reference, strict=True):
+        torch.testing.assert_close(actual.cpu(), expected, atol=1e-12, rtol=1e-12)

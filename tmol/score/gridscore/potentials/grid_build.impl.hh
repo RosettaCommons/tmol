@@ -5,6 +5,7 @@
 #include <limits>
 #include <vector>
 
+#include <tmol/score/common/counting.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/gridscore/potentials/grid_build.hh>
@@ -69,6 +70,41 @@ TMOL_HOST_DEVICE_FUNC Real directional_lk(
           != 0u);
 }
 
+// The LK spline knots depend only on the two atom types. Reuse their exact
+// values and slopes (not a tabulated approximation in distance).
+template <typename Real>
+struct LKKnots {
+  using Desolv = tmol::score::ljlk::potentials::f_desolv<Real>;
+  Real low, high, minimum;
+  typename Desolv::V_dV_t near_end, far_start;
+
+  TMOL_HOST_DEVICE_FUNC Real eval(
+      Real dist,
+      Real far_end,
+      LJLKTypeParams<Real> const& i,
+      LJLKTypeParams<Real> const& j) const {
+    Real far = far_end - Real(1.5);
+    if (dist > far)
+      return common::interpolate_to_zero(
+          dist, far, far_start.V, far_start.dV_ddist, far_end);
+    if (dist > high)
+      return Desolv::V_precomputed(
+          dist, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
+    if (dist > low)
+      return common::interpolate(
+          dist, low, minimum, Real(0), high, near_end.V, near_end.dV_ddist);
+    return minimum;
+  }
+};
+template <typename Real>
+struct PairKnots {
+  LKKnots<Real> forward, reverse;
+  Real water, bridge;
+};
+
+template <typename Real>
+auto tensor_lane(PairKnots<Real>) -> Real;
+
 template <typename Real>
 struct PairSums {
   Real atr, rep, sol, ball, water, bridge;
@@ -102,20 +138,21 @@ TMOL_HOST_DEVICE_FUNC void for_neighbors(
   int64_t const cx = std::floor((x - cell_origin[0]) / cell_width);
   int64_t const cy = std::floor((y - cell_origin[1]) / cell_width);
   int64_t const cz = std::floor((z - cell_origin[2]) / cell_width);
+  int64_t const k0 = std::max<int64_t>(cz - 1, 0);
+  int64_t const k1 = std::min<int64_t>(cz + 1, cell_dims[2] - 1);
+  if (k0 > k1) return;
   for (int64_t i = std::max<int64_t>(cx - 1, 0);
        i <= std::min<int64_t>(cx + 1, cell_dims[0] - 1);
        ++i) {
     for (int64_t j = std::max<int64_t>(cy - 1, 0);
          j <= std::min<int64_t>(cy + 1, cell_dims[1] - 1);
          ++j) {
-      for (int64_t k = std::max<int64_t>(cz - 1, 0);
-           k <= std::min<int64_t>(cz + 1, cell_dims[2] - 1);
-           ++k) {
-        int64_t const cell = (i * cell_dims[1] + j) * cell_dims[2] + k;
-        for (int64_t slot = cell_offsets[cell]; slot < cell_offsets[cell + 1];
-             ++slot) {
-          visit(cell_indices[slot]);
-        }
+      // Neighboring z cells are contiguous in CSR. One interval visits the
+      // same atoms in the same order and prunes an empty row in two reads.
+      int64_t const row = (i * cell_dims[1] + j) * cell_dims[2];
+      auto const stop = cell_offsets[row + k1 + 1];
+      for (int64_t slot = cell_offsets[row + k0]; slot < stop; ++slot) {
+        visit(cell_indices[slot]);
       }
     }
   }
@@ -174,10 +211,71 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
   constexpr Real overlap_width = 2.6;
   Real const water_water = heavy_water * 4 * Real(1.4142135623730951) / 3;
 
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
+
+  // Prepare the directional LK curves once per (probe, receptor type), not
+  // once for every neighboring voxel. The unweighted sol-only path uses a
+  // different combined spline and retains its original arithmetic.
+  Int const n_types = type_params.size(0);
+  TPack<PairKnots<Real>, 2, D> knots_t;
+  if constexpr (D == tmol::Device::CUDA) {
+    if (build_lk_ball) {
+      auto n_pairs = common::checked_dispatch_product(
+          n_probes, n_types, "grid type pairs");
+      knots_t = TPack<PairKnots<Real>, 2, D>::empty({n_probes, n_types});
+      auto knots = knots_t.view;
+      auto prepare = [=] TMOL_DEVICE_FUNC(int item) {
+        Int p = item / n_types, t = item % n_types;
+        auto a = type_params[probe_types[p]], b = type_params[t];
+        auto curve = [&](auto i, auto j) {
+          using namespace tmol::score::ljlk::potentials;
+          auto sigma = lj_sigma<Real>(i, j, lj_global);
+          lk_close_range<Real> close(
+              sigma,
+              (ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags)
+               & LJLK_FLAG_IS_CARBON_LK)
+                  != 0);
+          using F = f_desolv<Real>;
+          return LKKnots<Real>{
+              close.lower,
+              close.upper,
+              F::V_precomputed(
+                  close.minimum,
+                  i.lj_radius,
+                  i.lk_coeff,
+                  i.lk_inv_lambda2,
+                  j.lk_volume),
+              F::V_dV_precomputed(
+                  close.upper,
+                  i.lj_radius,
+                  i.lk_coeff,
+                  i.lk_inv_lambda2,
+                  j.lk_volume),
+              F::V_dV_precomputed(
+                  lj_global.max_dis - Real(1.5),
+                  i.lj_radius,
+                  i.lk_coeff,
+                  i.lk_inv_lambda2,
+                  j.lk_volume)};
+        };
+        knots[p][t] = {
+            curve(a, b),
+            curve(b, a),
+            directional_lk(heavy_water, a, b, lj_global),
+            directional_lk(water_water, a, b, lj_global)
+                + directional_lk(water_water, b, a, lj_global)};
+      };
+      DeviceOps<D>::template forall_independent<launch_t>(
+          mgr, n_pairs, prepare);
+    }
+  }
+
+  auto knots = knots_t.view;
 
   // Per-probe running sums over one voxel's receptor neighbors.
   auto accumulate = [=] TMOL_DEVICE_FUNC(
+                        Int p,
+                        Int t,
                         LJLKTypeParams<Real> const& probe_params,
                         LJLKTypeParams<Real> const& receptor,
                         Real dist,
@@ -194,8 +292,16 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
       return;
     }
 
-    Real const fasol1 = directional_lk(dist, probe_params, receptor, lj_global);
-    Real const fasol2 = directional_lk(dist, receptor, probe_params, lj_global);
+    Real const fasol1 =
+        D == tmol::Device::CUDA
+            ? knots[p][t].forward.eval(
+                  dist, lj_global.max_dis, probe_params, receptor)
+            : directional_lk(dist, probe_params, receptor, lj_global);
+    Real const fasol2 =
+        D == tmol::Device::CUDA
+            ? knots[p][t].reverse.eval(
+                  dist, lj_global.max_dis, receptor, probe_params)
+            : directional_lk(dist, receptor, probe_params, lj_global);
     sums.sol += fasol1 + fasol2;
 
     bool const has_waters = std::isfinite(water_d2);
@@ -226,7 +332,10 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
     if (water_fraction != 0) {
       sums.water +=
           lk_weights.ball
-          * directional_lk(heavy_water, probe_params, receptor, lj_global)
+          * (D == tmol::Device::CUDA
+                 ? knots[p][t].water
+                 : directional_lk(
+                       heavy_water, probe_params, receptor, lj_global))
           * water_fraction;
     }
 
@@ -239,9 +348,12 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
     if (bridge_fraction == 0) return;
     sums.bridge +=
         (lk_weights.bridge
-             * (directional_lk(water_water, probe_params, receptor, lj_global)
-                + directional_lk(
-                    water_water, receptor, probe_params, lj_global))
+             * (D == tmol::Device::CUDA
+                    ? knots[p][t].bridge
+                    : directional_lk(
+                          water_water, probe_params, receptor, lj_global)
+                          + directional_lk(
+                              water_water, receptor, probe_params, lj_global))
          + lk_weights.bridge_uncoupled)
         * bridge_fraction;
   };
@@ -249,7 +361,8 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
   auto store = [=] TMOL_DEVICE_FUNC(
                    Int probe, Int voxel, PairSums<Real> const& sums) {
     atr[probe][voxel] = sums.atr;
-    rep[probe][voxel] = std::pow(sums.rep + 1, Real(-0.25));
+    rep[probe][voxel] =
+        sums.rep == Real(0) ? Real(1) : std::pow(sums.rep + 1, Real(-0.25));
     sol[probe][voxel] = sums.sol;
     if (build_lk_ball) {
       lk_ball[probe][voxel] = sums.ball;
@@ -260,18 +373,43 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
 
   // One work item per (voxel, tile of probes): the receptor neighbors of a
   // voxel (and their distances) are shared by the probes of a tile.
-  constexpr Int tile_size = 8;
+  // CUDA maps one warp onto a 2 x 4 x 4 tile of voxels. Nearby lanes visit
+  // similar receptor neighborhoods and reuse their atom and type data.
+  constexpr Int tile_size = D == tmol::Device::CUDA ? 2 : 8;
   Int const n_tiles = (n_probes + tile_size - 1) / tile_size;
+  constexpr int bx = 2, by = 4, bz = 4;
+  static_assert(bx * by * bz == 32);
+  Int const tiles_x = (n_x - 1) / bx + 1;
+  Int const tiles_y = (n_y - 1) / by + 1;
+  Int const tiles_z = (n_z - 1) / bz + 1;
+  // The native adapter bounds the number of real voxels * probes. Thin
+  // grids can have many padded lanes: retain linear dispatch if necessary.
+  Int const padded = tiles_x * tiles_y * tiles_z * 32 * n_tiles;
+  bool const spatial = D == tmol::Device::CUDA
+                       && padded <= std::numeric_limits<int>::max() - 127;
   auto tile_sums = [=] TMOL_DEVICE_FUNC(int work) {
-    Int const voxel = work / n_tiles;
-    Int const first = (work % n_tiles) * tile_size;
+    Int voxel, first;
+    if (spatial) {
+      int const warp = work / 32, lane = work % 32;
+      first = (warp % n_tiles) * tile_size;
+      Int const box = warp / n_tiles;
+      Int const z = (box % tiles_z) * bz + lane % bz;
+      Int const y = (box / tiles_z % tiles_y) * by + (lane / bz) % by;
+      Int const x = (box / (tiles_z * tiles_y)) * bx + lane / (bz * by);
+      if (x >= n_x || y >= n_y || z >= n_z) return;
+      voxel = (x * n_y + y) * n_z + z;
+    } else {
+      voxel = work % n_voxels;
+      first = (work / n_voxels) * tile_size;
+    }
     Int const count = std::min<Int>(tile_size, n_probes - first);
     Real xyz[3];
     voxel_xyz<D, Real, Int>(grid_origin, voxel_spacing, n_y, n_z, voxel, xyz);
     LJLKTypeParams<Real> probes[tile_size];
     PairSums<Real> sums[tile_size] = {};
-    for (Int p = 0; p < count; ++p) {
-      probes[p] = type_params[probe_types[first + p]];
+#pragma unroll
+    for (int p = 0; p < tile_size; ++p) {
+      if (p < count) probes[p] = type_params[probe_types[first + p]];
     }
     Real elec_sum = 0;
     for_neighbors<D, Real, Int>(
@@ -300,17 +438,28 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
           Real const water_d2 = build_lk_ball ? nearest_water_d2<D, Real>(
                                                     receptor_waters, atom, xyz)
                                               : Real(0);
-          for (Int p = 0; p < count; ++p) {
-            accumulate(probes[p], receptor, dist, dist2, water_d2, sums[p]);
+#pragma unroll
+          for (int p = 0; p < tile_size; ++p) {
+            if (p < count)
+              accumulate(
+                  first + p,
+                  receptor_types[atom],
+                  probes[p],
+                  receptor,
+                  dist,
+                  dist2,
+                  water_d2,
+                  sums[p]);
           }
         });
     if (first == 0) elec[voxel] = elec_sum;
-    for (Int p = 0; p < count; ++p) {
-      store(first + p, voxel, sums[p]);
+#pragma unroll
+    for (int p = 0; p < tile_size; ++p) {
+      if (p < count) store(first + p, voxel, sums[p]);
     }
   };
   DeviceOps<D>::template forall_independent<launch_t>(
-      mgr, n_voxels * n_tiles, tile_sums);
+      mgr, spatial ? padded : n_voxels * n_tiles, tile_sums);
 }
 
 }  // namespace potentials
