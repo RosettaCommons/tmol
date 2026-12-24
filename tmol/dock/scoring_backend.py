@@ -42,6 +42,7 @@ from tmol.kinematics.compiled._compiled_ops import (
 )
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import _build_kinforest_network, _run_min
+from tmol_core.cache import MoveMapSignature, PoseTopologySignature, arrays_equal
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose import repeat_pose_stack
@@ -617,31 +618,6 @@ class _LightweightGridObjective:
             pose_stack, full_kmd, docking_dofs.move_map
         ).dof_mask
 
-        if initial_raw_dofs is not None:
-            expected_shape = (full_kmd.forest.id.shape[0], 9)
-            if initial_raw_dofs.shape != expected_shape:
-                raise ValueError(
-                    "initial raw DOF shape does not match the minimizer: "
-                    f"{tuple(initial_raw_dofs.shape)} != {expected_shape}"
-                )
-            full_dofs = None
-        else:
-            kin_coords = torch.zeros(
-                (full_kmd.forest.id.shape[0], 3),
-                dtype=kin_dtype,
-                device=pose_stack.device,
-            )
-            kin_coords[1:] = pose_stack.coords.reshape(-1, 3)[
-                full_kmd.forest.id[1:].to(torch.int64)
-            ].to(kin_dtype)
-            full_dofs = _inverse_kin(
-                kin_coords,
-                full_kmd.forest.parent,
-                full_kmd.forest.frame_x,
-                full_kmd.forest.frame_y,
-                full_kmd.forest.frame_z,
-                full_kmd.forest.doftype,
-            )
         self.variants = variants
         ligand_map = backend.ligand_local_atom_map(pose_stack)
         ligand_block_type = pose_stack.block_type(0, docking_dofs.ligand_block)
@@ -666,11 +642,12 @@ class _LightweightGridObjective:
         self.kintree = kin_module.kinforest
 
         self.dof_flat_idx, self.dof_pad_width = self._freed_dofs(pose_stack)
-        if initial_raw_dofs is None:
-            self.full_dofs = full_dofs.detach().clone()
-        else:
-            self.full_dofs = initial_raw_dofs.to(dtype=kin_dtype).detach().clone()
-        self.initial_masked_dofs = self.full_dofs.reshape(-1)[self.dof_flat_idx].clone()
+        self.full_dofs = torch.empty(
+            (self.forest.id.shape[0], 9),
+            dtype=kin_dtype,
+            device=pose_stack.device,
+        )
+        self.reset_inputs(pose_stack, initial_raw_dofs)
 
         self.ligand_atom_indices = backend._ligand_atom_indices(
             pose_stack, docking_dofs.ligand_block
@@ -1186,119 +1163,30 @@ def _kinematic_layout(objective: _LightweightGridObjective) -> tuple:
     )
 
 
-def _same_tensors(a: tuple, b: tuple) -> bool:
-    if len(a) != len(b):
-        return False
-    checks = []
-    for x, y in zip(a, b):
-        if x is y:
-            continue
-        if x.shape != y.shape or x.dtype != y.dtype or x.device != y.device:
-            return False
-        checks.append((x == y).all())
-    if not checks:
-        return True
-    eq = checks[0]
-    for c in checks[1:]:
-        eq = eq & c
-    return bool(eq)
-
-
-def _pose_topo_refs(pose_stack: PoseStack) -> tuple:
-    bti = pose_stack.block_type_ind
-    bco = pose_stack.block_coord_offset
-    irc = pose_stack.inter_residue_connections
-    return (
-        bti,
-        getattr(bti, "_version", None),
-        bco,
-        getattr(bco, "_version", None),
-        irc,
-        getattr(irc, "_version", None),
-    )
-
-
-def _same_pose_topo_refs(refs: tuple, pose_stack: PoseStack) -> bool:
-    bti, bti_v, bco, bco_v, irc, irc_v = refs
-    return (
-        pose_stack.block_type_ind is bti
-        and getattr(pose_stack.block_type_ind, "_version", None) == bti_v
-        and pose_stack.block_coord_offset is bco
-        and getattr(pose_stack.block_coord_offset, "_version", None) == bco_v
-        and pose_stack.inter_residue_connections is irc
-        and getattr(pose_stack.inter_residue_connections, "_version", None) == irc_v
-    )
-
-
-def _same_pose_topo_values(refs: tuple, pose_stack: PoseStack) -> bool:
-    bti, _, bco, _, irc, _ = refs
-    return _same_tensors(
-        (bti, bco, irc),
-        (
-            pose_stack.block_type_ind,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-        ),
-    )
-
-
-def _movemap_refs(move_map) -> tuple:
-    items = []
-    for f in attrs.fields(type(move_map)):
-        val = getattr(move_map, f.name)
-        if isinstance(val, torch.Tensor):
-            items.append((f.name, True, val, getattr(val, "_version", None)))
-        else:
-            items.append((f.name, False, val, None))
-    return tuple(items)
-
-
-def _same_movemap_refs(refs: tuple, move_map) -> bool:
-    for name, is_tensor, cached_val, cached_v in refs:
-        cur = getattr(move_map, name)
-        if is_tensor:
-            if cur is not cached_val or getattr(cur, "_version", None) != cached_v:
-                return False
-        elif cur != cached_val:
-            return False
-    return True
-
-
-def _same_movemap_values(refs: tuple, move_map) -> bool:
-    cached_tensors = []
-    cur_tensors = []
-    for name, is_tensor, cached_val, _ in refs:
-        cur = getattr(move_map, name)
-        if is_tensor:
-            if not isinstance(cur, torch.Tensor):
-                return False
-            cached_tensors.append(cached_val)
-            cur_tensors.append(cur)
-        elif cur != cached_val:
-            return False
-    return _same_tensors(tuple(cached_tensors), tuple(cur_tensors))
-
-
-def _docking_dofs_sig(docking_dofs: LigandDockingDOFs) -> tuple:
+def _docking_dofs_sig(docking_dofs: LigandDockingDOFs, backend) -> tuple:
     return (
         docking_dofs,
         docking_dofs.fold_forest.edges.tobytes(),
-        _movemap_refs(docking_dofs.move_map),
+        MoveMapSignature.from_move_map(docking_dofs.move_map, backend),
     )
 
 
-def _same_docking_dofs_fast(sig: tuple, docking_dofs: LigandDockingDOFs) -> bool:
-    cached_dofs, _, mm_refs = sig
-    return cached_dofs is docking_dofs and _same_movemap_refs(
-        mm_refs, docking_dofs.move_map
+def _same_docking_dofs_fast(
+    sig: tuple, docking_dofs: LigandDockingDOFs, backend
+) -> bool:
+    cached_dofs, _, mm_sig = sig
+    return cached_dofs is docking_dofs and mm_sig.matches_fast(
+        docking_dofs.move_map, backend
     )
 
 
-def _same_docking_dofs_values(sig: tuple, docking_dofs: LigandDockingDOFs) -> bool:
-    _, ff_bytes, mm_refs = sig
+def _same_docking_dofs_values(
+    sig: tuple, docking_dofs: LigandDockingDOFs, backend
+) -> bool:
+    _, ff_bytes, mm_sig = sig
     return (
         docking_dofs.fold_forest.edges.tobytes() == ff_bytes
-        and _same_movemap_values(mm_refs, docking_dofs.move_map)
+        and mm_sig.matches_values(docking_dofs.move_map, backend)
     )
 
 
@@ -2436,14 +2324,16 @@ class GridBackend(ScoringBackend):
     ) -> bool:
         if cached is None:
             return False
-        old_layout, minimizer, _, topo_refs, _, variants_ref = cached
+        old_layout, minimizer, _, topo_sig, _, variants_ref = cached
         if variants_ref is not self.ligand_variant_dofs:
             return False
         scorer = self._scorers.get((pose_stack.device, kin_dtype))
         if scorer is None:
             return False
-        return _same_tensors(
-            (*old_layout, topo_refs[0]), (*layout, pose_stack.block_type_ind)
+        return arrays_equal(
+            pose_stack._backend(),
+            (*old_layout, topo_sig.block_type_ind),
+            (*layout, pose_stack.block_type_ind),
         ) and minimizer.pose_major == self._use_pose_major(pose_stack, scorer)
 
     def _minimizer_key(
@@ -2499,25 +2389,30 @@ class GridBackend(ScoringBackend):
         are rewritten in place each generation, so both the objective and the
         graph stay valid while the topology and captured tables are unchanged.
         """
+        backend = pose_stack._backend()
         key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
         cached = self._minimizers.get(key)
         if cached is not None:
-            layout, minimizer, objective, topo_refs, dofs_sig, variants_ref = cached
+            layout, minimizer, objective, topo_sig, dofs_sig, variants_ref = cached
             if variants_ref is self.ligand_variant_dofs:
-                if _same_pose_topo_refs(
-                    topo_refs, pose_stack
-                ) and _same_docking_dofs_fast(dofs_sig, docking_dofs):
+                if topo_sig.matches(
+                    pose_stack, check_metadata=False
+                ) and _same_docking_dofs_fast(dofs_sig, docking_dofs, backend):
                     objective.reset_inputs(pose_stack, initial_raw_dofs)
                     return objective, minimizer
                 if _same_docking_dofs_values(
-                    dofs_sig, docking_dofs
-                ) and _same_pose_topo_values(topo_refs, pose_stack):
+                    dofs_sig, docking_dofs, backend
+                ) and topo_sig.matches(
+                    pose_stack, check_values=True, check_metadata=False
+                ):
                     self._minimizers[key] = (
                         layout,
                         minimizer,
                         objective,
-                        _pose_topo_refs(pose_stack),
-                        _docking_dofs_sig(docking_dofs),
+                        PoseTopologySignature.from_pose(
+                            pose_stack, allow_unversioned=True
+                        ),
+                        _docking_dofs_sig(docking_dofs, backend),
                         variants_ref,
                     )
                     objective.reset_inputs(pose_stack, initial_raw_dofs)
@@ -2544,34 +2439,8 @@ class GridBackend(ScoringBackend):
             layout,
             minimizer,
             objective,
-            _pose_topo_refs(pose_stack),
-            _docking_dofs_sig(docking_dofs),
+            PoseTopologySignature.from_pose(pose_stack, allow_unversioned=True),
+            _docking_dofs_sig(docking_dofs, backend),
             self.ligand_variant_dofs,
         )
         return objective, minimizer
-
-    def _minimizer_for(
-        self,
-        pose_stack: PoseStack,
-        docking_dofs: LigandDockingDOFs,
-        kin_dtype: torch.dtype,
-        objective: _LightweightGridObjective,
-    ) -> "_PopulationMinimizer":
-        """The (cached) candidate-batched minimizer of this population layout."""
-        key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
-        layout = _kinematic_layout(objective)
-        cached = self._minimizers.get(key)
-        if self._can_reuse_minimizer(cached, pose_stack, kin_dtype, layout):
-            return cached[1]
-        self._minimizers.clear()
-        minimizer = _PopulationMinimizer(self, pose_stack, docking_dofs, kin_dtype)
-        key = self._minimizer_key(pose_stack, docking_dofs, kin_dtype)
-        self._minimizers[key] = (
-            layout,
-            minimizer,
-            objective,
-            _pose_topo_refs(pose_stack),
-            _docking_dofs_sig(docking_dofs),
-            self.ligand_variant_dofs,
-        )
-        return minimizer

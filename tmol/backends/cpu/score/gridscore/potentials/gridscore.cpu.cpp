@@ -30,17 +30,18 @@ TMOL_INSTANTIATE_GRIDSCORE_CPU(LiveLKBallDispatch);
       common::DeviceOperations,                                   \
       tmol::Device::CPU,                                          \
       float,                                                      \
+      int64_t,                                                    \
       Storage,                                                    \
-      int64_t>
+      true>
 
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpStorageDispatch, float);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpStorageDispatch, GridHalf);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpStorageDispatch, GridBFloat16);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpStorageDispatch, GridFP8E4M3);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreStorageDispatch, float);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreStorageDispatch, GridHalf);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreStorageDispatch, GridBFloat16);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreStorageDispatch, GridFP8E4M3);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpDispatch, float);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpDispatch, GridHalf);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpDispatch, GridBFloat16);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridInterpDispatch, GridFP8E4M3);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreDispatch, float);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreDispatch, GridHalf);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreDispatch, GridBFloat16);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(GridScoreDispatch, GridFP8E4M3);
 
 #undef TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU
 #undef TMOL_INSTANTIATE_GRIDSCORE_CPU

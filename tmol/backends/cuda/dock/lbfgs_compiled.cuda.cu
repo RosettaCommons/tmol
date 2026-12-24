@@ -417,134 +417,74 @@ __global__ void greedy_diverse_mask_kernel(
 
 }  // namespace
 
-template <>
-std::tuple<
-    TPack<float, 3, tmol::Device::CUDA>,
-    TPack<float, 2, tmol::Device::CUDA>,
-    TPack<float, 1, tmol::Device::CUDA>>
-LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, float>::
-    direction(
-        ContextManager&,
-        TView<float, 2, tmol::Device::CUDA> x,
-        TView<float, 2, tmol::Device::CUDA> g,
-        TView<float, 3, tmol::Device::CUDA> s_hist,
-        TView<float, 3, tmol::Device::CUDA> y_hist,
-        TView<float, 2, tmol::Device::CUDA> rho,
-        TView<float, 1, tmol::Device::CUDA> gamma,
-        TView<float, 1, tmol::Device::CUDA> shrink,
-        int64_t n_trials) {
-  return lbfgs_direction_cuda<float>(
-      x, g, s_hist, y_hist, rho, gamma, shrink, n_trials);
-}
+#define TMOL_DEFINE_CUDA_LBFGS(Real)                                         \
+  template <>                                                                \
+  std::tuple<                                                                \
+      TPack<Real, 3, tmol::Device::CUDA>,                                    \
+      TPack<Real, 2, tmol::Device::CUDA>,                                    \
+      TPack<Real, 1, tmol::Device::CUDA>>                                    \
+  LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, Real>:: \
+      direction(                                                             \
+          ContextManager&,                                                   \
+          TView<Real, 2, tmol::Device::CUDA> x,                              \
+          TView<Real, 2, tmol::Device::CUDA> g,                              \
+          TView<Real, 3, tmol::Device::CUDA> s_hist,                         \
+          TView<Real, 3, tmol::Device::CUDA> y_hist,                         \
+          TView<Real, 2, tmol::Device::CUDA> rho,                            \
+          TView<Real, 1, tmol::Device::CUDA> gamma,                          \
+          TView<Real, 1, tmol::Device::CUDA> shrink,                         \
+          int64_t n_trials) {                                                \
+    return lbfgs_direction_cuda<Real>(                                       \
+        x, g, s_hist, y_hist, rho, gamma, shrink, n_trials);                 \
+  }                                                                          \
+                                                                             \
+  template <>                                                                \
+  void                                                                       \
+  LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, Real>:: \
+      update(                                                                \
+          ContextManager&,                                                   \
+          TView<Real, 2, tmol::Device::CUDA> x,                              \
+          TView<Real, 1, tmol::Device::CUDA> f,                              \
+          TView<Real, 2, tmol::Device::CUDA> g,                              \
+          TView<Real, 3, tmol::Device::CUDA> s_hist,                         \
+          TView<Real, 3, tmol::Device::CUDA> y_hist,                         \
+          TView<Real, 2, tmol::Device::CUDA> rho,                            \
+          TView<Real, 1, tmol::Device::CUDA> gamma,                          \
+          TView<Real, 1, tmol::Device::CUDA> shrink,                         \
+          TView<int64_t, 1, tmol::Device::CUDA> small,                       \
+          TView<bool, 1, tmol::Device::CUDA> active,                         \
+          TView<Real, 3, tmol::Device::CUDA> trial_x,                        \
+          TView<Real, 2, tmol::Device::CUDA> trial_f,                        \
+          TView<Real, 3, tmol::Device::CUDA> trial_g,                        \
+          TView<Real, 2, tmol::Device::CUDA> alpha,                          \
+          TView<Real, 1, tmol::Device::CUDA> gd,                             \
+          Real c1,                                                           \
+          Real atol,                                                         \
+          int64_t patience) {                                                \
+    lbfgs_update_cuda<Real>(                                                 \
+        x,                                                                   \
+        f,                                                                   \
+        g,                                                                   \
+        s_hist,                                                              \
+        y_hist,                                                              \
+        rho,                                                                 \
+        gamma,                                                               \
+        shrink,                                                              \
+        small,                                                               \
+        active,                                                              \
+        trial_x,                                                             \
+        trial_f,                                                             \
+        trial_g,                                                             \
+        alpha,                                                               \
+        gd,                                                                  \
+        c1,                                                                  \
+        atol,                                                                \
+        patience);                                                           \
+  }
 
-template <>
-void LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, float>::
-    update(
-        ContextManager&,
-        TView<float, 2, tmol::Device::CUDA> x,
-        TView<float, 1, tmol::Device::CUDA> f,
-        TView<float, 2, tmol::Device::CUDA> g,
-        TView<float, 3, tmol::Device::CUDA> s_hist,
-        TView<float, 3, tmol::Device::CUDA> y_hist,
-        TView<float, 2, tmol::Device::CUDA> rho,
-        TView<float, 1, tmol::Device::CUDA> gamma,
-        TView<float, 1, tmol::Device::CUDA> shrink,
-        TView<int64_t, 1, tmol::Device::CUDA> small,
-        TView<bool, 1, tmol::Device::CUDA> active,
-        TView<float, 3, tmol::Device::CUDA> trial_x,
-        TView<float, 2, tmol::Device::CUDA> trial_f,
-        TView<float, 3, tmol::Device::CUDA> trial_g,
-        TView<float, 2, tmol::Device::CUDA> alpha,
-        TView<float, 1, tmol::Device::CUDA> gd,
-        float c1,
-        float atol,
-        int64_t patience) {
-  lbfgs_update_cuda<float>(
-      x,
-      f,
-      g,
-      s_hist,
-      y_hist,
-      rho,
-      gamma,
-      shrink,
-      small,
-      active,
-      trial_x,
-      trial_f,
-      trial_g,
-      alpha,
-      gd,
-      c1,
-      atol,
-      patience);
-}
-
-template <>
-std::tuple<
-    TPack<double, 3, tmol::Device::CUDA>,
-    TPack<double, 2, tmol::Device::CUDA>,
-    TPack<double, 1, tmol::Device::CUDA>>
-LBFGSDispatch<score::common::DeviceOperations, tmol::Device::CUDA, double>::
-    direction(
-        ContextManager&,
-        TView<double, 2, tmol::Device::CUDA> x,
-        TView<double, 2, tmol::Device::CUDA> g,
-        TView<double, 3, tmol::Device::CUDA> s_hist,
-        TView<double, 3, tmol::Device::CUDA> y_hist,
-        TView<double, 2, tmol::Device::CUDA> rho,
-        TView<double, 1, tmol::Device::CUDA> gamma,
-        TView<double, 1, tmol::Device::CUDA> shrink,
-        int64_t n_trials) {
-  return lbfgs_direction_cuda<double>(
-      x, g, s_hist, y_hist, rho, gamma, shrink, n_trials);
-}
-
-template <>
-void LBFGSDispatch<
-    score::common::DeviceOperations,
-    tmol::Device::CUDA,
-    double>::
-    update(
-        ContextManager&,
-        TView<double, 2, tmol::Device::CUDA> x,
-        TView<double, 1, tmol::Device::CUDA> f,
-        TView<double, 2, tmol::Device::CUDA> g,
-        TView<double, 3, tmol::Device::CUDA> s_hist,
-        TView<double, 3, tmol::Device::CUDA> y_hist,
-        TView<double, 2, tmol::Device::CUDA> rho,
-        TView<double, 1, tmol::Device::CUDA> gamma,
-        TView<double, 1, tmol::Device::CUDA> shrink,
-        TView<int64_t, 1, tmol::Device::CUDA> small,
-        TView<bool, 1, tmol::Device::CUDA> active,
-        TView<double, 3, tmol::Device::CUDA> trial_x,
-        TView<double, 2, tmol::Device::CUDA> trial_f,
-        TView<double, 3, tmol::Device::CUDA> trial_g,
-        TView<double, 2, tmol::Device::CUDA> alpha,
-        TView<double, 1, tmol::Device::CUDA> gd,
-        double c1,
-        double atol,
-        int64_t patience) {
-  lbfgs_update_cuda<double>(
-      x,
-      f,
-      g,
-      s_hist,
-      y_hist,
-      rho,
-      gamma,
-      shrink,
-      small,
-      active,
-      trial_x,
-      trial_f,
-      trial_g,
-      alpha,
-      gd,
-      c1,
-      atol,
-      patience);
-}
+TMOL_DEFINE_CUDA_LBFGS(float)
+TMOL_DEFINE_CUDA_LBFGS(double)
+#undef TMOL_DEFINE_CUDA_LBFGS
 
 template <>
 TPack<bool, 1, tmol::Device::CUDA>

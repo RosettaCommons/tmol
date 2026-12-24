@@ -577,11 +577,10 @@ __device__ __forceinline__ Sum total_energy_cta(
   return total;
 }
 
-// Single-sided two-body energy evaluation for a proposed rotamer (used when
-// per-residue current two-body energies cur_res_e2b are cached in shared
-// memory, cutting random chunk_offsets and energy2b DRAM fetches by 2x).
-template <int ChunkSize, typename Energy2bT, typename Meta>
-__device__ __forceinline__ float evaluate_move_new_e2b(
+// Single-sided (TwoSided=false) or two-sided (TwoSided=true) two-body energy
+// evaluation for a proposed rotamer.
+template <int ChunkSize, bool TwoSided, typename Energy2bT, typename Meta>
+__device__ __forceinline__ float evaluate_move_e2b_impl(
     AnnealerGraphView<Energy2bT> const& g_ig,
     cooperative_groups::thread_block_tile<32> g,
     int32_t const* __restrict__ cur_ptr,
@@ -589,9 +588,12 @@ __device__ __forceinline__ float evaluate_move_new_e2b(
     int32_t row_begin,
     int32_t row_end,
     IgChunk proposed,
-    int32_t chunk_size) {
+    IgChunk previous,
+    int32_t chunk_size,
+    float delta_e_lane0) {
   int const tid_lane = g.thread_rank();
-  float e2b_new = 0.0f;
+  float acc = (TwoSided && tid_lane == 0) ? delta_e_lane0 : 0.0f;
+  bool const same_chunk = TwoSided && (proposed.index == previous.index);
 
   for (int32_t edge = row_begin + tid_lane; edge < row_end; edge += 64) {
     int32_t const edge1 = edge + 32;
@@ -609,17 +611,14 @@ __device__ __forceinline__ float evaluate_move_new_e2b(
     auto const nb0 =
         ig_chunk_fast<ChunkSize>(cur_ptr[k0], meta.nrot_at(k0), chunk_size);
     int32_t const p_next0 = rev0 + nb0.index * proposed.count + proposed.index;
+    int64_t const off_next0 = __ldg(g_ig.chunk_offsets + p_next0);
 
     IgChunk nb1{0, 0, 0, 0};
     int32_t p_next1 = 0;
+    int64_t off_next1 = -1;
     if (has1) {
       nb1 = ig_chunk_fast<ChunkSize>(cur_ptr[k1], meta.nrot_at(k1), chunk_size);
       p_next1 = rev1 + nb1.index * proposed.count + proposed.index;
-    }
-
-    int64_t const off_next0 = __ldg(g_ig.chunk_offsets + p_next0);
-    int64_t off_next1 = -1;
-    if (has1) {
       off_next1 = __ldg(g_ig.chunk_offsets + p_next1);
     }
 
@@ -635,10 +634,76 @@ __device__ __forceinline__ float evaluate_move_new_e2b(
           g_ig.energy2b,
           off_next1 + nb1.offset * proposed.size + proposed.offset);
     }
-    e2b_new += e_next0 + e_next1;
+
+    if constexpr (TwoSided) {
+      int32_t const p_prev0 =
+          rev0 + nb0.index * previous.count + previous.index;
+      int64_t const off_prev0 =
+          same_chunk ? off_next0 : __ldg(g_ig.chunk_offsets + p_prev0);
+      float const e_prev0 =
+          (off_prev0 < 0)
+              ? 0.0f
+              : load_energy2b(
+                    g_ig.energy2b,
+                    off_prev0 + nb0.offset * previous.size + previous.offset);
+      float e_prev1 = 0.0f;
+      if (has1) {
+        int32_t const p_prev1 =
+            rev1 + nb1.index * previous.count + previous.index;
+        int64_t const off_prev1 =
+            same_chunk ? off_next1 : __ldg(g_ig.chunk_offsets + p_prev1);
+        if (off_prev1 >= 0) {
+          e_prev1 = load_energy2b(
+              g_ig.energy2b,
+              off_prev1 + nb1.offset * previous.size + previous.offset);
+        }
+      }
+      acc += (e_next0 - e_prev0) + (e_next1 - e_prev1);
+    } else {
+      acc += e_next0 + e_next1;
+    }
   }
 
-  return warp_sum(g, e2b_new);
+  return warp_sum(g, acc);
+}
+
+// Recompute exact two-body energy for residue r into cur_res_e2b[r] and return
+// its pose contribution (energy1b + 0.5 * e2b) on lane 0.
+template <int ChunkSize, typename Energy2bT, typename Meta>
+__device__ __forceinline__ double recompute_one_res_e2b(
+    AnnealerGraphView<Energy2bT> const& g_ig,
+    int r,
+    cooperative_groups::thread_block_tile<32> g,
+    int32_t const* __restrict__ cur_ptr,
+    Meta const meta,
+    double* __restrict__ cur_res_e2b,
+    int32_t chunk_size) {
+  int const lane = g.thread_rank();
+  int const cur_r = cur_ptr[r];
+  auto const a = ig_chunk_fast<ChunkSize>(cur_r, meta.nrot_at(r), chunk_size);
+  int32_t const rb = meta.row_begin(r);
+  int32_t const re = meta.row_end(r);
+  double partial = 0.0;
+  for (int32_t edge = rb + lane; edge < re; edge += 32) {
+    int const k = __ldg(g_ig.neighbor_blocks + edge);
+    int32_t const rev = __ldg(g_ig.reverse_offsets + edge);
+    auto const nb =
+        ig_chunk_fast<ChunkSize>(cur_ptr[k], meta.nrot_at(k), chunk_size);
+    int32_t const p = rev + nb.index * a.count + a.index;
+    int64_t const off = __ldg(g_ig.chunk_offsets + p);
+    if (off >= 0) {
+      partial += static_cast<double>(
+          load_energy2b(g_ig.energy2b, off + nb.offset * a.size + a.offset));
+    }
+  }
+  double const e2b_r = warp_sum(g, partial);
+  if (lane == 0) {
+    cur_res_e2b[r] = e2b_r;
+    double const e1b_r =
+        static_cast<double>(__ldg(g_ig.energy1b + meta.oneb_at(r) + cur_r));
+    return e1b_r + 0.5 * e2b_r;
+  }
+  return 0.0;
 }
 
 // Recompute exact per-residue two-body energies into cur_res_e2b (in double to
@@ -656,36 +721,12 @@ __device__ float recompute_res_e2b_cta(
     double* __restrict__ cur_res_e2b) {
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-  int const lane = g.thread_rank();
   double warp_total = 0.0;
-
   for (int r = warp_idx; r < n_res; r += K) {
-    int const cur_r = cur_ptr[r];
-    auto const a = ig_chunk_fast<ChunkSize>(cur_r, meta.nrot_at(r), chunk_size);
-    int32_t const rb = meta.row_begin(r);
-    int32_t const re = meta.row_end(r);
-    double partial = 0.0;
-    for (int32_t edge = rb + lane; edge < re; edge += 32) {
-      int const k = __ldg(g_ig.neighbor_blocks + edge);
-      int32_t const rev = __ldg(g_ig.reverse_offsets + edge);
-      auto const nb =
-          ig_chunk_fast<ChunkSize>(cur_ptr[k], meta.nrot_at(k), chunk_size);
-      int32_t const p = rev + nb.index * a.count + a.index;
-      int64_t const off = __ldg(g_ig.chunk_offsets + p);
-      if (off >= 0) {
-        partial += static_cast<double>(
-            load_energy2b(g_ig.energy2b, off + nb.offset * a.size + a.offset));
-      }
-    }
-    double const e2b_r = warp_sum(g, partial);
-    if (lane == 0) {
-      cur_res_e2b[r] = e2b_r;
-      double const e1b_r =
-          static_cast<double>(__ldg(g_ig.energy1b + meta.oneb_at(r) + cur_r));
-      warp_total += e1b_r + 0.5 * e2b_r;
-    }
+    warp_total += recompute_one_res_e2b<ChunkSize>(
+        g_ig, r, g, cur_ptr, meta, cur_res_e2b, chunk_size);
   }
-  if (lane == 0) s_reduce[warp_idx] = static_cast<float>(warp_total);
+  if (g.thread_rank() == 0) s_reduce[warp_idx] = static_cast<float>(warp_total);
   __syncthreads();
   float total = 0.0f;
 #pragma unroll
@@ -704,127 +745,75 @@ __device__ float recompute_res_e2b_warp(
     double* __restrict__ cur_res_e2b) {
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-  int const lane = g.thread_rank();
   double total = 0.0;
-
   for (int r = 0; r < n_res; ++r) {
-    int const cur_r = cur_ptr[r];
-    auto const a = ig_chunk_fast<ChunkSize>(cur_r, meta.nrot_at(r), chunk_size);
-    int32_t const rb = meta.row_begin(r);
-    int32_t const re = meta.row_end(r);
-    double partial = 0.0;
-    for (int32_t edge = rb + lane; edge < re; edge += 32) {
-      int const k = __ldg(g_ig.neighbor_blocks + edge);
-      int32_t const rev = __ldg(g_ig.reverse_offsets + edge);
-      auto const nb =
-          ig_chunk_fast<ChunkSize>(cur_ptr[k], meta.nrot_at(k), chunk_size);
-      int32_t const p = rev + nb.index * a.count + a.index;
-      int64_t const off = __ldg(g_ig.chunk_offsets + p);
-      if (off >= 0) {
-        partial += static_cast<double>(
-            load_energy2b(g_ig.energy2b, off + nb.offset * a.size + a.offset));
-      }
-    }
-    double const e2b_r = warp_sum(g, partial);
-    if (lane == 0) {
-      cur_res_e2b[r] = e2b_r;
-      double const e1b_r =
-          static_cast<double>(__ldg(g_ig.energy1b + meta.oneb_at(r) + cur_r));
-      total += e1b_r + 0.5 * e2b_r;
-    }
+    total += recompute_one_res_e2b<ChunkSize>(
+        g_ig, r, g, cur_ptr, meta, cur_res_e2b, chunk_size);
   }
   g.sync();
   return static_cast<float>(g.shfl(total, 0));
 }
 
-// Two-sided fallback move delta evaluation when n_res > long_cache (no smem
-// cur_res_e2b cache).
-template <int ChunkSize, typename Energy2bT, typename Meta>
-__device__ __forceinline__ float evaluate_move_delta(
+template <int ChunkSize, bool BroadcastDelta, typename Energy2bT, typename Meta>
+__device__ __forceinline__ float evaluate_proposed_move(
     AnnealerGraphView<Energy2bT> const& g_ig,
     cooperative_groups::thread_block_tile<32> g,
     int32_t const* __restrict__ cur_ptr,
     Meta const meta,
+    int res,
+    int local_prev_rot,
+    int local_new_rot,
+    int n_choices,
+    int first,
     int32_t row_begin,
     int32_t row_end,
-    IgChunk proposed,
-    IgChunk previous,
+    float e1b_new,
     int32_t chunk_size,
-    float delta_e_lane0) {
-  int const tid_lane = g.thread_rank();
-  float delta_e = (tid_lane == 0) ? delta_e_lane0 : 0.0f;
-  bool const same_chunk = (proposed.index == previous.index);
-
-  for (int32_t edge = row_begin + tid_lane; edge < row_end; edge += 64) {
-    int32_t const edge1 = edge + 32;
-    bool const has1 = (edge1 < row_end);
-
-    int const k0 = __ldg(g_ig.neighbor_blocks + edge);
-    int32_t const rev0 = __ldg(g_ig.reverse_offsets + edge);
-    int k1 = 0;
-    int32_t rev1 = 0;
-    if (has1) {
-      k1 = __ldg(g_ig.neighbor_blocks + edge1);
-      rev1 = __ldg(g_ig.reverse_offsets + edge1);
+    bool use_res_e,
+    double const* __restrict__ cur_res_e2b,
+    float& e2b_new_out) {
+  int const lane = g.thread_rank();
+  auto const proposed =
+      ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
+  float const e1b_delta =
+      (lane == 0) ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
+                  : 0.0f;
+  if (use_res_e) {
+    e2b_new_out = evaluate_move_e2b_impl<ChunkSize, false>(
+        g_ig,
+        g,
+        cur_ptr,
+        meta,
+        row_begin,
+        row_end,
+        proposed,
+        IgChunk{0, 0, 0, 0},
+        chunk_size,
+        0.0f);
+    if constexpr (BroadcastDelta) {
+      return g.shfl(
+          e1b_delta + (e2b_new_out - static_cast<float>(cur_res_e2b[res])), 0);
+    } else {
+      return (lane == 0)
+                 ? (e1b_delta
+                    + (e2b_new_out - static_cast<float>(cur_res_e2b[res])))
+                 : 0.0f;
     }
-
-    auto const nb0 =
-        ig_chunk_fast<ChunkSize>(cur_ptr[k0], meta.nrot_at(k0), chunk_size);
-    int32_t const p_next0 = rev0 + nb0.index * proposed.count + proposed.index;
-    int32_t const p_prev0 = rev0 + nb0.index * previous.count + previous.index;
-
-    IgChunk nb1{0, 0, 0, 0};
-    int32_t p_next1 = 0;
-    int32_t p_prev1 = 0;
-    if (has1) {
-      nb1 = ig_chunk_fast<ChunkSize>(cur_ptr[k1], meta.nrot_at(k1), chunk_size);
-      p_next1 = rev1 + nb1.index * proposed.count + proposed.index;
-      p_prev1 = rev1 + nb1.index * previous.count + previous.index;
-    }
-
-    int64_t const off_next0 = __ldg(g_ig.chunk_offsets + p_next0);
-    int64_t const off_prev0 =
-        same_chunk ? off_next0 : __ldg(g_ig.chunk_offsets + p_prev0);
-    int64_t off_next1 = -1;
-    int64_t off_prev1 = -1;
-    if (has1) {
-      off_next1 = __ldg(g_ig.chunk_offsets + p_next1);
-      off_prev1 = same_chunk ? off_next1 : __ldg(g_ig.chunk_offsets + p_prev1);
-    }
-
-    float const e_next0 =
-        (off_next0 < 0)
-            ? 0.0f
-            : load_energy2b(
-                  g_ig.energy2b,
-                  off_next0 + nb0.offset * proposed.size + proposed.offset);
-    float const e_prev0 =
-        (off_prev0 < 0)
-            ? 0.0f
-            : load_energy2b(
-                  g_ig.energy2b,
-                  off_prev0 + nb0.offset * previous.size + previous.offset);
-    float e_next1 = 0.0f;
-    float e_prev1 = 0.0f;
-    if (has1) {
-      e_next1 =
-          (off_next1 < 0)
-              ? 0.0f
-              : load_energy2b(
-                    g_ig.energy2b,
-                    off_next1 + nb1.offset * proposed.size + proposed.offset);
-      e_prev1 =
-          (off_prev1 < 0)
-              ? 0.0f
-              : load_energy2b(
-                    g_ig.energy2b,
-                    off_prev1 + nb1.offset * previous.size + previous.offset);
-    }
-
-    delta_e += (e_next0 - e_prev0) + (e_next1 - e_prev1);
   }
-
-  return warp_sum(g, delta_e);
+  e2b_new_out = 0.0f;
+  auto const previous =
+      ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
+  return evaluate_move_e2b_impl<ChunkSize, true>(
+      g_ig,
+      g,
+      cur_ptr,
+      meta,
+      row_begin,
+      row_end,
+      proposed,
+      previous,
+      chunk_size,
+      e1b_delta);
 }
 
 template <int ChunkSize, int Stride, typename Energy2bT, typename Meta>
@@ -872,6 +861,110 @@ __device__ __forceinline__ void update_neighbors_e2b(
   }
 }
 
+template <
+    int ChunkSize,
+    int Stride,
+    typename Energy2bT,
+    typename Meta,
+    typename SyncFn>
+__device__ __forceinline__ void commit_accepted_move(
+    AnnealerGraphView<Energy2bT> const& g_ig,
+    int res,
+    int prev_rot,
+    int new_rot,
+    float e2b_new,
+    int rank,
+    int32_t chunk_size,
+    bool use_res_e,
+    int32_t* __restrict__ cur_ptr,
+    Meta const meta,
+    double* __restrict__ cur_res_e2b,
+    SyncFn sync_fn) {
+  if (use_res_e) {
+    update_neighbors_e2b<ChunkSize, Stride>(
+        g_ig,
+        res,
+        prev_rot,
+        new_rot,
+        rank,
+        chunk_size,
+        cur_ptr,
+        meta,
+        cur_res_e2b);
+    sync_fn();
+    if (rank == 0) {
+      cur_ptr[res] = new_rot;
+      cur_res_e2b[res] = static_cast<double>(e2b_new);
+    }
+  } else {
+    if (rank == 0) cur_ptr[res] = new_rot;
+  }
+  sync_fn();
+}
+
+template <bool High, bool Low, int Stride>
+__device__ __forceinline__ void init_trajectory_rotamers(
+    int pose,
+    int traj,
+    int n_res,
+    int max_n_res,
+    int high_traj,
+    int low_traj,
+    int rank,
+    uint64_t seed,
+    uint32_t sequence,
+    int32_t const* __restrict__ nrot_ptr,
+    int32_t const* __restrict__ high_survivors,
+    int32_t const* __restrict__ low_survivors,
+    int32_t const* __restrict__ prev_sorted_traj,
+    int32_t* __restrict__ cur_ptr,
+    int32_t* __restrict__ best_ptr) {
+  using S = FunnelSchedule;
+  if constexpr (High) {
+    PhiloxStream init_rng;
+    init_rng.init(seed, sequence + static_cast<uint32_t>(rank & 31), 0u);
+    for (int k = rank; k < n_res; k += Stride) {
+      int const c = __ldg(nrot_ptr + k);
+      uint4 const r = init_rng.at(static_cast<uint64_t>(k >> 5));
+      int const rot = (c > 0) ? u32_in_range(r.x, c) : 0;
+      cur_ptr[k] = rot;
+      best_ptr[k] = rot;
+    }
+  } else if constexpr (Low) {
+    int const source =
+        prev_sorted_traj[pose * high_traj + traj / S::lotemp_expansions];
+    int32_t const* src =
+        high_survivors + (int64_t(pose) * high_traj + source) * max_n_res;
+    for (int k = rank; k < n_res; k += Stride) {
+      int const rot = src[k];
+      cur_ptr[k] = rot;
+      best_ptr[k] = rot;
+    }
+  } else {
+    int const source = prev_sorted_traj[pose * low_traj + traj];
+    int32_t const* src =
+        low_survivors + (int64_t(pose) * low_traj + source) * max_n_res;
+    for (int k = rank; k < n_res; k += Stride) {
+      cur_ptr[k] = src[k];
+    }
+  }
+}
+
+template <bool Low, bool Full, int CacheSize, int Stride>
+__device__ __forceinline__ void writeback_survivors(
+    int n_res,
+    int rank,
+    int32_t const* __restrict__ cur_ptr,
+    int32_t* __restrict__ global_low,
+    int32_t* __restrict__ global_scratch) {
+  if constexpr ((Low || Full) && CacheSize > 0) {
+    int32_t* dst = Low ? global_low : global_scratch;
+    for (int k = rank; k < n_res; k += Stride) {
+      dst[k] = cur_ptr[k];
+    }
+  }
+}
+
 struct alignas(16) SpecStep {
   float delta_e;
   float e2b_new;
@@ -881,529 +974,330 @@ struct alignas(16) SpecStep {
   int32_t pad;
 };
 
-template <
-    int ChunkSize,
-    bool High,
-    int K,
-    bool UseResE,
-    typename Energy2bT,
-    typename Meta>
-__device__ void run_cooling_phase_spec(
+struct MoveProposal {
+  int res;
+  int local_new_rot;
+  int n_choices;
+  int first;
+  int32_t row_begin;
+  int32_t row_end;
+  float e1b_new;
+  float accept_rand;
+};
+
+template <typename Energy2bT, typename Meta>
+__device__ __forceinline__ MoveProposal sample_cooling_proposal(
     AnnealerGraphView<Energy2bT> const& g_ig,
-    int pose,
-    int n_res,
-    int n_rotamers,
-    int pose_rotamer_offset,
-    PhiloxStream const& rng,
-    uint64_t rng_base,
-    cooperative_groups::thread_block_tile<32> g,
-    int warp_idx,
-    SpecStep s_step[2][K],
-    float* s_reduce,
-    int32_t* __restrict__ cur_ptr,
-    int32_t* __restrict__ best_ptr,
     Meta const meta,
-    double* __restrict__ cur_res_e2b) {
-  using S = FunnelSchedule;
-  constexpr int rounds = High ? S::outer_hitemp : S::outer_lotemp;
-  constexpr float lo_temp = High ? S::low_temp_initial : S::low_temp_later;
-  float temperature = High ? S::high_temp_initial : S::high_temp_later;
-  int32_t const chunk_size =
-      ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-  int const lane = g.thread_rank();
-
-  float best_energy = 0.0f;
-  int const res_e_start_round = High ? ((n_rotamers > 64 * n_res) ? 0 : 4) : 0;
-  if constexpr (UseResE) {
-    if (res_e_start_round == 0) {
-      best_energy = recompute_res_e2b_cta<ChunkSize, K>(
-          g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-    } else {
-      best_energy = total_energy_cta<ChunkSize, float, K>(
-          g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
-    }
-  } else {
-    best_energy = total_energy_cta<ChunkSize, float, K>(
-        g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
-  }
-  float energy = best_energy;
-  int n_steps = 0;
-  int const steps =
-      int(n_rotamers * (High ? S::inner_mult_hitemp : S::inner_mult_lotemp));
-  int parity = 0;
-
-  for (int i = 0; i < rounds; ++i) {
-    bool const use_res_e_round = UseResE && (i >= res_e_start_round);
-    if constexpr (UseResE && High) {
-      if (res_e_start_round > 0 && i == res_e_start_round) {
-        energy = recompute_res_e2b_cta<ChunkSize, K>(
-            g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-        n_steps = 0;
-      }
-    }
-    float const inv_temp = -1.0f / temperature;
-    uint64_t const round_base =
-        rng_base + static_cast<uint64_t>(i) * static_cast<uint64_t>(steps);
-
-    int j = 0;
-    while (j < steps) {
-      int const step_idx = j + warp_idx;
-      if (step_idx < steps) {
-        int res = 0, local_new_rot = 0, n_choices = 0, first = 0;
-        int32_t row_begin = 0, row_end = 0;
-        float e1b_new = 0.0f, accept_rand = 0.0f;
-        if (lane == 0) {
-          uint4 const r = rng.at(round_base + static_cast<uint64_t>(step_idx));
-          int const rot = u32_in_range(r.x, n_rotamers) + pose_rotamer_offset;
-          accept_rand = u32_to_uniform(r.z);
-          res = __ldg(g_ig.res_for_rot + rot);
-          first = meta.oneb_at(res);
-          n_choices = meta.nrot_at(res);
-          local_new_rot = u32_in_range(r.y, n_choices);
-          e1b_new = __ldg(g_ig.energy1b + first + local_new_rot);
-          row_begin = meta.row_begin(res);
-          row_end = meta.row_end(res);
-        }
-        res = g.shfl(res, 0);
-        local_new_rot = g.shfl(local_new_rot, 0);
-        int const local_prev_rot = cur_ptr[res];
-        if (local_new_rot == local_prev_rot) {
-          if (lane == 0) s_step[parity][warp_idx].accept = 0;
-        } else {
-          n_choices = g.shfl(n_choices, 0);
-          first = g.shfl(first, 0);
-          row_begin = g.shfl(row_begin, 0);
-          row_end = g.shfl(row_end, 0);
-          e1b_new = g.shfl(e1b_new, 0);
-          accept_rand = g.shfl(accept_rand, 0);
-
-          auto const proposed =
-              ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
-          float const e1b_delta =
-              (lane == 0)
-                  ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
-                  : 0.0f;
-          float total_delta_e = 0.0f;
-          float e2b_new = 0.0f;
-          if (use_res_e_round) {
-            e2b_new = evaluate_move_new_e2b<ChunkSize>(
-                g_ig,
-                g,
-                cur_ptr,
-                meta,
-                row_begin,
-                row_end,
-                proposed,
-                chunk_size);
-            if (lane == 0) {
-              total_delta_e =
-                  e1b_delta + (e2b_new - static_cast<float>(cur_res_e2b[res]));
-            }
-          } else {
-            auto const previous =
-                ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
-            total_delta_e = evaluate_move_delta<ChunkSize>(
-                g_ig,
-                g,
-                cur_ptr,
-                meta,
-                row_begin,
-                row_end,
-                proposed,
-                previous,
-                chunk_size,
-                e1b_delta);
-          }
-          if (lane == 0) {
-            bool const acc = total_delta_e < 0.0f
-                             || accept_rand < __expf(total_delta_e * inv_temp);
-            s_step[parity][warp_idx] = {
-                total_delta_e, e2b_new, res, local_new_rot, acc ? 1 : 0, 0};
-          }
-        }
-      } else if (lane == 0) {
-        s_step[parity][warp_idx].accept = 0;
-      }
-
-      __syncthreads();
-
-      uint32_t accept_mask = 0u;
-#pragma unroll
-      for (int w = 0; w < K; ++w) {
-        if (s_step[parity][w].accept) accept_mask |= (1u << w);
-      }
-
-      int advance = 0;
-      if (accept_mask != 0u) {
-        int const m = __ffs(accept_mask) - 1;
-        SpecStep const win = s_step[parity][m];
-        if (use_res_e_round) {
-          int const prev_rot = cur_ptr[win.res];
-          update_neighbors_e2b<ChunkSize, K * 32>(
-              g_ig,
-              win.res,
-              prev_rot,
-              win.rot,
-              threadIdx.x,
-              chunk_size,
-              cur_ptr,
-              meta,
-              cur_res_e2b);
-          __syncthreads();
-          if (threadIdx.x == 0) {
-            cur_ptr[win.res] = win.rot;
-            cur_res_e2b[win.res] = static_cast<double>(win.e2b_new);
-          }
-        } else {
-          if (threadIdx.x == 0) cur_ptr[win.res] = win.rot;
-        }
-        __syncthreads();
-        energy += win.delta_e;
-        if (energy < best_energy) {
-          best_energy = energy;
-          for (int k = threadIdx.x; k < n_res; k += K * 32) {
-            best_ptr[k] = cur_ptr[k];
-          }
-        }
-        advance = m + 1;
-      } else {
-        int const rem = steps - j;
-        advance = rem < K ? rem : K;
-      }
-
-      j += advance;
-      n_steps += advance;
-      parity ^= 1;
-
-      if (n_steps >= 10000) {
-        n_steps = 0;
-        if (use_res_e_round) {
-          energy = recompute_res_e2b_cta<ChunkSize, K>(
-              g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-        } else {
-          energy = total_energy_cta<ChunkSize, float, K>(
-              g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
-        }
-      }
-    }
-
-    temperature =
-        FunnelSchedule::cooling_factor * (temperature - lo_temp) + lo_temp;
-  }
+    PhiloxStream const& rng,
+    uint64_t counter,
+    int n_rotamers,
+    int pose_rotamer_offset) {
+  MoveProposal p{};
+  uint4 const r = rng.at(counter);
+  int const rot = u32_in_range(r.x, n_rotamers) + pose_rotamer_offset;
+  p.accept_rand = u32_to_uniform(r.z);
+  p.res = __ldg(g_ig.res_for_rot + rot);
+  p.first = meta.oneb_at(p.res);
+  p.n_choices = meta.nrot_at(p.res);
+  p.local_new_rot = u32_in_range(r.y, p.n_choices);
+  p.e1b_new = __ldg(g_ig.energy1b + p.first + p.local_new_rot);
+  p.row_begin = meta.row_begin(p.res);
+  p.row_end = meta.row_end(p.res);
+  return p;
 }
 
-template <
-    int ChunkSize,
-    bool Full,
-    int K,
-    bool UseResE,
-    typename Energy2bT,
-    typename Meta>
-__device__ void run_quench_phase_spec(
+template <bool Full, typename Energy2bT, typename Meta>
+__device__ __forceinline__ MoveProposal sample_quench_proposal(
     AnnealerGraphView<Energy2bT> const& g_ig,
-    int pose,
-    int n_res,
-    int n_rotamers,
+    Meta const meta,
+    int step_idx,
+    int steps,
     int pose_rotamer_offset,
     int32_t const* __restrict__ lite_rotamers_pose,
-    int lite_count,
-    uint4 quench_keys,
+    uint4 quench_keys) {
+  MoveProposal p{};
+  uint32_t const perm = feistel_permute(
+      static_cast<uint32_t>(step_idx),
+      static_cast<uint32_t>(steps),
+      quench_keys);
+  int const rot = Full ? (pose_rotamer_offset + static_cast<int>(perm))
+                       : __ldg(lite_rotamers_pose + perm);
+  p.res = __ldg(g_ig.res_for_rot + rot);
+  p.first = meta.oneb_at(p.res);
+  p.n_choices = meta.nrot_at(p.res);
+  p.local_new_rot = rot - p.first;
+  p.e1b_new = __ldg(g_ig.energy1b + rot);
+  p.row_begin = meta.row_begin(p.res);
+  p.row_end = meta.row_end(p.res);
+  return p;
+}
+
+template <int ChunkSize, bool Metropolis, typename Energy2bT, typename Meta>
+__device__ __forceinline__ void eval_spec_step(
+    AnnealerGraphView<Energy2bT> const& g_ig,
     cooperative_groups::thread_block_tile<32> g,
-    int warp_idx,
-    SpecStep s_step[2][K],
-    float* s_reduce,
-    int32_t* __restrict__ cur_ptr,
+    int32_t const* __restrict__ cur_ptr,
     Meta const meta,
-    double* __restrict__ cur_res_e2b) {
-  int32_t const chunk_size =
-      ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
+    MoveProposal p,
+    int32_t chunk_size,
+    bool use_res_e,
+    double const* __restrict__ cur_res_e2b,
+    float inv_temp,
+    SpecStep& out) {
   int const lane = g.thread_rank();
-  int const steps = Full ? n_rotamers : lite_count;
-  if (steps <= 0) return;
-
-  if constexpr (UseResE) {
-    recompute_res_e2b_cta<ChunkSize, K>(
-        g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
+  p.res = g.shfl(p.res, 0);
+  p.local_new_rot = g.shfl(p.local_new_rot, 0);
+  int const local_prev_rot = cur_ptr[p.res];
+  if (p.local_new_rot == local_prev_rot) {
+    if (lane == 0) out.accept = 0;
+    return;
   }
+  p.n_choices = g.shfl(p.n_choices, 0);
+  p.first = g.shfl(p.first, 0);
+  p.row_begin = g.shfl(p.row_begin, 0);
+  p.row_end = g.shfl(p.row_end, 0);
+  p.e1b_new = g.shfl(p.e1b_new, 0);
+  if constexpr (Metropolis) p.accept_rand = g.shfl(p.accept_rand, 0);
 
-  int parity = 0;
-  int j = 0;
-  while (j < steps) {
-    int const step_idx = j + warp_idx;
-    if (step_idx < steps) {
-      int res = 0, local_new_rot = 0, n_choices = 0, first = 0;
-      int32_t row_begin = 0, row_end = 0;
-      float e1b_new = 0.0f;
-      if (lane == 0) {
-        uint32_t const perm = feistel_permute(
-            static_cast<uint32_t>(step_idx),
-            static_cast<uint32_t>(steps),
-            quench_keys);
-        int const rot = Full ? (pose_rotamer_offset + static_cast<int>(perm))
-                             : __ldg(lite_rotamers_pose + perm);
-        res = __ldg(g_ig.res_for_rot + rot);
-        first = meta.oneb_at(res);
-        n_choices = meta.nrot_at(res);
-        local_new_rot = rot - first;
-        e1b_new = __ldg(g_ig.energy1b + rot);
-        row_begin = meta.row_begin(res);
-        row_end = meta.row_end(res);
-      }
-      res = g.shfl(res, 0);
-      local_new_rot = g.shfl(local_new_rot, 0);
-      int const local_prev_rot = cur_ptr[res];
-      if (local_new_rot == local_prev_rot) {
-        if (lane == 0) s_step[parity][warp_idx].accept = 0;
-      } else {
-        n_choices = g.shfl(n_choices, 0);
-        first = g.shfl(first, 0);
-        row_begin = g.shfl(row_begin, 0);
-        row_end = g.shfl(row_end, 0);
-        e1b_new = g.shfl(e1b_new, 0);
+  float e2b_new = 0.0f;
+  float const total_delta_e = evaluate_proposed_move<ChunkSize, false>(
+      g_ig,
+      g,
+      cur_ptr,
+      meta,
+      p.res,
+      local_prev_rot,
+      p.local_new_rot,
+      p.n_choices,
+      p.first,
+      p.row_begin,
+      p.row_end,
+      p.e1b_new,
+      chunk_size,
+      use_res_e,
+      cur_res_e2b,
+      e2b_new);
+  if (lane == 0) {
+    bool const acc = Metropolis
+                         ? (total_delta_e < 0.0f
+                            || p.accept_rand < __expf(total_delta_e * inv_temp))
+                         : (total_delta_e < 0.0f);
+    out = {total_delta_e, e2b_new, p.res, p.local_new_rot, acc ? 1 : 0, 0};
+  }
+}
 
-        auto const proposed =
-            ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
-        float const e1b_delta =
-            (lane == 0)
-                ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
-                : 0.0f;
-        float total_delta_e = 0.0f;
-        float e2b_new = 0.0f;
-        if constexpr (UseResE) {
-          e2b_new = evaluate_move_new_e2b<ChunkSize>(
-              g_ig, g, cur_ptr, meta, row_begin, row_end, proposed, chunk_size);
-          if (lane == 0) {
-            total_delta_e =
-                e1b_delta + (e2b_new - static_cast<float>(cur_res_e2b[res]));
-          }
-        } else {
-          auto const previous =
-              ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
-          total_delta_e = evaluate_move_delta<ChunkSize>(
-              g_ig,
-              g,
-              cur_ptr,
-              meta,
-              row_begin,
-              row_end,
-              proposed,
-              previous,
-              chunk_size,
-              e1b_delta);
-        }
-        if (lane == 0) {
-          s_step[parity][warp_idx] = {
-              total_delta_e,
-              e2b_new,
-              res,
-              local_new_rot,
-              total_delta_e < 0.0f ? 1 : 0,
-              0};
-        }
-      }
-    } else if (lane == 0) {
-      s_step[parity][warp_idx].accept = 0;
-    }
-
-    __syncthreads();
-
-    uint32_t accept_mask = 0u;
+template <int K>
+__device__ __forceinline__ uint32_t spec_accept_mask(SpecStep const* steps) {
+  uint32_t mask = 0u;
 #pragma unroll
-    for (int w = 0; w < K; ++w) {
-      if (s_step[parity][w].accept) accept_mask |= (1u << w);
-    }
-
-    if (accept_mask != 0u) {
-      int const m = __ffs(accept_mask) - 1;
-      SpecStep const win = s_step[parity][m];
-      if constexpr (UseResE) {
-        int const prev_rot = cur_ptr[win.res];
-        update_neighbors_e2b<ChunkSize, K * 32>(
-            g_ig,
-            win.res,
-            prev_rot,
-            win.rot,
-            threadIdx.x,
-            chunk_size,
-            cur_ptr,
-            meta,
-            cur_res_e2b);
-        __syncthreads();
-        if (threadIdx.x == 0) {
-          cur_ptr[win.res] = win.rot;
-          cur_res_e2b[win.res] = static_cast<double>(win.e2b_new);
-        }
-      } else {
-        if (threadIdx.x == 0) cur_ptr[win.res] = win.rot;
-      }
-      __syncthreads();
-      j += m + 1;
-    } else {
-      j += K;
-    }
-    parity ^= 1;
+  for (int w = 0; w < K; ++w) {
+    if (steps[w].accept) mask |= (1u << w);
   }
+  return mask;
 }
 
 template <
     int ChunkSize,
     bool High,
+    int SpecK,
     bool UseResE,
     typename Energy2bT,
     typename Meta>
 __device__ void run_cooling_phase(
     AnnealerGraphView<Energy2bT> const& g_ig,
-    int pose,
     int n_res,
     int n_rotamers,
     int pose_rotamer_offset,
     PhiloxStream const& rng,
     uint64_t rng_base,
     cooperative_groups::thread_block_tile<32> g,
+    int warp_idx,
+    SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
+    float* s_reduce,
     int32_t* __restrict__ cur_ptr,
     int32_t* __restrict__ best_ptr,
     Meta const meta,
     double* __restrict__ cur_res_e2b) {
   using S = FunnelSchedule;
+  constexpr bool is_spec = (SpecK > 0);
   constexpr int rounds = High ? S::outer_hitemp : S::outer_lotemp;
   constexpr float lo_temp = High ? S::low_temp_initial : S::low_temp_later;
   float temperature = High ? S::high_temp_initial : S::high_temp_later;
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
   int const tid_lane = g.thread_rank();
-
-  float best_energy = 0.0f;
-  int const res_e_start_round = High ? ((n_rotamers > 64 * n_res) ? 0 : 4) : 0;
-  if constexpr (UseResE) {
-    if (res_e_start_round == 0) {
-      best_energy = recompute_res_e2b_warp<ChunkSize>(
-          g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
+  auto recompute_energy = [&](bool use_res_e) {
+    if constexpr (is_spec) {
+      if (use_res_e) {
+        return recompute_res_e2b_cta<ChunkSize, SpecK>(
+            g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
+      }
+      return total_energy_cta<ChunkSize, float, SpecK>(
+          g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
     } else {
-      best_energy = total_energy_parallel<ChunkSize, float>(
+      if (use_res_e) {
+        return recompute_res_e2b_warp<ChunkSize>(
+            g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
+      }
+      return total_energy_parallel<ChunkSize, float>(
           g_ig, n_res, g, cur_ptr, meta);
     }
-  } else {
-    best_energy =
-        total_energy_parallel<ChunkSize, float>(g_ig, n_res, g, cur_ptr, meta);
-  }
+  };
+
+  int const res_e_start_round = High ? ((n_rotamers > 64 * n_res) ? 0 : 4) : 0;
+  float best_energy = recompute_energy(UseResE && res_e_start_round == 0);
   float energy = best_energy;
   int n_steps = 0;
   int const steps =
       int(n_rotamers * (High ? S::inner_mult_hitemp : S::inner_mult_lotemp));
+  int parity = 0;
 
   for (int i = 0; i < rounds; ++i) {
     bool const use_res_e_round = UseResE && (i >= res_e_start_round);
     if constexpr (UseResE && High) {
       if (res_e_start_round > 0 && i == res_e_start_round) {
-        energy = recompute_res_e2b_warp<ChunkSize>(
-            g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
+        energy = recompute_energy(true);
         n_steps = 0;
       }
     }
     float const inv_temp = -1.0f / temperature;
     uint64_t const round_base =
         rng_base + static_cast<uint64_t>(i) * static_cast<uint64_t>(steps);
-    int target = 0, choice = 0;
-    int32_t begin = 0, end = 0;
-    int offset = 0, count = 0;
-    float draw = 0.0f;
-    float e1b_new_batch = 0.0f;
 
-    for (int j = 0; j < steps; ++j) {
-      int const lane = j & 31;
-      if (!lane) {
-        uint4 const r =
-            rng.at(round_base + static_cast<uint64_t>(j + tid_lane));
-        int const rot = u32_in_range(r.x, n_rotamers) + pose_rotamer_offset;
-        draw = u32_to_uniform(r.z);
-        target = __ldg(g_ig.res_for_rot + rot);
-        offset = meta.oneb_at(target);
-        count = meta.nrot_at(target);
-        choice = u32_in_range(r.y, count);
-        e1b_new_batch = __ldg(g_ig.energy1b + offset + choice);
-        begin = meta.row_begin(target);
-        end = meta.row_end(target);
+    if constexpr (is_spec) {
+      int j = 0;
+      while (j < steps) {
+        int const step_idx = j + warp_idx;
+        if (step_idx < steps) {
+          MoveProposal p{};
+          if (tid_lane == 0) {
+            p = sample_cooling_proposal(
+                g_ig,
+                meta,
+                rng,
+                round_base + static_cast<uint64_t>(step_idx),
+                n_rotamers,
+                pose_rotamer_offset);
+          }
+          eval_spec_step<ChunkSize, true>(
+              g_ig,
+              g,
+              cur_ptr,
+              meta,
+              p,
+              chunk_size,
+              use_res_e_round,
+              cur_res_e2b,
+              inv_temp,
+              s_step[parity][warp_idx]);
+        } else if (tid_lane == 0) {
+          s_step[parity][warp_idx].accept = 0;
+        }
+
+        __syncthreads();
+
+        uint32_t const accept_mask = spec_accept_mask<SpecK>(s_step[parity]);
+        int advance = 0;
+        if (accept_mask != 0u) {
+          int const m = __ffs(accept_mask) - 1;
+          SpecStep const win = s_step[parity][m];
+          commit_accepted_move<ChunkSize, SpecK * 32>(
+              g_ig,
+              win.res,
+              cur_ptr[win.res],
+              win.rot,
+              win.e2b_new,
+              threadIdx.x,
+              chunk_size,
+              use_res_e_round,
+              cur_ptr,
+              meta,
+              cur_res_e2b,
+              []() { __syncthreads(); });
+          energy += win.delta_e;
+          if (energy < best_energy) {
+            best_energy = energy;
+            for (int k = threadIdx.x; k < n_res; k += SpecK * 32) {
+              best_ptr[k] = cur_ptr[k];
+            }
+          }
+          advance = m + 1;
+        } else {
+          int const rem = steps - j;
+          advance = rem < SpecK ? rem : SpecK;
+        }
+
+        j += advance;
+        n_steps += advance;
+        parity ^= 1;
+        if (n_steps >= 10000) {
+          n_steps = 0;
+          energy = recompute_energy(use_res_e_round);
+        }
       }
+    } else {
+      MoveProposal batch{};
+      for (int j = 0; j < steps; ++j) {
+        int const lane = j & 31;
+        if (!lane) {
+          batch = sample_cooling_proposal(
+              g_ig,
+              meta,
+              rng,
+              round_base + static_cast<uint64_t>(j + tid_lane),
+              n_rotamers,
+              pose_rotamer_offset);
+        }
+        int const res = g.shfl(batch.res, lane);
+        int const local_new_rot = g.shfl(batch.local_new_rot, lane);
+        int const local_prev_rot = cur_ptr[res];
+        if (local_new_rot == local_prev_rot) continue;
 
-      int const res = g.shfl(target, lane);
-      int const local_new_rot = g.shfl(choice, lane);
-      int const local_prev_rot = cur_ptr[res];
-      if (local_new_rot == local_prev_rot) continue;
-
-      int const n_choices = g.shfl(count, lane);
-      auto const proposed =
-          ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
-      int const first = g.shfl(offset, lane);
-      float const e1b_new = g.shfl(e1b_new_batch, lane);
-      float const e1b_delta =
-          (tid_lane == 0)
-              ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
-              : 0.0f;
-
-      int32_t const row_begin = g.shfl(begin, lane);
-      int32_t const row_end = g.shfl(end, lane);
-      float total_delta_e = 0.0f;
-      float e2b_new = 0.0f;
-      if (use_res_e_round) {
-        e2b_new = evaluate_move_new_e2b<ChunkSize>(
-            g_ig, g, cur_ptr, meta, row_begin, row_end, proposed, chunk_size);
-        total_delta_e = g.shfl(
-            e1b_delta + (e2b_new - static_cast<float>(cur_res_e2b[res])), 0);
-      } else {
-        auto const previous =
-            ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
-        total_delta_e = evaluate_move_delta<ChunkSize>(
+        float e2b_new = 0.0f;
+        float const total_delta_e = evaluate_proposed_move<ChunkSize, true>(
             g_ig,
             g,
             cur_ptr,
             meta,
-            row_begin,
-            row_end,
-            proposed,
-            previous,
+            res,
+            local_prev_rot,
+            local_new_rot,
+            g.shfl(batch.n_choices, lane),
+            g.shfl(batch.first, lane),
+            g.shfl(batch.row_begin, lane),
+            g.shfl(batch.row_end, lane),
+            g.shfl(batch.e1b_new, lane),
             chunk_size,
-            e1b_delta);
-      }
+            use_res_e_round,
+            cur_res_e2b,
+            e2b_new);
 
-      float const accept_rand = g.shfl(draw, lane);
-      bool const accept = total_delta_e < 0.0f
-                          || accept_rand < __expf(total_delta_e * inv_temp);
-      if (accept) {
-        if (use_res_e_round) {
-          update_neighbors_e2b<ChunkSize, 32>(
+        float const accept_rand = g.shfl(batch.accept_rand, lane);
+        if (total_delta_e < 0.0f
+            || accept_rand < __expf(total_delta_e * inv_temp)) {
+          commit_accepted_move<ChunkSize, 32>(
               g_ig,
               res,
               local_prev_rot,
               local_new_rot,
+              e2b_new,
               tid_lane,
               chunk_size,
+              use_res_e_round,
               cur_ptr,
               meta,
-              cur_res_e2b);
-          g.sync();
-          if (tid_lane == 0) {
-            cur_ptr[res] = local_new_rot;
-            cur_res_e2b[res] = static_cast<double>(e2b_new);
+              cur_res_e2b,
+              [&]() { g.sync(); });
+          energy += total_delta_e;
+          if (energy < best_energy) {
+            best_energy = energy;
+            for (int k = tid_lane; k < n_res; k += 32) best_ptr[k] = cur_ptr[k];
           }
-        } else {
-          if (tid_lane == 0) cur_ptr[res] = local_new_rot;
         }
-        g.sync();
-        energy += total_delta_e;
-        if (energy < best_energy) {
-          best_energy = energy;
-          for (int k = tid_lane; k < n_res; k += 32) best_ptr[k] = cur_ptr[k];
-        }
-      }
-
-      if (++n_steps >= 10000) {
-        n_steps = 0;
-        if (use_res_e_round) {
-          energy = recompute_res_e2b_warp<ChunkSize>(
-              g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
-        } else {
-          energy = total_energy_parallel<ChunkSize, float>(
-              g_ig, n_res, g, cur_ptr, meta);
+        if (++n_steps >= 10000) {
+          n_steps = 0;
+          energy = recompute_energy(use_res_e_round);
         }
       }
     }
@@ -1416,12 +1310,12 @@ __device__ void run_cooling_phase(
 template <
     int ChunkSize,
     bool Full,
+    int SpecK,
     bool UseResE,
     typename Energy2bT,
     typename Meta>
 __device__ void run_quench_phase(
     AnnealerGraphView<Energy2bT> const& g_ig,
-    int pose,
     int n_res,
     int n_rotamers,
     int pose_rotamer_offset,
@@ -1429,9 +1323,13 @@ __device__ void run_quench_phase(
     int lite_count,
     uint4 quench_keys,
     cooperative_groups::thread_block_tile<32> g,
+    int warp_idx,
+    SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
+    float* s_reduce,
     int32_t* __restrict__ cur_ptr,
     Meta const meta,
     double* __restrict__ cur_res_e2b) {
+  constexpr bool is_spec = (SpecK > 0);
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
   int const tid_lane = g.thread_rank();
@@ -1439,95 +1337,126 @@ __device__ void run_quench_phase(
   if (steps <= 0) return;
 
   if constexpr (UseResE) {
-    recompute_res_e2b_warp<ChunkSize>(
-        g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
+    if constexpr (is_spec) {
+      recompute_res_e2b_cta<ChunkSize, SpecK>(
+          g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
+    } else {
+      recompute_res_e2b_warp<ChunkSize>(
+          g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
+    }
   }
 
-  int target = 0, choice = 0;
-  int32_t begin = 0, end = 0;
-  int offset = 0, count = 0;
-  float e1b_new_batch = 0.0f;
+  if constexpr (is_spec) {
+    int parity = 0;
+    int j = 0;
+    while (j < steps) {
+      int const step_idx = j + warp_idx;
+      if (step_idx < steps) {
+        MoveProposal p{};
+        if (tid_lane == 0) {
+          p = sample_quench_proposal<Full>(
+              g_ig,
+              meta,
+              step_idx,
+              steps,
+              pose_rotamer_offset,
+              lite_rotamers_pose,
+              quench_keys);
+        }
+        eval_spec_step<ChunkSize, false>(
+            g_ig,
+            g,
+            cur_ptr,
+            meta,
+            p,
+            chunk_size,
+            UseResE,
+            cur_res_e2b,
+            0.0f,
+            s_step[parity][warp_idx]);
+      } else if (tid_lane == 0) {
+        s_step[parity][warp_idx].accept = 0;
+      }
 
-  for (int j = 0; j < steps; ++j) {
-    int const lane = j & 31;
-    if (!lane) {
-      int const k = j + tid_lane;
-      uint32_t const perm = feistel_permute(
-          static_cast<uint32_t>(k < steps ? k : j),
-          static_cast<uint32_t>(steps),
-          quench_keys);
-      int const rot = Full ? (pose_rotamer_offset + static_cast<int>(perm))
-                           : __ldg(lite_rotamers_pose + perm);
-      target = __ldg(g_ig.res_for_rot + rot);
-      offset = meta.oneb_at(target);
-      count = meta.nrot_at(target);
-      choice = rot - offset;
-      e1b_new_batch = __ldg(g_ig.energy1b + rot);
-      begin = meta.row_begin(target);
-      end = meta.row_end(target);
+      __syncthreads();
+
+      uint32_t const accept_mask = spec_accept_mask<SpecK>(s_step[parity]);
+      if (accept_mask != 0u) {
+        int const m = __ffs(accept_mask) - 1;
+        SpecStep const win = s_step[parity][m];
+        commit_accepted_move<ChunkSize, SpecK * 32>(
+            g_ig,
+            win.res,
+            cur_ptr[win.res],
+            win.rot,
+            win.e2b_new,
+            threadIdx.x,
+            chunk_size,
+            UseResE,
+            cur_ptr,
+            meta,
+            cur_res_e2b,
+            []() { __syncthreads(); });
+        j += m + 1;
+      } else {
+        j += SpecK;
+      }
+      parity ^= 1;
     }
+  } else {
+    MoveProposal batch{};
+    for (int j = 0; j < steps; ++j) {
+      int const lane = j & 31;
+      if (!lane) {
+        int const k = j + tid_lane;
+        batch = sample_quench_proposal<Full>(
+            g_ig,
+            meta,
+            (k < steps ? k : j),
+            steps,
+            pose_rotamer_offset,
+            lite_rotamers_pose,
+            quench_keys);
+      }
+      int const res = g.shfl(batch.res, lane);
+      int const local_new_rot = g.shfl(batch.local_new_rot, lane);
+      int const local_prev_rot = cur_ptr[res];
+      if (local_new_rot == local_prev_rot) continue;
 
-    int const res = g.shfl(target, lane);
-    int const local_new_rot = g.shfl(choice, lane);
-    int const local_prev_rot = cur_ptr[res];
-    if (local_new_rot == local_prev_rot) continue;
-
-    int const n_choices = g.shfl(count, lane);
-    auto const proposed =
-        ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
-    int const first = g.shfl(offset, lane);
-    float const e1b_new = g.shfl(e1b_new_batch, lane);
-    float const e1b_delta =
-        (tid_lane == 0)
-            ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
-            : 0.0f;
-
-    int32_t const row_begin = g.shfl(begin, lane);
-    int32_t const row_end = g.shfl(end, lane);
-    float total_delta_e = 0.0f;
-    float e2b_new = 0.0f;
-    if constexpr (UseResE) {
-      e2b_new = evaluate_move_new_e2b<ChunkSize>(
-          g_ig, g, cur_ptr, meta, row_begin, row_end, proposed, chunk_size);
-      total_delta_e = g.shfl(
-          e1b_delta + (e2b_new - static_cast<float>(cur_res_e2b[res])), 0);
-    } else {
-      auto const previous =
-          ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
-      total_delta_e = evaluate_move_delta<ChunkSize>(
+      float e2b_new = 0.0f;
+      float const total_delta_e = evaluate_proposed_move<ChunkSize, true>(
           g_ig,
           g,
           cur_ptr,
           meta,
-          row_begin,
-          row_end,
-          proposed,
-          previous,
+          res,
+          local_prev_rot,
+          local_new_rot,
+          g.shfl(batch.n_choices, lane),
+          g.shfl(batch.first, lane),
+          g.shfl(batch.row_begin, lane),
+          g.shfl(batch.row_end, lane),
+          g.shfl(batch.e1b_new, lane),
           chunk_size,
-          e1b_delta);
-    }
+          UseResE,
+          cur_res_e2b,
+          e2b_new);
 
-    if (total_delta_e < 0.0f) {
-      if constexpr (UseResE) {
-        update_neighbors_e2b<ChunkSize, 32>(
+      if (total_delta_e < 0.0f) {
+        commit_accepted_move<ChunkSize, 32>(
             g_ig,
             res,
             local_prev_rot,
             local_new_rot,
+            e2b_new,
             tid_lane,
             chunk_size,
+            UseResE,
             cur_ptr,
             meta,
-            cur_res_e2b);
-        g.sync();
-        if (tid_lane == 0) {
-          cur_ptr[res] = local_new_rot;
-          cur_res_e2b[res] = static_cast<double>(e2b_new);
-        }
-      } else {
-        if (tid_lane == 0) cur_ptr[res] = local_new_rot;
+            cur_res_e2b,
+            [&]() { g.sync(); });
       }
-      g.sync();
     }
   }
 }
@@ -1544,18 +1473,6 @@ struct AnnealerSharedCache<Warps, 0> {
   double dummy_e[1];
 };
 
-template <int CacheSize>
-struct SingleTrajSharedCache {
-  int32_t current[CacheSize];
-  double res_e2b[CacheSize];
-};
-
-template <>
-struct SingleTrajSharedCache<0> {
-  int32_t dummy[1];
-  double dummy_e[1];
-};
-
 }  // namespace annealer_detail
 
 constexpr int short_cache = 256;
@@ -1567,154 +1484,111 @@ template <AnnealPhase Phase>
 using PhaseScore =
     std::conditional_t<Phase == AnnealPhase::full, double, float>;
 
-// Speculative K-warp-per-trajectory kernel: all K warps evaluate consecutive
-// proposals j, j+1, ..., j+K-1 simultaneously against a single shared cur_ptr
-// + cur_res_e2b cache and commit up to the first accepted proposal.
+template <AnnealPhase Phase>
+struct AnnealerTrajectoryArgs {
+  uint64_t const* __restrict__ seeds;
+  int32_t* __restrict__ high_survivors;
+  int32_t* __restrict__ low_survivors;
+  int32_t* __restrict__ scratch;
+  int32_t const* __restrict__ prev_sorted_traj;
+  int32_t const* __restrict__ lite_rotamers;
+  int32_t const* __restrict__ lite_counts;
+  int64_t lite_stride;
+  int high_traj;
+  int low_traj;
+  PhaseScore<Phase>* __restrict__ scores;
+  int32_t* __restrict__ sorted_trajectories;
+  int trajectories;
+  bool independent_pose_seeds;
+};
+
+namespace annealer_detail {
+
 template <
     int ChunkSize,
     AnnealPhase Phase,
     int CacheSize,
-    int K,
-    typename Energy2bT = float>
-__global__
-__launch_bounds__(K * 32, (K == 8 ? 4 : 8)) void k_anneal_trajectory_spec(
-    annealer_detail::AnnealerGraphView<Energy2bT> g_ig,
-    uint64_t const* __restrict__ seeds,
-    int32_t* __restrict__ high_survivors,
-    int32_t* __restrict__ low_survivors,
-    int32_t* __restrict__ scratch,
-    int32_t const* __restrict__ prev_sorted_traj,
-    int32_t const* __restrict__ lite_rotamers,
-    int32_t const* __restrict__ lite_counts,
-    int64_t lite_stride,
-    int high_traj,
-    int low_traj,
-    PhaseScore<Phase>* __restrict__ scores,
-    int32_t* __restrict__ sorted_trajectories,
-    int trajectories,
-    bool independent_pose_seeds) {
-  using S = FunnelSchedule;
+    int SpecK,
+    typename Energy2bT,
+    typename Meta>
+__device__ __forceinline__ void execute_anneal_trajectory(
+    AnnealerGraphView<Energy2bT> const& g_ig,
+    AnnealerTrajectoryArgs<Phase> const& args,
+    int pose,
+    int traj,
+    int traj_global,
+    int n_res,
+    int n_rotamers,
+    int rank,
+    int warp_idx,
+    cooperative_groups::thread_block_tile<32> g,
+    int32_t const* __restrict__ nrot_ptr,
+    Meta const meta,
+    int32_t* smem_cur,
+    double* smem_res_e2b,
+    SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
+    PhaseScore<Phase>* s_reduce,
+    float* s_reduce_f) {
   constexpr bool high = Phase == AnnealPhase::high;
   constexpr bool low = Phase == AnnealPhase::low;
   constexpr bool full = Phase == AnnealPhase::full;
   constexpr bool use_res_e = (CacheSize > 0);
+  constexpr bool is_spec = (SpecK > 0);
+  constexpr int stride = is_spec ? (SpecK * 32) : 32;
   using Sum = PhaseScore<Phase>;
-
-  // Preload per-residue read-only metadata into smem only for short poses:
-  // at long_cache it would cost 24 KB/CTA and halve occupancy.
-  constexpr bool smem_meta = CacheSize > 0 && CacheSize <= short_cache;
-  using Meta = std::conditional_t<
-      smem_meta,
-      annealer_detail::SharedResMeta,
-      annealer_detail::GlobalResMeta>;
-  __shared__ annealer_detail::SingleTrajSharedCache<CacheSize> smem;
-  __shared__ annealer_detail::ResMetaCache<smem_meta ? CacheSize : 0> s_meta;
-  __shared__ annealer_detail::SpecStep s_step[2][K];
-  __shared__ Sum s_reduce[K];
-  __shared__ float s_reduce_f[K];
-
-  int const traj_global = blockIdx.x;
-  int const pose = traj_global / trajectories;
-  int const traj = traj_global % trajectories;
-
-  cooperative_groups::thread_block_tile<32> g =
-      cooperative_groups::tiled_partition<32>(
-          cooperative_groups::this_thread_block());
-  int const warp_idx = threadIdx.x >> 5;
-  int const n_res = g_ig.pose_n_res[pose];
-  int const n_rotamers = g_ig.pose_n_rotamers[pose];
-  if (threadIdx.x == 0) {
-    sorted_trajectories[pose * trajectories + traj] = traj;
-  }
-  if (n_res <= 0 || n_rotamers <= 0) {
-    if (threadIdx.x == 0) scores[pose * trajectories + traj] = 0;
-    return;
-  }
+  auto sync = [&]() {
+    if constexpr (is_spec) {
+      __syncthreads();
+    } else {
+      g.sync();
+    }
+  };
 
   int const max_n_res = g_ig.max_n_res;
   int const pose_rotamer_offset = g_ig.pose_rotamer_offset[pose];
-  int32_t const* __restrict__ nrot_ptr =
-      g_ig.n_rotamers_for_res + pose * max_n_res;
-
   int32_t* global_high =
-      high_survivors + (int64_t(pose) * high_traj + traj) * max_n_res;
+      args.high_survivors + (int64_t(pose) * args.high_traj + traj) * max_n_res;
   int32_t* global_low =
-      low_survivors + (int64_t(pose) * low_traj + traj) * max_n_res;
+      args.low_survivors + (int64_t(pose) * args.low_traj + traj) * max_n_res;
   int32_t* global_scratch =
-      scratch + (int64_t(pose) * low_traj + traj) * max_n_res;
+      args.scratch + (int64_t(pose) * args.low_traj + traj) * max_n_res;
 
-  int32_t* cur_ptr = nullptr;
+  int32_t* cur_ptr =
+      (CacheSize > 0) ? smem_cur : (low ? global_low : global_scratch);
   int32_t* best_ptr = high ? global_high : global_scratch;
-  double* cur_res_e2b = nullptr;
-
-  if constexpr (CacheSize > 0) {
-    cur_ptr = smem.current;
-    cur_res_e2b = smem.res_e2b;
-  } else {
-    cur_ptr = low ? global_low : global_scratch;
-  }
-
-  annealer_detail::GlobalResMeta const gmeta =
-      annealer_detail::global_res_meta(g_ig, pose, nrot_ptr);
-  Meta meta;
-  if constexpr (smem_meta) {
-    // Published by the __syncthreads() after the cur_ptr fill below.
-    for (int k = threadIdx.x; k <= n_res; k += K * 32) {
-      if (k < n_res) {
-        s_meta.oneb[k] = gmeta.oneb_at(k);
-        s_meta.nrot[k] = gmeta.nrot_at(k);
-      }
-      s_meta.row_offsets[k] = gmeta.row_begin(k);
-    }
-    meta = {s_meta.oneb, s_meta.nrot, s_meta.row_offsets};
-  } else {
-    meta = gmeta;
-  }
+  double* cur_res_e2b = (CacheSize > 0) ? smem_res_e2b : nullptr;
 
   uint64_t const seed =
-      seeds[int(Phase) + (independent_pose_seeds ? 3 * pose : 0)];
-  uint32_t const sequence =
-      static_cast<uint32_t>((independent_pose_seeds ? traj : traj_global) * 32);
+      args.seeds[int(Phase) + (args.independent_pose_seeds ? 3 * pose : 0)];
+  uint32_t const sequence = static_cast<uint32_t>(
+      (args.independent_pose_seeds ? traj : traj_global) * 32);
 
-  if constexpr (high) {
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      int const c = __ldg(nrot_ptr + k);
-      annealer_detail::PhiloxStream init_rng;
-      init_rng.init(seed, sequence + static_cast<uint32_t>(k & 31), 0u);
-      uint4 const r = init_rng.at(static_cast<uint64_t>(k >> 5));
-      int const rot = (c > 0) ? annealer_detail::u32_in_range(r.x, c) : 0;
-      cur_ptr[k] = rot;
-      best_ptr[k] = rot;
-    }
-  } else if constexpr (low) {
-    int const source =
-        prev_sorted_traj[pose * high_traj + traj / S::lotemp_expansions];
-    int32_t const* src =
-        high_survivors + (int64_t(pose) * high_traj + source) * max_n_res;
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      int const rot = src[k];
-      cur_ptr[k] = rot;
-      best_ptr[k] = rot;
-    }
-  } else {
-    int const source = prev_sorted_traj[pose * low_traj + traj];
-    int32_t const* src =
-        low_survivors + (int64_t(pose) * low_traj + source) * max_n_res;
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      cur_ptr[k] = src[k];
-    }
-  }
-  __syncthreads();
+  init_trajectory_rotamers<high, low, stride>(
+      pose,
+      traj,
+      n_res,
+      max_n_res,
+      args.high_traj,
+      args.low_traj,
+      rank,
+      seed,
+      sequence,
+      nrot_ptr,
+      args.high_survivors,
+      args.low_survivors,
+      args.prev_sorted_traj,
+      cur_ptr,
+      best_ptr);
+  sync();
 
   uint64_t const initial =
       high ? static_cast<uint64_t>((n_res - 1) / 32 + 1) : 0ull;
-  annealer_detail::PhiloxStream prop_rng;
+  PhiloxStream prop_rng;
   prop_rng.init(seed, sequence, 0ull);
 
   if constexpr (!full) {
-    annealer_detail::run_cooling_phase_spec<ChunkSize, high, K, use_res_e>(
+    run_cooling_phase<ChunkSize, high, SpecK, use_res_e>(
         g_ig,
-        pose,
         n_res,
         n_rotamers,
         pose_rotamer_offset,
@@ -1728,23 +1602,18 @@ __launch_bounds__(K * 32, (K == 8 ? 4 : 8)) void k_anneal_trajectory_spec(
         best_ptr,
         meta,
         cur_res_e2b);
-
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      cur_ptr[k] = best_ptr[k];
-    }
-    __syncthreads();
+    for (int k = rank; k < n_res; k += stride) cur_ptr[k] = best_ptr[k];
+    sync();
   }
 
-  annealer_detail::PhiloxStream quench_rng;
+  PhiloxStream quench_rng;
   quench_rng.init(seed ^ 0x9e3779b97f4a7c15ull, sequence, 0ull);
   uint4 const quench_keys = quench_rng.at(0ull);
-
   int32_t const* lite_pose =
-      full ? nullptr : (lite_rotamers + int64_t(pose) * lite_stride);
-  int const lite_count = full ? 0 : lite_counts[pose];
-  annealer_detail::run_quench_phase_spec<ChunkSize, full, K, use_res_e>(
+      full ? nullptr : (args.lite_rotamers + int64_t(pose) * args.lite_stride);
+  int const lite_count = full ? 0 : args.lite_counts[pose];
+  run_quench_phase<ChunkSize, full, SpecK, use_res_e>(
       g_ig,
-      pose,
       n_res,
       n_rotamers,
       pose_rotamer_offset,
@@ -1759,19 +1628,109 @@ __launch_bounds__(K * 32, (K == 8 ? 4 : 8)) void k_anneal_trajectory_spec(
       meta,
       cur_res_e2b);
 
-  if constexpr (low && CacheSize > 0) {
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      global_low[k] = cur_ptr[k];
+  writeback_survivors<low, full, CacheSize, stride>(
+      n_res, rank, cur_ptr, global_low, global_scratch);
+
+  Sum const score = [&]() {
+    if constexpr (is_spec) {
+      return total_energy_cta<ChunkSize, Sum, SpecK>(
+          g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
+    } else {
+      return total_energy_parallel<ChunkSize, Sum>(
+          g_ig, n_res, g, cur_ptr, meta);
     }
-  } else if constexpr (full && CacheSize > 0) {
-    for (int k = threadIdx.x; k < n_res; k += K * 32) {
-      global_scratch[k] = cur_ptr[k];
-    }
+  }();
+  if (rank == 0) args.scores[pose * args.trajectories + traj] = score;
+}
+
+}  // namespace annealer_detail
+
+// Speculative K-warp-per-trajectory kernel: all K warps evaluate consecutive
+// proposals j, j+1, ..., j+K-1 simultaneously against a single shared cur_ptr
+// + cur_res_e2b cache and commit up to the first accepted proposal.
+template <
+    int ChunkSize,
+    AnnealPhase Phase,
+    int CacheSize,
+    int K,
+    typename Energy2bT = float>
+__global__
+__launch_bounds__(K * 32, (K == 8 ? 4 : 8)) void k_anneal_trajectory_spec(
+    annealer_detail::AnnealerGraphView<Energy2bT> g_ig,
+    AnnealerTrajectoryArgs<Phase> args) {
+  using Sum = PhaseScore<Phase>;
+  // Preload per-residue read-only metadata into smem only for short poses:
+  // at long_cache it would cost 24 KB/CTA and halve occupancy.
+  constexpr bool smem_meta = CacheSize > 0 && CacheSize <= short_cache;
+  using Meta = std::conditional_t<
+      smem_meta,
+      annealer_detail::SharedResMeta,
+      annealer_detail::GlobalResMeta>;
+  __shared__ annealer_detail::AnnealerSharedCache<1, CacheSize> smem;
+  __shared__ annealer_detail::ResMetaCache<smem_meta ? CacheSize : 0> s_meta;
+  __shared__ annealer_detail::SpecStep s_step[2][K];
+  __shared__ Sum s_reduce[K];
+  __shared__ float s_reduce_f[K];
+
+  int const traj_global = blockIdx.x;
+  int const pose = traj_global / args.trajectories;
+  int const traj = traj_global % args.trajectories;
+  cooperative_groups::thread_block_tile<32> g =
+      cooperative_groups::tiled_partition<32>(
+          cooperative_groups::this_thread_block());
+  int const n_res = g_ig.pose_n_res[pose];
+  int const n_rotamers = g_ig.pose_n_rotamers[pose];
+  if (threadIdx.x == 0) {
+    args.sorted_trajectories[pose * args.trajectories + traj] = traj;
+  }
+  if (n_res <= 0 || n_rotamers <= 0) {
+    if (threadIdx.x == 0) args.scores[pose * args.trajectories + traj] = 0;
+    return;
   }
 
-  Sum const score = annealer_detail::total_energy_cta<ChunkSize, Sum, K>(
-      g_ig, n_res, g, warp_idx, s_reduce, cur_ptr, meta);
-  if (threadIdx.x == 0) scores[pose * trajectories + traj] = score;
+  int32_t const* __restrict__ nrot_ptr =
+      g_ig.n_rotamers_for_res + pose * g_ig.max_n_res;
+  annealer_detail::GlobalResMeta const gmeta =
+      annealer_detail::global_res_meta(g_ig, pose, nrot_ptr);
+  Meta meta;
+  if constexpr (smem_meta) {
+    // Published by the __syncthreads() after init_trajectory_rotamers below.
+    for (int k = threadIdx.x; k <= n_res; k += K * 32) {
+      if (k < n_res) {
+        s_meta.oneb[k] = gmeta.oneb_at(k);
+        s_meta.nrot[k] = gmeta.nrot_at(k);
+      }
+      s_meta.row_offsets[k] = gmeta.row_begin(k);
+    }
+    meta = {s_meta.oneb, s_meta.nrot, s_meta.row_offsets};
+  } else {
+    meta = gmeta;
+  }
+
+  int32_t* smem_cur = nullptr;
+  double* smem_res_e2b = nullptr;
+  if constexpr (CacheSize > 0) {
+    smem_cur = smem.current[0];
+    smem_res_e2b = smem.res_e2b[0];
+  }
+  annealer_detail::execute_anneal_trajectory<ChunkSize, Phase, CacheSize, K>(
+      g_ig,
+      args,
+      pose,
+      traj,
+      traj_global,
+      n_res,
+      n_rotamers,
+      threadIdx.x,
+      threadIdx.x >> 5,
+      g,
+      nrot_ptr,
+      meta,
+      smem_cur,
+      smem_res_e2b,
+      s_step,
+      s_reduce,
+      s_reduce_f);
 }
 
 // High-batch throughput kernel: 4 independent trajectories per 128-thread CTA
@@ -1785,28 +1744,9 @@ template <
     typename Energy2bT = float>
 __global__ __launch_bounds__(NT, 8) void k_anneal_trajectory(
     annealer_detail::AnnealerGraphView<Energy2bT> g_ig,
-    uint64_t const* __restrict__ seeds,
-    int32_t* __restrict__ high_survivors,
-    int32_t* __restrict__ low_survivors,
-    int32_t* __restrict__ scratch,
-    int32_t const* __restrict__ prev_sorted_traj,
-    int32_t const* __restrict__ lite_rotamers,
-    int32_t const* __restrict__ lite_counts,
-    int64_t lite_stride,
-    int high_traj,
-    int low_traj,
-    PhaseScore<Phase>* __restrict__ scores,
-    int32_t* __restrict__ sorted_trajectories,
-    int trajectories,
-    bool independent_pose_seeds,
+    AnnealerTrajectoryArgs<Phase> args,
     int n_threads) {
-  using S = FunnelSchedule;
-  constexpr bool high = Phase == AnnealPhase::high;
-  constexpr bool low = Phase == AnnealPhase::low;
-  constexpr bool full = Phase == AnnealPhase::full;
-  constexpr bool use_res_e = (CacheSize > 0);
   constexpr int warps = NT / 32;
-
   __shared__ annealer_detail::AnnealerSharedCache<warps, CacheSize> smem;
 
   int const tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1817,139 +1757,47 @@ __global__ __launch_bounds__(NT, 8) void k_anneal_trajectory(
           cooperative_groups::this_thread_block());
   int const lane = g.thread_rank();
   int const warp_idx = threadIdx.x >> 5;
-  int const pose = (tid >> 5) / trajectories;
-  int const traj = (tid >> 5) % trajectories;
+  int const traj_global = tid >> 5;
+  int const pose = traj_global / args.trajectories;
+  int const traj = traj_global % args.trajectories;
   int const n_res = g_ig.pose_n_res[pose];
   int const n_rotamers = g_ig.pose_n_rotamers[pose];
   if (!lane) {
-    sorted_trajectories[pose * trajectories + traj] = traj;
+    args.sorted_trajectories[pose * args.trajectories + traj] = traj;
   }
   if (n_res <= 0 || n_rotamers <= 0) {
-    if (!lane) scores[pose * trajectories + traj] = 0;
+    if (!lane) args.scores[pose * args.trajectories + traj] = 0;
     return;
   }
 
-  int const max_n_res = g_ig.max_n_res;
-  int const pose_rotamer_offset = g_ig.pose_rotamer_offset[pose];
   int32_t const* __restrict__ nrot_ptr =
-      g_ig.n_rotamers_for_res + pose * max_n_res;
+      g_ig.n_rotamers_for_res + pose * g_ig.max_n_res;
   annealer_detail::GlobalResMeta const meta =
       annealer_detail::global_res_meta(g_ig, pose, nrot_ptr);
-
-  int32_t* global_high =
-      high_survivors + (int64_t(pose) * high_traj + traj) * max_n_res;
-  int32_t* global_low =
-      low_survivors + (int64_t(pose) * low_traj + traj) * max_n_res;
-  int32_t* global_scratch =
-      scratch + (int64_t(pose) * low_traj + traj) * max_n_res;
-
-  int32_t* cur_ptr = nullptr;
-  int32_t* best_ptr = high ? global_high : global_scratch;
-  double* cur_res_e2b = nullptr;
-
+  int32_t* smem_cur = nullptr;
+  double* smem_res_e2b = nullptr;
   if constexpr (CacheSize > 0) {
-    cur_ptr = smem.current[warp_idx];
-    cur_res_e2b = smem.res_e2b[warp_idx];
-  } else {
-    cur_ptr = low ? global_low : global_scratch;
+    smem_cur = smem.current[warp_idx];
+    smem_res_e2b = smem.res_e2b[warp_idx];
   }
-
-  uint64_t const seed =
-      seeds[int(Phase) + (independent_pose_seeds ? 3 * pose : 0)];
-  uint32_t const sequence =
-      static_cast<uint32_t>(independent_pose_seeds ? traj * 32 : tid - lane);
-
-  if constexpr (high) {
-    annealer_detail::PhiloxStream init_rng;
-    init_rng.init(seed, sequence + static_cast<uint32_t>(lane), 0u);
-    for (int k = lane; k < n_res; k += 32) {
-      int const c = __ldg(nrot_ptr + k);
-      uint4 const r = init_rng.at(static_cast<uint64_t>(k >> 5));
-      int const rot = (c > 0) ? annealer_detail::u32_in_range(r.x, c) : 0;
-      cur_ptr[k] = rot;
-      best_ptr[k] = rot;
-    }
-  } else if constexpr (low) {
-    int const source =
-        prev_sorted_traj[pose * high_traj + traj / S::lotemp_expansions];
-    int32_t const* src =
-        high_survivors + (int64_t(pose) * high_traj + source) * max_n_res;
-    for (int k = lane; k < n_res; k += 32) {
-      int const rot = src[k];
-      cur_ptr[k] = rot;
-      best_ptr[k] = rot;
-    }
-  } else {
-    int const source = prev_sorted_traj[pose * low_traj + traj];
-    int32_t const* src =
-        low_survivors + (int64_t(pose) * low_traj + source) * max_n_res;
-    for (int k = lane; k < n_res; k += 32) {
-      cur_ptr[k] = src[k];
-    }
-  }
-  g.sync();
-
-  uint64_t const initial =
-      high ? static_cast<uint64_t>((n_res - 1) / 32 + 1) : 0ull;
-  annealer_detail::PhiloxStream prop_rng;
-  prop_rng.init(seed, sequence, 0ull);
-
-  if constexpr (!full) {
-    annealer_detail::run_cooling_phase<ChunkSize, high, use_res_e>(
-        g_ig,
-        pose,
-        n_res,
-        n_rotamers,
-        pose_rotamer_offset,
-        prop_rng,
-        initial,
-        g,
-        cur_ptr,
-        best_ptr,
-        meta,
-        cur_res_e2b);
-
-    for (int k = lane; k < n_res; k += 32) {
-      cur_ptr[k] = best_ptr[k];
-    }
-    g.sync();
-  }
-
-  annealer_detail::PhiloxStream quench_rng;
-  quench_rng.init(seed ^ 0x9e3779b97f4a7c15ull, sequence, 0ull);
-  uint4 const quench_keys = quench_rng.at(0ull);
-
-  int32_t const* lite_pose =
-      full ? nullptr : (lite_rotamers + int64_t(pose) * lite_stride);
-  int const lite_count = full ? 0 : lite_counts[pose];
-  annealer_detail::run_quench_phase<ChunkSize, full, use_res_e>(
+  annealer_detail::execute_anneal_trajectory<ChunkSize, Phase, CacheSize, 0>(
       g_ig,
+      args,
       pose,
+      traj,
+      traj_global,
       n_res,
       n_rotamers,
-      pose_rotamer_offset,
-      lite_pose,
-      lite_count,
-      quench_keys,
+      lane,
+      warp_idx,
       g,
-      cur_ptr,
+      nrot_ptr,
       meta,
-      cur_res_e2b);
-
-  if constexpr (low && CacheSize > 0) {
-    for (int k = lane; k < n_res; k += 32) {
-      global_low[k] = cur_ptr[k];
-    }
-  } else if constexpr (full && CacheSize > 0) {
-    for (int k = lane; k < n_res; k += 32) {
-      global_scratch[k] = cur_ptr[k];
-    }
-  }
-
-  using Sum = PhaseScore<Phase>;
-  Sum const score = annealer_detail::total_energy_parallel<ChunkSize, Sum>(
-      g_ig, n_res, g, cur_ptr, meta);
-  if (!lane) scores[pose * trajectories + traj] = score;
+      smem_cur,
+      smem_res_e2b,
+      nullptr,
+      nullptr,
+      nullptr);
 }
 
 template <int ChunkSize, class IG, typename Energy2bT = float>
@@ -2022,25 +1870,26 @@ void run_cuda_annealer_with_e2b(
     int const trajectories = scores.size(1);
     int const count = n_poses * trajectories;
 
+    AnnealerTrajectoryArgs<phase> const run_args{
+        seeds,
+        ws.high_survivors.data(),
+        ws.low_survivors.data(),
+        ws.scratch.data(),
+        prev_sorted,
+        ws.lite_rotamers.data(),
+        ws.lite_counts.data(),
+        lite_stride,
+        ws.counts.high,
+        ws.counts.low,
+        scores.data(),
+        sorted.data(),
+        trajectories,
+        independent_pose_seeds};
+
     auto run_spec = [&](auto cache_tag) {
       constexpr int cache_sz = decltype(cache_tag)::value;
       k_anneal_trajectory_spec<ChunkSize, phase, cache_sz, spec_k, Energy2bT>
-          <<<count, spec_k * 32, 0, stream>>>(
-              g_ig,
-              seeds,
-              ws.high_survivors.data(),
-              ws.low_survivors.data(),
-              ws.scratch.data(),
-              prev_sorted,
-              ws.lite_rotamers.data(),
-              ws.lite_counts.data(),
-              lite_stride,
-              ws.counts.high,
-              ws.counts.low,
-              scores.data(),
-              sorted.data(),
-              trajectories,
-              independent_pose_seeds);
+          <<<count, spec_k * 32, 0, stream>>>(g_ig, run_args);
     };
 
     auto run_batch = [&](auto cache_tag) {
@@ -2049,23 +1898,7 @@ void run_cuda_annealer_with_e2b(
       int const threads = 32 * count;
       int const blocks = (threads + nt - 1) / nt;
       k_anneal_trajectory<ChunkSize, phase, cache_sz, nt, Energy2bT>
-          <<<blocks, nt, 0, stream>>>(
-              g_ig,
-              seeds,
-              ws.high_survivors.data(),
-              ws.low_survivors.data(),
-              ws.scratch.data(),
-              prev_sorted,
-              ws.lite_rotamers.data(),
-              ws.lite_counts.data(),
-              lite_stride,
-              ws.counts.high,
-              ws.counts.low,
-              scores.data(),
-              sorted.data(),
-              trajectories,
-              independent_pose_seeds,
-              threads);
+          <<<blocks, nt, 0, stream>>>(g_ig, run_args, threads);
     };
 
     bool const use_cache = (sm_ver >= 75);

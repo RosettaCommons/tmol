@@ -30,18 +30,18 @@ TMOL_INSTANTIATE_GRIDSCORE_CUDA(LiveLKBallDispatch);
       common::DeviceOperations,                                    \
       tmol::Device::CUDA,                                          \
       float,                                                       \
+      int64_t,                                                     \
       Storage,                                                     \
-      int64_t>
+      true>
 
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpStorageDispatch, float);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpStorageDispatch, GridHalf);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(
-    GridInterpStorageDispatch, GridBFloat16);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpStorageDispatch, GridFP8E4M3);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreStorageDispatch, float);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreStorageDispatch, GridHalf);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreStorageDispatch, GridBFloat16);
-TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreStorageDispatch, GridFP8E4M3);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpDispatch, float);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpDispatch, GridHalf);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpDispatch, GridBFloat16);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridInterpDispatch, GridFP8E4M3);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreDispatch, float);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreDispatch, GridHalf);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreDispatch, GridBFloat16);
+TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA(GridScoreDispatch, GridFP8E4M3);
 
 #undef TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CUDA
 #undef TMOL_INSTANTIATE_GRIDSCORE_CUDA

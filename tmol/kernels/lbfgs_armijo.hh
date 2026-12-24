@@ -15,19 +15,102 @@ namespace lbfgs_cuda_detail {
 constexpr int kBlockThreads = 256;
 constexpr int kMaxHistory = 256;
 
-template <typename Real, bool NegGrad, typename MathTag = detail::TuMathTag>
+__device__ __forceinline__ double block_reduce_sum(double val) {
+  unsigned const mask = 0xffffffffu;
+  for (int off = 16; off > 0; off >>= 1) {
+    val += __shfl_down_sync(mask, val, off);
+  }
+  __shared__ double sh[kBlockThreads / 32];
+  int const lane = int(threadIdx.x) & 31;
+  int const wid = int(threadIdx.x) >> 5;
+  if (lane == 0) sh[wid] = val;
+  __syncthreads();
+  if (wid == 0) {
+    val = (lane < kBlockThreads / 32) ? sh[lane] : 0.0;
+    for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
+      val += __shfl_down_sync(mask, val, off);
+    }
+    if (lane == 0) sh[0] = val;
+  }
+  __syncthreads();
+  return sh[0];
+}
+
+template <typename Real>
+__device__ __forceinline__ Real block_reduce_max(Real val) {
+  unsigned const mask = 0xffffffffu;
+  for (int off = 16; off > 0; off >>= 1) {
+    Real other = __shfl_down_sync(mask, val, off);
+    val = other > val ? other : val;
+  }
+  __shared__ Real sh[kBlockThreads / 32];
+  int const lane = int(threadIdx.x) & 31;
+  int const wid = int(threadIdx.x) >> 5;
+  if (lane == 0) sh[wid] = val;
+  __syncthreads();
+  if (wid == 0) {
+    val = (lane < kBlockThreads / 32) ? sh[lane] : Real(0);
+    for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
+      Real other = __shfl_down_sync(mask, val, off);
+      val = other > val ? other : val;
+    }
+    if (lane == 0) sh[0] = val;
+  }
+  __syncthreads();
+  return sh[0];
+}
+
+__device__ __forceinline__ void advance_hist_meta(
+    int32_t* hist_meta, int M_cap, bool any_keep) {
+  if (any_keep) {
+    int const h_count = hist_meta[0];
+    int const h_start = hist_meta[1];
+    int write_idx;
+    if (h_count < M_cap) {
+      write_idx = h_count;
+      hist_meta[0] = h_count + 1;
+    } else {
+      write_idx = h_start;
+      hist_meta[1] = (h_start + 1) % M_cap;
+    }
+    hist_meta[2] = write_idx;
+  } else {
+    hist_meta[2] = -1;
+  }
+}
+
+template <
+    typename Real,
+    bool NegGrad,
+    bool DevMeta,
+    typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
     const double* __restrict__ mat,
     const Real* __restrict__ vec,
     double* __restrict__ out,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
     int N,
-    int m,
-    int history_start) {
+    int host_m,
+    int host_history_start) {
+  int m, history_start, out_stride;
+  if constexpr (DevMeta) {
+    m = hist_meta[0];
+    if (m <= 0) return;
+    history_start = hist_meta[1];
+    out_stride = M_cap;
+  } else {
+    m = host_m;
+    history_start = host_history_start;
+    out_stride = m;
+  }
   int const blk = int(blockIdx.x);
-  int const p = blk / m;
-  int const i = blk % m;
+  int const p = blk / host_m;
+  int const i = blk % host_m;
+  if constexpr (DevMeta) {
+    if (i >= m) return;
+  }
   int const slot = (history_start + i) % m;
   const double* row = mat + (int64_t(p) * M_cap + slot) * N;
   const Real* v = vec + int64_t(p) * N;
@@ -38,23 +121,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
     if constexpr (NegGrad) vk = -vk;
     acc += row[k] * vk;
   }
-
-  unsigned const mask = 0xffffffffu;
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    acc += __shfl_down_sync(mask, acc, offset);
-  }
-  __shared__ double warp_sums[kBlockThreads / 32];
-  int const lane = int(threadIdx.x) & 31;
-  int const wid = int(threadIdx.x) >> 5;
-  if (lane == 0) warp_sums[wid] = acc;
-  __syncthreads();
-  if (wid == 0) {
-    acc = (lane < kBlockThreads / 32) ? warp_sums[lane] : 0.0;
-    for (int offset = (kBlockThreads / 32) >> 1; offset > 0; offset >>= 1) {
-      acc += __shfl_down_sync(mask, acc, offset);
-    }
-    if (lane == 0) out[int64_t(p) * m + i] = acc;
-  }
+  double const res = block_reduce_sum(acc);
+  if (threadIdx.x == 0) out[int64_t(p) * out_stride + i] = res;
 }
 
 // Rotated history slot (history_start + i) % m for 0 <= i, history_start < m.
@@ -145,43 +213,65 @@ __device__ __forceinline__ void lbfgs_solve_lower_warp(
   }
 }
 
-template <typename MathTag = detail::TuMathTag>
+template <bool DevMeta, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
     const double* __restrict__ SY,
     const double* __restrict__ a,
     double* __restrict__ u_phys,
     double* __restrict__ Du,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
-    int m,
-    int history_start) {
+    int host_m,
+    int host_history_start) {
   int const p = int(blockIdx.x);
-  if (p >= P) return;
+  int m, hs, stride;
+  if constexpr (DevMeta) {
+    m = hist_meta[0];
+    if (m <= 0 || p >= P) return;
+    hs = hist_meta[1];
+    stride = M_cap;
+  } else {
+    if (p >= P) return;
+    m = host_m;
+    hs = host_history_start;
+    stride = host_m;
+  }
   lbfgs_solve_upper_warp(
       SY + int64_t(p) * M_cap * M_cap,
-      a + int64_t(p) * m,
-      u_phys + int64_t(p) * m,
-      Du + int64_t(p) * m,
+      a + int64_t(p) * stride,
+      u_phys + int64_t(p) * stride,
+      Du + int64_t(p) * stride,
       M_cap,
       m,
-      history_start);
+      hs);
 }
 
-template <typename Real, typename MathTag = detail::TuMathTag>
+template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
     const Real* __restrict__ grad,
     const double* __restrict__ Y,
     const double* __restrict__ u_phys,
     double* __restrict__ q_buf,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
     int N,
-    int m) {
+    int host_m) {
+  int m, stride;
+  if constexpr (DevMeta) {
+    m = hist_meta[0];
+    if (m <= 0) return;
+    stride = M_cap;
+  } else {
+    m = host_m;
+    stride = host_m;
+  }
   int const p = int(blockIdx.y);
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
   __shared__ double sh_u[kMaxHistory];
   for (int i = int(threadIdx.x); i < m; i += kBlockThreads) {
-    sh_u[i] = u_phys[int64_t(p) * m + i];
+    sh_u[i] = u_phys[int64_t(p) * stride + i];
   }
   __syncthreads();
   if (k >= N) return;
@@ -193,43 +283,69 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
   q_buf[int64_t(p) * N + k] = qk;
 }
 
-template <typename MathTag = detail::TuMathTag>
+template <bool DevMeta, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
     const double* __restrict__ SY,
     const double* __restrict__ Du,
     const double* __restrict__ vq,
     double* __restrict__ p_phys,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
-    int m,
-    int history_start) {
+    int host_m,
+    int host_history_start) {
   int const p = int(blockIdx.x);
-  if (p >= P) return;
+  int m, hs, stride;
+  if constexpr (DevMeta) {
+    m = hist_meta[0];
+    if (m <= 0 || p >= P) return;
+    hs = hist_meta[1];
+    stride = M_cap;
+  } else {
+    if (p >= P) return;
+    m = host_m;
+    hs = host_history_start;
+    stride = host_m;
+  }
   lbfgs_solve_lower_warp(
       SY + int64_t(p) * M_cap * M_cap,
-      Du + int64_t(p) * m,
-      vq + int64_t(p) * m,
-      p_phys + int64_t(p) * m,
+      Du + int64_t(p) * stride,
+      vq + int64_t(p) * stride,
+      p_phys + int64_t(p) * stride,
       M_cap,
       m,
-      history_start);
+      hs);
 }
 
-template <typename Real, typename MathTag = detail::TuMathTag>
+template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
+    const Real* __restrict__ grad,
     const double* __restrict__ q_buf,
     const double* __restrict__ S,
     const double* __restrict__ p_phys,
     Real* __restrict__ d_out,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
     int N,
-    int m) {
+    int host_m) {
   int const p = int(blockIdx.y);
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
+  int m, stride;
+  if constexpr (DevMeta) {
+    m = hist_meta[0];
+    if (m <= 0) {
+      if (k < N) d_out[int64_t(p) * N + k] = -grad[int64_t(p) * N + k];
+      return;
+    }
+    stride = M_cap;
+  } else {
+    m = host_m;
+    stride = host_m;
+  }
   __shared__ double sh_p[kMaxHistory];
   for (int i = int(threadIdx.x); i < m; i += kBlockThreads) {
-    sh_p[i] = p_phys[int64_t(p) * m + i];
+    sh_p[i] = p_phys[int64_t(p) * stride + i];
   }
   __syncthreads();
   if (k >= N) return;
@@ -241,133 +357,159 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
   d_out[int64_t(p) * N + k] = Real(dk);
 }
 
-template <typename Real, typename MathTag = detail::TuMathTag>
+template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot(
-    Real* __restrict__ old_dirs_slot,
-    Real* __restrict__ old_stps_slot,
+    Real* __restrict__ old_dirs,
+    Real* __restrict__ old_stps,
     double* __restrict__ Y,
     double* __restrict__ S,
     Real* __restrict__ x_ref,
-    const Real* __restrict__ y,
-    const Real* __restrict__ s,
+    const Real* __restrict__ y_or_grad,
+    const Real* __restrict__ s_or_prev_grad,
     const Real* __restrict__ x,
     const bool* __restrict__ keep,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
     int N,
-    int idx,
+    int host_idx,
     int has_keep) {
+  int idx;
+  if constexpr (DevMeta) {
+    idx = hist_meta[2];
+    if (idx < 0) return;
+  } else {
+    idx = host_idx;
+  }
   int const p = int(blockIdx.y);
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
   if (k >= N) return;
-  bool const kp = (!has_keep) || keep[p];
   int64_t const flat = int64_t(p) * N + k;
-  Real const yv = kp ? y[flat] : Real(0);
-  Real const sv = kp ? s[flat] : Real(0);
-  old_dirs_slot[flat] = yv;
-  old_stps_slot[flat] = sv;
+  bool kp;
+  Real yv, sv;
+  int64_t mat_off;
+  if constexpr (DevMeta) {
+    kp = keep[p];
+    yv = kp ? (y_or_grad[flat] - s_or_prev_grad[flat]) : Real(0);
+    sv = kp ? (x[flat] - x_ref[flat]) : Real(0);
+    mat_off = (int64_t(idx) * P + p) * N + k;
+  } else {
+    kp = (!has_keep) || keep[p];
+    yv = kp ? y_or_grad[flat] : Real(0);
+    sv = kp ? s_or_prev_grad[flat] : Real(0);
+    mat_off = flat;
+  }
+  old_dirs[mat_off] = yv;
+  old_stps[mat_off] = sv;
   int64_t const slot_off = (int64_t(p) * M_cap + idx) * N + k;
   Y[slot_off] = double(yv);
   S[slot_off] = double(sv);
   if (kp) x_ref[flat] = x[flat];
 }
 
-template <typename MathTag = detail::TuMathTag>
+// Updates row/column `idx` of the Gram matrix SY. When FuseDotS is true, reads
+// metadata from hist_meta and fuses a = -S . grad into the same S[p, j] pass.
+template <typename Real, bool FuseDotS, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy(
     const double* __restrict__ Y,
     const double* __restrict__ S,
     double* __restrict__ SY,
+    const Real* __restrict__ grad,
+    double* __restrict__ a,
+    const int32_t* __restrict__ hist_meta,
     int P,
     int M_cap,
     int N,
-    int idx,
-    int m) {
+    int host_idx,
+    int host_m) {
+  int idx, m, history_start = 0;
+  bool has_idx = true;
+  if constexpr (FuseDotS) {
+    idx = hist_meta[2];
+    m = hist_meta[0];
+    if (m <= 0) return;
+    has_idx = idx >= 0;
+    history_start = hist_meta[1];
+  } else {
+    idx = host_idx;
+    m = host_m;
+  }
   int const blk = int(blockIdx.x);
-  int const p = blk / m;
-  int const j = blk % m;
-  const double* s_idx = S + (int64_t(p) * M_cap + idx) * N;
-  const double* y_idx = Y + (int64_t(p) * M_cap + idx) * N;
+  int const p = blk / host_m;
+  int const j = blk % host_m;
+  if constexpr (FuseDotS) {
+    if (j >= m) return;
+  }
   const double* s_j = S + (int64_t(p) * M_cap + j) * N;
   const double* y_j = Y + (int64_t(p) * M_cap + j) * N;
+  const double* s_idx = S + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
+  const double* y_idx = Y + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
 
   double row_acc = 0.0;
   double col_acc = 0.0;
-  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    row_acc += s_idx[k] * y_j[k];
-    col_acc += s_j[k] * y_idx[k];
+  double a_acc = 0.0;
+  if constexpr (FuseDotS) {
+    const Real* g = grad + int64_t(p) * N;
+    if (has_idx) {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        double const sjk = s_j[k];
+        row_acc += s_idx[k] * y_j[k];
+        col_acc += sjk * y_idx[k];
+        a_acc += sjk * (-double(g[k]));
+      }
+    } else {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        a_acc += s_j[k] * (-double(g[k]));
+      }
+    }
+  } else {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      row_acc += s_idx[k] * y_j[k];
+      col_acc += s_j[k] * y_idx[k];
+    }
   }
+
   unsigned const mask = 0xffffffffu;
   for (int off = 16; off > 0; off >>= 1) {
     row_acc += __shfl_down_sync(mask, row_acc, off);
     col_acc += __shfl_down_sync(mask, col_acc, off);
+    if constexpr (FuseDotS) a_acc += __shfl_down_sync(mask, a_acc, off);
   }
   __shared__ double sh_row[kBlockThreads / 32];
   __shared__ double sh_col[kBlockThreads / 32];
+  __shared__ double sh_a[FuseDotS ? (kBlockThreads / 32) : 1];
   int const lane = int(threadIdx.x) & 31;
   int const wid = int(threadIdx.x) >> 5;
   if (lane == 0) {
     sh_row[wid] = row_acc;
     sh_col[wid] = col_acc;
+    if constexpr (FuseDotS) sh_a[wid] = a_acc;
   }
   __syncthreads();
   if (wid == 0) {
     row_acc = (lane < kBlockThreads / 32) ? sh_row[lane] : 0.0;
     col_acc = (lane < kBlockThreads / 32) ? sh_col[lane] : 0.0;
+    if constexpr (FuseDotS) {
+      a_acc = (lane < kBlockThreads / 32) ? sh_a[lane] : 0.0;
+    }
     for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
       row_acc += __shfl_down_sync(mask, row_acc, off);
       col_acc += __shfl_down_sync(mask, col_acc, off);
+      if constexpr (FuseDotS) a_acc += __shfl_down_sync(mask, a_acc, off);
     }
     if (lane == 0) {
-      double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-      sy_p[idx * M_cap + j] = row_acc;
-      sy_p[j * M_cap + idx] = col_acc;
+      if (has_idx) {
+        double* sy_p = SY + int64_t(p) * M_cap * M_cap;
+        sy_p[idx * M_cap + j] = row_acc;
+        sy_p[j * M_cap + idx] = col_acc;
+      }
+      if constexpr (FuseDotS) {
+        int const i =
+            (j >= history_start) ? j - history_start : j - history_start + m;
+        a[int64_t(p) * M_cap + i] = a_acc;
+      }
     }
   }
-}
-
-__device__ __forceinline__ double block_reduce_sum(double val) {
-  unsigned const mask = 0xffffffffu;
-  for (int off = 16; off > 0; off >>= 1) {
-    val += __shfl_down_sync(mask, val, off);
-  }
-  __shared__ double sh[kBlockThreads / 32];
-  int const lane = int(threadIdx.x) & 31;
-  int const wid = int(threadIdx.x) >> 5;
-  if (lane == 0) sh[wid] = val;
-  __syncthreads();
-  if (wid == 0) {
-    val = (lane < kBlockThreads / 32) ? sh[lane] : 0.0;
-    for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
-      val += __shfl_down_sync(mask, val, off);
-    }
-    if (lane == 0) sh[0] = val;
-  }
-  __syncthreads();
-  return sh[0];
-}
-
-template <typename Real>
-__device__ __forceinline__ Real block_reduce_max(Real val) {
-  unsigned const mask = 0xffffffffu;
-  for (int off = 16; off > 0; off >>= 1) {
-    Real other = __shfl_down_sync(mask, val, off);
-    val = other > val ? other : val;
-  }
-  __shared__ Real sh[kBlockThreads / 32];
-  int const lane = int(threadIdx.x) & 31;
-  int const wid = int(threadIdx.x) >> 5;
-  if (lane == 0) sh[wid] = val;
-  __syncthreads();
-  if (wid == 0) {
-    val = (lane < kBlockThreads / 32) ? sh[lane] : Real(0);
-    for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
-      Real other = __shfl_down_sync(mask, val, off);
-      val = other > val ? other : val;
-    }
-    if (lane == 0) sh[0] = val;
-  }
-  __syncthreads();
-  return sh[0];
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -388,17 +530,22 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_init_iter1(
   }
 }
 
-template <typename Real, typename MathTag = detail::TuMathTag>
+template <
+    typename Real,
+    bool AdvanceMetaP1,
+    typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
     const Real* __restrict__ x,
     const Real* __restrict__ x_ref,
     const Real* __restrict__ flat_grad,
     const Real* __restrict__ prev_flat_grad,
     bool* __restrict__ keep,
+    int32_t* __restrict__ hist_meta,
     int P,
+    int M_cap,
     int N) {
-  int const p = int(blockIdx.x);
-  if (p >= P) return;
+  int const p = AdvanceMetaP1 ? 0 : int(blockIdx.x);
+  if (!AdvanceMetaP1 && p >= P) return;
   int64_t const base = int64_t(p) * N;
   double acc = 0.0;
   for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
@@ -409,7 +556,11 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
   }
   double const ys = block_reduce_sum(acc);
   if (threadIdx.x == 0) {
-    keep[p] = (ys > 1e-6);
+    bool const kp = (ys > 1e-6);
+    keep[p] = kp;
+    if constexpr (AdvanceMetaP1) {
+      advance_hist_meta(hist_meta, M_cap, kp);
+    }
   }
 }
 
@@ -425,318 +576,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_advance_meta(
   }
   any_k = __syncthreads_or(any_k);
   if (threadIdx.x == 0) {
-    if (any_k) {
-      int h_count = hist_meta[0];
-      int h_start = hist_meta[1];
-      int write_idx;
-      if (h_count < M_cap) {
-        write_idx = h_count;
-        hist_meta[0] = h_count + 1;
-      } else {
-        write_idx = h_start;
-        hist_meta[1] = (h_start + 1) % M_cap;
-      }
-      hist_meta[2] = write_idx;
-    } else {
-      hist_meta[2] = -1;
-    }
+    advance_hist_meta(hist_meta, M_cap, any_k != 0);
   }
-}
-
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot_dev(
-    Real* __restrict__ old_dirs_mat,
-    Real* __restrict__ old_stps_mat,
-    double* __restrict__ Y,
-    double* __restrict__ S,
-    Real* __restrict__ x_ref,
-    const Real* __restrict__ flat_grad,
-    const Real* __restrict__ prev_flat_grad,
-    const Real* __restrict__ x,
-    const bool* __restrict__ keep,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap,
-    int N) {
-  int const idx = hist_meta[2];
-  if (idx < 0) return;
-  int const p = int(blockIdx.y);
-  int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
-  if (k >= N) return;
-  bool const kp = keep[p];
-  int64_t const flat = int64_t(p) * N + k;
-  Real const yv = kp ? (flat_grad[flat] - prev_flat_grad[flat]) : Real(0);
-  Real const sv = kp ? (x[flat] - x_ref[flat]) : Real(0);
-  int64_t const mat_off = (int64_t(idx) * P + p) * N + k;
-  old_dirs_mat[mat_off] = yv;
-  old_stps_mat[mat_off] = sv;
-  int64_t const slot_off = (int64_t(p) * M_cap + idx) * N + k;
-  Y[slot_off] = double(yv);
-  S[slot_off] = double(sv);
-  if (kp) x_ref[flat] = x[flat];
-}
-
-// Fuses the SY row/column update for slot idx with a = -S . grad:
-// block (p, j) owns physical slot j, reads S[p, j] once for both the SY column
-// dot and a[i] = -S[p, j] . grad (logical i with (history_start + i) % m == j).
-// Per-thread accumulation and block reduction orders match the unfused
-// kernels, so SY and a are bitwise identical.
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy_dot_s_dev(
-    const double* __restrict__ Y,
-    const double* __restrict__ S,
-    double* __restrict__ SY,
-    const Real* __restrict__ grad,
-    double* __restrict__ a,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap,
-    int N,
-    int m_bound) {
-  int const idx = hist_meta[2];
-  int const m = hist_meta[0];
-  if (m <= 0) return;
-  int const blk = int(blockIdx.x);
-  int const p = blk / m_bound;
-  int const j = blk % m_bound;
-  if (j >= m) return;
-  bool const has_idx = idx >= 0;
-  int const history_start = hist_meta[1];
-  const double* s_j = S + (int64_t(p) * M_cap + j) * N;
-  const double* y_j = Y + (int64_t(p) * M_cap + j) * N;
-  const double* s_idx = S + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
-  const double* y_idx = Y + (int64_t(p) * M_cap + (has_idx ? idx : 0)) * N;
-  const Real* g = grad + int64_t(p) * N;
-
-  double row_acc = 0.0;
-  double col_acc = 0.0;
-  double a_acc = 0.0;
-  if (has_idx) {
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      double const sjk = s_j[k];
-      row_acc += s_idx[k] * y_j[k];
-      col_acc += sjk * y_idx[k];
-      double const vk = -double(g[k]);
-      a_acc += sjk * vk;
-    }
-  } else {
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      double const vk = -double(g[k]);
-      a_acc += s_j[k] * vk;
-    }
-  }
-  unsigned const mask = 0xffffffffu;
-  for (int off = 16; off > 0; off >>= 1) {
-    row_acc += __shfl_down_sync(mask, row_acc, off);
-    col_acc += __shfl_down_sync(mask, col_acc, off);
-    a_acc += __shfl_down_sync(mask, a_acc, off);
-  }
-  __shared__ double sh_row[kBlockThreads / 32];
-  __shared__ double sh_col[kBlockThreads / 32];
-  __shared__ double sh_a[kBlockThreads / 32];
-  int const lane = int(threadIdx.x) & 31;
-  int const wid = int(threadIdx.x) >> 5;
-  if (lane == 0) {
-    sh_row[wid] = row_acc;
-    sh_col[wid] = col_acc;
-    sh_a[wid] = a_acc;
-  }
-  __syncthreads();
-  if (wid == 0) {
-    row_acc = (lane < kBlockThreads / 32) ? sh_row[lane] : 0.0;
-    col_acc = (lane < kBlockThreads / 32) ? sh_col[lane] : 0.0;
-    a_acc = (lane < kBlockThreads / 32) ? sh_a[lane] : 0.0;
-    for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
-      row_acc += __shfl_down_sync(mask, row_acc, off);
-      col_acc += __shfl_down_sync(mask, col_acc, off);
-      a_acc += __shfl_down_sync(mask, a_acc, off);
-    }
-    if (lane == 0) {
-      if (has_idx) {
-        double* sy_p = SY + int64_t(p) * M_cap * M_cap;
-        sy_p[idx * M_cap + j] = row_acc;
-        sy_p[j * M_cap + idx] = col_acc;
-      }
-      int const i =
-          (j >= history_start) ? j - history_start : j - history_start + m;
-      a[int64_t(p) * M_cap + i] = a_acc;
-    }
-  }
-}
-
-// P == 1 fusion of k_lbfgs_curvature_check and k_lbfgs_advance_meta (same
-// reduction order, same history bookkeeping).
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_meta_p1(
-    const Real* __restrict__ x,
-    const Real* __restrict__ x_ref,
-    const Real* __restrict__ flat_grad,
-    const Real* __restrict__ prev_flat_grad,
-    bool* __restrict__ keep,
-    int32_t* __restrict__ hist_meta,
-    int M_cap,
-    int N) {
-  double acc = 0.0;
-  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    double const yv = double(flat_grad[k]) - double(prev_flat_grad[k]);
-    double const sv = double(x[k]) - double(x_ref[k]);
-    acc += yv * sv;
-  }
-  double const ys = block_reduce_sum(acc);
-  if (threadIdx.x == 0) {
-    bool const kp = (ys > 1e-6);
-    keep[0] = kp;
-    if (kp) {
-      int const h_count = hist_meta[0];
-      int const h_start = hist_meta[1];
-      int write_idx;
-      if (h_count < M_cap) {
-        write_idx = h_count;
-        hist_meta[0] = h_count + 1;
-      } else {
-        write_idx = h_start;
-        hist_meta[1] = (h_start + 1) % M_cap;
-      }
-      hist_meta[2] = write_idx;
-    } else {
-      hist_meta[2] = -1;
-    }
-  }
-}
-
-template <typename Real, bool NegGrad, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows_dev(
-    const double* __restrict__ mat,
-    const Real* __restrict__ vec,
-    double* __restrict__ out,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap,
-    int N,
-    int m_bound) {
-  int const m = hist_meta[0];
-  if (m <= 0) return;
-  int const blk = int(blockIdx.x);
-  int const p = blk / m_bound;
-  int const i = blk % m_bound;
-  if (i >= m) return;
-  int const history_start = hist_meta[1];
-  int const slot = (history_start + i) % m;
-  const double* row = mat + (int64_t(p) * M_cap + slot) * N;
-  const Real* v = vec + int64_t(p) * N;
-
-  double acc = 0.0;
-  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    double vk = double(v[k]);
-    if constexpr (NegGrad) vk = -vk;
-    acc += row[k] * vk;
-  }
-  double const res = block_reduce_sum(acc);
-  if (threadIdx.x == 0) out[int64_t(p) * M_cap + i] = res;
-}
-
-template <typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(32) void k_lbfgs_solve_upper_dev(
-    const double* __restrict__ SY,
-    const double* __restrict__ a,
-    double* __restrict__ u_phys,
-    double* __restrict__ Du,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap) {
-  int const m = hist_meta[0];
-  int const p = int(blockIdx.x);
-  if (m <= 0 || p >= P) return;
-  lbfgs_solve_upper_warp(
-      SY + int64_t(p) * M_cap * M_cap,
-      a + int64_t(p) * M_cap,
-      u_phys + int64_t(p) * M_cap,
-      Du + int64_t(p) * M_cap,
-      M_cap,
-      m,
-      hist_meta[1]);
-}
-
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update_dev(
-    const Real* __restrict__ grad,
-    const double* __restrict__ Y,
-    const double* __restrict__ u_phys,
-    double* __restrict__ q_buf,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap,
-    int N) {
-  int const m = hist_meta[0];
-  if (m <= 0) return;
-  int const p = int(blockIdx.y);
-  int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
-  __shared__ double sh_u[kMaxHistory];
-  for (int i = int(threadIdx.x); i < m; i += kBlockThreads) {
-    sh_u[i] = u_phys[int64_t(p) * M_cap + i];
-  }
-  __syncthreads();
-  if (k >= N) return;
-  const double* y_p = Y + int64_t(p) * M_cap * N + k;
-  double qk = -double(grad[int64_t(p) * N + k]);
-  for (int i = 0; i < m; ++i) {
-    qk -= sh_u[i] * y_p[int64_t(i) * N];
-  }
-  q_buf[int64_t(p) * N + k] = qk;
-}
-
-template <typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(32) void k_lbfgs_solve_lower_dev(
-    const double* __restrict__ SY,
-    const double* __restrict__ Du,
-    const double* __restrict__ vq,
-    double* __restrict__ p_phys,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap) {
-  int const m = hist_meta[0];
-  int const p = int(blockIdx.x);
-  if (m <= 0 || p >= P) return;
-  lbfgs_solve_lower_warp(
-      SY + int64_t(p) * M_cap * M_cap,
-      Du + int64_t(p) * M_cap,
-      vq + int64_t(p) * M_cap,
-      p_phys + int64_t(p) * M_cap,
-      M_cap,
-      m,
-      hist_meta[1]);
-}
-
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d_dev(
-    const Real* __restrict__ grad,
-    const double* __restrict__ q_buf,
-    const double* __restrict__ S,
-    const double* __restrict__ p_phys,
-    Real* __restrict__ d_out,
-    const int32_t* __restrict__ hist_meta,
-    int P,
-    int M_cap,
-    int N) {
-  int const m = hist_meta[0];
-  int const p = int(blockIdx.y);
-  int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
-  if (m <= 0) {
-    if (k < N) d_out[int64_t(p) * N + k] = -grad[int64_t(p) * N + k];
-    return;
-  }
-  __shared__ double sh_p[kMaxHistory];
-  for (int i = int(threadIdx.x); i < m; i += kBlockThreads) {
-    sh_p[i] = p_phys[int64_t(p) * M_cap + i];
-  }
-  __syncthreads();
-  if (k >= N) return;
-  const double* s_p = S + int64_t(p) * M_cap * N + k;
-  double dk = q_buf[int64_t(p) * N + k];
-  for (int i = 0; i < m; ++i) {
-    dk += sh_p[i] * s_p[int64_t(i) * N];
-  }
-  d_out[int64_t(p) * N + k] = Real(dk);
 }
 
 // Fuses: restart failed segments, freeze converged/stalled, save prev_flat_grad
@@ -942,6 +783,49 @@ __device__ __forceinline__ void update_convergence_segment(
   }
 }
 
+template <typename Real>
+__device__ __forceinline__ void finish_armijo_phase(
+    int P,
+    Real minstep,
+    Real factor,
+    int any_act,
+    int any_fail,
+    Real* ls_scalars,
+    const int64_t* status,
+    const bool* searching,
+    const bool* was_reset,
+    Real* t,
+    bool* stalled,
+    bool* needs_reset,
+    int32_t* hist_meta) {
+  if (any_act) {
+    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
+      int64_t const st_i = status[p];
+      Real const alpha = ls_scalars[2 * P + p];
+      Real const acc = ls_scalars[3 * P + p];
+      ls_scalars[6 * P + p] = st_i == 1   ? (alpha / factor)
+                              : st_i == 2 ? (alpha * factor * factor)
+                                          : acc;
+    }
+    if (threadIdx.x == 0) hist_meta[3] = 1 | (any_fail ? 2 : 0);
+  } else {
+    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
+      finalize_armijo_segment(
+          p,
+          P,
+          minstep,
+          status,
+          ls_scalars,
+          searching,
+          was_reset,
+          t,
+          stalled,
+          needs_reset);
+    }
+    if (threadIdx.x == 0) hist_meta[3] = any_fail ? 2 : 0;
+  }
+}
+
 template <typename Real, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
     const Real* __restrict__ phi_eval,
@@ -988,32 +872,20 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
   }
   any_act = __syncthreads_or(any_act);
 
-  if (any_act) {
-    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-      int64_t const st_i = status[p];
-      Real const alpha = ls_scalars[2 * P + p];
-      Real const acc = ls_scalars[3 * P + p];
-      ls_scalars[6 * P + p] = st_i == 1   ? (alpha / factor)
-                              : st_i == 2 ? (alpha * factor * factor)
-                                          : acc;
-    }
-    if (threadIdx.x == 0) hist_meta[3] = 1;
-  } else {
-    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-      finalize_armijo_segment(
-          p,
-          P,
-          minstep,
-          status,
-          ls_scalars,
-          searching,
-          was_reset,
-          t,
-          stalled,
-          needs_reset);
-    }
-    if (threadIdx.x == 0) hist_meta[3] = 0;
-  }
+  finish_armijo_phase(
+      P,
+      minstep,
+      factor,
+      any_act,
+      0,
+      ls_scalars,
+      status,
+      searching,
+      was_reset,
+      t,
+      stalled,
+      needs_reset,
+      hist_meta);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -1142,32 +1014,20 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
   any_act = __syncthreads_or(any_act);
   any_fail = __syncthreads_or(any_fail);
 
-  if (any_act) {
-    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-      int64_t const st_i = status[p];
-      Real const alpha = ls_scalars[2 * P + p];
-      Real const acc = ls_scalars[3 * P + p];
-      ls_scalars[6 * P + p] = st_i == 1   ? (alpha / factor)
-                              : st_i == 2 ? (alpha * factor * factor)
-                                          : acc;
-    }
-    if (threadIdx.x == 0) hist_meta[3] = 1 | (any_fail ? 2 : 0);
-  } else {
-    for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-      finalize_armijo_segment(
-          p,
-          P,
-          minstep,
-          status,
-          ls_scalars,
-          searching,
-          was_reset,
-          t,
-          stalled,
-          needs_reset);
-    }
-    if (threadIdx.x == 0) hist_meta[3] = (any_fail ? 2 : 0);
-  }
+  finish_armijo_phase(
+      P,
+      minstep,
+      factor,
+      any_act,
+      any_fail,
+      ls_scalars,
+      status,
+      searching,
+      was_reset,
+      t,
+      stalled,
+      needs_reset,
+      hist_meta);
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
@@ -1318,22 +1178,23 @@ void lbfgs_direction_native(
     int const n_blocks_n = (N - 1) / kBlockThreads + 1;
     dim3 const grid_pn(n_blocks_n, P);
 
-    k_lbfgs_dot_rows<Real, true, detail::TuMathTag>
+    k_lbfgs_dot_rows<Real, true, false, detail::TuMathTag>
         <<<pm, kBlockThreads, 0, s>>>(
-            S, grad, a, P, M_cap, N, m, history_start);
-    k_lbfgs_solve_upper<detail::TuMathTag>
-        <<<P, 32, 0, s>>>(SY, a, u_phys, Du, P, M_cap, m, history_start);
-    k_lbfgs_q_update<Real, detail::TuMathTag><<<grid_pn, kBlockThreads, 0, s>>>(
-        grad, Y, u_phys, q_buf, P, M_cap, N, m);
-    k_lbfgs_dot_rows<double, false, detail::TuMathTag>
-        <<<pm, kBlockThreads, 0, s>>>(
-            Y, q_buf, vq, P, M_cap, N, m, history_start);
-    // Reuse u_phys buffer for p_phys once q_update has finished.
-    k_lbfgs_solve_lower<detail::TuMathTag>
-        <<<P, 32, 0, s>>>(SY, Du, vq, u_phys, P, M_cap, m, history_start);
-    k_lbfgs_assemble_d<Real, detail::TuMathTag>
+            S, grad, a, nullptr, P, M_cap, N, m, history_start);
+    k_lbfgs_solve_upper<false, detail::TuMathTag><<<P, 32, 0, s>>>(
+        SY, a, u_phys, Du, nullptr, P, M_cap, m, history_start);
+    k_lbfgs_q_update<Real, false, detail::TuMathTag>
         <<<grid_pn, kBlockThreads, 0, s>>>(
-            q_buf, S, u_phys, d_out, P, M_cap, N, m);
+            grad, Y, u_phys, q_buf, nullptr, P, M_cap, N, m);
+    k_lbfgs_dot_rows<double, false, false, detail::TuMathTag>
+        <<<pm, kBlockThreads, 0, s>>>(
+            Y, q_buf, vq, nullptr, P, M_cap, N, m, history_start);
+    // Reuse u_phys buffer for p_phys once q_update has finished.
+    k_lbfgs_solve_lower<false, detail::TuMathTag><<<P, 32, 0, s>>>(
+        SY, Du, vq, u_phys, nullptr, P, M_cap, m, history_start);
+    k_lbfgs_assemble_d<Real, false, detail::TuMathTag>
+        <<<grid_pn, kBlockThreads, 0, s>>>(
+            nullptr, q_buf, S, u_phys, d_out, nullptr, P, M_cap, N, m);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_direction_native called without CUDA support");
@@ -1449,7 +1310,7 @@ void lbfgs_update_history_native(
         "lbfgs_update_history_native: CUDA gridDim.y exceeds 65535");
     cudaStream_t st = detail::tu_cuda_stream();
     dim3 const grid_pn((N - 1) / kBlockThreads + 1, P);
-    k_lbfgs_write_slot<Real, detail::TuMathTag>
+    k_lbfgs_write_slot<Real, false, detail::TuMathTag>
         <<<grid_pn, kBlockThreads, 0, st>>>(
             old_dirs_slot,
             old_stps_slot,
@@ -1460,13 +1321,15 @@ void lbfgs_update_history_native(
             s,
             x,
             keep,
+            nullptr,
             P,
             M_cap,
             N,
             idx,
             has_keep ? 1 : 0);
-    k_lbfgs_update_sy<detail::TuMathTag>
-        <<<pm, kBlockThreads, 0, st>>>(Y, S, SY, P, M_cap, N, idx, m);
+    k_lbfgs_update_sy<Real, false, detail::TuMathTag>
+        <<<pm, kBlockThreads, 0, st>>>(
+            Y, S, SY, nullptr, nullptr, nullptr, P, M_cap, N, idx, m);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_update_history_native called without CUDA support");
@@ -1572,17 +1435,33 @@ void lbfgs_step_prep_cuda_native(
       double* vq = Du + p_mcap;
 
       if (P == 1) {
-        k_lbfgs_curvature_meta_p1<Real, detail::TuMathTag>
+        k_lbfgs_curvature_check<Real, true, detail::TuMathTag>
             <<<1, kBlockThreads, 0, st>>>(
-                x, x_ref, flat_grad, prev_flat_grad, keep, hist_meta, M_cap, N);
+                x,
+                x_ref,
+                flat_grad,
+                prev_flat_grad,
+                keep,
+                hist_meta,
+                1,
+                M_cap,
+                N);
       } else {
-        k_lbfgs_curvature_check<Real, detail::TuMathTag>
+        k_lbfgs_curvature_check<Real, false, detail::TuMathTag>
             <<<P, kBlockThreads, 0, st>>>(
-                x, x_ref, flat_grad, prev_flat_grad, keep, P, N);
+                x,
+                x_ref,
+                flat_grad,
+                prev_flat_grad,
+                keep,
+                nullptr,
+                P,
+                M_cap,
+                N);
         k_lbfgs_advance_meta<detail::TuMathTag>
             <<<1, kBlockThreads, 0, st>>>(keep, hist_meta, P, M_cap);
       }
-      k_lbfgs_write_slot_dev<Real, detail::TuMathTag>
+      k_lbfgs_write_slot<Real, true, detail::TuMathTag>
           <<<grid_pn, kBlockThreads, 0, st>>>(
               old_dirs_mat,
               old_stps_mat,
@@ -1596,23 +1475,25 @@ void lbfgs_step_prep_cuda_native(
               hist_meta,
               P,
               M_cap,
-              N);
-      k_lbfgs_update_sy_dot_s_dev<Real, detail::TuMathTag>
+              N,
+              0,
+              1);
+      k_lbfgs_update_sy<Real, true, detail::TuMathTag>
           <<<pm, kBlockThreads, 0, st>>>(
-              Y, S, SY, flat_grad, a, hist_meta, P, M_cap, N, mb);
-      k_lbfgs_solve_upper_dev<detail::TuMathTag>
-          <<<P, 32, 0, st>>>(SY, a, u_phys, Du, hist_meta, P, M_cap);
-      k_lbfgs_q_update_dev<Real, detail::TuMathTag>
+              Y, S, SY, flat_grad, a, hist_meta, P, M_cap, N, 0, mb);
+      k_lbfgs_solve_upper<true, detail::TuMathTag>
+          <<<P, 32, 0, st>>>(SY, a, u_phys, Du, hist_meta, P, M_cap, 0, 0);
+      k_lbfgs_q_update<Real, true, detail::TuMathTag>
           <<<grid_pn, kBlockThreads, 0, st>>>(
-              flat_grad, Y, u_phys, q_buf, hist_meta, P, M_cap, N);
-      k_lbfgs_dot_rows_dev<double, false, detail::TuMathTag>
+              flat_grad, Y, u_phys, q_buf, hist_meta, P, M_cap, N, 0);
+      k_lbfgs_dot_rows<double, false, true, detail::TuMathTag>
           <<<pm, kBlockThreads, 0, st>>>(
-              Y, q_buf, vq, hist_meta, P, M_cap, N, mb);
-      k_lbfgs_solve_lower_dev<detail::TuMathTag>
-          <<<P, 32, 0, st>>>(SY, Du, vq, u_phys, hist_meta, P, M_cap);
-      k_lbfgs_assemble_d_dev<Real, detail::TuMathTag>
+              Y, q_buf, vq, hist_meta, P, M_cap, N, mb, 0);
+      k_lbfgs_solve_lower<true, detail::TuMathTag>
+          <<<P, 32, 0, st>>>(SY, Du, vq, u_phys, hist_meta, P, M_cap, 0, 0);
+      k_lbfgs_assemble_d<Real, true, detail::TuMathTag>
           <<<grid_pn, kBlockThreads, 0, st>>>(
-              flat_grad, q_buf, S, u_phys, d, hist_meta, P, M_cap, N);
+              flat_grad, q_buf, S, u_phys, d, hist_meta, P, M_cap, N, 0);
     }
 
     k_lbfgs_post_dir_and_first_trial<Real, detail::TuMathTag>

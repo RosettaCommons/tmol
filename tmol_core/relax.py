@@ -10,6 +10,7 @@ from typing import Any, Protocol, TypeVar
 from collections.abc import Sequence
 
 from tmol_core.pack.task import PackerPalette, PackerTask
+from tmol_core.cache import PoseTopologySignature
 from tmol_core.runtime import backend_for_pose, get_runtime
 
 PoseT = TypeVar("PoseT")
@@ -189,7 +190,7 @@ def fast_relax(
 
     best_ps = pose_stack.clone_sharing_topology()
     accept_scorer = sfxn.render_whole_pose_scoring_module(best_ps)
-    accept_scorer_refs = _pose_topology_refs(best_ps)
+    accept_scorer_refs = PoseTopologySignature.from_pose(best_ps)
     best_score = accept_scorer(best_ps.coords)
     if release_between_stages:
         accept_scorer = None
@@ -227,7 +228,8 @@ def fast_relax(
         reusable_scorer = (
             accept_scorer
             if accept_scorer is not None
-            and _same_pose_topology_refs(accept_scorer_refs, ps, check_values=True)
+            and accept_scorer_refs is not None
+            and accept_scorer_refs.matches(ps, check_values=True)
             else None
         )
         if accept_best is _DEFAULT_ACCEPT_BEST and reusable_scorer is not None:
@@ -308,73 +310,6 @@ def relax_pack_min_step(
         )
 
     return minimized_pose_stack
-
-
-def _pose_topology_refs(pose_stack):
-    backend = backend_for_pose(pose_stack)
-    bti = pose_stack.block_type_ind
-    bco = pose_stack.block_coord_offset
-    irc = pose_stack.inter_residue_connections
-    ver = backend.array_version
-    bti_v, bco_v, irc_v = ver(bti), ver(bco), ver(irc)
-    if bti_v is None or bco_v is None or irc_v is None:
-        return None
-    return (
-        pose_stack.packed_block_types,
-        pose_stack.coords.shape,
-        pose_stack.device,
-        pose_stack.constraint_set,
-        bti,
-        bti_v,
-        bco,
-        bco_v,
-        irc,
-        irc_v,
-        pose_stack.inter_block_bondsep,
-    )
-
-
-def _same_pose_topology_refs(
-    left_refs, pose_stack, *, check_values: bool = False
-) -> bool:
-    if left_refs is None:
-        return False
-    pbt, shape, device, cs, bti, bti_v, bco, bco_v, irc, irc_v, ibb = left_refs
-    if (
-        pose_stack.packed_block_types is not pbt
-        or pose_stack.coords.shape != shape
-        or pose_stack.device != device
-        or pose_stack.constraint_set is not cs
-    ):
-        return False
-    backend = backend_for_pose(pose_stack)
-    ver = backend.array_version
-    if ver(bti) != bti_v or ver(bco) != bco_v or ver(irc) != irc_v:
-        return False
-    if (
-        pose_stack.block_type_ind is bti
-        and pose_stack.block_coord_offset is bco
-        and pose_stack.inter_residue_connections is irc
-        and pose_stack.inter_block_bondsep is ibb
-    ):
-        return True
-    if not check_values:
-        return False
-    all_eq = None
-    for old, new in (
-        (bti, pose_stack.block_type_ind),
-        (bco, pose_stack.block_coord_offset),
-        (irc, pose_stack.inter_residue_connections),
-    ):
-        if old is new:
-            continue
-        if old.shape != new.shape:
-            return False
-        eq = (old == new).all()
-        all_eq = eq if all_eq is None else (all_eq & eq)
-    if all_eq is None:
-        return True
-    return bool(backend.to_numpy(all_eq))
 
 
 def accept_best(
@@ -683,8 +618,10 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
         runtime = backend_for_pose(pose_stack)
         need_mm = self.move_map is None
         need_ff = self.fold_forest is None
-        if (need_mm or need_ff) and _same_pose_topology_refs(
-            self._default_topo_refs, pose_stack
+        if (
+            (need_mm or need_ff)
+            and self._default_topo_refs is not None
+            and self._default_topo_refs.matches(pose_stack)
         ):
             move_map = self._default_move_map if need_mm else self.move_map
             fold_forest = self._default_fold_forest if need_ff else self.fold_forest
@@ -699,7 +636,7 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
             if fold_forest is None:
                 fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
             if need_mm or need_ff:
-                self._default_topo_refs = _pose_topology_refs(pose_stack)
+                self._default_topo_refs = PoseTopologySignature.from_pose(pose_stack)
                 self._default_move_map = move_map if need_mm else None
                 self._default_fold_forest = fold_forest if need_ff else None
         return runtime.run_relax_min(
