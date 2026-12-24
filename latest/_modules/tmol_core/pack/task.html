@@ -506,6 +506,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">operator</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Collection</span>
@@ -559,28 +560,34 @@
 
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">PackingTaskRows</span><span class="p">:</span>
-    <span class="n">real_block_pose</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">real_block_block</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">cons_bt_pose</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">cons_bt_block</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">cons_bt_which_block_type</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">cons_bt_block_type</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">global_block_ind_for_considered_block_types</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">allowed_bt_pose</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">allowed_bt_block</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">allowed_bt_which_block_type</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">allowed_bt_block_type</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">is_cons_bt_allowed</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
-    <span class="n">allowed_cons_bt</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
+    <span class="n">real_block_pose</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">real_block_block</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">cons_bt_pose</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">cons_bt_block</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">cons_bt_which_block_type</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">cons_bt_block_type</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">global_block_ind_for_considered_block_types</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">allowed_bt_pose</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">allowed_bt_block</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">allowed_bt_which_block_type</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">allowed_bt_block_type</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">is_cons_bt_allowed</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="n">allowed_cons_bt</span><span class="p">:</span> <span class="n">Array</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">prepare_packing_task_rows</span><span class="p">(</span>
     <span class="n">is_real_block</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">considered</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">allowed</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackingTaskRows</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Map padded choices to stable pose/block/slot-ordered concrete rows."""</span>
-    <span class="n">real_pose</span><span class="p">,</span> <span class="n">real_block</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">is_real_block</span><span class="p">)</span>
-    <span class="n">pose</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">slot</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">considered</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">allowed_pose</span><span class="p">,</span> <span class="n">allowed_block</span><span class="p">,</span> <span class="n">allowed_slot</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">allowed</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_packing_rows</span><span class="p">(</span><span class="n">is_real_block</span><span class="p">,</span> <span class="n">considered</span><span class="p">,</span> <span class="n">allowed</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nonzero</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_packing_rows</span><span class="p">(</span>
+    <span class="n">is_real_block</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">considered</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">allowed</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">nonzero</span><span class="p">:</span> <span class="n">Callable</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackingTaskRows</span><span class="p">:</span>
+    <span class="n">real_pose</span><span class="p">,</span> <span class="n">real_block</span> <span class="o">=</span> <span class="n">nonzero</span><span class="p">(</span><span class="n">is_real_block</span><span class="p">)</span>
+    <span class="n">pose</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">slot</span> <span class="o">=</span> <span class="n">nonzero</span><span class="p">(</span><span class="n">considered</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">allowed_pose</span><span class="p">,</span> <span class="n">allowed_block</span><span class="p">,</span> <span class="n">allowed_slot</span> <span class="o">=</span> <span class="n">nonzero</span><span class="p">(</span><span class="n">allowed</span><span class="p">)</span>
     <span class="n">selected</span> <span class="o">=</span> <span class="n">allowed</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">slot</span><span class="p">]</span>
     <span class="k">return</span> <span class="n">PackingTaskRows</span><span class="p">(</span>
         <span class="n">real_pose</span><span class="p">,</span>
@@ -595,7 +602,7 @@
         <span class="n">allowed_slot</span><span class="p">,</span>
         <span class="n">considered</span><span class="p">[</span><span class="n">allowed_pose</span><span class="p">,</span> <span class="n">allowed_block</span><span class="p">,</span> <span class="n">allowed_slot</span><span class="p">],</span>
         <span class="n">selected</span><span class="p">,</span>
-        <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">selected</span><span class="p">),</span>
+        <span class="n">nonzero</span><span class="p">(</span><span class="n">selected</span><span class="p">)[</span><span class="mi">0</span><span class="p">],</span>
     <span class="p">)</span>
 
 
@@ -1042,10 +1049,18 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">from_packer_task</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SetPackerTask</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Freeze a mutable ``PackerTask`` into concrete indexed packing rows."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">_backend</span>
-        <span class="n">rows</span> <span class="o">=</span> <span class="n">prepare_packing_task_rows</span><span class="p">(</span>
-            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">is_real_block</span><span class="p">),</span>
-            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">),</span>
-            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">),</span>
+        <span class="n">inputs</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">is_real_block</span><span class="p">,</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">,</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="c1"># Dynamic nonzero sizes synchronize, but leave the thirteen result</span>
+        <span class="c1"># columns on the device that will consume them.</span>
+        <span class="n">device_rows</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"torch"</span> <span class="ow">and</span> <span class="n">be</span><span class="o">.</span><span class="n">device_kind</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">_packing_rows</span><span class="p">(</span><span class="o">*</span><span class="n">inputs</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">nonzero_tuple</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">device_rows</span>
+            <span class="k">else</span> <span class="n">prepare_packing_task_rows</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">inputs</span><span class="p">))</span>
         <span class="p">)</span>
         <span class="n">snapshot</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="nb">vars</span><span class="p">(</span><span class="n">task</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
@@ -1058,6 +1073,11 @@
         <span class="n">snapshot</span><span class="o">.</span><span class="n">conformer_samplers</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)</span>
         <span class="n">snapshot</span><span class="o">.</span><span class="n">conformer_sampler_index</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="nb">vars</span><span class="p">(</span><span class="n">rows</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="k">if</span> <span class="n">device_rows</span><span class="p">:</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">be</span><span class="o">.</span><span class="n">is_bool_dtype</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+                    <span class="n">value</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">)</span>
+                <span class="nb">setattr</span><span class="p">(</span><span class="n">snapshot</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span>
+                <span class="k">continue</span>
             <span class="n">dtype</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">if</span> <span class="n">value</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="ow">in</span> <span class="s2">"iu"</span><span class="p">:</span>
                 <span class="n">dtype</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">idx_dtype</span>

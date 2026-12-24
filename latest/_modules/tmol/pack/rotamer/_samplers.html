@@ -530,7 +530,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_dev_tensor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_dev_tensor</span><span class="p">,</span> <span class="n">_numpy_from_tensors</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.scan_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">repeat_local_kinforest</span><span class="p">,</span>
@@ -1001,8 +1001,8 @@
             <span class="n">task</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">_dun_sampler_host_metadata</span><span class="p">,</span>
             <span class="n">task</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="bp">self</span><span class="p">)],</span>
-            <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">),</span>
-            <span class="n">to_numpy</span><span class="o">=</span><span class="n">to_numpy</span><span class="p">,</span>
+            <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
+            <span class="n">to_numpy_many</span><span class="o">=</span><span class="n">_numpy_from_tensors</span><span class="p">,</span>
             <span class="n">real_dtype</span><span class="o">=</span><span class="p">(</span>
                 <span class="n">numpy</span><span class="o">.</span><span class="n">float64</span>
                 <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span>
@@ -1021,7 +1021,9 @@
 
         <span class="k">def</span><span class="w"> </span><span class="nf">dev_arr</span><span class="p">(</span><span class="n">v</span><span class="p">):</span>
             <span class="n">dtype</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="k">else</span> <span class="kc">None</span>
-            <span class="k">return</span> <span class="n">_dev_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">_dev_tensor</span><span class="p">(</span>
+                <span class="n">v</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="p">,</span> <span class="n">non_blocking</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+            <span class="p">)</span>
 
         <span class="n">sampled_chi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">launch_rotamer_building</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>

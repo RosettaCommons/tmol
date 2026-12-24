@@ -529,7 +529,11 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._attrs</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConvertAttrs</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._tensor</span><span class="w"> </span><span class="kn">import</span> <span class="n">TensorGroup</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_check_same_device</span><span class="p">,</span>
+    <span class="n">_numpy_from_tensors</span><span class="p">,</span>
+    <span class="n">_synchronize_device</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.annealing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span><span class="p">,</span>
     <span class="n">validate_anneal_trajectories</span><span class="p">,</span>
@@ -778,24 +782,44 @@
 
     <span class="n">pbt</span><span class="p">,</span> <span class="n">device</span> <span class="o">=</span> <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">device</span>
     <span class="n">n_poses</span> <span class="o">=</span> <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">n_poses</span>
-    <span class="n">orig_types_np</span> <span class="o">=</span> <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-    <span class="n">orig_offsets_np</span> <span class="o">=</span> <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
-    <span class="n">n_atoms_np</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="p">(</span>
+        <span class="n">orig_types_np</span><span class="p">,</span>
+        <span class="n">orig_offsets_np</span><span class="p">,</span>
+        <span class="n">n_atoms_np</span><span class="p">,</span>
+        <span class="n">nonmolten</span><span class="p">,</span>
+        <span class="n">n_molten</span><span class="p">,</span>
+        <span class="n">molten_offsets</span><span class="p">,</span>
+        <span class="n">rot_to_orig</span><span class="p">,</span>
+        <span class="n">assignment</span><span class="p">,</span>
+        <span class="n">rot_types</span><span class="p">,</span>
+        <span class="n">rot_offsets</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">=</span> <span class="n">_numpy_from_tensors</span><span class="p">(</span>
+        <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">,</span>
+        <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span>
+        <span class="n">rotamer_for_nonmolten_block</span><span class="p">,</span>
+        <span class="n">n_molten_blocks_per_pose</span><span class="p">,</span>
+        <span class="n">bc_rot_offset_for_molten_block</span><span class="p">,</span>
+        <span class="n">bc_rot_to_orig_rot</span><span class="p">,</span>
+        <span class="n">bc_assignment</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">,</span> <span class="p">:],</span>
+        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="p">,</span>
+        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coord_offset_for_rot</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">selected</span> <span class="o">=</span> <span class="n">select_pose_rotamers</span><span class="p">(</span>
         <span class="n">orig_types_np</span><span class="p">,</span>
-        <span class="n">rotamer_for_nonmolten_block</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">n_molten_blocks_per_pose</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">bc_rot_offset_for_molten_block</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">bc_rot_to_orig_rot</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">bc_assignment</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">,</span> <span class="p">:]</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">nonmolten</span><span class="p">,</span>
+        <span class="n">n_molten</span><span class="p">,</span>
+        <span class="n">molten_offsets</span><span class="p">,</span>
+        <span class="n">rot_to_orig</span><span class="p">,</span>
+        <span class="n">assignment</span><span class="p">,</span>
         <span class="n">collapse</span><span class="o">=</span><span class="n">collapse</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">_</span><span class="p">,</span> <span class="n">types_np</span><span class="p">,</span> <span class="n">offsets_np</span><span class="p">,</span> <span class="n">src_np</span><span class="p">,</span> <span class="n">dst_np</span><span class="p">,</span> <span class="n">capacity</span><span class="p">,</span> <span class="n">changed</span> <span class="o">=</span> <span class="n">plan_pose_imposition</span><span class="p">(</span>
         <span class="n">orig_types_np</span><span class="p">,</span>
         <span class="n">selected</span><span class="p">,</span>
-        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">rot_types</span><span class="p">,</span>
         <span class="n">n_atoms_np</span><span class="p">,</span>
-        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coord_offset_for_rot</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
+        <span class="n">rot_offsets</span><span class="p">,</span>
         <span class="n">orig_offsets_np</span><span class="p">,</span>
         <span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span>
         <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
@@ -803,9 +827,9 @@
     <span class="n">new_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
         <span class="p">(</span><span class="n">n_poses</span> <span class="o">*</span> <span class="n">capacity</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">orig_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
-    <span class="n">new_coords</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">dst_np</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)]</span> <span class="o">=</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">src_np</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-    <span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">new_coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="n">dst</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">dst_np</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">non_blocking</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">src</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">src_np</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">non_blocking</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">new_coords</span><span class="p">[</span><span class="n">dst</span><span class="p">]</span> <span class="o">=</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">src</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">new_coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">build_imposition_pose</span><span class="p">(</span>
         <span class="n">orig_pose_stack</span><span class="p">,</span>
         <span class="n">orig_types_np</span><span class="p">,</span>
