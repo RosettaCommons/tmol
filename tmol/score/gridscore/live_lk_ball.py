@@ -475,7 +475,6 @@ def _live_lk_ball_op(
         data.receptor_coords,
         data.receptor_params,
         data.receptor_waters,
-        data.receptor_polar_atoms,
         data.cell_origin,
         data.cell_dims,
         data.receptor_cell_offsets,

@@ -290,3 +290,167 @@ class PreparationCache:
 
     def clear(self):
         self._entries.clear()
+
+
+def arrays_equal(backend, left: tuple, right: tuple) -> bool:
+    """Compare parallel array tuples with at most one host-device sync."""
+    if len(left) != len(right):
+        return False
+    eq = None
+    for x, y in zip(left, right):
+        if x is y:
+            continue
+        if (
+            not backend.is_array(x)
+            or not backend.is_array(y)
+            or x.shape != y.shape
+            or x.dtype != y.dtype
+            or backend.device_of(x) != backend.device_of(y)
+        ):
+            return False
+        c = (x == y).all()
+        eq = c if eq is None else (eq & c)
+    return True if eq is None else bool(backend.to_numpy(eq))
+
+
+@dataclass(frozen=True, slots=True)
+class PoseTopologySignature:
+    """Cached versioned topology snapshot for fast pose-reuse checks."""
+
+    packed_block_types: object
+    coords_shape: tuple
+    device: object
+    constraint_set: object
+    inter_block_bondsep: object
+    arrays: tuple[tuple[object, int | None], ...]
+
+    @property
+    def block_type_ind(self):
+        return self.arrays[0][0]
+
+    @classmethod
+    def from_pose(cls, pose_stack, *, allow_unversioned: bool = False):
+        ver = pose_stack._backend().array_version
+        arrays = tuple(
+            (arr, ver(arr))
+            for arr in (
+                pose_stack.block_type_ind,
+                pose_stack.block_coord_offset,
+                pose_stack.inter_residue_connections,
+            )
+        )
+        if not allow_unversioned and any(v is None for _, v in arrays):
+            return None
+        return cls(
+            pose_stack.packed_block_types,
+            pose_stack.coords.shape,
+            pose_stack.device,
+            pose_stack.constraint_set,
+            pose_stack.inter_block_bondsep,
+            arrays,
+        )
+
+    def matches(
+        self,
+        pose_stack,
+        *,
+        check_values: bool = False,
+        check_metadata: bool = True,
+    ) -> bool:
+        if check_metadata and (
+            pose_stack.packed_block_types is not self.packed_block_types
+            or pose_stack.coords.shape != self.coords_shape
+            or pose_stack.device != self.device
+            or pose_stack.constraint_set is not self.constraint_set
+        ):
+            return False
+        backend = pose_stack._backend()
+        ver = backend.array_version
+        current = (
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+        )
+        if any(ver(old) != old_v for old, old_v in self.arrays):
+            return False
+        if all(
+            cur is old and old_v is not None
+            for (old, old_v), cur in zip(self.arrays, current)
+        ) and (
+            not check_metadata
+            or pose_stack.inter_block_bondsep is self.inter_block_bondsep
+        ):
+            return True
+        if not check_values:
+            return False
+        return arrays_equal(backend, tuple(old for old, _ in self.arrays), current)
+
+
+@dataclass(frozen=True, slots=True)
+class MoveMapSignature:
+    """Cached versioned snapshot of an attrs MoveMap."""
+
+    ref: object
+    fields: tuple[tuple[str, bool, object, int | None], ...]
+
+    @classmethod
+    def from_move_map(cls, move_map, backend):
+        import attrs
+
+        ver = backend.array_version
+        items = []
+        for f in attrs.fields(type(move_map)):
+            val = getattr(move_map, f.name)
+            if backend.is_array(val):
+                items.append((f.name, True, val, ver(val)))
+            else:
+                items.append((f.name, False, val, None))
+        return cls(move_map, tuple(items))
+
+    def matches_fast(self, move_map, backend) -> bool:
+        if move_map is not self.ref:
+            return False
+        ver = backend.array_version
+        for name, is_arr, saved, saved_v in self.fields:
+            cur = getattr(move_map, name)
+            if is_arr:
+                if cur is not saved or saved_v is None or ver(cur) != saved_v:
+                    return False
+            elif cur != saved:
+                return False
+        return True
+
+    def matches_values(self, move_map, backend) -> bool:
+        ver = backend.array_version
+        saved_arrs, cur_arrs = [], []
+        for name, is_arr, saved, saved_v in self.fields:
+            cur = getattr(move_map, name)
+            if is_arr:
+                if saved_v is not None and ver(saved) != saved_v:
+                    return False
+                saved_arrs.append(saved)
+                cur_arrs.append(cur)
+            elif cur != saved:
+                return False
+        return arrays_equal(backend, tuple(saved_arrs), tuple(cur_arrs))
+
+
+def same_move_map(backend, left, right) -> bool:
+    """Compare two attrs MoveMap instances with at most one host-device sync."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    import attrs
+
+    left_arrs, right_arrs = [], []
+    for f in attrs.fields(type(left)):
+        lv, rv = getattr(left, f.name), getattr(right, f.name)
+        if lv is rv:
+            continue
+        if backend.is_array(lv) or backend.is_array(rv):
+            left_arrs.append(lv)
+            right_arrs.append(rv)
+        elif lv != rv:
+            return False
+    return arrays_equal(backend, tuple(left_arrs), tuple(right_arrs))

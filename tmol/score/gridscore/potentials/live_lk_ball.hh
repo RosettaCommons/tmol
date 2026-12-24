@@ -38,7 +38,6 @@ struct LiveLKBallDispatch {
       TView<LKBVec<Real, 3>, 1, D> receptor_coords,
       TView<lk_ball::potentials::LKBallTypeParams<Real>, 1, D> receptor_params,
       TView<LKBVec<Real, 3>, 2, D> receptor_waters,
-      TView<Int, 1, D> receptor_polar_atoms,
       TView<Real, 1, D> cell_origin,
       TView<Int, 1, D> cell_dims,
       TView<Int, 1, D> receptor_cell_offsets,

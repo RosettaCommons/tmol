@@ -17,12 +17,17 @@ namespace potentials {
 template <typename Real, int N>
 using GridVec = tmol::portable::Vec<Real, N>;
 
-// Receptor-grid scoring of ligand poses.
+// Receptor-grid scoring of ligand poses. Storage defaults to Real with
+// HasScales = false for unscaled float/double (and Metal) paths; low-precision
+// storage (FP16 / BF16 / FP8-E4M3 with optional per-grid scales) instantiates
+// with explicit Storage and HasScales = true.
 template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
+    typename Int,
+    typename Storage = Real,
+    bool HasScales = false>
 struct GridScoreDispatch {
   // Weighted fa_atr / fa_rep / fa_sol / fa_elec (+ the heavy-atom part of the
   // gridded LK-ball total when ``lk_ball`` is non-empty) and the out-of-bounds
@@ -35,15 +40,20 @@ struct GridScoreDispatch {
       TView<Int, 1, D> grid_atoms,
       TView<Int, 2, D> atom_types,
       TView<Real, 2, D> charges,
-      TView<Real, 4, D> atr,
-      TView<Real, 4, D> rep,
-      TView<Real, 4, D> sol,
-      TView<Real, 4, D> elec,
-      TView<Real, 4, D> lk_ball,
+      TView<Storage, 4, D> atr,
+      TView<Storage, 4, D> rep,
+      TView<Storage, 4, D> sol,
+      TView<Storage, 4, D> elec,
+      TView<Storage, 4, D> lk_ball,
       TView<Real, 1, D> origin,
       Real voxel_spacing,
       TView<Real, 1, D> weights,
-      Real out_of_bounds_penalty)
+      Real out_of_bounds_penalty,
+      TView<Real, 1, D> atr_scale = {},
+      TView<Real, 1, D> rep_scale = {},
+      TView<Real, 1, D> sol_scale = {},
+      TView<Real, 1, D> elec_scale = {},
+      TView<Real, 1, D> lk_ball_scale = {})
       -> std::tuple<TPack<Real, 2, D>, TPack<GridVec<Real, 3>, 2, D>>;
 
   // Rosetta's gridded LK-ball water terms: builds each polar atom's waters,
@@ -60,8 +70,8 @@ struct GridScoreDispatch {
       TView<GridVec<Real, 3>, 3, D> water_params,
       TView<Int, 3, D> water_is_ring,
       TView<Int, 2, D> polar_types,
-      TView<Real, 4, D> water_grid,
-      TView<Real, 4, D> bridge_grid,
+      TView<Storage, 4, D> water_grid,
+      TView<Storage, 4, D> bridge_grid,
       TView<Real, 1, D> origin,
       Real voxel_spacing,
       Real water_distance,
@@ -69,60 +79,9 @@ struct GridScoreDispatch {
       bool bridge_enabled,
       TView<Real, 1, D> energy,
       TView<GridVec<Real, 3>, 2, D> gradient,
-      float const* packed = nullptr);
-};
-
-// Low-precision coefficient storage (FP16 / BF16 / FP8-E4M3 with optional
-// per-grid scales) with FP32 contraction and gradients.
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Storage,
-    typename Int>
-struct GridScoreStorageDispatch {
-  static auto atoms(
-      ContextManager& mgr,
-      TView<GridVec<Real, 3>, 2, D> coords,
-      TView<Int, 1, D> grid_atoms,
-      TView<Int, 2, D> atom_types,
-      TView<Real, 2, D> charges,
-      TView<Storage, 4, D> atr,
-      TView<Storage, 4, D> rep,
-      TView<Storage, 4, D> sol,
-      TView<Storage, 4, D> elec,
-      TView<Storage, 4, D> lk_ball,
-      TView<Real, 1, D> atr_scale,
-      TView<Real, 1, D> rep_scale,
-      TView<Real, 1, D> sol_scale,
-      TView<Real, 1, D> elec_scale,
-      TView<Real, 1, D> lk_ball_scale,
-      TView<Real, 1, D> origin,
-      Real voxel_spacing,
-      TView<Real, 1, D> weights,
-      Real out_of_bounds_penalty)
-      -> std::tuple<TPack<Real, 2, D>, TPack<GridVec<Real, 3>, 2, D>>;
-
-  static void waters(
-      ContextManager& mgr,
-      TView<GridVec<Real, 3>, 2, D> coords,
-      TView<Int, 2, D> polar_atoms,
-      TView<Int, 3, D> water_kinds,
-      TView<Int, 4, D> water_atoms,
-      TView<GridVec<Real, 3>, 3, D> water_params,
-      TView<Int, 3, D> water_is_ring,
-      TView<Int, 2, D> polar_types,
-      TView<Storage, 4, D> water_grid,
-      TView<Storage, 4, D> bridge_grid,
-      TView<Real, 1, D> water_scale,
-      TView<Real, 1, D> bridge_scale,
-      TView<Real, 1, D> origin,
-      Real voxel_spacing,
-      Real water_distance,
-      Real fade,
-      bool bridge_enabled,
-      TView<Real, 1, D> energy,
-      TView<GridVec<Real, 3>, 2, D> gradient);
+      float const* packed = nullptr,
+      TView<Real, 1, D> water_scale = {},
+      TView<Real, 1, D> bridge_scale = {});
 };
 
 }  // namespace potentials
