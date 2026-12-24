@@ -574,7 +574,6 @@
     <span class="n">pose_score_inputs</span><span class="p">,</span>
     <span class="n">rotamer_score_indices</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.ref</span><span class="w"> </span><span class="kn">import</span> <span class="n">reference_energies</span>
 
 <span class="n">_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW</span> <span class="o">=</span> <span class="mi">32</span> <span class="o">*</span> <span class="mi">1024</span>
 
@@ -1362,6 +1361,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"_</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_term_key</span><span class="si">}</span><span class="s2">_annotation"</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_field</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_term_key</span><span class="si">}</span><span class="s2">_weight"</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_packed_field</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_field</span> <span class="o">+</span> <span class="s2">"s"</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_padded_values</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
         <span class="n">value</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">block_type_value</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span>
@@ -1399,13 +1399,25 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="p">)</span>
-        <span class="n">block_values</span><span class="p">,</span> <span class="n">pose_values</span> <span class="o">=</span> <span class="n">reference_energies</span><span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-            <span class="n">values</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="p">)</span>
+        <span class="n">bt_ind</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
+        <span class="k">if</span> <span class="n">bt_ind</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+            <span class="n">bt_ind</span> <span class="o">=</span> <span class="n">bt_ind</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">bt_ind</span><span class="o">.</span><span class="n">is_inference</span><span class="p">():</span>
+            <span class="n">bt_ind</span> <span class="o">=</span> <span class="n">bt_ind</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="n">cached</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_padded_values</span>
+        <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">is</span> <span class="n">values</span><span class="p">:</span>
+            <span class="n">padded</span> <span class="o">=</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">padded</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">values</span><span class="p">,</span> <span class="n">values</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,))))</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_padded_values</span> <span class="o">=</span> <span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">padded</span><span class="p">)</span>
+        <span class="c1"># Index -1 hits the trailing zero sentinel for all negative padding entries.</span>
+        <span class="n">block_values</span> <span class="o">=</span> <span class="n">padded</span><span class="p">[</span><span class="n">bt_ind</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)]</span>
+        <span class="c1"># Accumulate in float64 before rounding once to values.dtype so device</span>
+        <span class="c1"># reduction trees match host reference_energies across devices.</span>
+        <span class="n">pose_values</span> <span class="o">=</span> <span class="n">block_values</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="k">return</span> <span class="p">[</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">block_values</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">pose_values</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span>
+            <span class="n">block_values</span><span class="p">,</span>
+            <span class="n">pose_values</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span>
             <span class="n">values</span><span class="p">,</span>
         <span class="p">]</span>
 

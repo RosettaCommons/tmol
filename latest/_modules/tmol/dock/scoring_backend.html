@@ -516,8 +516,10 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span><span class="p">,</span> <span class="n">MinimizerMap</span><span class="p">,</span> <span class="n">NodeType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_forward_with_ht_batched_op</span><span class="p">,</span>
     <span class="n">_forward_with_ht_op</span><span class="p">,</span>
     <span class="n">_inverse_kin</span><span class="p">,</span>
+    <span class="n">_kin_deriv_batched_op</span><span class="p">,</span>
     <span class="n">_kin_deriv_op</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackKinematicsModule</span>
@@ -525,9 +527,14 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">repeat_pose_stack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore</span><span class="w"> </span><span class="kn">import</span> <span class="n">GridScorer</span><span class="p">,</span> <span class="n">GridSet</span><span class="p">,</span> <span class="n">build_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore._common</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">PackedVariantTables</span><span class="p">,</span>
+    <span class="n">_SharedReceptorTerms</span><span class="p">,</span>
+    <span class="n">pack_variant_tables</span><span class="p">,</span>
+    <span class="n">variant_rows</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">_setup_scoring_parameters</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore.live_hbond</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">LiveHBondData</span><span class="p">,</span>
@@ -1108,6 +1115,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">backend</span> <span class="o">=</span> <span class="n">backend</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span> <span class="o">=</span> <span class="n">docking_dofs</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="o">=</span> <span class="n">kin_dtype</span>
         <span class="n">kin_module</span> <span class="o">=</span> <span class="n">PoseStackKinematicsModule</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="o">.</span><span class="n">fold_forest</span><span class="p">)</span>
         <span class="n">full_kmd</span> <span class="o">=</span> <span class="n">kin_module</span><span class="o">.</span><span class="n">kmd</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">forest</span> <span class="o">=</span> <span class="n">full_kmd</span><span class="o">.</span><span class="n">forest</span>
@@ -1198,6 +1206,12 @@
         <span class="c1"># those are parked clear of every cutoff instead of being scored.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">movable_present</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span> <span class="o">&gt;=</span> <span class="mi">0</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">movable_all_present</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_present</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">ligand_all_present</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">movable_all_present</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span>
+            <span class="k">else</span> <span class="nb">bool</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_gene_index</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">GeneIndex</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">movable_present_flat</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">movable_present</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">as_tuple</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
         <span class="p">)</span>
@@ -1222,11 +1236,134 @@
         <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">segment_ids</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"root node DOFs cannot be minimized"</span><span class="p">)</span>
 
+        <span class="bp">self</span><span class="o">.</span><span class="n">_movable_nodes_clamped</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_movable_nodes_flat</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">num_nodes</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_movable_contiguous_1_to_n</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">movable_all_present</span>
+            <span class="ow">and</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">numel</span><span class="p">())</span> <span class="o">==</span> <span class="n">num_nodes</span> <span class="o">-</span> <span class="mi">1</span>
+            <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span>
+                <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_movable_nodes_flat</span><span class="p">,</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
+                        <span class="mi">1</span><span class="p">,</span>
+                        <span class="n">num_nodes</span><span class="p">,</span>
+                        <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+                        <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+                    <span class="p">),</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_coord_grad_buf</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">num_nodes</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_movable_contiguous_1_to_n</span>
+            <span class="k">else</span> <span class="kc">None</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_batched_kin_template</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_build_batched_kin_template</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Extract verified single-pose scan templates for warp-per-pose CUDA kinematics."""</span>
+        <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cuda"</span> <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">num_nodes</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+        <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">num_nodes</span> <span class="o">&lt;=</span> <span class="mi">1</span> <span class="ow">or</span> <span class="p">(</span><span class="n">num_nodes</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">%</span> <span class="n">n_poses</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">atoms_per_pose</span> <span class="o">=</span> <span class="p">(</span><span class="n">num_nodes</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="n">n_poses</span>
+        <span class="n">max_atoms</span> <span class="o">=</span> <span class="mi">128</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span> <span class="k">else</span> <span class="mi">64</span>
+        <span class="k">if</span> <span class="n">atoms_per_pose</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">atoms_per_pose</span> <span class="o">&gt;</span> <span class="n">max_atoms</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span> <span class="o">!=</span> <span class="nb">int</span><span class="p">(</span><span class="n">NodeType</span><span class="o">.</span><span class="n">root</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">fwd</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_extract_uniform_scan_template</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">nodes_f</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">scans_f</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">gens_f</span><span class="p">,</span>
+            <span class="n">n_poses</span><span class="p">,</span>
+            <span class="n">atoms_per_pose</span><span class="p">,</span>
+            <span class="n">is_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">fwd</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">bwd</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_extract_uniform_scan_template</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">nodes_b</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">scans_b</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">gens_b</span><span class="p">,</span>
+            <span class="n">n_poses</span><span class="p">,</span>
+            <span class="n">atoms_per_pose</span><span class="p">,</span>
+            <span class="n">is_backward</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">bwd</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">atoms_per_pose</span><span class="p">,</span> <span class="o">*</span><span class="n">fwd</span><span class="p">,</span> <span class="o">*</span><span class="n">bwd</span><span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_extract_uniform_scan_template</span><span class="p">(</span>
+        <span class="n">nodes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">scans</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">gens</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">n_poses</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="n">atoms_per_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">is_backward</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="n">gens_cpu</span> <span class="o">=</span> <span class="n">gens</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+        <span class="n">pose_idx</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">nodes</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">nodes</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">pose_for_row</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_poses</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">-</span> <span class="n">pose_idx</span> <span class="k">if</span> <span class="n">is_backward</span> <span class="k">else</span> <span class="n">pose_idx</span>
+        <span class="n">node_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">scan_parts</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">gen_rows</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]]</span>
+        <span class="n">cum_nn</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="n">cum_sc</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">gens_cpu</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">-</span> <span class="mi">1</span><span class="p">):</span>
+            <span class="n">ns</span><span class="p">,</span> <span class="n">ss</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">gens_cpu</span><span class="p">[</span><span class="n">g</span><span class="p">,</span> <span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">gens_cpu</span><span class="p">[</span><span class="n">g</span><span class="p">,</span> <span class="mi">1</span><span class="p">])</span>
+            <span class="n">ne</span><span class="p">,</span> <span class="n">se</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">gens_cpu</span><span class="p">[</span><span class="n">g</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">gens_cpu</span><span class="p">[</span><span class="n">g</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">])</span>
+            <span class="n">nn</span><span class="p">,</span> <span class="n">nsc</span> <span class="o">=</span> <span class="n">ne</span> <span class="o">-</span> <span class="n">ns</span><span class="p">,</span> <span class="n">se</span> <span class="o">-</span> <span class="n">ss</span>
+            <span class="k">if</span> <span class="n">nn</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">nsc</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">nn</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">nsc</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="p">(</span><span class="n">nn</span> <span class="o">%</span> <span class="n">n_poses</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="p">(</span><span class="n">nsc</span> <span class="o">%</span> <span class="n">n_poses</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">per_nn</span> <span class="o">=</span> <span class="n">nn</span> <span class="o">//</span> <span class="n">n_poses</span>
+            <span class="n">per_sc</span> <span class="o">=</span> <span class="n">nsc</span> <span class="o">//</span> <span class="n">n_poses</span>
+            <span class="n">gn</span> <span class="o">=</span> <span class="n">nodes</span><span class="p">[</span><span class="n">ns</span><span class="p">:</span><span class="n">ne</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">per_nn</span><span class="p">)</span>
+            <span class="n">gs</span> <span class="o">=</span> <span class="n">scans</span><span class="p">[</span><span class="n">ss</span><span class="p">:</span><span class="n">se</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">per_sc</span><span class="p">)</span>
+            <span class="n">s0</span> <span class="o">=</span> <span class="n">gs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">s0</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">expected_gs</span> <span class="o">=</span> <span class="n">s0</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="n">pose_idx</span> <span class="o">*</span> <span class="n">per_nn</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">gs</span><span class="p">,</span> <span class="n">expected_gs</span><span class="p">):</span>
+                <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">row0</span> <span class="o">=</span> <span class="n">gn</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="n">shift0</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_poses</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="n">atoms_per_pose</span> <span class="k">if</span> <span class="n">is_backward</span> <span class="k">else</span> <span class="mi">0</span>
+            <span class="n">n0_local</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">row0</span> <span class="o">==</span> <span class="mi">0</span><span class="p">,</span> <span class="n">row0</span><span class="p">,</span> <span class="n">row0</span> <span class="o">-</span> <span class="n">shift0</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">bool</span><span class="p">((</span><span class="n">n0_local</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">())</span> <span class="ow">or</span> <span class="nb">bool</span><span class="p">((</span><span class="n">n0_local</span> <span class="o">&gt;</span> <span class="n">atoms_per_pose</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
+                <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">expected_gn</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                <span class="n">n0_local</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">,</span>
+                <span class="n">n0_local</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span>
+                <span class="n">n0_local</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="n">pose_for_row</span> <span class="o">*</span> <span class="n">atoms_per_pose</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">gn</span><span class="p">,</span> <span class="n">expected_gn</span><span class="p">):</span>
+                <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">node_parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">n0_local</span><span class="p">)</span>
+            <span class="n">scan_parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">s0</span><span class="p">)</span>
+            <span class="n">cum_nn</span> <span class="o">+=</span> <span class="n">per_nn</span>
+            <span class="n">cum_sc</span> <span class="o">+=</span> <span class="n">per_sc</span>
+            <span class="n">gen_rows</span><span class="o">.</span><span class="n">append</span><span class="p">([</span><span class="n">cum_nn</span><span class="p">,</span> <span class="n">cum_sc</span><span class="p">])</span>
+        <span class="n">n_active_gens</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">gen_rows</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
+        <span class="k">if</span> <span class="n">n_active_gens</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">n_active_gens</span> <span class="o">&gt;</span> <span class="mi">32</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">node_parts</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">scan_parts</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">gen_rows</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">),</span>
+        <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_freed_dofs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Flat indices of the freed DOFs, one equal-length run per pose.</span>
 
 <span class="sd">        Poses holding different metal variants free different numbers of DOFs,</span>
-<span class="sd">        and the batched line search reads its vector as ``[trial, pose, dof]``.</span>
+<span class="sd">        but the batched line search needs a fixed-width vector for each pose.</span>
 <span class="sd">        Short poses are padded with an unused slot of a bond node, which the</span>
 <span class="sd">        kinematics never reads, so every pose contributes the same width.</span>
 <span class="sd">        """</span>
@@ -1279,6 +1416,17 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_forward_only</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">masked_dofs</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set_masked_dofs</span><span class="p">(</span><span class="n">masked_dofs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">n_poses</span><span class="p">,</span> <span class="n">atoms_per_pose</span><span class="p">,</span> <span class="n">nf0</span><span class="p">,</span> <span class="n">sf0</span><span class="p">,</span> <span class="n">gf0</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span>
+            <span class="k">return</span> <span class="n">_forward_with_ht_batched_op</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
+                <span class="n">nf0</span><span class="p">,</span>
+                <span class="n">sf0</span><span class="p">,</span>
+                <span class="n">gf0</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
+                <span class="n">n_poses</span><span class="p">,</span>
+                <span class="n">atoms_per_pose</span><span class="p">,</span>
+            <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">_forward_with_ht_op</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">nodes_f</span><span class="p">,</span>
@@ -1292,42 +1440,116 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_set_masked_dofs</span><span class="p">(</span><span class="n">masked_dofs</span><span class="p">)</span>
-            <span class="n">kin_coords</span><span class="p">,</span> <span class="n">hts</span> <span class="o">=</span> <span class="n">_forward_with_ht_op</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">nodes_f</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">scans_f</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">gens_f</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
-            <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">n_poses</span><span class="p">,</span> <span class="n">atoms_per_pose</span><span class="p">,</span> <span class="n">nf0</span><span class="p">,</span> <span class="n">sf0</span><span class="p">,</span> <span class="n">gf0</span><span class="p">,</span> <span class="n">nb0</span><span class="p">,</span> <span class="n">sb0</span><span class="p">,</span> <span class="n">gb0</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span>
+                <span class="p">)</span>
+                <span class="n">kin_coords</span><span class="p">,</span> <span class="n">hts</span> <span class="o">=</span> <span class="n">_forward_with_ht_batched_op</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
+                    <span class="n">nf0</span><span class="p">,</span>
+                    <span class="n">sf0</span><span class="p">,</span>
+                    <span class="n">gf0</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
+                    <span class="n">n_poses</span><span class="p">,</span>
+                    <span class="n">atoms_per_pose</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">kin_coords</span><span class="p">,</span> <span class="n">hts</span> <span class="o">=</span> <span class="n">_forward_with_ht_op</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">nodes_f</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">scans_f</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">gens_f</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
+                <span class="p">)</span>
             <span class="c1"># A slot this pose's ligand has no atom for keeps whatever its</span>
             <span class="c1"># node held: every term is told the slot is absent and reads none</span>
             <span class="c1"># of it, so no placeholder coordinate is needed.</span>
-            <span class="n">movable_coords</span> <span class="o">=</span> <span class="n">kin_coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_movable_contiguous_1_to_n</span><span class="p">:</span>
+                <span class="n">movable_coords</span> <span class="o">=</span> <span class="n">kin_coords</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="mi">3</span>
+                <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">movable_coords</span> <span class="o">=</span> <span class="n">kin_coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_movable_nodes_clamped</span><span class="p">]</span>
             <span class="n">energies</span><span class="p">,</span> <span class="n">movable_gradients</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="o">.</span><span class="n">_score_ligand_coordinates_with_gradients</span><span class="p">(</span><span class="n">movable_coords</span><span class="p">)</span>
             <span class="p">)</span>
-            <span class="n">coordinate_gradients</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">kin_coords</span><span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_all_present</span><span class="p">:</span>
-                <span class="n">coordinate_gradients</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_nodes</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">movable_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_movable_contiguous_1_to_n</span><span class="p">:</span>
+                <span class="n">coordinate_gradients</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_coord_grad_buf</span>
+                <span class="n">coordinate_gradients</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">movable_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">coordinate_gradients</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">kin_coords</span><span class="p">)</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_all_present</span><span class="p">:</span>
+                    <span class="n">coordinate_gradients</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_movable_nodes_flat</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">movable_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
+                    <span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="c1"># Integer indices, resolved once off the capture path: a</span>
+                    <span class="c1"># boolean mask would size its output on the device.</span>
+                    <span class="n">coordinate_gradients</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_present_nodes</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">movable_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_present_flat</span><span class="p">]</span>
+                    <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batched_kin</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">dof_gradients</span> <span class="o">=</span> <span class="n">_kin_deriv_batched_op</span><span class="p">(</span>
+                    <span class="n">coordinate_gradients</span><span class="p">,</span>
+                    <span class="n">hts</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
+                    <span class="n">nb0</span><span class="p">,</span>
+                    <span class="n">sb0</span><span class="p">,</span>
+                    <span class="n">gb0</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
+                    <span class="n">n_poses</span><span class="p">,</span>
+                    <span class="n">atoms_per_pose</span><span class="p">,</span>
                 <span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
-                <span class="c1"># Integer indices, resolved once off the capture path: a</span>
-                <span class="c1"># boolean mask would size its output on the device.</span>
-                <span class="n">coordinate_gradients</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_present_nodes</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">movable_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_present_flat</span><span class="p">]</span>
+                <span class="n">dof_gradients</span> <span class="o">=</span> <span class="n">_kin_deriv_op</span><span class="p">(</span>
+                    <span class="n">coordinate_gradients</span><span class="p">,</span>
+                    <span class="n">hts</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">nodes_b</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">scans_b</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">gens_b</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
                 <span class="p">)</span>
-            <span class="n">dof_gradients</span> <span class="o">=</span> <span class="n">_kin_deriv_op</span><span class="p">(</span>
-                <span class="n">coordinate_gradients</span><span class="p">,</span>
-                <span class="n">hts</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">nodes_b</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">scans_b</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">gens_b</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">kintree</span><span class="p">,</span>
-            <span class="p">)</span>
             <span class="n">masked_gradients</span> <span class="o">=</span> <span class="n">dof_gradients</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">dof_flat_idx</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">energies</span><span class="p">,</span> <span class="n">masked_gradients</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">reset_inputs</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">initial_raw_dofs</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Rebind coordinates and starting DOFs on a cached objective."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
+        <span class="k">if</span> <span class="n">initial_raw_dofs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">expected_shape</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">id</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">9</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">initial_raw_dofs</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">expected_shape</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"initial raw DOF shape does not match the minimizer: "</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">initial_raw_dofs</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2"> != </span><span class="si">{</span><span class="n">expected_shape</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="n">src</span> <span class="o">=</span> <span class="n">initial_raw_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">src</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">:</span>
+                <span class="n">src</span> <span class="o">=</span> <span class="n">src</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">kin_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+                <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">id</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">3</span><span class="p">),</span>
+                <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">,</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">kin_coords</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">id</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+            <span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">)</span>
+            <span class="n">full_dofs</span> <span class="o">=</span> <span class="n">_inverse_kin</span><span class="p">(</span>
+                <span class="n">kin_coords</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">initial_masked_dofs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">dof_flat_idx</span><span class="p">]</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">final_result</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">masked_dofs</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MinimizationResult</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Build output coordinates and gene directly from final raw DOFs."""</span>
@@ -1343,12 +1565,12 @@
             <span class="n">ligand_xyz</span> <span class="o">=</span> <span class="n">kin_coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
                 <span class="n">full_coords</span><span class="o">.</span><span class="n">dtype</span>
             <span class="p">)</span>
-            <span class="n">present</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-            <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">present</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_all_present</span><span class="p">:</span>
                 <span class="n">full_coords</span><span class="p">[</span><span class="n">pose_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_atom_indices</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
                     <span class="n">ligand_xyz</span>
                 <span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
+                <span class="n">present</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span> <span class="o">&gt;=</span> <span class="mi">0</span>
                 <span class="n">rows</span> <span class="o">=</span> <span class="n">pose_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span><span class="o">.</span><span class="n">expand_as</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_atom_indices</span><span class="p">)</span>
                 <span class="n">full_coords</span><span class="p">[</span><span class="n">rows</span><span class="p">[</span><span class="n">present</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_atom_indices</span><span class="p">[</span><span class="n">present</span><span class="p">]]</span> <span class="o">=</span> <span class="p">(</span>
                     <span class="n">ligand_xyz</span><span class="p">[</span><span class="n">present</span><span class="p">]</span>
@@ -1358,15 +1580,31 @@
                     <span class="n">kin_coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">sidechain_nodes</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">full_coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
                 <span class="p">)</span>
             <span class="n">minimized_pose</span> <span class="o">=</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">full_coords</span><span class="p">)</span>
-            <span class="n">genes</span> <span class="o">=</span> <span class="n">_genes_from_raw_kinforest_dofs</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="p">,</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gene_index</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_gene_index</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">GeneIndex</span><span class="o">.</span><span class="n">build</span><span class="p">(</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span><span class="p">,</span>
+                    <span class="p">)</span>
+                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span> <span class="ow">is</span> <span class="kc">None</span>
+                    <span class="k">else</span> <span class="n">GeneIndex</span><span class="o">.</span><span class="n">build_union</span><span class="p">(</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">forest</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">ligand_nodes</span><span class="p">,</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+            <span class="n">genes</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_gene_index</span><span class="o">.</span><span class="n">genes_from_raw_dofs</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">)</span>
+                <span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+                <span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+            <span class="p">)</span>
         <span class="k">return</span> <span class="n">MinimizationResult</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">=</span><span class="n">minimized_pose</span><span class="p">,</span>
             <span class="n">genes</span><span class="o">=</span><span class="n">genes</span><span class="p">,</span>
@@ -1426,41 +1664,6 @@
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_tiled_candidates</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""``n_trials`` copies of the pool, pose-major, each keeping its own type.</span>
-
-<span class="sd">    The line search scores every pose at several step sizes at once and reads</span>
-<span class="sd">    the result as ``[trial, pose]``. Replicating one pose would give the whole</span>
-<span class="sd">    batch that pose's topology, which is wrong as soon as detection leaves the</span>
-<span class="sd">    pool holding different metal variants of the ligand.</span>
-<span class="sd">    """</span>
-    <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">repeat_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">tile</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">value</span><span class="o">.</span><span class="n">repeat</span><span class="p">((</span><span class="n">n_trials</span><span class="p">,)</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span><span class="p">,)</span> <span class="o">*</span> <span class="p">(</span><span class="n">value</span><span class="o">.</span><span class="n">ndim</span> <span class="o">-</span> <span class="mi">1</span><span class="p">))</span>
-
-    <span class="n">tensors</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="s2">"coords"</span><span class="p">,</span>
-        <span class="s2">"block_coord_offset"</span><span class="p">,</span>
-        <span class="s2">"block_coord_offset64"</span><span class="p">,</span>
-        <span class="s2">"inter_residue_connections"</span><span class="p">,</span>
-        <span class="s2">"inter_residue_connections64"</span><span class="p">,</span>
-        <span class="s2">"block_type_ind"</span><span class="p">,</span>
-        <span class="s2">"block_type_ind64"</span><span class="p">,</span>
-        <span class="s2">"chain_id"</span><span class="p">,</span>
-        <span class="s2">"chain_id64"</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">bondsep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
-    <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="o">**</span><span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">tile</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">tensors</span><span class="p">},</span>
-        <span class="n">inter_block_bondsep</span><span class="o">=</span><span class="n">InterBlockBondsep</span><span class="o">.</span><span class="n">concatenate</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">bondsep</span><span class="p">]</span> <span class="o">*</span> <span class="n">n_trials</span><span class="p">,</span> <span class="n">bondsep</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">bondsep</span><span class="o">.</span><span class="n">max_n_conn</span>
-        <span class="p">),</span>
-    <span class="p">)</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_write_into</span><span class="p">(</span><span class="n">buffers</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">],</span> <span class="n">values</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""``values`` copied into ``buffers`` when every shape matches, else ``values``."""</span>
     <span class="k">if</span> <span class="n">values</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">buffers</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">buffers</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
@@ -1490,9 +1693,118 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_same_tensors</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-    <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">a</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">b</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
-        <span class="n">x</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">y</span><span class="o">.</span><span class="n">shape</span> <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">y</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span>
-        <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">a</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">b</span><span class="p">):</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">checks</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">x</span> <span class="ow">is</span> <span class="n">y</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">y</span><span class="o">.</span><span class="n">shape</span> <span class="ow">or</span> <span class="n">x</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">y</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">or</span> <span class="n">x</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">y</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">checks</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">x</span> <span class="o">==</span> <span class="n">y</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">checks</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
+    <span class="n">eq</span> <span class="o">=</span> <span class="n">checks</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">checks</span><span class="p">[</span><span class="mi">1</span><span class="p">:]:</span>
+        <span class="n">eq</span> <span class="o">=</span> <span class="n">eq</span> <span class="o">&amp;</span> <span class="n">c</span>
+    <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">eq</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pose_topo_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
+    <span class="n">bti</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+    <span class="n">bco</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+    <span class="n">irc</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">bti</span><span class="p">,</span>
+        <span class="nb">getattr</span><span class="p">(</span><span class="n">bti</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+        <span class="n">bco</span><span class="p">,</span>
+        <span class="nb">getattr</span><span class="p">(</span><span class="n">bco</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+        <span class="n">irc</span><span class="p">,</span>
+        <span class="nb">getattr</span><span class="p">(</span><span class="n">irc</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_pose_topo_refs</span><span class="p">(</span><span class="n">refs</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">bti</span><span class="p">,</span> <span class="n">bti_v</span><span class="p">,</span> <span class="n">bco</span><span class="p">,</span> <span class="n">bco_v</span><span class="p">,</span> <span class="n">irc</span><span class="p">,</span> <span class="n">irc_v</span> <span class="o">=</span> <span class="n">refs</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="n">bti</span>
+        <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">bti_v</span>
+        <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="n">bco</span>
+        <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">bco_v</span>
+        <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span> <span class="ow">is</span> <span class="n">irc</span>
+        <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">irc_v</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_pose_topo_values</span><span class="p">(</span><span class="n">refs</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">bti</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">bco</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">irc</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">refs</span>
+    <span class="k">return</span> <span class="n">_same_tensors</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">bti</span><span class="p">,</span> <span class="n">bco</span><span class="p">,</span> <span class="n">irc</span><span class="p">),</span>
+        <span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_movemap_refs</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
+    <span class="n">items</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">attrs</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">move_map</span><span class="p">)):</span>
+        <span class="n">val</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">val</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
+            <span class="n">items</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="kc">True</span><span class="p">,</span> <span class="n">val</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">val</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)))</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">items</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="n">val</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+    <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">items</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_movemap_refs</span><span class="p">(</span><span class="n">refs</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">move_map</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">is_tensor</span><span class="p">,</span> <span class="n">cached_val</span><span class="p">,</span> <span class="n">cached_v</span> <span class="ow">in</span> <span class="n">refs</span><span class="p">:</span>
+        <span class="n">cur</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">is_tensor</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">cur</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">cached_val</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">cur</span><span class="p">,</span> <span class="s2">"_version"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">!=</span> <span class="n">cached_v</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">elif</span> <span class="n">cur</span> <span class="o">!=</span> <span class="n">cached_val</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+    <span class="k">return</span> <span class="kc">True</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_movemap_values</span><span class="p">(</span><span class="n">refs</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">move_map</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">cached_tensors</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">cur_tensors</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">is_tensor</span><span class="p">,</span> <span class="n">cached_val</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">refs</span><span class="p">:</span>
+        <span class="n">cur</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">is_tensor</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cur</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
+                <span class="k">return</span> <span class="kc">False</span>
+            <span class="n">cached_tensors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">cached_val</span><span class="p">)</span>
+            <span class="n">cur_tensors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">cur</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">cur</span> <span class="o">!=</span> <span class="n">cached_val</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+    <span class="k">return</span> <span class="n">_same_tensors</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">cached_tensors</span><span class="p">),</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">cur_tensors</span><span class="p">))</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_docking_dofs_sig</span><span class="p">(</span><span class="n">docking_dofs</span><span class="p">:</span> <span class="n">LigandDockingDOFs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">docking_dofs</span><span class="p">,</span>
+        <span class="n">docking_dofs</span><span class="o">.</span><span class="n">fold_forest</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">tobytes</span><span class="p">(),</span>
+        <span class="n">_movemap_refs</span><span class="p">(</span><span class="n">docking_dofs</span><span class="o">.</span><span class="n">move_map</span><span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_docking_dofs_fast</span><span class="p">(</span><span class="n">sig</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">:</span> <span class="n">LigandDockingDOFs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">cached_dofs</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">mm_refs</span> <span class="o">=</span> <span class="n">sig</span>
+    <span class="k">return</span> <span class="n">cached_dofs</span> <span class="ow">is</span> <span class="n">docking_dofs</span> <span class="ow">and</span> <span class="n">_same_movemap_refs</span><span class="p">(</span>
+        <span class="n">mm_refs</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="o">.</span><span class="n">move_map</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_docking_dofs_values</span><span class="p">(</span><span class="n">sig</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">:</span> <span class="n">LigandDockingDOFs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="n">_</span><span class="p">,</span> <span class="n">ff_bytes</span><span class="p">,</span> <span class="n">mm_refs</span> <span class="o">=</span> <span class="n">sig</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">docking_dofs</span><span class="o">.</span><span class="n">fold_forest</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">tobytes</span><span class="p">()</span> <span class="o">==</span> <span class="n">ff_bytes</span>
+        <span class="ow">and</span> <span class="n">_same_movemap_values</span><span class="p">(</span><span class="n">mm_refs</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="o">.</span><span class="n">move_map</span><span class="p">)</span>
     <span class="p">)</span>
 
 
@@ -1512,7 +1824,21 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">cuda</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
         <span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="p">(</span><span class="mi">4</span> <span class="k">if</span> <span class="n">cuda</span> <span class="k">else</span> <span class="mi">2</span><span class="p">),</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span>
-        <span class="n">candidates</span> <span class="o">=</span> <span class="n">_tiled_candidates</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">)</span>
+        <span class="c1"># Per-pose chemistry tables use flat_pose % pool_size. Metal scoring</span>
+        <span class="c1"># likewise takes whole-pool chunks. Keep both in trial-major order.</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">_scorer</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pose_major</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">_use_pose_major</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">scorer</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">n_poses</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="n">candidates</span> <span class="o">=</span> <span class="n">repeat_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">rows</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="n">n_poses</span><span class="p">))</span>
+            <span class="n">candidates</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="p">[</span>
+                <span class="p">(</span>
+                    <span class="p">[</span><span class="n">p</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">rows</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_trials</span><span class="p">)]</span>
+                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_major</span>
+                    <span class="k">else</span> <span class="n">rows</span> <span class="o">*</span> <span class="n">n_trials</span>
+                <span class="p">)</span>
+            <span class="p">]</span>
         <span class="n">candidate_variants</span> <span class="o">=</span> <span class="n">_candidate_variants</span><span class="p">(</span>
             <span class="n">backend</span><span class="p">,</span>
             <span class="n">candidates</span><span class="p">,</span>
@@ -1537,19 +1863,23 @@
             <span class="n">variants</span><span class="o">=</span><span class="n">candidate_variants</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span> <span class="o">=</span> <span class="n">n_trials</span>
-        <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">pose_major</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_major</span>
+        <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">)</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="p">(</span><span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span>
         <span class="c1"># Capture the objective, not its owner: owner -&gt; lbfgs -&gt; evaluate -&gt;</span>
-        <span class="c1"># owner otherwise keeps old CUDA graphs alive until cyclic GC, which</span>
-        <span class="c1"># can run during a subsequent capture and invalidate its stream.</span>
+        <span class="c1"># owner otherwise keeps old CUDA graphs alive until cyclic GC.</span>
         <span class="n">objective</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">objective</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
-            <span class="n">energy</span><span class="p">,</span> <span class="n">gradient</span> <span class="o">=</span> <span class="n">objective</span><span class="o">.</span><span class="n">energy_and_gradient</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">))</span>
-            <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">),</span> <span class="n">gradient</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span>
-                <span class="n">shape</span>
-            <span class="p">)</span>
+            <span class="n">ordered</span> <span class="o">=</span> <span class="n">x</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="n">x</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+            <span class="n">energy</span><span class="p">,</span> <span class="n">gradient</span> <span class="o">=</span> <span class="n">objective</span><span class="o">.</span><span class="n">energy_and_gradient</span><span class="p">(</span><span class="n">ordered</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+            <span class="n">energy</span> <span class="o">=</span> <span class="n">energy</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+            <span class="n">gradient</span> <span class="o">=</span> <span class="n">gradient</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">pose_major</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="n">gradient</span>
+            <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">gradient</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 
-        <span class="n">x0</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">objective</span><span class="o">.</span><span class="n">initial_masked_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">initial</span> <span class="o">=</span> <span class="n">objective</span><span class="o">.</span><span class="n">initial_masked_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">x0</span> <span class="o">=</span> <span class="n">initial</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="n">initial</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span> <span class="o">=</span> <span class="n">BatchedLBFGS</span><span class="p">(</span>
             <span class="n">evaluate</span><span class="p">,</span>
             <span class="n">x0</span><span class="o">.</span><span class="n">clone</span><span class="p">(),</span>
@@ -1564,9 +1894,15 @@
 
 <span class="sd">        Returns the final freed DOFs and the objective values there.</span>
 <span class="sd">        """</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">objective</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">fixed_dofs</span><span class="p">[:</span><span class="mi">1</span><span class="p">],</span> <span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span><span class="p">,</span> <span class="mi">1</span><span class="p">)))</span>
-        <span class="p">)</span>
+        <span class="n">dest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">objective</span><span class="o">.</span><span class="n">full_dofs</span>
+        <span class="n">dest</span><span class="p">[:</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">fixed_dofs</span><span class="p">[:</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># shared forest root</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_major</span><span class="p">:</span>
+            <span class="n">per_pose</span> <span class="o">=</span> <span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">x0</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">fixed_dofs</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span>
+            <span class="n">dest</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">x0</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span><span class="p">,</span> <span class="o">*</span><span class="n">per_pose</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
+                <span class="n">per_pose</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">dest</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span><span class="p">,</span> <span class="o">*</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
         <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span><span class="o">.</span><span class="n">minimize</span><span class="p">(</span><span class="n">x0</span><span class="p">,</span> <span class="n">max_iter</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">x</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span><span class="o">.</span><span class="n">f</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
 
@@ -1646,6 +1982,10 @@
         <span class="c1">#: (grid index, charges, presence) per pose, or None for one molecule</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1">#: ``ligand_variants`` stacked on device, rebuilt when they are replaced</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_packed_ligand_variants</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">PackedVariantTables</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1">#: (block-type tensor, its version, ligand block, packed, pose rows)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ligand_variant_rows_cache</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="c1">#: Rendered metal coordination module, rebuilt whenever detection moves</span>
         <span class="c1">#: the ligand's bonds; None leaves coordination to finalization alone</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_metal_module</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1713,6 +2053,7 @@
         <span class="n">extra_excluded_blocks</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
         <span class="n">lk_ball_grid</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">_shared</span><span class="p">:</span> <span class="n">_SharedReceptorTerms</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">GridSet</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Receptor grids of the box around ``ligand``, to share across ligands.</span>
 
@@ -1734,6 +2075,7 @@
             <span class="n">atom_types</span> <span class="o">+=</span> <span class="nb">list</span><span class="p">(</span><span class="n">ligand_metal_atom_types</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">))</span>
         <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">device</span> <span class="o">=</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span>
+        <span class="n">extra_kwargs</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"_shared"</span><span class="p">:</span> <span class="n">_shared</span><span class="p">}</span> <span class="k">if</span> <span class="n">_shared</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">{}</span>
         <span class="k">return</span> <span class="n">build_grid</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="p">,</span>
             <span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">atom_types</span><span class="p">))),</span>
@@ -1753,6 +2095,7 @@
                 <span class="p">)</span>
             <span class="p">),</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+            <span class="o">**</span><span class="n">extra_kwargs</span><span class="p">,</span>
         <span class="p">)</span></div>
 
 
@@ -1887,6 +2230,7 @@
             <span class="k">else</span> <span class="p">()</span>
         <span class="p">)</span>
 
+        <span class="n">shared</span> <span class="o">=</span> <span class="n">_SharedReceptorTerms</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">grids</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">grids</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">pocket_grids</span><span class="p">(</span>
                 <span class="n">reference_pose_stack</span><span class="p">,</span>
@@ -1906,10 +2250,13 @@
                 <span class="n">bbox_padding</span><span class="o">=</span><span class="n">bbox_padding</span><span class="p">,</span>
                 <span class="n">lk_ball_grid</span><span class="o">=</span><span class="n">lk_ball_grid</span><span class="p">,</span>
                 <span class="n">score_function</span><span class="o">=</span><span class="n">score_function</span><span class="p">,</span>
+                <span class="n">_shared</span><span class="o">=</span><span class="n">shared</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="c1"># Reused grids may have been built with a different palette.</span>
-            <span class="n">_setup_scoring_parameters</span><span class="p">(</span><span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">param_db</span><span class="p">)</span>
+            <span class="n">shared</span><span class="o">.</span><span class="n">ljlk_term</span><span class="p">,</span> <span class="n">shared</span><span class="o">.</span><span class="n">elec_term</span> <span class="o">=</span> <span class="n">_setup_scoring_parameters</span><span class="p">(</span>
+                <span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">param_db</span>
+            <span class="p">)</span>
         <span class="n">missing</span> <span class="o">=</span> <span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">)</span> <span class="o">|</span> <span class="nb">set</span><span class="p">(</span><span class="n">metal_atom_types</span><span class="p">))</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span>
             <span class="n">grids</span><span class="o">.</span><span class="n">atom_type_names</span>
         <span class="p">)</span>
@@ -1936,6 +2283,7 @@
             <span class="n">movable_atoms</span><span class="o">=</span><span class="n">grid_atom_indices</span><span class="p">,</span>
             <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
             <span class="n">ligand_atom_maps</span><span class="o">=</span><span class="n">ligand_atom_maps</span><span class="p">,</span>
+            <span class="n">_shared</span><span class="o">=</span><span class="n">shared</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="n">build_live_ligand_intra_data</span><span class="p">(</span>
             <span class="n">reference_pose_stack</span><span class="p">,</span>
@@ -1953,6 +2301,7 @@
             <span class="n">movable_atoms</span><span class="o">=</span><span class="n">grid_atom_indices</span><span class="p">,</span>
             <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
             <span class="n">ligand_atom_maps</span><span class="o">=</span><span class="n">ligand_atom_maps</span><span class="p">,</span>
+            <span class="n">_shared</span><span class="o">=</span><span class="n">shared</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="n">grids</span><span class="p">,</span>
@@ -2071,7 +2420,7 @@
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>
 
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="n">has_metal</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span>
+        <span class="n">has_metal</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span><span class="n">bt</span><span class="o">.</span><span class="n">metal_sites</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">any</span><span class="p">(</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">index</span><span class="p">)]</span><span class="o">.</span><span class="n">metal_sites</span>
             <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
             <span class="k">if</span> <span class="n">index</span> <span class="o">&gt;=</span> <span class="mi">0</span>
@@ -2208,30 +2557,36 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">return</span>
-        <span class="n">block_types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-        <span class="n">unknown</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">block_types</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">))</span>
-        <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"ligand block types </span><span class="si">{</span><span class="n">unknown</span><span class="si">}</span><span class="s2"> have no variant atoms"</span><span class="p">)</span>
-        <span class="n">rows</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">b</span><span class="p">)]</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">block_types</span><span class="p">]</span>
+        <span class="n">block_types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">]</span>
+        <span class="n">packed</span><span class="p">,</span> <span class="n">rows</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ligand_variant_rows</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">local</span><span class="p">,</span> <span class="n">grid_index</span><span class="p">,</span> <span class="n">charges</span><span class="p">,</span> <span class="n">grid_present</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">column</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">column</span><span class="o">.</span><span class="n">device</span><span class="p">)]</span> <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">packed</span><span class="o">.</span><span class="n">columns</span>
+        <span class="p">)</span>
         <span class="c1"># Scorers copy from these inside a captured evaluation, so a replay</span>
         <span class="c1"># reads them by address: they are rewritten, never rebound.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span> <span class="o">=</span> <span class="n">_write_into</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span><span class="p">,</span>
-            <span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">r</span><span class="o">.</span><span class="n">grid_index</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]),</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">r</span><span class="o">.</span><span class="n">charges</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]),</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">r</span><span class="o">.</span><span class="n">grid_present</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]),</span>
-            <span class="p">),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_atom_state</span><span class="p">,</span> <span class="p">(</span><span class="n">grid_index</span><span class="p">,</span> <span class="n">charges</span><span class="p">,</span> <span class="n">grid_present</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="o">=</span> <span class="n">_write_into</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_topology</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_topology</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">local</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="c1"># Each scorer holds its own device/dtype copy of the live data, so</span>
-        <span class="c1"># every copy is pointed at this population's forms.</span>
+        <span class="c1"># every copy is pointed at this population's forms. Every block type</span>
+        <span class="c1"># is known to the backend; a live table holding all of them needs no</span>
+        <span class="c1"># second check.</span>
+        <span class="n">known</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">packed</span><span class="o">.</span><span class="n">block_types</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">set_hbond_pose_variants</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">block_types</span><span class="p">)</span>
+            <span class="n">set_hbond_pose_variants</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span>
+                <span class="n">block_types</span><span class="p">,</span>
+                <span class="n">validate</span><span class="o">=</span><span class="ow">not</span> <span class="n">known</span> <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">variant_sites</span><span class="o">.</span><span class="n">keys</span><span class="p">(),</span>
+            <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">set_lk_ball_pose_variants</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span> <span class="n">block_types</span><span class="p">)</span>
+            <span class="n">set_lk_ball_pose_variants</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span>
+                <span class="n">block_types</span><span class="p">,</span>
+                <span class="n">validate</span><span class="o">=</span><span class="ow">not</span> <span class="n">known</span> <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="o">.</span><span class="n">variant_waters</span><span class="o">.</span><span class="n">keys</span><span class="p">(),</span>
+            <span class="p">)</span>
         <span class="k">for</span> <span class="n">scorer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
             <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">variant_sites</span><span class="p">:</span>
                 <span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">_set_variant_tables</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">())</span>
@@ -2244,16 +2599,50 @@
             <span class="n">scorer</span><span class="o">.</span><span class="n">set_intra_topology</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)))</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_intra_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_ligand_variant_rows</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PackedVariantTables</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Device-stacked ligand variants and each pose's row among them.</span>
+
+<span class="sd">        Rows are reused while the same, unmodified block-type tensor is passed,</span>
+<span class="sd">        so only a new population pays the validating device sync.</span>
+<span class="sd">        """</span>
+        <span class="n">packed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_ligand_variants</span> <span class="o">=</span> <span class="n">pack_variant_tables</span><span class="p">(</span>
+            <span class="p">{</span>
+                <span class="n">index</span><span class="p">:</span> <span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">local_atom</span><span class="p">,</span> <span class="n">v</span><span class="o">.</span><span class="n">grid_index</span><span class="p">,</span> <span class="n">v</span><span class="o">.</span><span class="n">charges</span><span class="p">,</span> <span class="n">v</span><span class="o">.</span><span class="n">grid_present</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="p">},</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_packed_ligand_variants</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">block_types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
+        <span class="c1"># Inference tensors have no version counter, so they are never cached.</span>
+        <span class="n">cacheable</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">block_types</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span>
+        <span class="n">cached</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ligand_variant_rows_cache</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">cacheable</span>
+            <span class="ow">and</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">is</span> <span class="n">block_types</span>
+            <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">block_types</span><span class="o">.</span><span class="n">_version</span>
+            <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span>
+            <span class="ow">and</span> <span class="n">cached</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span> <span class="ow">is</span> <span class="n">packed</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="n">packed</span><span class="p">,</span> <span class="n">cached</span><span class="p">[</span><span class="mi">4</span><span class="p">]</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="n">variant_rows</span><span class="p">(</span><span class="n">packed</span><span class="p">,</span> <span class="n">block_types</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">],</span> <span class="s2">"variant atoms"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ligand_variant_rows_cache</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">block_types</span><span class="p">,</span> <span class="n">block_types</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">,</span> <span class="n">packed</span><span class="p">,</span> <span class="n">rows</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">cacheable</span>
+            <span class="k">else</span> <span class="kc">None</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">packed</span><span class="p">,</span> <span class="n">rows</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_intra_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">local</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Per-pose ligand block types, bonds and movable-slot order.</span>
 
 <span class="sd">        The intra modules are rendered on the widest ligand form, so every</span>
 <span class="sd">        block keeps a fixed region of the movable vector; only the ligand's own</span>
 <span class="sd">        atom numbering moves, and a slot its block type lacks is absent.</span>
+<span class="sd">        ``local`` is the ligand-block-local atom map of ``pose_stack``.</span>
 <span class="sd">        """</span>
-        <span class="n">local</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_local_atom_map</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">local</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
         <span class="n">width</span> <span class="o">=</span> <span class="n">local</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
         <span class="n">n_poses</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span>
         <span class="n">index</span> <span class="o">=</span> <span class="p">(</span>
@@ -2304,13 +2693,9 @@
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
-        <span class="n">block_types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">]</span>
-        <span class="n">unknown</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">block_types</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">))</span>
-        <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"ligand block types </span><span class="si">{</span><span class="n">unknown</span><span class="si">}</span><span class="s2"> have no variant atoms"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
-            <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">b</span><span class="p">)]</span><span class="o">.</span><span class="n">local_atom</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">block_types</span><span class="p">],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
-        <span class="p">)</span></div>
+        <span class="n">packed</span><span class="p">,</span> <span class="n">rows</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ligand_variant_rows</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">local</span> <span class="o">=</span> <span class="n">packed</span><span class="o">.</span><span class="n">columns</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">local</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">local</span><span class="o">.</span><span class="n">device</span><span class="p">)]</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_ligand_atom_indices</span><span class="p">(</span>
@@ -2531,15 +2916,9 @@
         <span class="k">if</span> <span class="n">docking_dofs</span><span class="o">.</span><span class="n">ligand_block</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"docking DOFs target a different ligand block"</span><span class="p">)</span>
         <span class="n">kin_dtype</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span>
-        <span class="n">objective</span> <span class="o">=</span> <span class="n">_LightweightGridObjective</span><span class="p">(</span>
-            <span class="bp">self</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="p">,</span>
-            <span class="n">docking_dofs</span><span class="p">,</span>
-            <span class="n">kin_dtype</span><span class="p">,</span>
-            <span class="n">initial_raw_dofs</span><span class="p">,</span>
-            <span class="n">variants</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">,</span>
+        <span class="n">objective</span><span class="p">,</span> <span class="n">minimizer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_objective_and_minimizer_for</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">,</span> <span class="n">initial_raw_dofs</span>
         <span class="p">)</span>
-        <span class="n">minimizer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_for</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">,</span> <span class="n">objective</span><span class="p">)</span>
         <span class="n">x0</span> <span class="o">=</span> <span class="n">objective</span><span class="o">.</span><span class="n">initial_masked_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
         <span class="n">max_iterations</span> <span class="o">=</span> <span class="mi">200</span> <span class="k">if</span> <span class="n">maxiter</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">maxiter</span>
         <span class="n">x</span><span class="p">,</span> <span class="n">energies</span> <span class="o">=</span> <span class="n">minimizer</span><span class="o">.</span><span class="n">minimize</span><span class="p">(</span><span class="n">objective</span><span class="o">.</span><span class="n">full_dofs</span><span class="p">,</span> <span class="n">x0</span><span class="p">,</span> <span class="n">max_iterations</span><span class="p">)</span>
@@ -2567,6 +2946,157 @@
                     <span class="n">tables</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">())</span>
         <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="kc">None</span> <span class="k">if</span> <span class="n">t</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">t</span><span class="o">.</span><span class="n">data_ptr</span><span class="p">()</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tables</span><span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_use_pose_major</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">scorer</span><span class="p">:</span> <span class="n">GridScorer</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metal_module</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">scorer</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">scorer</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
+                <span class="n">data</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">data</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+                <span class="k">for</span> <span class="n">data</span> <span class="ow">in</span> <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">)</span>
+            <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">&lt;=</span> <span class="mi">1</span>
+                <span class="ow">or</span> <span class="nb">bool</span><span class="p">(</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+                        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[:</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">expand_as</span><span class="p">(</span>
+                            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+                        <span class="p">),</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_can_reuse_minimizer</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">cached</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">],</span>
+        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+        <span class="n">layout</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">old_layout</span><span class="p">,</span> <span class="n">minimizer</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">topo_refs</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">variants_ref</span> <span class="o">=</span> <span class="n">cached</span>
+        <span class="k">if</span> <span class="n">variants_ref</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">scorer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">return</span> <span class="n">_same_tensors</span><span class="p">(</span>
+            <span class="p">(</span><span class="o">*</span><span class="n">old_layout</span><span class="p">,</span> <span class="n">topo_refs</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="p">(</span><span class="o">*</span><span class="n">layout</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+        <span class="p">)</span> <span class="ow">and</span> <span class="n">minimizer</span><span class="o">.</span><span class="n">pose_major</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_pose_major</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">scorer</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_minimizer_key</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">docking_dofs</span><span class="p">:</span> <span class="n">LigandDockingDOFs</span><span class="p">,</span>
+        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">))</span>
+        <span class="n">scorer_sig</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">scorer</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="p">(</span>
+                <span class="n">scorer</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">,</span>
+                <span class="n">scorer</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
+                <span class="nb">tuple</span><span class="p">(</span>
+                    <span class="kc">None</span> <span class="k">if</span> <span class="n">data</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">data</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+                    <span class="k">for</span> <span class="n">data</span> <span class="ow">in</span> <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">)</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">docking_dofs</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">,</span>
+            <span class="n">docking_dofs</span><span class="o">.</span><span class="n">sidechain_blocks</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">kin_dtype</span><span class="p">,</span>
+            <span class="nb">id</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
+            <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">),</span>
+            <span class="nb">id</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_intra_state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">scorer_sig</span><span class="p">,</span>
+            <span class="c1"># A rendered metal module's tensors are captured by address, so a</span>
+            <span class="c1"># graph cannot be reused across a re-render.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_metal_render</span><span class="p">,</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_captured_table_addresses</span><span class="p">(),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_objective_and_minimizer_for</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">docking_dofs</span><span class="p">:</span> <span class="n">LigandDockingDOFs</span><span class="p">,</span>
+        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+        <span class="n">initial_raw_dofs</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">_LightweightGridObjective</span><span class="p">,</span> <span class="s2">"_PopulationMinimizer"</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return cached ``(_LightweightGridObjective, _PopulationMinimizer)``.</span>
+
+<span class="sd">        Checks the pose topology and docking-DOF cache before constructing</span>
+<span class="sd">        ``PoseStackKinematicsModule`` or rebuilding the objective. A captured</span>
+<span class="sd">        graph reads kinematics and per-pose scoring tables by address; tables</span>
+<span class="sd">        are rewritten in place each generation, so both the objective and the</span>
+<span class="sd">        graph stay valid while the topology and captured tables are unchanged.</span>
+<span class="sd">        """</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_key</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
+        <span class="n">cached</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">layout</span><span class="p">,</span> <span class="n">minimizer</span><span class="p">,</span> <span class="n">objective</span><span class="p">,</span> <span class="n">topo_refs</span><span class="p">,</span> <span class="n">dofs_sig</span><span class="p">,</span> <span class="n">variants_ref</span> <span class="o">=</span> <span class="n">cached</span>
+            <span class="k">if</span> <span class="n">variants_ref</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">_same_pose_topo_refs</span><span class="p">(</span>
+                    <span class="n">topo_refs</span><span class="p">,</span> <span class="n">pose_stack</span>
+                <span class="p">)</span> <span class="ow">and</span> <span class="n">_same_docking_dofs_fast</span><span class="p">(</span><span class="n">dofs_sig</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">):</span>
+                    <span class="n">objective</span><span class="o">.</span><span class="n">reset_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">initial_raw_dofs</span><span class="p">)</span>
+                    <span class="k">return</span> <span class="n">objective</span><span class="p">,</span> <span class="n">minimizer</span>
+                <span class="k">if</span> <span class="n">_same_docking_dofs_values</span><span class="p">(</span>
+                    <span class="n">dofs_sig</span><span class="p">,</span> <span class="n">docking_dofs</span>
+                <span class="p">)</span> <span class="ow">and</span> <span class="n">_same_pose_topo_values</span><span class="p">(</span><span class="n">topo_refs</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">):</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">layout</span><span class="p">,</span>
+                        <span class="n">minimizer</span><span class="p">,</span>
+                        <span class="n">objective</span><span class="p">,</span>
+                        <span class="n">_pose_topo_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
+                        <span class="n">_docking_dofs_sig</span><span class="p">(</span><span class="n">docking_dofs</span><span class="p">),</span>
+                        <span class="n">variants_ref</span><span class="p">,</span>
+                    <span class="p">)</span>
+                    <span class="n">objective</span><span class="o">.</span><span class="n">reset_inputs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">initial_raw_dofs</span><span class="p">)</span>
+                    <span class="k">return</span> <span class="n">objective</span><span class="p">,</span> <span class="n">minimizer</span>
+
+        <span class="n">objective</span> <span class="o">=</span> <span class="n">_LightweightGridObjective</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">docking_dofs</span><span class="p">,</span>
+            <span class="n">kin_dtype</span><span class="p">,</span>
+            <span class="n">initial_raw_dofs</span><span class="p">,</span>
+            <span class="n">variants</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">layout</span> <span class="o">=</span> <span class="n">_kinematic_layout</span><span class="p">(</span><span class="n">objective</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_reuse_minimizer</span><span class="p">(</span><span class="n">cached</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">,</span> <span class="n">layout</span><span class="p">):</span>
+            <span class="n">minimizer</span> <span class="o">=</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+            <span class="n">minimizer</span> <span class="o">=</span> <span class="n">_PopulationMinimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
+            <span class="c1"># Recompute after _PopulationMinimizer populates self._scorers so</span>
+            <span class="c1"># captured table addresses match subsequent calls.</span>
+            <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_key</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">layout</span><span class="p">,</span>
+            <span class="n">minimizer</span><span class="p">,</span>
+            <span class="n">objective</span><span class="p">,</span>
+            <span class="n">_pose_topo_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
+            <span class="n">_docking_dofs_sig</span><span class="p">(</span><span class="n">docking_dofs</span><span class="p">),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">objective</span><span class="p">,</span> <span class="n">minimizer</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_minimizer_for</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -2574,31 +3104,23 @@
         <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
         <span class="n">objective</span><span class="p">:</span> <span class="n">_LightweightGridObjective</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"_PopulationMinimizer"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""The (cached) candidate-batched minimizer of this population layout.</span>
-
-<span class="sd">        A captured graph reads kinematics and per-pose scoring tables by address.</span>
-<span class="sd">        The tables are rewritten in place each generation, so the graph stays</span>
-<span class="sd">        valid as long as the kinematic layout it was captured on is unchanged;</span>
-<span class="sd">        metal variants that differ only in their bonds leave it unchanged.</span>
-<span class="sd">        """</span>
-        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">docking_dofs</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">,</span>
-            <span class="n">docking_dofs</span><span class="o">.</span><span class="n">sidechain_blocks</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
-            <span class="n">kin_dtype</span><span class="p">,</span>
-            <span class="nb">id</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
-            <span class="c1"># A rendered metal module's tensors are captured by address, so a</span>
-            <span class="c1"># graph cannot be reused across a re-render.</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_metal_render</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">key</span> <span class="o">+=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_captured_table_addresses</span><span class="p">()</span>
+<span class="w">        </span><span class="sd">"""The (cached) candidate-batched minimizer of this population layout."""</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_key</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
         <span class="n">layout</span> <span class="o">=</span> <span class="n">_kinematic_layout</span><span class="p">(</span><span class="n">objective</span><span class="p">)</span>
         <span class="n">cached</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">_same_tensors</span><span class="p">(</span><span class="n">cached</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">layout</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_reuse_minimizer</span><span class="p">(</span><span class="n">cached</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">,</span> <span class="n">layout</span><span class="p">):</span>
             <span class="k">return</span> <span class="n">cached</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
         <span class="n">minimizer</span> <span class="o">=</span> <span class="n">_PopulationMinimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">layout</span><span class="p">,</span> <span class="n">minimizer</span><span class="p">)</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_key</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">docking_dofs</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_minimizers</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">layout</span><span class="p">,</span>
+            <span class="n">minimizer</span><span class="p">,</span>
+            <span class="n">objective</span><span class="p">,</span>
+            <span class="n">_pose_topo_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
+            <span class="n">_docking_dofs_sig</span><span class="p">(</span><span class="n">docking_dofs</span><span class="p">),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="n">minimizer</span></div>
 
 </pre></div>

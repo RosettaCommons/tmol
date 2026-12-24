@@ -490,6 +490,9 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">_l_base_name</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.patching</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
+
+<span class="n">_CANONICAL_ORDERING_CACHE</span> <span class="o">=</span> <span class="n">WeakIdentityLRU</span><span class="p">(</span><span class="n">capacity</span><span class="o">=</span><span class="mi">32</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">only_coordinates_a_metal</span><span class="p">(</span><span class="n">restype</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
@@ -776,6 +779,14 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">from_chemdb</span><span class="p">(</span>  <span class="c1"># noqa: C901</span>
         <span class="bp">cls</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CanonicalOrdering"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_CANONICAL_ORDERING_CACHE</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
+            <span class="n">chemdb</span><span class="p">,</span> <span class="p">(</span><span class="bp">cls</span><span class="p">,),</span> <span class="k">lambda</span><span class="p">:</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_build_from_chemdb</span><span class="p">(</span><span class="n">chemdb</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_build_from_chemdb</span><span class="p">(</span>  <span class="c1"># noqa: C901</span>
+        <span class="bp">cls</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CanonicalOrdering"</span><span class="p">:</span>
         <span class="n">restypes</span> <span class="o">=</span> <span class="n">ordered_set</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">io_equiv_class</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">chemdb</span><span class="o">.</span><span class="n">residues</span><span class="p">)</span>
         <span class="n">ordered_restypes</span> <span class="o">=</span> <span class="n">restypes</span><span class="o">.</span><span class="n">ordered_vals</span>
 
@@ -953,11 +964,12 @@
 <span class="sd">        """</span>
         <span class="n">down</span> <span class="o">=</span> <span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">restype_name3s</span><span class="p">)</span>
         <span class="n">up</span> <span class="o">=</span> <span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">restype_name3s</span><span class="p">)</span>
+        <span class="n">equiv_to_ind</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">restype_name3s</span><span class="p">)}</span>
         <span class="k">for</span> <span class="n">restype</span> <span class="ow">in</span> <span class="n">chemdb</span><span class="o">.</span><span class="n">residues</span><span class="p">:</span>
             <span class="n">equiv</span> <span class="o">=</span> <span class="n">restype</span><span class="o">.</span><span class="n">io_equiv_class</span>
-            <span class="k">if</span> <span class="n">equiv</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">restype_name3s</span><span class="p">:</span>
+            <span class="n">equiv_ind</span> <span class="o">=</span> <span class="n">equiv_to_ind</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">equiv</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">equiv_ind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">continue</span>
-            <span class="n">equiv_ind</span> <span class="o">=</span> <span class="n">restype_name3s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">equiv</span><span class="p">)</span>
             <span class="n">atom_inds</span> <span class="o">=</span> <span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">equiv</span><span class="p">]</span>
             <span class="k">for</span> <span class="n">conn</span> <span class="ow">in</span> <span class="n">restype</span><span class="o">.</span><span class="n">connections</span><span class="p">:</span>
                 <span class="n">target</span> <span class="o">=</span> <span class="p">(</span>

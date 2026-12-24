@@ -484,6 +484,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">math</span><span class="w"> </span><span class="kn">import</span> <span class="n">pi</span>
@@ -633,6 +634,12 @@
     <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Run the shared schedule, releasing stage state and accepting per pose."""</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="nb">isinstance</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span>
+        <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">,</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Integral</span><span class="p">)</span>
+        <span class="ow">or</span> <span class="n">num_repeats</span> <span class="o">&lt;</span> <span class="mi">0</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"num_repeats must be a non-negative int, got </span><span class="si">{</span><span class="n">num_repeats</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">schedule</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">schedule</span> <span class="o">=</span> <span class="n">DEFAULT_RELAX_SCHEDULE</span>
 
@@ -665,21 +672,28 @@
 
     <span class="n">fa_rep_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">))</span>
 
-    <span class="n">wpsm</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">best_score</span> <span class="o">=</span> <span class="n">wpsm</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
-    <span class="k">del</span> <span class="n">wpsm</span>
     <span class="n">best_ps</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
+    <span class="n">accept_scorer</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">best_ps</span><span class="p">)</span>
+    <span class="n">accept_scorer_refs</span> <span class="o">=</span> <span class="n">_pose_topology_refs</span><span class="p">(</span><span class="n">best_ps</span><span class="p">)</span>
+    <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_scorer</span><span class="p">(</span><span class="n">best_ps</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">release_between_stages</span><span class="p">:</span>
+        <span class="n">accept_scorer</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">accept_scorer_refs</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">if</span> <span class="n">minimizer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">minimizer</span> <span class="o">=</span> <span class="n">CartesianRelaxMinimizer</span><span class="p">()</span>
     <span class="k">if</span> <span class="n">packer_palette</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">packer_palette</span> <span class="o">=</span> <span class="n">PackerPalette</span><span class="p">()</span>
 
-    <span class="n">ps</span> <span class="o">=</span> <span class="n">pose_stack</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">best_ps</span><span class="p">)</span>
+    <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span>
     <span class="c1"># Ramps can change both weights and active terms. Keep acceptance and</span>
-    <span class="c1"># concurrent callers on the original objective throughout.</span>
+    <span class="c1"># concurrent callers on the original objective throughout, while retaining</span>
+    <span class="c1"># zero-weight terms on the private stage copy so minimizer plans and CUDA</span>
+    <span class="c1"># graphs survive weight ramps to zero.</span>
     <span class="n">stage_sfxn</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
+    <span class="n">stage_sfxn</span><span class="o">.</span><span class="n">_retain_zero_weight_terms</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="k">for</span> <span class="n">repeat_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
         <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
             <span class="n">ps</span> <span class="o">=</span> <span class="n">relax_pack_min_step</span><span class="p">(</span>
                 <span class="n">execution</span><span class="o">=</span><span class="n">execution</span><span class="p">,</span>
@@ -695,8 +709,22 @@
                 <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
                 <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
-        <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
+        <span class="n">reusable_scorer</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">accept_scorer</span>
+            <span class="k">if</span> <span class="n">accept_scorer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">_same_pose_topology_refs</span><span class="p">(</span><span class="n">accept_scorer_refs</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">check_values</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">else</span> <span class="kc">None</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">accept_best</span> <span class="ow">is</span> <span class="n">_DEFAULT_ACCEPT_BEST</span> <span class="ow">and</span> <span class="n">reusable_scorer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span>
+                <span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">,</span> <span class="n">scorer</span><span class="o">=</span><span class="n">reusable_scorer</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">repeat_idx</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">&lt;</span> <span class="n">num_repeats</span> <span class="ow">and</span> <span class="n">backend</span><span class="o">.</span><span class="n">is_mutable</span><span class="p">:</span>
+            <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">coords</span><span class="o">=</span><span class="n">backend</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best_ps</span><span class="o">.</span><span class="n">coords</span><span class="p">)))</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span>
     <span class="k">return</span> <span class="n">ps</span>
 
 
@@ -767,19 +795,116 @@
     <span class="k">return</span> <span class="n">minimized_pose_stack</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_pose_topology_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">):</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">bti</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+    <span class="n">bco</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+    <span class="n">irc</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+    <span class="n">ver</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">array_version</span>
+    <span class="n">bti_v</span><span class="p">,</span> <span class="n">bco_v</span><span class="p">,</span> <span class="n">irc_v</span> <span class="o">=</span> <span class="n">ver</span><span class="p">(</span><span class="n">bti</span><span class="p">),</span> <span class="n">ver</span><span class="p">(</span><span class="n">bco</span><span class="p">),</span> <span class="n">ver</span><span class="p">(</span><span class="n">irc</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">bti_v</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">bco_v</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">irc_v</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span><span class="p">,</span>
+        <span class="n">bti</span><span class="p">,</span>
+        <span class="n">bti_v</span><span class="p">,</span>
+        <span class="n">bco</span><span class="p">,</span>
+        <span class="n">bco_v</span><span class="p">,</span>
+        <span class="n">irc</span><span class="p">,</span>
+        <span class="n">irc_v</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_pose_topology_refs</span><span class="p">(</span>
+    <span class="n">left_refs</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">check_values</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">left_refs</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">pbt</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">cs</span><span class="p">,</span> <span class="n">bti</span><span class="p">,</span> <span class="n">bti_v</span><span class="p">,</span> <span class="n">bco</span><span class="p">,</span> <span class="n">bco_v</span><span class="p">,</span> <span class="n">irc</span><span class="p">,</span> <span class="n">irc_v</span><span class="p">,</span> <span class="n">ibb</span> <span class="o">=</span> <span class="n">left_refs</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">pbt</span>
+        <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">shape</span>
+        <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">device</span>
+        <span class="ow">or</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">constraint_set</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">cs</span>
+    <span class="p">):</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">ver</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">array_version</span>
+    <span class="k">if</span> <span class="n">ver</span><span class="p">(</span><span class="n">bti</span><span class="p">)</span> <span class="o">!=</span> <span class="n">bti_v</span> <span class="ow">or</span> <span class="n">ver</span><span class="p">(</span><span class="n">bco</span><span class="p">)</span> <span class="o">!=</span> <span class="n">bco_v</span> <span class="ow">or</span> <span class="n">ver</span><span class="p">(</span><span class="n">irc</span><span class="p">)</span> <span class="o">!=</span> <span class="n">irc_v</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="n">bti</span>
+        <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="n">bco</span>
+        <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span> <span class="ow">is</span> <span class="n">irc</span>
+        <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span> <span class="ow">is</span> <span class="n">ibb</span>
+    <span class="p">):</span>
+        <span class="k">return</span> <span class="kc">True</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">check_values</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">all_eq</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">old</span><span class="p">,</span> <span class="n">new</span> <span class="ow">in</span> <span class="p">(</span>
+        <span class="p">(</span><span class="n">bti</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
+        <span class="p">(</span><span class="n">bco</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">),</span>
+        <span class="p">(</span><span class="n">irc</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
+    <span class="p">):</span>
+        <span class="k">if</span> <span class="n">old</span> <span class="ow">is</span> <span class="n">new</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">old</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">new</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">eq</span> <span class="o">=</span> <span class="p">(</span><span class="n">old</span> <span class="o">==</span> <span class="n">new</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+        <span class="n">all_eq</span> <span class="o">=</span> <span class="n">eq</span> <span class="k">if</span> <span class="n">all_eq</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">(</span><span class="n">all_eq</span> <span class="o">&amp;</span> <span class="n">eq</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">all_eq</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
+    <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">backend</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">all_eq</span><span class="p">))</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">accept_best</span><span class="p">(</span>
     <span class="n">sfxn</span><span class="p">,</span>
     <span class="n">best_pose_stack</span><span class="p">,</span>
     <span class="n">best_pose_score</span><span class="p">,</span>
     <span class="n">candidate_pose_stack</span><span class="p">,</span>
     <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">scorer</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Compare the rendered objective and accept independently for each pose."""</span>
-    <span class="n">scorer</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">scorer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="p">)</span>
     <span class="n">candidate_score</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
     <span class="n">better</span> <span class="o">=</span> <span class="n">candidate_score</span> <span class="o">&lt;</span> <span class="n">best_pose_score</span>
-    <span class="c1"># Pose metadata needs the host mask too. Transfer it just once per repeat.</span>
     <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">)</span>
+    <span class="c1"># When topology and host PDB metadata are identical and logging is off,</span>
+    <span class="c1"># merge per-pose winners purely on-device with zero host-device syncs.</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="ow">not</span> <span class="n">verbose</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">pdb_info</span> <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">pdb_info</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+        <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+        <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
+        <span class="ow">is</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
+        <span class="ow">and</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
+    <span class="p">):</span>
+        <span class="n">new_score</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">better</span><span class="p">,</span> <span class="n">candidate_score</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best_pose_score</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">coord_mask</span> <span class="o">=</span> <span class="n">better</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+        <span class="n">new_coords</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">coord_mask</span><span class="p">,</span>
+            <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
+            <span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="k">with</span> <span class="n">backend</span><span class="o">.</span><span class="n">device_scope</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">coords</span><span class="o">=</span><span class="n">new_coords</span><span class="p">),</span> <span class="n">new_score</span>
+    <span class="c1"># Pose metadata needs the host mask too. Transfer it just once per repeat.</span>
     <span class="n">better_np</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">better</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">better_np</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="k">return</span> <span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">best_pose_score</span>
@@ -791,6 +916,9 @@
         <span class="n">_select_better_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">better</span><span class="p">,</span> <span class="n">better_np</span><span class="p">),</span>
         <span class="n">backend</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">better</span><span class="p">,</span> <span class="n">candidate_score</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best_pose_score</span><span class="p">)),</span>
     <span class="p">)</span>
+
+
+<span class="n">_DEFAULT_ACCEPT_BEST</span> <span class="o">=</span> <span class="n">accept_best</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">default_relax_task_operation</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">):</span>
@@ -1019,6 +1147,18 @@
             <span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="p">,</span> <span class="n">options</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span> <span class="o">=</span> <span class="n">fold_forest</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_topo_refs</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="o">=</span> <span class="kc">None</span>
+
+<div class="viewcode-block" id="KinematicRelaxMinimizer.release_retained_state">
+<a class="viewcode-back" href="../../api/top_level.html#tmol.KinematicRelaxMinimizer.release_retained_state">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">release_retained_state</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_topo_refs</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="o">=</span> <span class="kc">None</span></div>
+
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_create_minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">runtime</span><span class="o">.</span><span class="n">create_kinematic_minimizer</span><span class="p">()</span>
@@ -1034,15 +1174,27 @@
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
 
         <span class="n">runtime</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="n">move_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span>
-        <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">move_map</span> <span class="o">=</span> <span class="n">runtime</span><span class="o">.</span><span class="n">move_map_from_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">True</span>
-            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">True</span>
-            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="n">fold_forest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span>
-        <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">FoldForest</span><span class="o">.</span><span class="n">reasonable_fold_forest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">need_mm</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="n">need_ff</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">need_mm</span> <span class="ow">or</span> <span class="n">need_ff</span><span class="p">)</span> <span class="ow">and</span> <span class="n">_same_pose_topology_refs</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_default_topo_refs</span><span class="p">,</span> <span class="n">pose_stack</span>
+        <span class="p">):</span>
+            <span class="n">move_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="k">if</span> <span class="n">need_mm</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span>
+            <span class="n">fold_forest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="k">if</span> <span class="n">need_ff</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">move_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span>
+            <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">move_map</span> <span class="o">=</span> <span class="n">runtime</span><span class="o">.</span><span class="n">move_map_from_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+                <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">True</span>
+                <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">True</span>
+                <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">fold_forest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span>
+            <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">FoldForest</span><span class="o">.</span><span class="n">reasonable_fold_forest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">need_mm</span> <span class="ow">or</span> <span class="n">need_ff</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_default_topo_refs</span> <span class="o">=</span> <span class="n">_pose_topology_refs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="o">=</span> <span class="n">move_map</span> <span class="k">if</span> <span class="n">need_mm</span> <span class="k">else</span> <span class="kc">None</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="o">=</span> <span class="n">fold_forest</span> <span class="k">if</span> <span class="n">need_ff</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="n">runtime</span><span class="o">.</span><span class="n">run_relax_min</span><span class="p">(</span>
             <span class="bp">self</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="p">,</span>

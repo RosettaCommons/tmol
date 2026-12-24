@@ -510,6 +510,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.optimization.setup</span><span class="w"> </span><span class="kn">import</span> <span class="n">LBFGS_DEFAULTS</span><span class="p">,</span> <span class="n">validate_settings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 
 
@@ -737,6 +738,8 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_same_fold_forest</span><span class="p">(</span><span class="n">left</span><span class="p">:</span> <span class="n">FoldForest</span><span class="p">,</span> <span class="n">right</span><span class="p">:</span> <span class="n">FoldForest</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">left</span> <span class="ow">is</span> <span class="n">right</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
     <span class="k">return</span> <span class="p">(</span>
         <span class="n">left</span><span class="o">.</span><span class="n">max_n_edges</span> <span class="o">==</span> <span class="n">right</span><span class="o">.</span><span class="n">max_n_edges</span>
         <span class="ow">and</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">left</span><span class="o">.</span><span class="n">n_edges</span><span class="p">,</span> <span class="n">right</span><span class="o">.</span><span class="n">n_edges</span><span class="p">)</span>
@@ -745,14 +748,53 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_same_move_map</span><span class="p">(</span><span class="n">left</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span> <span class="n">right</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">left</span> <span class="ow">is</span> <span class="n">right</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
     <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="n">attrs</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="n">MoveMap</span><span class="p">):</span>
         <span class="n">lv</span><span class="p">,</span> <span class="n">rv</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">),</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">right</span><span class="p">,</span> <span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">lv</span> <span class="ow">is</span> <span class="n">rv</span><span class="p">:</span>
+            <span class="k">continue</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">lv</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
                 <span class="n">lv</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">rv</span><span class="o">.</span><span class="n">shape</span> <span class="ow">and</span> <span class="n">lv</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">rv</span><span class="o">.</span><span class="n">device</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">lv</span><span class="p">,</span> <span class="n">rv</span><span class="p">)</span>
             <span class="p">):</span>
                 <span class="k">return</span> <span class="kc">False</span>
         <span class="k">elif</span> <span class="n">lv</span> <span class="o">!=</span> <span class="n">rv</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+    <span class="k">return</span> <span class="kc">True</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_snapshot_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="nb">object</span><span class="p">,</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]]:</span>
+    <span class="n">snap</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="n">attrs</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="n">MoveMap</span><span class="p">):</span>
+        <span class="n">v</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
+            <span class="n">snap</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="kc">True</span><span class="p">,</span> <span class="n">v</span><span class="p">,</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span> <span class="k">else</span> <span class="nb">int</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">_version</span><span class="p">))</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">snap</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="n">v</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">snap</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_matches_move_map_snapshot</span><span class="p">(</span>
+    <span class="n">move_map</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span>
+    <span class="n">ref</span><span class="p">:</span> <span class="n">MoveMap</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">snap</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="nb">object</span><span class="p">,</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">ref</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">snap</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">ref</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">is_tensor</span><span class="p">,</span> <span class="n">saved</span><span class="p">,</span> <span class="n">ver</span> <span class="ow">in</span> <span class="n">snap</span><span class="p">:</span>
+        <span class="n">cur</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">is_tensor</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">cur</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">saved</span>
+                <span class="ow">or</span> <span class="n">ver</span> <span class="ow">is</span> <span class="kc">None</span>
+                <span class="ow">or</span> <span class="n">cur</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span>
+                <span class="ow">or</span> <span class="nb">int</span><span class="p">(</span><span class="n">cur</span><span class="o">.</span><span class="n">_version</span><span class="p">)</span> <span class="o">!=</span> <span class="n">ver</span>
+            <span class="p">):</span>
+                <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">elif</span> <span class="n">cur</span> <span class="o">!=</span> <span class="n">saved</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
     <span class="k">return</span> <span class="kc">True</span>
 
@@ -839,6 +881,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_indices</span> <span class="o">=</span> <span class="n">_frozen_atom_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest_copy</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">deepcopy</span><span class="p">(</span><span class="n">fold_forest</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">deepcopy</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_move_map_ref</span> <span class="o">=</span> <span class="n">move_map</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_move_map_snapshot</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="kc">None</span> <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_snapshot_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span>
+        <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span> <span class="o">=</span> <span class="n">kin_module</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="o">=</span> <span class="n">kin_dtype</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">orig_coords_shape</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
@@ -859,7 +905,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">as_tuple</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">(</span><span class="n">raw_dofs</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">])</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">(</span>
+            <span class="n">raw_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span><span class="p">)</span>
+        <span class="p">)</span>
 
         <span class="n">pose_for_node</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">div</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">rounding_mode</span><span class="o">=</span><span class="s2">"floor"</span>
@@ -1058,7 +1106,12 @@
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest_copy</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">_same_fold_forest</span><span class="p">(</span><span class="n">fold_forest</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest_copy</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="n">_same_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">_matches_move_map_snapshot</span><span class="p">(</span>
+                    <span class="n">move_map</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_move_map_ref</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_move_map_snapshot</span>
+                <span class="p">)</span>
+                <span class="ow">or</span> <span class="n">_same_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map_copy</span><span class="p">)</span>
+            <span class="p">)</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_reset</span><span class="p">(</span>
@@ -1234,8 +1287,17 @@
     <span class="k">return</span> <span class="n">new_pose_stack</span>
 
 
+<span class="n">_LBFGS_LAYOUT_OPTIONS</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"segment_ids"</span><span class="p">,</span> <span class="s2">"n_segments"</span><span class="p">)</span>
+<span class="n">_LBFGS_OPTIONS</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">LBFGS_DEFAULTS</span><span class="p">)</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="n">_LBFGS_LAYOUT_OPTIONS</span><span class="p">)</span>
+
+
 <span class="k">class</span><span class="w"> </span><span class="nc">_ReusableLBFGSFactory</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Construct once, then reset LBFGS when parameters and options match."""</span>
+<span class="w">    </span><span class="sd">"""Construct once, then reset LBFGS while the segment layout is unchanged.</span>
+
+<span class="sd">    Only the parameter tensor and segment layout are fixed at construction.</span>
+<span class="sd">    Scalar settings are rewritten in place, and history buffers are dropped</span>
+<span class="sd">    when their capacity, ``min(history_size, max_iter - 1)``, would differ.</span>
+<span class="sd">    """</span>
 
     <span class="n">supports_segments</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">supports_segment_count</span> <span class="o">=</span> <span class="kc">True</span>
@@ -1247,17 +1309,37 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">last_reused</span> <span class="o">=</span> <span class="kc">False</span>
 
     <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_same_options</span><span class="p">(</span><span class="n">left</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">],</span> <span class="n">right</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">left</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">!=</span> <span class="n">right</span><span class="o">.</span><span class="n">keys</span><span class="p">():</span>
-            <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">lv</span> <span class="ow">in</span> <span class="n">left</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="n">rv</span> <span class="o">=</span> <span class="n">right</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_same_layout</span><span class="p">(</span><span class="n">left</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">],</span> <span class="n">right</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_LBFGS_LAYOUT_OPTIONS</span><span class="p">:</span>
+            <span class="n">lv</span><span class="p">,</span> <span class="n">rv</span> <span class="o">=</span> <span class="n">left</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">),</span> <span class="n">right</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">lv</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rv</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
                 <span class="k">if</span> <span class="n">lv</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">rv</span><span class="p">:</span>
                     <span class="k">return</span> <span class="kc">False</span>
             <span class="k">elif</span> <span class="n">lv</span> <span class="o">!=</span> <span class="n">rv</span><span class="p">:</span>
                 <span class="k">return</span> <span class="kc">False</span>
         <span class="k">return</span> <span class="kc">True</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_reconfigure</span><span class="p">(</span><span class="n">optimizer</span><span class="p">:</span> <span class="n">LBFGS_Armijo</span><span class="p">,</span> <span class="n">options</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Apply scalar settings exactly as ``LBFGS_Armijo.__init__`` would."""</span>
+        <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span><span class="o">**</span><span class="n">LBFGS_DEFAULTS</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">}</span>
+        <span class="n">group</span> <span class="o">=</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">param_groups</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">settings</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">defaults</span><span class="p">}</span>
+        <span class="n">validate_settings</span><span class="p">({</span><span class="o">**</span><span class="n">group</span><span class="p">,</span> <span class="o">**</span><span class="n">values</span><span class="p">},</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"value_only_line_search"</span><span class="p">])</span>
+        <span class="n">group</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">defaults</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">_minstep</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"minstep"</span><span class="p">]</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">verbose</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"verbose"</span><span class="p">]</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">value_only_line_search</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"value_only_line_search"</span><span class="p">]</span>
+
+        <span class="n">param</span> <span class="o">=</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">_params</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">history</span> <span class="o">=</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">param</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"old_dirs_mat"</span><span class="p">)</span>
+        <span class="n">capacity</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">values</span><span class="p">[</span><span class="s2">"history_size"</span><span class="p">],</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">values</span><span class="p">[</span><span class="s2">"max_iter"</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">history</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">history</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">capacity</span><span class="p">:</span>
+            <span class="c1"># A different ring size changes wrap order. Reallocate like a fresh run.</span>
+            <span class="k">del</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="n">param</span><span class="p">]</span>
+            <span class="n">optimizer</span><span class="o">.</span><span class="n">_sy_cache</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LBFGS_Armijo</span><span class="p">:</span>
         <span class="n">parameters</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">params</span><span class="p">)</span>
@@ -1268,12 +1350,14 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="n">parameter</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">parameter</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">options</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_same_options</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">options</span><span class="p">,</span> <span class="n">options</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">options</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">&lt;=</span> <span class="n">_LBFGS_OPTIONS</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_same_layout</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">options</span><span class="p">,</span> <span class="n">options</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">last_reused</span> <span class="o">=</span> <span class="n">reusable</span>
         <span class="k">if</span> <span class="n">reusable</span><span class="p">:</span>
             <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_reconfigure</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span><span class="p">,</span> <span class="n">options</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">options</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">options</span><span class="p">)</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="n">LBFGS_Armijo</span><span class="p">(</span><span class="n">parameters</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">parameter</span> <span class="o">=</span> <span class="n">parameter</span>

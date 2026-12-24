@@ -552,7 +552,11 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_from_file_with_chemical</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">patched_chemdb</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Load scoring tables for an explicitly supplied immutable chemistry."""</span>
         <span class="n">scoring</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_load_scoring</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"scoring"</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_from_scoring_and_chemical</span><span class="p">(</span><span class="n">scoring</span><span class="p">,</span> <span class="n">patched_chemdb</span><span class="p">)</span>
 
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_from_scoring_and_chemical</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">scoring</span><span class="p">,</span> <span class="n">patched_chemdb</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Combine scoring tables with immutable chemistry and D-residue mirrors."""</span>
         <span class="c1"># a d-amino acid's rotamer statistics are its l form's at negated</span>
         <span class="c1">#    torsions; the mirrored libraries are built here rather than stored,</span>
         <span class="c1">#    since which residues need them is a property of the chemical database</span>

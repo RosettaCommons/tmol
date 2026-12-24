@@ -520,6 +520,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">extended</span> <span class="k">as</span> <span class="n">_extended</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">structure_context</span> <span class="k">as</span> <span class="n">_structure_context</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">structure_io</span> <span class="k">as</span> <span class="n">_structure_io_shared</span>
@@ -1113,14 +1114,9 @@
     <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">use_default_context</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_default_pose_build_context_for</span><span class="p">(</span><span class="n">prepared</span><span class="o">.</span><span class="n">structure</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
     <span class="n">db</span> <span class="o">=</span> <span class="n">prepared</span><span class="o">.</span><span class="n">parameter_database</span>
-    <span class="k">if</span> <span class="n">prepare_ligands</span><span class="p">:</span>
-        <span class="n">co</span> <span class="o">=</span> <span class="n">prepared</span><span class="o">.</span><span class="n">canonical_ordering</span>
-        <span class="n">rts</span> <span class="o">=</span> <span class="n">_restype_set_sharing_default</span><span class="p">(</span><span class="n">db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
-        <span class="n">pbt</span> <span class="o">=</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-            <span class="n">rts</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">rts</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">pbt</span> <span class="o">=</span> <span class="n">_derived_types_for_param_db</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">pbt</span> <span class="o">=</span> <span class="n">_derived_types_for_param_db</span><span class="p">(</span>
+        <span class="n">db</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">prepared</span><span class="o">.</span><span class="n">canonical_ordering</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">PoseBuildContext</span><span class="p">(</span>
         <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">co</span><span class="p">,</span>
         <span class="n">packed_block_types</span><span class="o">=</span><span class="n">pbt</span><span class="p">,</span>
@@ -1604,15 +1600,33 @@
     <span class="p">)</span>
 
 
+<span class="n">_DERIVED_TYPES_CACHE</span> <span class="o">=</span> <span class="n">WeakIdentityLRU</span><span class="p">(</span><span class="n">capacity</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_derived_types_for_param_db</span><span class="p">(</span>
-    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">ResidueTypeSet</span><span class="p">,</span> <span class="n">PackedBlockTypes</span><span class="p">]:</span>
-    <span class="n">co</span> <span class="o">=</span> <span class="n">CanonicalOrdering</span><span class="o">.</span><span class="n">from_chemdb</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
-    <span class="n">rts</span> <span class="o">=</span> <span class="n">_restype_set_sharing_default</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-        <span class="n">rts</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">rts</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_build</span><span class="p">():</span>
+        <span class="n">co</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">CanonicalOrdering</span><span class="o">.</span><span class="n">from_chemdb</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">canonical_ordering</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="n">canonical_ordering</span>
+        <span class="p">)</span>
+        <span class="n">rts</span> <span class="o">=</span> <span class="n">_restype_set_sharing_default</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
+            <span class="n">rts</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">rts</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">pbt</span>
+
+    <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">template_pbt</span> <span class="o">=</span> <span class="n">_DERIVED_TYPES_CACHE</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
+        <span class="n">param_db</span><span class="p">,</span> <span class="p">(</span><span class="n">device</span><span class="p">,),</span> <span class="n">_build</span>
     <span class="p">)</span>
-    <span class="k">return</span> <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">pbt</span>
+    <span class="c1"># Return a shallow copy of the pristine template so per-pose score-term</span>
+    <span class="c1"># annotations attached to PackedBlockTypes never leak across poses.</span>
+    <span class="k">return</span> <span class="n">co</span><span class="p">,</span> <span class="n">rts</span><span class="p">,</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">template_pbt</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="atom_array_from_pose_stack">
@@ -1726,6 +1740,10 @@
     <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">():</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"atom37_coords must be a floating-point tensor, got </span><span class="si">{</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">dtype</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
     <span class="k">if</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">4</span> <span class="ow">or</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"atom37_coords must have shape [pose, token, slot, 3]"</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">res_types</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]):</span>
@@ -1742,7 +1760,7 @@
     <span class="n">coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
         <span class="p">(</span><span class="o">*</span><span class="n">routing</span><span class="o">.</span><span class="n">canonical_shape</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
-    <span class="n">coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">token</span><span class="p">,</span> <span class="n">atom</span><span class="p">]</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">token</span><span class="p">,</span> <span class="n">slot</span><span class="p">]</span>
+    <span class="n">coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">token</span><span class="p">,</span> <span class="n">atom</span><span class="p">]</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">token</span><span class="p">,</span> <span class="n">slot</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">CanonicalForm</span><span class="p">(</span>
         <span class="n">chain_id</span><span class="o">=</span><span class="n">chain_id</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
         <span class="n">res_types</span><span class="o">=</span><span class="n">res_types</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>

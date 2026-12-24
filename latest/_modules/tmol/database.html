@@ -486,6 +486,8 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">_l_base_name</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">AtomType</span><span class="p">,</span>
@@ -494,6 +496,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.patching</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.scoring</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoringDatabase</span>  <span class="c1"># noqa: F401</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database._disk_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_or_build_snapshot</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.elec</span><span class="w"> </span><span class="kn">import</span> <span class="n">PartialCharges</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="n">CartRes</span><span class="p">,</span> <span class="n">ConnectionCartRes</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.scoring._mirrored_dunbrack</span><span class="w"> </span><span class="kn">import</span> <span class="n">_with_mirrored_libraries</span>
@@ -504,6 +507,15 @@
     <span class="n">_inject_residue_params</span><span class="p">,</span>  <span class="c1"># noqa: F401</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.default</span><span class="w"> </span><span class="kn">import</span> <span class="n">default_patched_chemical_database</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_load_default_scoring</span><span class="p">(</span><span class="n">scoring_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ScoringDatabase</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">load_or_build_snapshot</span><span class="p">(</span>
+        <span class="s2">"scoring-torch"</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">scoring_path</span><span class="p">,),</span>
+        <span class="k">lambda</span><span class="p">:</span> <span class="n">ScoringDatabase</span><span class="o">.</span><span class="n">from_file</span><span class="p">(</span><span class="n">scoring_path</span><span class="p">),</span>
+        <span class="n">extra_versions</span><span class="o">=</span><span class="p">(</span><span class="sa">f</span><span class="s2">"torch</span><span class="si">{</span><span class="n">torch</span><span class="o">.</span><span class="n">__version__</span><span class="si">}</span><span class="s2">"</span><span class="p">,),</span>
+    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="ParameterDatabase">
@@ -517,10 +529,10 @@
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_load_default</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_from_file_with_chemical</span><span class="p">(</span>
-            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="vm">__file__</span><span class="p">),</span> <span class="s2">"default"</span><span class="p">),</span>
-            <span class="n">default_patched_chemical_database</span><span class="p">(),</span>
-        <span class="p">)</span></div>
+        <span class="n">default_root</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="vm">__file__</span><span class="p">),</span> <span class="s2">"default"</span><span class="p">)</span>
+        <span class="n">patched_chemdb</span> <span class="o">=</span> <span class="n">default_patched_chemical_database</span><span class="p">()</span>
+        <span class="n">scoring</span> <span class="o">=</span> <span class="n">_load_default_scoring</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">default_root</span><span class="p">,</span> <span class="s2">"scoring"</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_from_scoring_and_chemical</span><span class="p">(</span><span class="n">scoring</span><span class="p">,</span> <span class="n">patched_chemdb</span><span class="p">)</span></div>
 
 
 
