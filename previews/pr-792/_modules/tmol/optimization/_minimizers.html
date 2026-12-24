@@ -1007,6 +1007,12 @@
             <span class="n">graph</span><span class="p">,</span> <span class="n">static_in</span><span class="p">,</span> <span class="n">static_e</span><span class="p">,</span> <span class="n">static_g</span><span class="p">,</span> <span class="n">captured_weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">weights</span> <span class="ow">is</span> <span class="n">captured_weights</span><span class="p">:</span>
                 <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+                    <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_current_stream_capturing</span><span class="p">():</span>
+                        <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span>
+                            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">for_graph_capture</span><span class="o">=</span><span class="kc">True</span>
+                        <span class="p">)</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span>
+                        <span class="k">return</span> <span class="n">energy</span>
                     <span class="n">static_in</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
                     <span class="n">graph</span><span class="o">.</span><span class="n">replay</span><span class="p">()</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">static_g</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span> <span class="k">if</span> <span class="n">copy_grad</span> <span class="k">else</span> <span class="n">static_g</span>
@@ -1227,6 +1233,11 @@
         <span class="n">total</span> <span class="o">=</span> <span class="n">E</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
         <span class="n">total</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">E</span> <span class="k">if</span> <span class="n">segmented</span> <span class="k">else</span> <span class="n">total</span>
+
+    <span class="n">scorer</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"whole_pose_scoring_module"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">closure</span><span class="o">.</span><span class="n">_graph_objective</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span>
+        <span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_direct_cg"</span><span class="p">,</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="s2">"_use_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">value_only_closure</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
