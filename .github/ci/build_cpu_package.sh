@@ -27,12 +27,7 @@ core_dist=$(mktemp -d)
 trap 'rm -rf "${core_dist}"' EXIT
 python scripts/build_packages.py core --no-isolation --outdir "${core_dist}"
 
-export CMAKE_PREFIX_PATH
-CMAKE_PREFIX_PATH=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')
-cmake_args=(
-  -Ccmake.define.TMOL_ENABLE_CUDA=OFF
-  -Ccmake.define.TMOL_BUILD_TESTS=ON
-)
+cmake_args=(-Ccmake.define.TMOL_ENABLE_CUDA=OFF)
 if command -v ccache >/dev/null; then
   ccache --max-size="${CCACHE_MAXSIZE:-750M}"
   ccache --zero-stats

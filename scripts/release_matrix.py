@@ -20,16 +20,13 @@ def rows(backends, arches):
             "python-tag": python.replace(".", ""),
             "local-tag": backend,
             "package": "tmol" if backend == "cpu" else f"tmol-ops-{backend}",
-            "torch-version": "2.14",
             "torch-package-version": "2.14.1",
             "torch-index-url": (
                 "https://pypi.org/simple"
                 if arch == "arm64"
                 else f"https://download.pytorch.org/whl/{'cpu' if backend == 'cpu' else 'cu132'}"
             ),
-            "enable-cuda": backend != "cpu",
             "cuda-version": {"cpu": "", "cu12": "12.8", "cu13": "13.0"}[backend],
-            "container-image": "unused-for-manylinux",
             "runs-on": {
                 "x86_64": "ubuntu-22.04",
                 "aarch64": "ubuntu-24.04-arm",
@@ -37,7 +34,6 @@ def rows(backends, arches):
             }[arch],
             "arch": arch,
             "label": f"py{python} {backend} {arch}",
-            "cuda-archs": "all" if backend != "cpu" else "",
             "portability": python == "3.12" and arch != "arm64",
         }
         for backend in backends
