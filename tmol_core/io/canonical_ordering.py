@@ -205,6 +205,8 @@ class CanonicalOrdering:
         convention.
     """
 
+    _tmol_host_only = True
+
     max_n_canonical_atoms: int
     restype_io_equiv_classes: Tuple[str, ...]
     restypes_ordered_atom_names: Mapping[str, Tuple[str, ...]]
