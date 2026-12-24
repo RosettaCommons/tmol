@@ -15,10 +15,10 @@ namespace score {
 namespace gridscore {
 namespace potentials {
 
+#if !TMOL_PORTABLE_METAL
 template <template <typename, int> class View, typename Real, bool HasScales>
 struct GridScoreScaleFields {};
 
-#if !TMOL_PORTABLE_METAL
 template <template <typename, int> class View, typename Real>
 struct GridScoreScaleFields<View, Real, true> {
   View<Real, 1> atr_scale;
@@ -39,8 +39,11 @@ template <
     typename Int,
     typename Storage = Real,
     bool HasScales = false>
-struct GridScoreAtomsCtxT : GridScoreScaleFields<View, Real, HasScales> {
+struct GridScoreAtomsCtxT {
   enum { has_scales = HasScales };
+#if !TMOL_PORTABLE_METAL
+  GridScoreScaleFields<View, Real, HasScales> scales;
+#endif
   View<tmol::portable::Vec<Real, 3>, 2> coords;
   View<Int, 1> grid_atoms;
   // [table pose, grid atom]; batch pose p reads row p % rows. Type -1 marks a

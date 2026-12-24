@@ -259,11 +259,11 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::atoms(
   ctx.elec = elec;
   ctx.lk_ball = lk_ball;
   if constexpr (HasScales) {
-    ctx.atr_scale = atr_scale;
-    ctx.rep_scale = rep_scale;
-    ctx.sol_scale = sol_scale;
-    ctx.elec_scale = elec_scale;
-    ctx.lk_ball_scale = lk_ball_scale;
+    ctx.scales.atr_scale = atr_scale;
+    ctx.scales.rep_scale = rep_scale;
+    ctx.scales.sol_scale = sol_scale;
+    ctx.scales.elec_scale = elec_scale;
+    ctx.scales.lk_ball_scale = lk_ball_scale;
   }
   ctx.origin = origin;
   ctx.weights = weights;

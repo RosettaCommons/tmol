@@ -75,11 +75,14 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   Real w_lk = Real(1);
   Real rep_scale = Real(1);
   if constexpr (Ctx::has_scales) {
-    if (ctx.atr_scale.size(0) > 0) w0 *= ctx.atr_scale[t];
-    if (ctx.rep_scale.size(0) > 0) rep_scale = ctx.rep_scale[t];
-    if (ctx.sol_scale.size(0) > 0) w2 *= ctx.sol_scale[t];
-    if (ctx.elec_scale.size(0) > 0) w3_charge *= ctx.elec_scale[0];
-    if (with_lk && ctx.lk_ball_scale.size(0) > 0) w_lk = ctx.lk_ball_scale[t];
+    if (ctx.scales.atr_scale.size(0) > 0) w0 *= ctx.scales.atr_scale[t];
+    if (ctx.scales.rep_scale.size(0) > 0) rep_scale = ctx.scales.rep_scale[t];
+    if (ctx.scales.sol_scale.size(0) > 0) w2 *= ctx.scales.sol_scale[t];
+    if (ctx.scales.elec_scale.size(0) > 0)
+      w3_charge *= ctx.scales.elec_scale[0];
+    if (with_lk && ctx.scales.lk_ball_scale.size(0) > 0) {
+      w_lk = ctx.scales.lk_ball_scale[t];
+    }
   }
 
   // Fuse linear channels (w0*atr + w2*sol + w3*charge*elec [+ lk_ball]) and
