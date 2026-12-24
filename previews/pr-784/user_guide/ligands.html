@@ -546,6 +546,9 @@ types support scoring and minimization.</p>
 <p><span id="chemistry-classes"></span></p>
 <section id="supported-chemistry">
 <h2>Supported chemistry<a class="headerlink" href="#supported-chemistry" title="Link to this heading">#</a></h2>
+<p>TMol does not model open-shell ligands. For example, preparing neutral nitric
+oxide (CCD <code class="docutils literal notranslate"><span class="pre">NO</span></code>) raises a ligand preparation error. Adding a hydrogen would
+produce nitroxyl (<code class="docutils literal notranslate"><span class="pre">HNO</span></code>), a different molecule.</p>
 <p><code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> also handles nonstandard polymers and covalent groups.
 Backbone type is inferred from connectivity. The following fixtures use this
 same preparation path:</p>

@@ -1298,12 +1298,14 @@
 <span class="sd">    the open valence inconsistently. Convert</span>
 <span class="sd">    each such oxygen to the proper anion ``[O-]`` so the protonation state is</span>
 <span class="sd">    well-defined end to end. Returns the input unchanged if nothing matches or</span>
-<span class="sd">    the SMILES cannot be parsed.</span>
+<span class="sd">    the SMILES cannot be parsed. Reject any remaining radical electrons.</span>
 <span class="sd">    """</span>
     <span class="n">mol</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">MolFromSmiles</span><span class="p">(</span><span class="n">smiles</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">mol</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">smiles</span>
     <span class="n">fixed</span> <span class="o">=</span> <span class="n">_normalize_radical_oxygens</span><span class="p">(</span><span class="n">mol</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">GetNumRadicalElectrons</span><span class="p">()</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">fixed</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Open-shell ligands are unsupported"</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">smiles</span> <span class="k">if</span> <span class="n">fixed</span> <span class="ow">is</span> <span class="n">mol</span> <span class="k">else</span> <span class="n">Chem</span><span class="o">.</span><span class="n">MolToSmiles</span><span class="p">(</span><span class="n">fixed</span><span class="p">)</span>
 
 
