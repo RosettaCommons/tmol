@@ -1813,7 +1813,11 @@
             <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">dest</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span><span class="p">,</span> <span class="o">*</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
-        <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span><span class="o">.</span><span class="n">minimize</span><span class="p">(</span><span class="n">x0</span><span class="p">,</span> <span class="n">max_iter</span><span class="p">)</span>
+        <span class="c1"># Inactive rows are frozen by lbfgs_update. Amortize the active-mask</span>
+        <span class="c1"># readback across replays for a GPU population, keeping eager CPU</span>
+        <span class="c1"># early stopping responsive.</span>
+        <span class="n">interval</span> <span class="o">=</span> <span class="mi">32</span> <span class="k">if</span> <span class="n">x0</span><span class="o">.</span><span class="n">is_cuda</span> <span class="k">else</span> <span class="mi">10</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span><span class="o">.</span><span class="n">minimize</span><span class="p">(</span><span class="n">x0</span><span class="p">,</span> <span class="n">max_iter</span><span class="p">,</span> <span class="n">check_every</span><span class="o">=</span><span class="n">interval</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">x</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span><span class="o">.</span><span class="n">f</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
 
 
@@ -2140,7 +2144,7 @@
             <span class="k">else</span> <span class="p">()</span>
         <span class="p">)</span>
 
-        <span class="n">shared</span> <span class="o">=</span> <span class="n">_SharedReceptorTerms</span><span class="p">()</span>
+        <span class="n">shared</span> <span class="o">=</span> <span class="n">_SharedReceptorTerms</span><span class="p">(</span><span class="n">moving</span><span class="o">=</span><span class="n">moving</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">grids</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">grids</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">pocket_grids</span><span class="p">(</span>
                 <span class="n">reference_pose_stack</span><span class="p">,</span>

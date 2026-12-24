@@ -878,13 +878,13 @@
     <span class="k">if</span> <span class="n">cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">cache</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
         <span class="n">pbt</span><span class="o">.</span><span class="n">_kmd_cache</span> <span class="o">=</span> <span class="n">cache</span>
-    <span class="n">irc_cache</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_kmd_by_irc"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">irc_cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">irc_cache</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
-        <span class="n">pbt</span><span class="o">.</span><span class="n">_kmd_by_irc</span> <span class="o">=</span> <span class="n">irc_cache</span>
+    <span class="n">layout_cache</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_kmd_by_layout"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">layout_cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">layout_cache</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">_kmd_by_layout</span> <span class="o">=</span> <span class="n">layout_cache</span>
 
     <span class="n">fast_key</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">irc_key</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">layout_key</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">can_cache</span><span class="p">:</span>
         <span class="n">fast_key</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">device</span><span class="p">,</span>
@@ -912,21 +912,31 @@
                 <span class="k">return</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kinforest</span>
             <span class="k">del</span> <span class="n">cache</span><span class="p">[</span><span class="n">fast_key</span><span class="p">]</span>
 
-        <span class="n">irc_key</span> <span class="o">=</span> <span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span> <span class="nb">id</span><span class="p">(</span><span class="n">irc</span><span class="p">),</span> <span class="n">irc_ver</span><span class="p">,</span> <span class="n">edges_sig</span><span class="p">)</span>
-        <span class="n">irc_hit</span> <span class="o">=</span> <span class="n">irc_cache</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">irc_key</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">irc_hit</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">h_bti</span><span class="p">,</span> <span class="n">h_bti_v</span><span class="p">,</span> <span class="n">h_bco</span><span class="p">,</span> <span class="n">h_bco_v</span><span class="p">,</span> <span class="n">h_irc</span><span class="p">,</span> <span class="n">h_irc_v</span><span class="p">,</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kinforest</span> <span class="o">=</span> <span class="n">irc_hit</span>
+        <span class="c1"># A new docking population owns new tensors even when its topology</span>
+        <span class="c1"># exactly matches the last population. Compare the last compatible</span>
+        <span class="c1"># layout in one readback before rebuilding its scan tables.</span>
+        <span class="n">layout_key</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">device</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,</span>
+            <span class="n">bti</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
+            <span class="n">bco</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
+            <span class="n">irc</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
+            <span class="n">edges_sig</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">layout_hit</span> <span class="o">=</span> <span class="n">layout_cache</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">layout_key</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">layout_hit</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">h_bti</span><span class="p">,</span> <span class="n">h_bti_v</span><span class="p">,</span> <span class="n">h_bco</span><span class="p">,</span> <span class="n">h_bco_v</span><span class="p">,</span> <span class="n">h_irc</span><span class="p">,</span> <span class="n">h_irc_v</span><span class="p">,</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kinforest</span> <span class="o">=</span> <span class="n">layout_hit</span>
             <span class="k">if</span> <span class="p">(</span>
-                <span class="n">h_irc</span> <span class="ow">is</span> <span class="n">irc</span>
-                <span class="ow">and</span> <span class="n">h_irc</span><span class="o">.</span><span class="n">_version</span> <span class="o">==</span> <span class="n">h_irc_v</span>
+                <span class="n">h_irc</span><span class="o">.</span><span class="n">_version</span> <span class="o">==</span> <span class="n">h_irc_v</span>
                 <span class="ow">and</span> <span class="n">h_bti</span><span class="o">.</span><span class="n">_version</span> <span class="o">==</span> <span class="n">h_bti_v</span>
                 <span class="ow">and</span> <span class="n">h_bco</span><span class="o">.</span><span class="n">_version</span> <span class="o">==</span> <span class="n">h_bco_v</span>
-                <span class="ow">and</span> <span class="n">h_bti</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">bti</span><span class="o">.</span><span class="n">shape</span>
-                <span class="ow">and</span> <span class="n">h_bco</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">bco</span><span class="o">.</span><span class="n">shape</span>
-                <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">h_bti</span><span class="p">,</span> <span class="n">bti</span><span class="p">)</span>
-                <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">h_bco</span><span class="p">,</span> <span class="n">bco</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span>
+                    <span class="p">(</span><span class="n">h_bti</span> <span class="o">==</span> <span class="n">bti</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+                    <span class="o">&amp;</span> <span class="p">(</span><span class="n">h_bco</span> <span class="o">==</span> <span class="n">bco</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+                    <span class="o">&amp;</span> <span class="p">(</span><span class="kc">True</span> <span class="k">if</span> <span class="n">h_irc</span> <span class="ow">is</span> <span class="n">irc</span> <span class="k">else</span> <span class="p">(</span><span class="n">h_irc</span> <span class="o">==</span> <span class="n">irc</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+                <span class="p">)</span>
             <span class="p">):</span>
-                <span class="n">irc_cache</span><span class="o">.</span><span class="n">move_to_end</span><span class="p">(</span><span class="n">irc_key</span><span class="p">)</span>
+                <span class="n">layout_cache</span><span class="o">.</span><span class="n">move_to_end</span><span class="p">(</span><span class="n">layout_key</span><span class="p">)</span>
                 <span class="n">cache</span><span class="p">[</span><span class="n">fast_key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
                     <span class="n">bti</span><span class="p">,</span>
                     <span class="n">bti_ver</span><span class="p">,</span>
@@ -1029,9 +1039,9 @@
         <span class="n">cache</span><span class="p">[</span><span class="n">fast_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">entry</span>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">cache</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">_KMD_CACHE_MAX_ENTRIES</span><span class="p">:</span>
             <span class="n">cache</span><span class="o">.</span><span class="n">popitem</span><span class="p">(</span><span class="n">last</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="n">irc_cache</span><span class="p">[</span><span class="n">irc_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">entry</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">irc_cache</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">_KMD_CACHE_MAX_ENTRIES</span><span class="p">:</span>
-            <span class="n">irc_cache</span><span class="o">.</span><span class="n">popitem</span><span class="p">(</span><span class="n">last</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">layout_cache</span><span class="p">[</span><span class="n">layout_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">entry</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">layout_cache</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">_KMD_CACHE_MAX_ENTRIES</span><span class="p">:</span>
+            <span class="n">layout_cache</span><span class="o">.</span><span class="n">popitem</span><span class="p">(</span><span class="n">last</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kinforest</span>
 
