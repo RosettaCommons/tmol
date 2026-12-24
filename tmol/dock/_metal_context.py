@@ -191,6 +191,9 @@ def reachable_metal_blocks(
     the ligand; keeping it would only widen the compacted pose.
     """
 
+    metals = _metal_blocks(pose_stack)
+    if not metals:
+        return ()
     offset = int(pose_stack.block_coord_offset64[0, ligand_block])
     n_atoms = int(pose_stack.n_ats_per_block[0, ligand_block])
     geometry = compute_grid_geometry(
@@ -207,7 +210,7 @@ def reachable_metal_blocks(
     )
 
     reachable = []
-    for block in _metal_blocks(pose_stack):
+    for block in metals:
         if not _has_open_site(pose_stack, block, ligand_block):
             continue
         index = int(pose_stack.block_type_ind64[0, block])

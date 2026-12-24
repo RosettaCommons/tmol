@@ -616,7 +616,9 @@ class LigandGeneLayout:
     def pose_stack_from_genes(self, genes: torch.Tensor) -> PoseStack:
         """Rebuild ligand and movable-sidechain coordinates from genes."""
 
-        raw_dofs = self.raw_dofs_from_genes(genes)
+        return self._pose_stack_from_raw_dofs(self.raw_dofs_from_genes(genes))
+
+    def _pose_stack_from_raw_dofs(self, raw_dofs: torch.Tensor) -> PoseStack:
         kin_coords = self.kin_module(raw_dofs)
         coords = self.template.coords.clone()
         pose_indices = torch.arange(
@@ -1659,8 +1661,8 @@ def optimize_generation(
                     genes, layout, backend, maxiter=maxiter
                 ).genes
 
-    proposed = layout.pose_stack_from_genes(genes)
     proposed_raw_dofs = layout.raw_dofs_from_genes(genes)
+    proposed = layout._pose_stack_from_raw_dofs(proposed_raw_dofs)
     expected = (genes.shape[0],)
     minimize_result = backend.minimize(
         proposed,
@@ -1886,7 +1888,13 @@ def _random_initial_genes(
     flexible sidechains keep the input conformation.
     """
 
-    genes = layout.genes_from_pose_stack(layout.template)
+    # All rotation and ligand torsion columns are resampled below. The
+    # template raw jump translations are already in the original gene frame.
+    genes = (
+        layout.genes_from_pose_stack(layout.template)
+        if layout.docking_dofs.sidechain_torsions
+        else layout.genes_from_raw_dofs(layout.base_raw_dofs)
+    )
     npool = genes.shape[0]
     bounds = _normalize_pocket_bounds(
         layout,
@@ -2242,7 +2250,7 @@ def run_docking(
         if compact_sidechains
         else None
     )
-    groups = layout.torsion_groups
+    groups = layout.torsion_groups if compact_sidechains else None
     table_layout = (
         _table_layout(search_pose, ligand_block, compact_sidechains, schedule.npool)
         if rotamers
@@ -2259,13 +2267,22 @@ def run_docking(
         generator=generator,
     )
 
+    # For a metal-free, disconnected population no coordinates can change
+    # the detection result. Initialize its backend state once per layout.
+    metal_free_layout = None
+
     def _detected(child_genes, current):
         """Redeclare metal bonds for this pool before it is scored."""
-        if not schedule.detect_metal:
+        nonlocal metal_free_layout
+        if not schedule.detect_metal or (
+            current is metal_free_layout
+            and _template_versions(current.template) == current._template_versions
+        ):
             return current
         if not metal_blocks(current.template, 0) and current.ligand_has_no_connections:
             search_backend.apply_pose_variants(current.template)
             search_backend.set_metal_term(current.template, schedule.metal_weight)
+            metal_free_layout = current
             return current
         _, rebound = detect_metal_variants(
             current.pose_stack_from_genes(child_genes),
@@ -2280,7 +2297,6 @@ def run_docking(
     pool = optimize_generation(genes, layout, search_backend, **generation_kwargs)
     best_history = [torch.min(pool.energies)]
     diverse_tensors: list[torch.Tensor] = []
-    next_gen_groups = groups if compact_sidechains else None
 
     # Rosetta GAOptimizer.cc:104-113.
     for _ in range(schedule.generations):
@@ -2289,7 +2305,7 @@ def run_docking(
             schedule.npool,
             schedule.pmut,
             generator=generator,
-            groups=next_gen_groups,
+            groups=groups,
             n_ligand_groups=layout.n_ligand_torsions,
             # The packer samples sidechains, while crossover can inherit
             # minimized sidechain conformations from either parent.

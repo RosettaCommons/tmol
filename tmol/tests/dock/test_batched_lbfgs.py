@@ -33,6 +33,26 @@ def test_batched_lbfgs_minimizes_independent_poses(torch_device, graph):
     torch.testing.assert_close(second, centers, rtol=0.0, atol=1e-6)
 
 
+def test_population_readback_interval_preserves_frozen_rows(torch_device):
+    # Include a converged row and anisotropic rows so poses stop at different
+    # iterations. An extra replay must leave *both* x and its cached f/g fixed.
+    center = torch.tensor(
+        [[0.0, 0.0], [3.0, -4.0], [0.1, 0.2]], dtype=torch.float64, device=torch_device
+    )
+    scales = center.new_tensor([[1.0, 1.0], [0.5, 11.0], [2.0, 7.0]])
+    x = torch.zeros_like(center)
+    optimizer = BatchedLBFGS(_quadratic_evaluate(center, scales), x, graph=x.is_cuda)
+
+    def result(interval):
+        final = optimizer.minimize(x, 50, check_every=interval)
+        assert not optimizer.active.any()
+        return final, optimizer.f.clone(), optimizer.g.clone()
+
+    reference = result(1)
+    for actual, expected in zip(result(32), reference, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("fails", [False, True])
 def test_capture_preserves_gc_state(monkeypatch, enabled, fails):

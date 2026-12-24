@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from pathlib import Path
 from typing import Sequence
 
@@ -841,8 +841,7 @@ def _extract_ligand_and_receptor_atoms(
 
     # Atom selection in block-major, then atom order: the order the per-block
     # loop this replaces produced, which the grids' fp64 equivalence depends on.
-    n_atoms = torch.zeros_like(block_types)
-    n_atoms[block_is_real] = pbt.n_atoms[safe_types[block_is_real]].to(torch.int64)
+    n_atoms = torch.where(block_is_real, pbt.n_atoms[safe_types], 0)
     atom_index = torch.arange(pbt.max_n_atoms, dtype=torch.int64, device=device)
     atom_is_real = atom_index[None, :] < n_atoms[:, None]
 
@@ -896,6 +895,10 @@ def _extract_ligand_and_receptor_atoms(
     )
 
 
+def _contiguous_on(device: torch.device, tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.contiguous().to(device, non_blocking=device.type == "cuda")
+
+
 def compute_receptor_grids(
     receptor_coords: torch.Tensor,
     receptor_types: torch.Tensor,
@@ -940,7 +943,7 @@ def compute_receptor_grids(
         receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
     if lk_ball_weights is None:
         lk_ball_weights = torch.zeros(4, dtype=torch.float64)
-    on = lambda t: t.contiguous().to(device)  # noqa: E731
+    on = partial(_contiguous_on, device)
     # The op dereferences these on the host to fill by-value parameter structs,
     # so they must stay on the CPU whatever device the grids are built on.
     host = lambda t: t.cpu().contiguous()  # noqa: E731
@@ -1089,7 +1092,7 @@ def build_grid(
     lk_ball, lk_ball_water, lk_bridge = lk if build_lk_ball else (None,) * 3
     lk_ball_enabled = build_lk_ball and bool(torch.any(lk_ball_weights != 0))
     lk_bridge_enabled = build_lk_ball and bool(torch.any(lk_ball_weights[2:] != 0))
-    on = lambda t: t.contiguous().to(device)  # noqa: E731
+    on = partial(_contiguous_on, device)
     geometry = GridGeometry(
         origin=on(geometry.origin),
         dims=geometry.dims,

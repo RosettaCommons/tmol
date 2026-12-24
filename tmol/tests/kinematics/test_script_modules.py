@@ -410,6 +410,12 @@ def test_kinematics_module_caches_forest_and_invalidates_on_change(
     assert mod3.kmd is mod1.kmd
     assert mod3.kinforest is mod1.kinforest
 
+    # A freshly materialized docking population owns all three topology
+    # tensors. Its scan tables depend on their values, never their addresses.
+    clone = pose.clone()
+    assert clone.inter_residue_connections is not pose.inter_residue_connections
+    assert PoseStackKinematicsModule(clone, ff).kmd is mod1.kmd
+
     # Changing fold-forest edges misses the cache and builds a distinct forest.
     ff_alt = FoldForest.reasonable_fold_forest(pose)
     mod_alt = PoseStackKinematicsModule(pose, ff_alt)

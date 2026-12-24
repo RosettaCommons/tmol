@@ -166,6 +166,10 @@ class BatchedLBFGS:
                     self._graph.replay()
                 else:
                     self._iterate()
-                if iteration % check_every == 0 and not bool(self.active.any()):
+                if (
+                    iteration < max_iter
+                    and iteration % check_every == 0
+                    and not bool(self.active.any())
+                ):
                     break
         return self.x.clone()

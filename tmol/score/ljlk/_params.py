@@ -114,8 +114,10 @@ class LJLKParamResolver(ValidateAttrs):
         global_params = LJLKGlobalParams(
             **{
                 name: torch.tensor(
-                    getattr(database.global_parameters, name), device=device
-                ).reshape(-1)
+                    getattr(database.global_parameters, name), device="cpu"
+                )
+                .reshape(-1)
+                .to(device, non_blocking=device.type == "cuda")
                 for name in attr.fields_dict(LJLKGlobalParams)
             }
         )
@@ -123,8 +125,8 @@ class LJLKParamResolver(ValidateAttrs):
             **attr.asdict(atom_types.params, recurse=False),
             **{
                 name: torch.tensor(
-                    host.values[:, i], dtype=torch.float32, device=device
-                )
+                    host.values[:, i], dtype=torch.float32, device="cpu"
+                ).to(device, non_blocking=device.type == "cuda")
                 for i, name in enumerate(LJLK_FIELDS)
             },
             is_carbon_lk=torch.from_numpy(host.is_carbon_lk).to(device),

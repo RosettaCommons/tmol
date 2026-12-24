@@ -173,7 +173,13 @@ def build_live_hbond_data(
 
     device = pose_stack.device
     moving, is_query = live_query_atoms(
-        pose_stack, ligand_block, sidechain_blocks, extra_blocks, movable_atoms, "hbond"
+        pose_stack,
+        ligand_block,
+        sidechain_blocks,
+        extra_blocks,
+        movable_atoms,
+        "hbond",
+        _shared.moving if _shared is not None else None,
     )
     atom_map = moving.atom_map
     if _shared is not None and _shared.hbond_term is not None:
@@ -202,17 +208,23 @@ def build_live_hbond_data(
     donor_mine = (compact(donor) >= 0) & is_query[compact(donor).clamp(min=0)]
     acceptor_fixed = compact(acceptor) < 0
     acceptor_mine = (compact(acceptor) >= 0) & is_query[compact(acceptor).clamp(min=0)]
-    if bool((compact(donor)[donor_fixed] >= 0).any()) or bool(
-        (
-            (compact(base)[acceptor_fixed] >= 0) | (compact(base0)[acceptor_fixed] >= 0)
-        ).any()
-    ):
+    invalid_fixed = (donor_fixed & (compact(donor) >= 0)).any() | (
+        acceptor_fixed & ((compact(base) >= 0) | (compact(base0) >= 0))
+    ).any()
+    invalid_moving = (donor_mine & (compact(hydrogen) < 0)).any() | (
+        acceptor_mine & ((compact(base) < 0) | (compact(base0) < 0))
+    ).any()
+    bad_fixed, bad_moving = torch.stack((invalid_fixed, invalid_moving)).tolist()
+    if bad_fixed:
         raise ValueError("receptor hbond base points into the moving blocks")
-    if bool((compact(hydrogen)[donor_mine] < 0).any()) or bool(
-        ((compact(base)[acceptor_mine] < 0) | (compact(base0)[acceptor_mine] < 0)).any()
-    ):
+    if bad_moving:
         raise ValueError("movable hbond geometry crosses a block boundary")
 
+    # Multiple columns share each selection. Resolve its size only once.
+    donor_fixed, acceptor_fixed, donor_mine, acceptor_mine = (
+        mask.nonzero().flatten()
+        for mask in (donor_fixed, acceptor_fixed, donor_mine, acceptor_mine)
+    )
     coords = pose_stack.coords.reshape(-1, 3).detach().to(torch.float64)
     receptor_donors = coords[torch.stack((donor, hydrogen), 1)[donor_fixed]]
     receptor_acceptors = coords[torch.stack((acceptor, base, base0), 1)[acceptor_fixed]]

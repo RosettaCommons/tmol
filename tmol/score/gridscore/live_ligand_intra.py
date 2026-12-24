@@ -65,8 +65,13 @@ def _intra_score_function(
 
     result = ScoreFunction(param_db, device=device)
     result.set_options(dict(beta.term_options))
-    for score_type in score_types:
-        result.set_weight(score_type, float(beta.get_weight(score_type)))
+    weights = (
+        torch.stack([beta.get_weight(st) for st in score_types]).tolist()
+        if score_types
+        else []
+    )
+    for score_type, weight in zip(score_types, weights, strict=True):
+        result.set_weight(score_type, weight)
     return result
 
 
