@@ -810,12 +810,14 @@ def _normalize_radical_oxygens_in_smiles(smiles: str) -> str:
     the open valence inconsistently. Convert
     each such oxygen to the proper anion ``[O-]`` so the protonation state is
     well-defined end to end. Returns the input unchanged if nothing matches or
-    the SMILES cannot be parsed.
+    the SMILES cannot be parsed. Reject any remaining radical electrons.
     """
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return smiles
     fixed = _normalize_radical_oxygens(mol)
+    if any(a.GetNumRadicalElectrons() for a in fixed.GetAtoms()):
+        raise ValueError("Open-shell ligands are unsupported")
     return smiles if fixed is mol else Chem.MolToSmiles(fixed)
 
 
