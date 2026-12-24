@@ -36,9 +36,9 @@ TMOL_HOST_DEVICE_FUNC Real sample(
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real simple_omega(Real angle, Real& derivative) {
   Real const pi = portable::math::pi<Real>();
-  if (angle > 0.5 * pi)
+  if (angle > Real(0.5) * pi)
     angle -= pi;
-  else if (angle < -0.5 * pi)
+  else if (angle < -Real(0.5) * pi)
     angle += pi;
   Real const k = Real(32.8);
   derivative = 2 * k * angle;
@@ -53,20 +53,18 @@ TMOL_HOST_DEVICE_FUNC Real trans_omega(
     Vec<Real, 2>& dgrid,
     Real& dangle) {
   using portable::math::log;
-  using portable::math::sqrt;
   Real const pi = portable::math::pi<Real>();
   Vec<Real, 2> dmu, dsigma;
   Real const mu = sample<Derivatives, Int>(tables[0], position, dmu);
   Real const sigma = sample<Derivatives, Int>(tables[1], position, dsigma);
-  Real const baseline =
-      log(1. / (6. * sqrt(2. * pi))) - log(1. / (sigma * sqrt(2. * pi)));
-  Real offset = angle * 180.0 / pi - mu;
-  if (offset < -180.0) offset += 360.0;
+  Real const baseline = log(sigma / Real(6));
+  Real offset = angle * Real(180) / pi - mu;
+  if (offset < -Real(180)) offset += Real(360);
   Real const logprob = offset * offset / (2 * sigma * sigma);
   if constexpr (Derivatives) {
-    dangle = (180.0 / pi) * offset / (sigma * sigma);
+    dangle = (Real(180) / pi) * offset / (sigma * sigma);
     Real const dVdmu = -offset / (sigma * sigma);
-    Real const dVdsigma = 1 / sigma - 2.0 * logprob / sigma;
+    Real const dVdsigma = 1 / sigma - 2 * logprob / sigma;
     for (int i = 0; i < 2; ++i)
       dgrid[i] = dVdmu * dmu[i] + dVdsigma * dsigma[i];
   }

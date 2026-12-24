@@ -225,35 +225,36 @@ def sp2chi_energy_V_dV(Real ang, Real chi, Real d, Real m, Real l)
   using tmol::portable::math::pow;
   using tmol::portable::math::sin;
 
-  Real H = 0.5 * (cos(2 * chi) + 1);
+  Real H = Real(0.5) * (cos(2 * chi) + 1);
 
   if (ang > pi * 2.0 / 3.0) {
-    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - 0.5;
-    Real G = d - 0.5;
+    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - Real(0.5);
+    Real G = d - Real(0.5);
     Real E = H * F + (1 - H) * G;
 
-    Real dE_dang = 1.5 * d * sin(3 * ang) * cos(chi) * cos(chi);
-    Real dE_dchi = 0.5 * d * (cos(3 * ang) + 1) * sin(2 * chi);
+    Real dE_dang = Real(1.5) * d * sin(3 * ang) * cos(chi) * cos(chi);
+    Real dE_dchi = Real(0.5) * d * (cos(3 * ang) + 1) * sin(2 * chi);
 
     return {E, dE_dang, dE_dchi};
   } else if (ang >= pi * (2.0 / 3.0 - l)) {
     Real outer_rise = cos(pi - (pi * 2 / 3 - ang) / l);
 
-    Real F = m / 2 * outer_rise + m / 2 - 0.5;
-    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - 0.5;
+    Real F = m / 2 * outer_rise + m / 2 - Real(0.5);
+    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - Real(0.5);
 
     Real E = H * F + (1 - H) * G;
 
-    Real dE_dang =
-        0.5 * (-d * sin(chi) * sin(chi) + m) * sin((ang - 2 * pi / 3) / l) / l;
-    Real dE_dchi = 0.5 * d * (cos((ang - 2 * pi / 3) / l) + 1) * sin(2 * chi);
+    Real dE_dang = Real(0.5) * (-d * sin(chi) * sin(chi) + m)
+                   * sin((ang - 2 * pi / 3) / l) / l;
+    Real dE_dchi =
+        Real(0.5) * d * (cos((ang - 2 * pi / 3) / l) + 1) * sin(2 * chi);
 
     return {E, dE_dang, dE_dchi};
   } else {
     // F = m - 0.5;
     // G = m - 0.5;
 
-    Real E = m - 0.5;
+    Real E = m - Real(0.5);
     Real dE_dang = 0;
     Real dE_dchi = 0;
 
@@ -269,17 +270,17 @@ def sp2chi_energy_V(Real ang, Real chi, Real d, Real m, Real l) -> Real {
   using tmol::portable::math::pow;
   using tmol::portable::math::sin;
 
-  Real H = 0.5 * (cos(2 * chi) + 1);
+  Real H = Real(0.5) * (cos(2 * chi) + 1);
 
   if (ang > pi * 2.0 / 3.0) {
-    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - 0.5;
-    Real G = d - 0.5;
+    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - Real(0.5);
+    Real G = d - Real(0.5);
     return H * F + (1 - H) * G;
   } else if (ang >= pi * (2.0 / 3.0 - l)) {
     Real outer_rise = cos(pi - (pi * 2 / 3 - ang) / l);
 
-    Real F = m / 2 * outer_rise + m / 2 - 0.5;
-    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - 0.5;
+    Real F = m / 2 * outer_rise + m / 2 - Real(0.5);
+    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - Real(0.5);
 
     return H * F + (1 - H) * G;
 
@@ -287,7 +288,7 @@ def sp2chi_energy_V(Real ang, Real chi, Real d, Real m, Real l) -> Real {
     // F = m - 0.5;
     // G = m - 0.5;
 
-    return m - 0.5;
+    return m - Real(0.5);
   }
 }
 
@@ -449,12 +450,12 @@ struct hbond_score {
 
     } else if (E > -0.1) {
       Real E0 = E;
-      E = (-0.025 + 0.5 * E - 2.5 * E * E);
-      dE_dD *= -5.0 * E0 + 0.5;
-      dE_dH *= -5.0 * E0 + 0.5;
-      dE_dA *= -5.0 * E0 + 0.5;
-      dE_dB *= -5.0 * E0 + 0.5;
-      dE_dB0 *= -5.0 * E0 + 0.5;
+      E = (Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E);
+      dE_dD *= Real(-5) * E0 + Real(0.5);
+      dE_dH *= Real(-5) * E0 + Real(0.5);
+      dE_dA *= Real(-5) * E0 + Real(0.5);
+      dE_dB *= Real(-5) * E0 + Real(0.5);
+      dE_dB0 *= Real(-5) * E0 + Real(0.5);
     }
 
     return {E, dE_dD, dE_dH, dE_dA, dE_dB, dE_dB0};
@@ -512,7 +513,7 @@ struct hbond_score {
       E = 0;
 
     } else if (E > -0.1) {
-      E = (-0.025 + 0.5 * E - 2.5 * E * E);
+      E = (Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E);
     }
 
     return E;

@@ -159,7 +159,7 @@ struct BackboneInputs {
     Real const angle = om.angle.V;
     Real const pi = portable::math::pi<Real>();
     Real dangle;
-    if (!valid || (angle > -0.5 * pi && angle < 0.5 * pi)) {
+    if (!valid || (angle > -Real(0.5) * pi && angle < Real(0.5) * pi)) {
       omega.add_energy(simple_omega(angle, dangle));
       if constexpr (Derivatives) {
         auto dw = om.gradient(dangle);
