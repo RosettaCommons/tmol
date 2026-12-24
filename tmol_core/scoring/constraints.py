@@ -2,7 +2,7 @@
 
 These formulas remain in the frontend's differentiation graph. ``norm`` takes
 vectors along the last dimension and uses the zero derivative at zero length;
-``torsion`` evaluates TMol's canonical four-atom angle. The adapter supplies
+``torsion`` evaluates TMol's four-atom angle and plane weight. The adapter supplies
 array primitives without importing a framework here.
 """
 
@@ -78,14 +78,14 @@ def bounded(atoms, params, ops):
 
 def circularharmonic(atoms, params, ops):
     """Periodic torsion restraint; parameters are target radians, deviation, offset."""
-    angle = ops.torsion(atoms)
+    angle, weight = ops.torsion(atoms)
     delta = angle - params[:, 0]
     turns = delta / (2 * math.pi)
     rounded = ops.trunc(turns + ops.sign(turns) * 0.5)
     # Preserve the established subtraction order and away-from-zero tie rule.
     nearest = angle - rounded * (2 * math.pi)
     z = (nearest - params[:, 0]) / params[:, 1]
-    return z * z + params[:, 2]
+    return weight * (z * z + params[:, 2])
 
 
 def coordinate_flatbottom(atoms, params, ops):

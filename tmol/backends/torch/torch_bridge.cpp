@@ -223,12 +223,17 @@ class NaTorsionPoseAutograd
   }
 };
 
-class GetTorsionAngleAutograd
-    : public tmol::native::autograd::Function<GetTorsionAngleAutograd> {
+template <bool Weighted>
+class GetTorsionAngleAutograd : public tmol::native::autograd::Function<
+                                    GetTorsionAngleAutograd<Weighted>> {
  public:
   static Tensor forward(AutogradContext* ctx, Tensor coords) {
     auto res = dispatch_device(
         coords, [&](auto d) { return d.torsion_angle(coords); });
+    if constexpr (!Weighted) {
+      ctx->save_for_backward({res[1].select(0, 0)});
+      return res[0].select(0, 0);
+    }
     ctx->save_for_backward({res[1]});
     return res[0];
   }
@@ -237,6 +242,7 @@ class GetTorsionAngleAutograd
     auto saved = ctx->get_saved_variables();
     auto ingrad = grad_outputs[0];
     while (ingrad.dim() < saved[0].dim()) ingrad = ingrad.unsqueeze(-1);
+    if constexpr (Weighted) return {(saved[0] * ingrad).sum(0)};
     return {saved[0] * ingrad};
   }
 };
@@ -626,7 +632,10 @@ class LKBallRotamerAutograd
 // Operator entry points
 // ---------------------------------------------------------------------------
 using na_pose_binding = native::AutogradOperator<NaTorsionPoseAutograd>;
-using torsion_angle_binding = native::AutogradOperator<GetTorsionAngleAutograd>;
+using torsion_angle_binding =
+    native::AutogradOperator<GetTorsionAngleAutograd<false>>;
+using weighted_torsion_binding =
+    native::AutogradOperator<GetTorsionAngleAutograd<true>>;
 using leaf_atoms_binding = native::AutogradOperator<LeafAtomsAutograd>;
 using kin_op_binding = native::AutogradOperator<KinematicAutograd>;
 using ljlk_elec_pose_binding = native::AutogradOperator<LJLKElecPoseAutograd>;
@@ -927,6 +936,7 @@ std::vector<Tensor> kin_stencil_op(
 // Keep exact tmol_constraint namespace (tested directly by test_cpp_lib.py).
 TMOL_LIBRARY(tmol_constraint, m) {
   m.def("expand_constraint_candidates", TMOL_FN(&expand_constraint_op));
+  m.def("weighted_torsion", TMOL_FN(&weighted_torsion_binding::call));
   m.def("get_torsion_angle", TMOL_FN(&torsion_angle_binding::call));
 }
 
