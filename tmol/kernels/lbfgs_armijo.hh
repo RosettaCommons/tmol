@@ -96,6 +96,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
     int host_history_start) {
   int m, history_start, out_stride;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     m = hist_meta[0];
     if (m <= 0) return;
     history_start = hist_meta[1];
@@ -227,6 +228,7 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
   int const p = int(blockIdx.x);
   int m, hs, stride;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     m = hist_meta[0];
     if (m <= 0 || p >= P) return;
     hs = hist_meta[1];
@@ -260,6 +262,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
     int host_m) {
   int m, stride;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     m = hist_meta[0];
     if (m <= 0) return;
     stride = M_cap;
@@ -297,6 +300,7 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
   int const p = int(blockIdx.x);
   int m, hs, stride;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     m = hist_meta[0];
     if (m <= 0 || p >= P) return;
     hs = hist_meta[1];
@@ -333,6 +337,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
   int m, stride;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     m = hist_meta[0];
     if (m <= 0) {
       if (k < N) d_out[int64_t(p) * N + k] = -grad[int64_t(p) * N + k];
@@ -376,6 +381,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot(
     int has_keep) {
   int idx;
   if constexpr (DevMeta) {
+    if (hist_meta[3] & 7) return;
     idx = hist_meta[2];
     if (idx < 0) return;
   } else {
@@ -425,6 +431,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy(
   int idx, m, history_start = 0;
   bool has_idx = true;
   if constexpr (FuseDotS) {
+    if (hist_meta[3] & 7) return;
     idx = hist_meta[2];
     m = hist_meta[0];
     if (m <= 0) return;
@@ -544,6 +551,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
     int P,
     int M_cap,
     int N) {
+  if (hist_meta[3] & 7) return;
   int const p = AdvanceMetaP1 ? 0 : int(blockIdx.x);
   if (!AdvanceMetaP1 && p >= P) return;
   int64_t const base = int64_t(p) * N;
@@ -570,6 +578,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_advance_meta(
     int32_t* __restrict__ hist_meta,
     int P,
     int M_cap) {
+  if (hist_meta[3] & 7) return;
   int any_k = 0;
   for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
     if (keep[p]) any_k = 1;
@@ -608,7 +617,12 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
     int P,
     int M_cap,
     int N,
+    int32_t* hist_meta,
     int is_iter1) {
+  // Snapshot the incoming phase before classify/update overwrite flags.
+  // Bits 0..2 mean retry, pause for a diagnostic, and done respectively.
+  if (blockIdx.x == 0 && threadIdx.x == 0) hist_meta[4] = hist_meta[3] & 7;
+  if (hist_meta[3] & 7) return;
   int const p = int(blockIdx.x);
   if (p >= P) return;
   int64_t const base = int64_t(p) * N;
@@ -839,6 +853,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
     int32_t* __restrict__ hist_meta,
     const double* __restrict__ params,
     int P) {
+  if (hist_meta[4] != 0) return;
   Real const minstep = Real(params[1]);
   Real const factor = Real(params[2]);
   Real const sigma_dec = Real(params[3]);
@@ -893,7 +908,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
     Real* __restrict__ x,
     const Real* __restrict__ x_backup,
     const Real* __restrict__ d,
-    const Real* __restrict__ flat_grad,
+    Real* __restrict__ flat_grad,
     Real* __restrict__ grad_accepted,
     const Real* __restrict__ ls_scalars,
     const int64_t* __restrict__ status,
@@ -910,6 +925,15 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
   int64_t const base = int64_t(p) * N;
   int const any_act = hist_meta[3] & 1;
 
+  // Speculative scorer replays overwrite the static gradient even when
+  // control is paused. Keep the exact accepted gradient for resume/return.
+  if (hist_meta[4] != 0) {
+    if (!any_act && (hist_meta[4] & 6)) {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads)
+        flat_grad[base + k] = grad_accepted[base + k];
+    }
+    return;
+  }
   if (any_act) {
     bool const save_g = (status[p] == 1);
     Real const tr = ls_scalars[6 * P + p];
@@ -918,6 +942,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
       x[base + k] = x_backup[base + k] + tr * d[base + k];
     }
   } else {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads)
+      grad_accepted[base + k] = flat_grad[base + k];
     Real max_g = Real(0);
     if (params[9] == 0.0 && !isnan(params[5])) {
       for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
@@ -954,6 +980,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
     int32_t* __restrict__ hist_meta,
     const double* __restrict__ params,
     int P) {
+  if (hist_meta[4] != 1) return;
   Real const minstep = Real(params[1]);
   Real const factor = Real(params[2]);
   Real const sigma_dec = Real(params[3]);
@@ -1037,7 +1064,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
     const Real* __restrict__ d,
     Real* __restrict__ flat_grad,
     const Real* __restrict__ prev_flat_grad,
-    const Real* __restrict__ grad_accepted,
+    Real* __restrict__ grad_accepted,
     const Real* __restrict__ ls_scalars,
     const int32_t* __restrict__ hist_meta,
     const double* __restrict__ params,
@@ -1047,6 +1074,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
     bool* __restrict__ converged,
     int P,
     int N) {
+  if (hist_meta[4] != 1) return;
   int const p = int(blockIdx.x);
   if (p >= P) return;
   int64_t const base = int64_t(p) * N;
@@ -1075,6 +1103,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
       } else {
         gk = flat_grad[base + k];
       }
+      grad_accepted[base + k] = gk;
       if (want_max) {
         Real const ag = fabs(gk);
         if (ag > max_g) max_g = ag;
@@ -1105,6 +1134,11 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_check_all_done(
     const double* __restrict__ params,
     int32_t* __restrict__ hist_meta,
     int P) {
+  if (hist_meta[4] & 6) return;
+  if (threadIdx.x == 0) {
+    ++hist_meta[6];  // evaluations, including line-search retries
+    if (!(hist_meta[3] & 1)) ++hist_meta[5];  // completed iterations
+  }
   if ((hist_meta[3] & 1) != 0) return;
   int any_not_done = 0;
   int any_nr = 0;
@@ -1454,7 +1488,7 @@ void lbfgs_step_prep_cuda_native(
                 flat_grad,
                 prev_flat_grad,
                 keep,
-                nullptr,
+                hist_meta,
                 P,
                 M_cap,
                 N);
@@ -1519,6 +1553,7 @@ void lbfgs_step_prep_cuda_native(
             P,
             M_cap,
             N,
+            hist_meta,
             n_iter == 1 ? 1 : 0);
 #else
     throw std::runtime_error(
@@ -1534,7 +1569,7 @@ void lbfgs_armijo_classify_cuda_native(
     Real* x,
     const Real* x_backup,
     const Real* d,
-    const Real* flat_grad,
+    Real* flat_grad,
     Real* grad_accepted,
     const Real* phi_eval,
     Real* ls_scalars,
@@ -1584,8 +1619,6 @@ void lbfgs_armijo_classify_cuda_native(
         converged,
         P,
         N);
-    k_lbfgs_check_all_done<detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
-        converged, stalled, needs_reset, was_reset, params, hist_meta, P);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_armijo_classify_cuda_native called without CUDA support");
@@ -1602,7 +1635,7 @@ void lbfgs_armijo_update_cuda_native(
     const Real* d,
     Real* flat_grad,
     const Real* prev_flat_grad,
-    const Real* grad_accepted,
+    Real* grad_accepted,
     const Real* phi_trial_eval,
     Real* ls_scalars,
     int64_t* status,

@@ -487,3 +487,44 @@ def test_mixed_stack_does_not_change_a_block(torch_device):
         rtol=1e-8,
         atol=1e-9,
     )
+
+
+@requires_cuda
+@pytest.mark.parametrize("fixed_iterations", [False, True])
+def test_device_polling_preserves_segment_state(fixed_iterations):
+    """Mix stationary and backtracking segments across a partial poll window."""
+
+    def run(graph_objective):
+        x = torch.nn.Parameter(
+            torch.tensor([0.0, 0.125, -2.5], device="cuda", dtype=torch.float64)
+        )
+        opt = LBFGS_Armijo(
+            [x],
+            segment_ids=torch.arange(3, device=x.device),
+            history_size=3,
+            max_iter=17,
+            fixed_iterations=fixed_iterations,
+        )
+
+        @torch.no_grad()
+        def closure():
+            delta = x.square() - 1
+            x.grad = 4 * x * delta
+            return delta.square()
+
+        closure._graph_objective = graph_objective
+        opt.step(closure)
+        state = opt.state[x]
+        keys = (
+            "n_iter",
+            "func_evals",
+            "converged",
+            "stalled",
+            "history_count",
+            "history_start",
+            "old_dirs_mat",
+            "old_stps_mat",
+        )
+        return x.detach(), x.grad, {k: state[k] for k in keys}
+
+    torch.testing.assert_close(run(True), run(False), rtol=0, atol=0)

@@ -302,6 +302,7 @@ void ExactDispatch<D>::lbfgs_op(
           has_keep);
     } else if (op == 2) {
       TORCH_CHECK(args.size() == 22, "lbfgs_op(2) requires 22 tensors");
+      TORCH_CHECK(args[20].numel() >= 7, "invalid L-BFGS control buffer");
       Tensor flat_grad = ensure_contig(args[3]);
       for (size_t i = 0; i < 22; ++i)
         if (i != 3)
@@ -341,6 +342,7 @@ void ExactDispatch<D>::lbfgs_op(
           int(i1));
     } else if (op == 3) {
       TORCH_CHECK(args.size() == 17, "lbfgs_op(3) requires 17 tensors");
+      TORCH_CHECK(args[15].numel() >= 7, "invalid L-BFGS control buffer");
       Tensor flat_grad = ensure_contig(args[3]);
       Tensor phi_eval = ensure_contig(args[5]);
       for (size_t i = 0; i < 17; ++i)
@@ -371,6 +373,7 @@ void ExactDispatch<D>::lbfgs_op(
           int(N));
     } else if (op == 4) {
       TORCH_CHECK(args.size() == 18, "lbfgs_op(4) requires 18 tensors");
+      TORCH_CHECK(args[16].numel() >= 7, "invalid L-BFGS control buffer");
       Tensor phi_eval = ensure_contig(args[6]);
       for (size_t i = 0; i < 18; ++i)
         if (i != 6)
