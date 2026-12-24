@@ -1438,6 +1438,8 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">PatchedChemicalDatabase</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Chemical database containing residue types after variant application."""</span>
 
+    <span class="n">_tmol_host_only</span> <span class="o">=</span> <span class="kc">True</span>
+
     <span class="n">element_types</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Element</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
     <span class="n">atom_types</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">AtomType</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
     <span class="n">residues</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">RawResidueType</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
