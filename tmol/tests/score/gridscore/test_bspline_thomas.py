@@ -37,7 +37,14 @@ def _apply_mirror_interpolation(coeffs: torch.Tensor) -> torch.Tensor:
 
 @pytest.mark.parametrize(
     "shape",
-    [(1, 1, 1), (1, 2, 3), (2, 2, 2), (5, 7, 11), (4, 17, 19, 23)],
+    [
+        (1, 1, 1),
+        (1, 2, 3),
+        (2, 2, 2),
+        (5, 7, 11),
+        (4, 17, 19, 23),
+        (2, 1, 3, 5, 197),
+    ],
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_thomas_bspline_inverts_mirror_system(shape, dtype, torch_device):
@@ -47,12 +54,49 @@ def test_thomas_bspline_inverts_mirror_system(shape, dtype, torch_device):
     coeffs = compute_cubic_bspline_coefficients(values)
     # Input tensor must not be mutated.
     torch.testing.assert_close(values, snapshot, atol=0.0, rtol=0.0)
+    assert coeffs.data_ptr() != values.data_ptr()
     assert coeffs.dtype == dtype
     assert coeffs.device == values.device
     reconstructed = _apply_mirror_interpolation(coeffs)
     tol = 1e-12 if dtype == torch.float64 else 1e-5
     torch.testing.assert_close(
         reconstructed, values.to(torch.float64), atol=tol, rtol=tol
+    )
+
+
+@pytest.mark.parametrize("index", [slice(None, None, 2), (slice(5),) * 3])
+def test_thomas_strided_view_preserves_neighbors(index, torch_device):
+    storage = torch.randn((10, 8, 7), device=torch_device, dtype=torch.float64)
+    before = storage.clone()
+    view = storage[index]
+    assert not view.is_contiguous()
+    coeffs = _grid_mod._solve_bspline_float64(view)
+    torch.testing.assert_close(
+        _apply_mirror_interpolation(coeffs), before[index], atol=1e-12, rtol=0
+    )
+    outside = torch.ones_like(storage, dtype=torch.bool)
+    outside[index] = False
+    torch.testing.assert_close(storage[outside], before[outside], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_thomas_expanded_input(dtype, torch_device):
+    values = torch.randn((1, 5, 7), device=torch_device, dtype=dtype).expand(6, -1, -1)
+    before = values.double().clone()
+    coeffs = _grid_mod._solve_bspline_float64(values)
+    torch.testing.assert_close(
+        _apply_mirror_interpolation(coeffs), before, atol=1e-12, rtol=0
+    )
+
+
+def test_thomas_without_triton(monkeypatch, torch_device):
+    monkeypatch.setattr(_grid_mod, "_has_triton_bspline", lambda: False)
+    values = torch.randn((7, 8, 9), device=torch_device, dtype=torch.float64)
+    before = values.clone()
+    coeffs = compute_cubic_bspline_coefficients(values)
+    torch.testing.assert_close(values, before, atol=0, rtol=0)
+    torch.testing.assert_close(
+        _apply_mirror_interpolation(coeffs), before, atol=1e-12, rtol=0
     )
 
 

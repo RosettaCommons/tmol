@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import Sequence
 
@@ -144,6 +145,17 @@ def _thomas_mirror_factors(
     cached = _THOMAS_MIRROR_FACTORS.get(key)
     if cached is not None:
         return cached
+    s, w, c_prime = _mirror_factor_rows(n)
+    result = (
+        torch.tensor(s, dtype=torch.float64, device=device),
+        tuple(w),
+        tuple(c_prime),
+    )
+    _THOMAS_MIRROR_FACTORS[key] = result
+    return result
+
+
+def _mirror_factor_rows(n: int) -> tuple[list[float], list[float], list[float]]:
     c_prime = [0.0] * n
     w = [0.0] * n
     s = [0.0] * n
@@ -156,13 +168,7 @@ def _thomas_mirror_factors(
         s[k] = 6.0 * inv_d
         w[k] = lk * inv_d
         c_prime[k] = uk * inv_d
-    result = (
-        torch.tensor(s, dtype=torch.float64, device=device),
-        tuple(w),
-        tuple(c_prime),
-    )
-    _THOMAS_MIRROR_FACTORS[key] = result
-    return result
+    return s, w, c_prime
 
 
 _MIRROR_SPLINE_INV_T: dict[tuple[int, torch.device], torch.Tensor] = {}
@@ -188,13 +194,62 @@ def _mirror_spline_inverse_t(n: int, device: torch.device) -> torch.Tensor:
     return inv_t
 
 
-def _solve_bspline_float64(coefficients: torch.Tensor) -> torch.Tensor:
-    """Apply exact separable mirror-boundary B-spline prefiltering on float64.
+@cache
+def _has_triton_bspline() -> bool:
+    try:
+        from ._bspline_cuda import tl
+    except (ImportError, AttributeError):
+        return False
+    return all(hasattr(tl, name) for name in ("cast", "split", "join"))
 
-    Uses the in-place O(N) Thomas solve on CPU (and very large GPU axes), and
-    cached Thomas-built transpose inverses via batched GEMMs on GPU for typical
-    grid extents to avoid O(N) Python-dispatched CUDA kernel launches.
-    """
+
+@lru_cache(maxsize=256)
+def _cuda_factors(n: int, device_index: int) -> torch.Tensor:
+    return torch.tensor(
+        _mirror_factor_rows(n),
+        dtype=torch.float64,
+        device=torch.device("cuda", device_index),
+    )
+
+
+def _axis_factors(n: int, device: torch.device) -> torch.Tensor:
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    with torch.cuda.device(index):
+        if not torch.cuda.is_current_stream_capturing():
+            factors = _cuda_factors(n, index)
+            factors.record_stream(torch.cuda.current_stream())
+            return factors
+        # Graph replay must not depend on an evictable cache entry. Scalar fills
+        # embed the constants in the graph without a host-to-device transfer.
+        factors = torch.empty((3, n), dtype=torch.float64, device=device)
+        for row, values in zip(factors, _mirror_factor_rows(n), strict=True):
+            for k, value in enumerate(values):
+                row[k].fill_(value)
+        return factors
+
+
+def _solve_bspline_float64(coefficients: torch.Tensor) -> torch.Tensor:
+    """Prefilter an owned FP64 buffer along the three spatial axes."""
+    if (
+        coefficients.is_cuda
+        and coefficients.is_contiguous()
+        and coefficients.dtype == torch.float64
+        and _has_triton_bspline()
+    ):
+        from ._bspline_cuda import _solve_axis
+
+        if coefficients.numel():
+            for axis in (-3, -2, -1):
+                n = coefficients.shape[axis]
+                if n > 1:
+                    factors = _axis_factors(n, coefficients.device)
+                    _solve_axis(coefficients, factors, axis)
+        return coefficients
+
+    if coefficients.dtype != torch.float64:
+        coefficients = coefficients.double()
+    if 0 in coefficients.stride():
+        coefficients = coefficients.contiguous()
     ndim = coefficients.ndim
     use_gpu_gemm = coefficients.device.type != "cpu"
     for axis in (ndim - 3, ndim - 2, ndim - 1):
@@ -234,10 +289,18 @@ def _spline_coefficients(values: torch.Tensor) -> torch.Tensor:
     if any(size <= 0 for size in values.shape[-3:]):
         raise ValueError("spatial grid dimensions must be positive")
 
-    need_copy = values.device.type == "cpu" or any(
-        size > _GPU_GEMM_MAX_AXIS for size in values.shape[-3:]
+    need_copy = (
+        values.device.type == "cpu"
+        or (values.is_cuda and _has_triton_bspline())
+        or any(size > _GPU_GEMM_MAX_AXIS for size in values.shape[-3:])
     )
-    coefficients = values.detach().to(dtype=torch.float64, copy=need_copy)
+    coefficients = values.detach().to(
+        dtype=torch.float64,
+        copy=need_copy,
+        memory_format=torch.contiguous_format
+        if values.is_cuda
+        else torch.preserve_format,
+    )
     coefficients = _solve_bspline_float64(coefficients)
     return coefficients.contiguous().to(values.dtype)
 
@@ -384,8 +447,8 @@ class GridSet:
 
         for (device, dtype, spatial), items in pending.items():
             # Batching all grids into one float64 tensor amortizes Python loop
-            # overhead for CPU Thomas; on GPU, per-grid cached-inverse GEMMs
-            # already saturate cuBLAS while keeping peak device memory minimal.
+            # overhead for CPU Thomas; on GPU, process one grid at a time
+            # to bound peak workspace.
             if len(items) == 1 or device.type != "cpu":
                 for coefficient_name, grid in items:
                     object.__setattr__(
