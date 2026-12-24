@@ -15,6 +15,40 @@ using tmol::portable::Vec;
 
 #define Real3 Vec<Real, 3>
 
+template <typename Real>
+struct PlaneWeight {
+  Real value;
+  Real3 du, dv;
+  bool tapering;
+};
+
+// The sensitivity of the unit normal to the two vectors grows as
+// sqrt(|u|^2 + |v|^2) / |u x v|. Fade plane-dependent terms only when its
+// inverse falls below 0.05 Angstrom (a few degrees from collinear at bond
+// lengths).
+template <typename Real>
+def plane_weight(Real3 u, Real3 v) -> PlaneWeight<Real> {
+  constexpr Real width = Real(0.05);
+  auto const n = u.cross(v);
+  Real const area2 = n.squaredNorm();
+  if (area2 == 0) return {};
+  Real const scale = width * width * (u.squaredNorm() + v.squaredNorm());
+  // Leave the missing-coordinate convention to dihedral_angle.
+  if (area2 >= scale || tmol::portable::math::isnan(area2))
+    return {1, {}, {}, false};
+
+  // Smoothstep in squared distance gives zero slope at both endpoints
+  // and suppresses the dihedral's inverse-distance gradient at collapse.
+  Real const q = area2 / scale;
+  Real const factor = 12 * q * (1 - q) / scale;
+  Real const correction = q * width * width;
+  return {
+      q * q * (3 - 2 * q),
+      factor * (v.cross(n) - correction * u),
+      factor * (n.cross(u) - correction * v),
+      true};
+}
+
 // Generic over the 3-vector type so that terms can move from Eigen to
 // tmol::portable::Vec one at a time: both spellings supply the operators used
 // here, and each caller gets back whichever type it passed in.

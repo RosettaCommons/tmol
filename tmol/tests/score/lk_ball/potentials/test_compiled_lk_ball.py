@@ -43,6 +43,44 @@ def test_build_acc_waters():
         )
 
 
+@pytest.mark.parametrize("bend", [0.0, 0.000141, 0.04])
+def test_linear_acceptor(bend):
+    from ._compiled import BuildAcceptorWater, LKFraction
+
+    # CO2 from #717. Rotate the whole interaction off the coordinate axes.
+    xyz = torch.tensor(
+        [[0, 0, 1.16], [0, 0, 0], [bend, 0, -1.16], [3.2, 0, 3]],
+        dtype=torch.double,
+        requires_grad=True,
+    )
+    rotation = xyz.new_tensor([[1, 2, 2], [2, 1, -2], [-2, 2, -1]]) / 3
+
+    def waters(coords):
+        return torch.stack(
+            [
+                BuildAcceptorWater.apply(
+                    *coords[:3], 2.828, math.radians(134.5), torsion
+                )
+                for torsion in (0.0, math.pi)
+            ]
+        )
+
+    def score(coords):
+        return LKFraction.apply(waters(coords), coords[3], coords.new_tensor(1.8))
+
+    if bend < 0.001:
+        assert waters(xyz)[:, :2].norm().item() < 1e-8
+    rotated = xyz @ rotation
+    torch.testing.assert_close(waters(rotated), waters(xyz) @ rotation)
+    assert 0 < score(xyz) < 1
+    torch.testing.assert_close(score(rotated), score(xyz))
+    (grad,) = torch.autograd.grad(score(xyz), xyz)
+    (rotated_grad,) = torch.autograd.grad(score(rotated), rotated)
+    torch.testing.assert_close(rotated_grad, grad @ rotation)
+    torch.autograd.gradcheck(waters, (xyz,))
+    torch.autograd.gradcheck(score, (xyz,))
+
+
 def test_build_don_water():
     from ._compiled import BuildDonorWater
 

@@ -106,7 +106,8 @@ struct build_acc_water {
     Real torsion,
     bool ring) {
     if (ring) B = (B + B0) / Real(2);
-    return common::build_coordinate<Real>::V(A, B, B0, dist, angle, torsion);
+    return common::build_coordinate<Real, true>::V(
+        A, B, B0, dist, angle, torsion);
   }
 
   static TMOL_HOST_DEVICE_FUNC dV_t
@@ -118,7 +119,8 @@ struct build_acc_water {
      Real torsion,
      bool ring) {
     if (ring) B = (B + B0) / Real(2);
-    auto d = common::build_coordinate<Real>::dV(A, B, B0, dist, angle, torsion);
+    auto d = common::build_coordinate<Real, true>::dV(
+        A, B, B0, dist, angle, torsion);
     dV_t r{d.dp, d.dgp, d.dggp};
     if (ring) {
       r.dB *= Real(0.5);
