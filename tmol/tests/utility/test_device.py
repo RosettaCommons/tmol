@@ -1,3 +1,5 @@
+import contextlib
+
 import pytest
 import torch
 
@@ -109,9 +111,12 @@ def test_check_same_device_infers_an_omitted_device_from_the_inputs() -> None:
 
 def test_metadata_download_preserves_views_and_observes_current_stream(torch_device):
     device = torch_device
-    with torch.cuda.stream(
-        torch.cuda.Stream(device=device) if device.type == "cuda" else None
-    ):
+    stream_ctx = (
+        torch.cuda.stream(torch.cuda.Stream(device=device))
+        if device.type == "cuda"
+        else contextlib.nullcontext()
+    )
+    with stream_ctx:
         matrix = torch.arange(30, dtype=torch.int64, device=device).view(5, 6)
         for shift in (0, 7):
             matrix.add_(shift)
