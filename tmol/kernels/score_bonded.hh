@@ -1367,12 +1367,12 @@ struct ConstraintTorsionKernel : KernelBase {
     auto xyz = in.template v<Vec<Real, 3>, 2>(0, {-1, 4});
     auto count = xyz.size(0);
     auto dt = ElemSpec<Real>::dtype;
-    require_shape(k.energy, dt, {count});
-    if (k.gradient) require_shape(*k.gradient, dt, {count, 4, 3});
+    require_shape(k.energy, dt, {2, count});
+    if (k.gradient) require_shape(*k.gradient, dt, {2, count, 4, 3});
     k.prepare();
-    auto value = ref_view<Real, 1, D>(k.energy);
-    TView<Vec<Real, 3>, 2, D> deriv{};
-    if (k.gradient) deriv = ref_view<Vec<Real, 3>, 2, D>(*k.gradient);
+    auto value = ref_view<Real, 2, D>(k.energy);
+    TView<Vec<Real, 3>, 3, D> deriv{};
+    if (k.gradient) deriv = ref_view<Vec<Real, 3>, 3, D>(*k.gradient);
     ContextManager ctx;
     score::constraint::potentials::launch_torsion_angle_native<Ops, D, Real>(
         ctx, xyz, value, deriv, k.gradient != nullptr);

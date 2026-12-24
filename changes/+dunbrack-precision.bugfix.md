@@ -1,0 +1,1 @@
+Dunbrack scoring now checks rotamer assignments near χ boundaries in double precision, reducing score differences between float32 and float64 at identical coordinates. The energy still switches wells at 0° and ±120°.

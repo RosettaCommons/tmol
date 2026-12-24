@@ -9,7 +9,6 @@ from pathlib import Path
 import torch
 import tmol
 from tmol._cpp_lib import _ensure_loaded, _find_extension_library
-from tmol import pose_stack_from_file, beta2016_score_function
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--distribution", default="tmol")
@@ -23,8 +22,11 @@ assert Path(tmol.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 _ensure_loaded()
 assert _find_extension_library()
 device = torch.device(args.device)
-pose = pose_stack_from_file(args.pdb, device=device)
-scorer = beta2016_score_function(device=device).render_whole_pose_scoring_module(pose)
+api = tmol.get_backend("torch")
+pose = api.pose_stack_from_file(args.pdb, device=device)
+scorer = api.beta2016_score_function(device=device).render_whole_pose_scoring_module(
+    pose
+)
 coords = pose.coords.detach().clone().requires_grad_(True)
 score = scorer(coords)
 assert score.numel() == 1 and torch.isfinite(score).all(), score

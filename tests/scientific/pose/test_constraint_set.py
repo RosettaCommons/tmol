@@ -347,7 +347,7 @@ def test_get_torsion_angle(backend, score):
 def _check_periodic(backend, score, monkeypatch, angles, x0, energy, derivative):
     # Inject angles outside the torsion function's principal interval.
     (term,) = score.all_terms()
-    ops = replace(term._constraint_ops, torsion=lambda atoms: atoms[:, 0, 0])
+    ops = replace(term._constraint_ops, torsion=lambda atoms: (atoms[:, 0, 0], 1))
     monkeypatch.setattr(type(term), "_constraint_ops", ops)
     atoms = np.zeros((len(angles), 4, 3))
     atoms[:, 0, 0] = angles

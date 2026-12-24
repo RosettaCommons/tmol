@@ -35,10 +35,6 @@ TMOL_HOST_DEVICE_FUNC TView<Real, N, D> spline_table_view(
   return TView<Real, N, D>(data, sizes, strides);
 }
 
-constexpr float operator""_2rad(long double deg) {
-  return float(M_PI * deg / 180.);
-}
-
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC auto periodic_chi_difference(Real chi, Real mean)
     -> Real {
@@ -95,55 +91,15 @@ TMOL_HOST_DEVICE_FUNC auto measure_dihedral_V(
   }
 }
 
-template <typename Real, tmol::Device D>
-TMOL_HOST_DEVICE_FUNC auto classify_rotamer(
-    TensorAccessor<Real, 1, D> dihedrals, int n_rotameric_chi, int dihe_offset)
-    -> int {
-  // Input dihedral value must be in the range [-pi,+pi)
-  // three bins: g+ (  0--120) = 0
-  //             t  (120--240) = 1
-  //             g- (240--360) = 2
-  int rotamer_ind = 0;
+constexpr double chi_boundary = 2 * M_PI / 3;
 
-  for (int ii = 0; ii < n_rotameric_chi; ++ii) {
-    Real iidihe = dihedrals[dihe_offset + ii];
-    rotamer_ind *= 3;
-    if (iidihe < -120.0_2rad) {
-      // dihedral between -180 and -120: trans
-      rotamer_ind += 1;
-    } else if (iidihe < 0) {
-      // dihedral between -120 and 0: g-
-      rotamer_ind += 2;
-    } else if (iidihe < 120.0_2rad) {
-      // dihedral between 0 and +120: g+
-      rotamer_ind += 0;
-    } else {
-      // dihedral between +120 and +180: trans
-      rotamer_ind += 1;
-    }
-  }
-  return rotamer_ind;
-}
-
-template <size_t Nbb, typename Real, typename Int, tmol::Device D>
-TMOL_HOST_DEVICE_FUNC auto classify_rotamer_for_block(
-    TensorAccessor<Real, 1, D> dihedrals,
-    const Int& nrotameric_chi_for_res,
-    const Int& rotind2tableind_offset_for_res,
-    TView<Int, 1, D> rotameric_rotind2tableind,
-    TView<Int, 1, D> semirotameric_rotind2tableind,
-    Int& rotameric_rottable_assignment,
-    Int& semirotameric_rottable_assignment) -> void {
-  // Offset by the number of backbone dihedrals for this residue
-  Int rot_ind = classify_rotamer(dihedrals, nrotameric_chi_for_res, Nbb);
-
-  Int ri2ti_offset = rotind2tableind_offset_for_res;
-  Int rotameric_table_ind = rotameric_rotind2tableind[ri2ti_offset + rot_ind];
-  Int semirotameric_table_ind =
-      semirotameric_rotind2tableind[ri2ti_offset + rot_ind];
-
-  rotameric_rottable_assignment = rotameric_table_ind;
-  semirotameric_rottable_assignment = semirotameric_table_ind;
+// Rosetta's ordinary chi wells: g+ [0, 120], trans outside (-120, 120]
+// and g- (-120, 0). Classify at the precision of the measured angle.
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC int rotamer_bin(Real chi) {
+  constexpr Real boundary = Real(chi_boundary);
+  if (chi <= -boundary || chi > boundary) return 1;
+  return chi < 0 ? 2 : 0;
 }
 
 // Interpolate the mean and standard deviations on the backbone

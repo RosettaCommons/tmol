@@ -120,22 +120,27 @@ template <template <tmol::Device> class Ops, tmol::Device D, typename Real>
 void launch_torsion_angle_native(
     ContextManager& mgr,
     TView<portable::Vec<Real, 3>, 2, D> coords,
-    TView<Real, 1, D> value,
-    TView<portable::Vec<Real, 3>, 2, D> deriv,
+    TView<Real, 2, D> value,
+    TView<portable::Vec<Real, 3>, 3, D> deriv,
     bool compute_derivs) {
   int const count = coords.size(0);
   LAUNCH_BOX_128;
   Ops<D>::template forall_independent<launch_t>(
       mgr, count, [=] TMOL_DEVICE_FUNC(int i) {
-        auto res = score::common::dihedral_angle<Real>::V_dV(
-            coords[i][0], coords[i][1], coords[i][2], coords[i][3]);
-        value[i] = res.V;
+        using Angle = score::common::weighted_dihedral<Real>;
+        auto const x = coords[i];
+        typename Angle::V_dV_T res;
         if (compute_derivs) {
-          deriv[i][0] = res.dV_dI;
-          deriv[i][1] = res.dV_dJ;
-          deriv[i][2] = res.dV_dK;
-          deriv[i][3] = res.dV_dL;
+          res = Angle::V_dV(x[0], x[1], x[2], x[3]);
+          for (int a = 0; a < 4; ++a) {
+            deriv[0][i][a] = res.dangle[a];
+            deriv[1][i][a] = res.dweight[a];
+          }
+        } else {
+          res.value = Angle::V(x[0], x[1], x[2], x[3]);
         }
+        value[0][i] = res.value.angle;
+        value[1][i] = res.value.weight;
       });
 }
 }  // namespace tmol::score::constraint::potentials

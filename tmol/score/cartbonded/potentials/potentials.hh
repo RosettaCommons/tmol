@@ -59,39 +59,6 @@ def cbangle_V(Real3 atm1, Real3 atm2, Real3 atm3, Real K, Real x0) -> Real {
   return Real(0.5) * K * square(angle - x0);
 }
 
-template <typename Real>
-struct PlaneWeight {
-  Real value;
-  Real3 du, dv;
-  bool tapering;
-};
-
-// The sensitivity of the unit normal to the two vectors grows as
-// sqrt(|u|^2 + |v|^2) / |u x v|. Fade the restraint only when its inverse
-// falls below 0.05 Angstrom (a few degrees from collinear at bond lengths).
-template <typename Real>
-def plane_weight(Real3 u, Real3 v) -> PlaneWeight<Real> {
-  constexpr Real width = Real(0.05);
-  auto const n = u.cross(v);
-  Real const area2 = n.squaredNorm();
-  if (area2 == 0) return {};
-  Real const scale = width * width * (u.squaredNorm() + v.squaredNorm());
-  // Leave the missing-coordinate convention to dihedral_angle.
-  if (area2 >= scale || tmol::portable::math::isnan(area2))
-    return {1, {}, {}, false};
-
-  // Smoothstep in squared distance gives zero slope at both endpoints
-  // and suppresses the dihedral's inverse-distance gradient at collapse.
-  Real const q = area2 / scale;
-  Real const factor = 12 * q * (1 - q) / scale;
-  Real const correction = q * width * width;
-  return {
-      q * q * (3 - 2 * q),
-      factor * (v.cross(n) - correction * u),
-      factor * (n.cross(u) - correction * v),
-      true};
-}
-
 // Torsions use three cosine terms, K * (cos(n*x - phi) + 1).
 template <typename Real>
 def cbtorsion_V_dV(
@@ -105,42 +72,20 @@ def cbtorsion_V_dV(
     Real phi1,
     Real phi2,
     Real phi3) -> tuple<Real, Vec<Real3, 4>> {
-  auto const axis = atm2 - atm3;
-  auto const a = plane_weight(atm1 - atm2, axis);
-  auto const b = plane_weight(atm4 - atm3, axis);
-  Real const weight = a.value * b.value;
-  // Never evaluate the singular dihedral gradient for a collapsed plane.
-  if (weight == 0) return {};
-  auto torsion = dihedral_angle<Real>::V_dV(atm1, atm2, atm3, atm4);
+  auto const torsion = weighted_dihedral<Real>::V_dV(atm1, atm2, atm3, atm4);
+  if (torsion.value.weight == 0) return {};
+  Real const theta = torsion.value.angle;
+  Real const a1 = theta - phi1;
+  Real const a2 = Real(2) * theta - phi2;
+  Real const a3 = Real(3) * theta - phi3;
+  Real const E = K1 * (tmol::portable::math::cos(a1) + Real(1))
+                 + K2 * (tmol::portable::math::cos(a2) + Real(1))
+                 + K3 * (tmol::portable::math::cos(a3) + Real(1));
+  Real const dE = -K1 * tmol::portable::math::sin(a1)
+                  - Real(2) * K2 * tmol::portable::math::sin(a2)
+                  - Real(3) * K3 * tmol::portable::math::sin(a3);
 
-  Real const a1 = torsion.V - phi1;
-  Real const a2 = Real(2) * torsion.V - phi2;
-  Real const a3 = Real(3) * torsion.V - phi3;
-  Real E = K1 * (tmol::portable::math::cos(a1) + Real(1))
-           + K2 * (tmol::portable::math::cos(a2) + Real(1))
-           + K3 * (tmol::portable::math::cos(a3) + Real(1));
-  Real dE = -K1 * tmol::portable::math::sin(a1)
-            - Real(2) * K2 * tmol::portable::math::sin(a2)
-            - Real(3) * K3 * tmol::portable::math::sin(a3);
-
-  dE *= weight;
-  Vec<Real3, 4> dEout;
-  dEout[0] = dE * torsion.dV_dI;
-  dEout[1] = dE * torsion.dV_dJ;
-  dEout[2] = dE * torsion.dV_dK;
-  dEout[3] = dE * torsion.dV_dL;
-  // The weight may round to one before its derivative reaches zero.
-  if (a.tapering || b.tapering) {
-    // Product rule for E * a * b. Both planes share the same oriented axis.
-    auto const left = (E * b.value) * a.du;
-    auto const right = (E * a.value) * b.du;
-    auto const middle = E * (b.value * a.dv + a.value * b.dv);
-    dEout[0] += left;
-    dEout[1] += middle - left;
-    dEout[2] -= middle + right;
-    dEout[3] += right;
-  }
-  return {weight * E, dEout};
+  return torsion.apply(E, dE);
 }
 
 template <typename Real>
@@ -155,16 +100,14 @@ def cbtorsion_V(
     Real phi1,
     Real phi2,
     Real phi3) -> Real {
-  auto const axis = atm2 - atm3;
-  Real const weight = plane_weight(atm1 - atm2, axis).value
-                      * plane_weight(atm4 - atm3, axis).value;
-  if (weight == 0) return 0;
-  Real torsion = dihedral_angle<Real>::V(atm1, atm2, atm3, atm4);
+  auto const result = weighted_dihedral<Real>::V(atm1, atm2, atm3, atm4);
+  if (result.weight == 0) return 0;
+  Real const torsion = result.angle;
   Real const E =
       K1 * (tmol::portable::math::cos(torsion - phi1) + Real(1))
       + K2 * (tmol::portable::math::cos(Real(2) * torsion - phi2) + Real(1))
       + K3 * (tmol::portable::math::cos(Real(3) * torsion - phi3) + Real(1));
-  return weight * E;
+  return result.weight * E;
 }
 
 #undef Real3

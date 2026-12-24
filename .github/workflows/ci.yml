@@ -31,8 +31,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
 
       - uses: actions/setup-python@v6
         with:
@@ -105,8 +103,6 @@ jobs:
       CCACHE_MAXSIZE: 750M
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
 
       - uses: actions/setup-python@v6
         with:
@@ -135,6 +131,7 @@ jobs:
       - name: build CPU-only package
         env:
           MAX_JOBS: ${{ matrix.build_workers }}
+          TMOL_BUILD_TESTS: "ON"
         run: .github/ci/build_cpu_package.sh
 
       - name: compile and test CPU JIT extension
@@ -216,8 +213,6 @@ jobs:
       TMOL_CI_CUDA_ARCHITECTURES: native
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
 
       - uses: actions/download-artifact@v7
         with:
@@ -258,8 +253,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -314,8 +307,6 @@ jobs:
       CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

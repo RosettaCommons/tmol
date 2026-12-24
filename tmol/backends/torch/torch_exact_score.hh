@@ -626,13 +626,21 @@ std::vector<Tensor> na_rotamer_topology_dev(
 template <Device D, typename Real>
 std::vector<Tensor> torsion_angle_typed(const Tensor& coords_in) {
   Tensor coords = ensure_contig(coords_in);
+  TORCH_CHECK(
+      coords.dim() == 3 && coords.size(1) == 4 && coords.size(2) == 3,
+      "torsion coordinates must have shape (N, 4, 3)");
   int64_t const n = coords.size(0);
-  auto ang = TPack<Real, 1, D>::empty({n});
-  auto dang = TPack<Vec<Real, 3>, 2, D>::empty({n, 4});
+  bool const compute_derivs = coords_in.requires_grad();
+  auto ang = TPack<Real, 2, D>::empty({2, n});
+  auto dang = TPack<Vec<Real, 3>, 3, D>::empty({2, compute_derivs ? n : 0, 4});
   ContextManager mgr;
   score::constraint::potentials::
       launch_torsion_angle_native<KernelOps, D, Real>(
-          mgr, tv<Vec<Real, 3>, 2, D>(coords), ang.view, dang.view, true);
+          mgr,
+          tv<Vec<Real, 3>, 2, D>(coords),
+          ang.view,
+          dang.view,
+          compute_derivs);
   return {ang.tensor, dang.tensor};
 }
 

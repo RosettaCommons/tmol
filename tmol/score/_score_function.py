@@ -25,6 +25,7 @@ from tmol.score._mps_offload import (
     OffloadedRotamerScoringModule,
     OffloadedWholePoseScoringModule,
     OffloadPlan,
+    _commit_mps,
     mps_offload_enabled,
 )
 from tmol.score._score_types import ScoreType
@@ -2356,6 +2357,13 @@ class RotamerScoringModule(_RenderedTerms):
                 assert score_weights is not None
                 result = term(coords, score_weights)
             elif shared is not None:
+                # Submit large Metal terms separately without waiting for the
+                # GPU or rebuilding the shared pair indices.
+                if (
+                    coords.device.type == "mps"
+                    and shared.shape[1] > _PACK_FUSED_ROTAMER_SCORE_WINDOW
+                ):
+                    _commit_mps()
                 result = term(coords, shared)
             else:
                 result = term(coords)

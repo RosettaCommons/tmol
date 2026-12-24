@@ -1,4 +1,4 @@
-name: ~Build wheel template
+name: Build Linux wheel
 
 on:
   workflow_call:
@@ -6,570 +6,65 @@ on:
       source-ref:
         type: string
         default: ""
-        description: Verified release commit; empty uses the calling workflow's source.
+        description: Verified release commit or the calling workflow's source.
       runs-on:
-        required: true
-        type: string
-      container-image:
-        required: true
-        type: string
-        description: "CUDA/PyTorch build container"
-      torch-version:
-        required: true
-        type: string
-      torch-package-version:
-        required: false
-        type: string
-        default: ""
-        description: >
-          Exact torch package version to install. When empty, install the
-          requested major/minor series (for example 2.12.*).
-      python-version:
         required: true
         type: string
       label:
         required: true
         type: string
-        description: "Human-readable label for the job name"
-      pip-torch-cuda-url:
-        required: false
+      arch:
+        required: true
         type: string
-        default: ""
-        description: >
-          When non-empty, reinstall PyTorch from pip using this --index-url.
-          Used when the target torch version or CUDA variant differs from
-          what the NGC container ships (e.g. Colab cu128 build).
+      python-tag:
+        required: true
+        type: string
+      local-tag:
+        required: true
+        type: string
+      torch-package-version:
+        required: true
+        type: string
+      torch-index-url:
+        required: true
+        type: string
       cuda-version:
+        required: true
         type: string
-        default: "13.0"
-        description: CUDA toolkit version, independent of build-time PyTorch.
-      enable-cuda:
-        required: false
-        type: boolean
-        default: true
-        description: "Build CUDA extensions. Set false for CPU-only wheels."
-      use-manylinux-build:
-        required: false
-        type: boolean
-        default: false
-        description: >
-          Build in manylinux_2_28 with auditwheel repair for broad
-          glibc/libstdc++ compatibility.
-      target-arch:
-        required: false
-        type: string
-        default: ""
-        description: >
-          Target architecture for manylinux builds. Must be x86_64 or aarch64
-          when use-manylinux-build is true. Empty preserves native container
-          behavior for legacy linux_* builds.
-      cuda-archs:
-        required: false
-        type: string
-        default: ""
-        description: >
-          Override CMAKE_CUDA_ARCHITECTURES (semicolon-separated SM list). When
-          empty, this workflow defaults to "75;80;86;89;90" (CUDA<13) or
-          every sm_75+ target reported by nvcc (CUDA>=13). Set e.g.
-          "75;80;89" to make the
-          Colab/T4 wheel's supported architectures explicit.
+        description: CUDA toolkit version, empty for CPU wheels.
 
 jobs:
   build-wheel:
     runs-on: ${{ inputs.runs-on }}
-    name: "${{ inputs.label }}"
-    env:
-      BUILDER: builder-${{ github.run_id }}-${{ strategy.job-index }}
+    name: ${{ inputs.label }}
     steps:
-      - name: Free disk space
-        if: inputs.runs-on != 'self-hosted'
-        run: |
-          echo "=== Before cleanup ==="
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/chromium /usr/local/share/powershell \
-            /usr/share/swift /usr/local/julia* 2>/dev/null || true
-          sudo docker image prune -af 2>/dev/null || true
-          if [ "${{ inputs.use-manylinux-build }}" = "true" ] && \
-             [ "${{ inputs.enable-cuda }}" = "true" ]; then
-            # A single full-architecture nvcc process can exceed the standard
-            # runner's 16 GB RAM. Use freed ephemeral disk for bounded overflow
-            # rather than letting the host OOM-kill the Actions runner.
-            sudo fallocate -l 16G /mnt/tmol-build.swap
-            sudo chmod 600 /mnt/tmol-build.swap
-            sudo mkswap /mnt/tmol-build.swap
-            sudo swapon /mnt/tmol-build.swap
-          fi
-          echo "=== After cleanup ==="
-          df -h /
-          free -h
-          swapon --show
-
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source-ref }}
-          submodules: recursive
 
-      - name: Select builder image
+      - name: Reserve swap for full-architecture CUDA builds
+        if: inputs.cuda-version != ''
         run: |
-          if [ "${{ inputs.use-manylinux-build }}" = "true" ]; then
-            TARGET_ARCH="${{ inputs.target-arch }}"
-            if [ -z "$TARGET_ARCH" ]; then
-              TARGET_ARCH=$(uname -m)
-            fi
-            case "$TARGET_ARCH" in
-              x86_64|aarch64) ;;
-              *)
-                echo "ERROR: unsupported manylinux target arch: $TARGET_ARCH"
-                exit 1
-                ;;
-            esac
-            echo "CONTAINER_IMAGE=quay.io/pypa/manylinux_2_28_${TARGET_ARCH}" >> "$GITHUB_ENV"
-            echo "TARGET_ARCH=${TARGET_ARCH}" >> "$GITHUB_ENV"
-            echo "MANYLINUX_PLATFORM=manylinux_2_28_${TARGET_ARCH}" >> "$GITHUB_ENV"
-            echo "USE_MANYLINUX_BUILD=true" >> "$GITHUB_ENV"
-          else
-            echo "CONTAINER_IMAGE=${{ inputs.container-image }}" >> "$GITHUB_ENV"
-            echo "TARGET_ARCH=" >> "$GITHUB_ENV"
-            echo "MANYLINUX_PLATFORM=" >> "$GITHUB_ENV"
-            echo "USE_MANYLINUX_BUILD=false" >> "$GITHUB_ENV"
-          fi
+          sudo fallocate -l 16G /mnt/tmol-build.swap
+          sudo chmod 600 /mnt/tmol-build.swap
+          sudo mkswap /mnt/tmol-build.swap
+          sudo swapon /mnt/tmol-build.swap
 
-      - name: Pull container and start builder
+      - name: Build and audit manylinux wheel
+        env:
+          ARCH: ${{ inputs.arch }}
+          PYTHON_TAG: ${{ inputs.python-tag }}
+          TORCH_VERSION: ${{ inputs.torch-package-version }}
+          TORCH_INDEX: ${{ inputs.torch-index-url }}
+          CUDA_VERSION: ${{ inputs.cuda-version }}
         run: |
-          if [ "${{ inputs.runs-on }}" = "self-hosted" ]; then
-            BUILDER_IMAGE="$RUNNER_TEMP/${BUILDER}.sif"
-            apptainer pull --force "$BUILDER_IMAGE" "docker://${CONTAINER_IMAGE}"
-            echo "CONTAINER_EXEC=apptainer exec --bind $GITHUB_WORKSPACE:/workspace --pwd /workspace" >> "$GITHUB_ENV"
-            echo "CONTAINER_TARGET=${BUILDER_IMAGE}" >> "$GITHUB_ENV"
-            echo "CONTAINER_ENV_FLAG=--env" >> "$GITHUB_ENV"
-            echo "BUILDER_IMAGE=${BUILDER_IMAGE}" >> "$GITHUB_ENV"
-          else
-            docker pull "$CONTAINER_IMAGE"
-            docker create --name "$BUILDER" \
-              -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
-              "$CONTAINER_IMAGE" sleep infinity
-            docker start "$BUILDER"
-            echo "CONTAINER_EXEC=docker exec" >> "$GITHUB_ENV"
-            echo "CONTAINER_TARGET=${BUILDER}" >> "$GITHUB_ENV"
-            echo "CONTAINER_ENV_FLAG=-e" >> "$GITHUB_ENV"
-          fi
+          test "$(uname -m)" = "$ARCH"
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            "quay.io/pypa/manylinux_2_28_$ARCH" bash .github/ci/build_linux_wheel.sh \
+            "$PYTHON_TAG" "$TORCH_VERSION" "$TORCH_INDEX" "$CUDA_VERSION"
 
-      - name: Prepare target Python runtime
-        run: |
-          $CONTAINER_EXEC "$CONTAINER_TARGET" bash -x -e -o pipefail -c '
-            PYVER="${{ inputs.python-version }}"
-            USE_MANYLINUX="${{ inputs.use-manylinux-build }}"
-            if [ "$USE_MANYLINUX" = "true" ]; then
-              PYTAG=$(echo "$PYVER" | tr -d ".")
-              PYBIN="/opt/python/cp${PYTAG}-cp${PYTAG}/bin/python"
-              if [ ! -x "$PYBIN" ]; then
-                echo "ERROR: manylinux Python not found: $PYBIN"
-                ls -la /opt/python/ || true
-                exit 1
-              fi
-              VENV="/tmp/tmol-venv-${PYVER}"
-              "$PYBIN" -m venv "$VENV"
-            else
-              source /etc/bash.bashrc 2>/dev/null || true
-              FORCE_ISOLATED=false
-              if [ -n "${{ inputs.torch-package-version }}" ] ||
-                  [ -n "${{ inputs.pip-torch-cuda-url }}" ]; then
-                FORCE_ISOLATED=true
-              fi
-              if command -v "python${PYVER}" >/dev/null 2>&1; then
-                PYBIN=$(command -v "python${PYVER}")
-              else
-                if ! command -v uv >/dev/null 2>&1; then
-                  if command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
-                    python3 -m pip install --break-system-packages --upgrade uv
-                  else
-                    if ! command -v curl >/dev/null 2>&1; then
-                      apt-get update
-                      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates
-                      rm -rf /var/lib/apt/lists/*
-                    fi
-                    curl -LsSf https://astral.sh/uv/install.sh |
-                      env UV_INSTALL_DIR=/usr/local/bin sh
-                  fi
-                fi
-                uv python install "${PYVER}"
-                PYBIN=$(uv python find "${PYVER}")
-              fi
-              VENV="/tmp/tmol-venv-${PYVER}"
-              SYS_PYVER=""
-              if command -v python3 >/dev/null 2>&1; then
-                SYS_PYVER=$(python3 -c "import sys; print(f\"{sys.version_info.major}.{sys.version_info.minor}\")")
-              fi
-              TARGET_PYVER=$("${PYBIN}" -c "import sys; print(f\"{sys.version_info.major}.{sys.version_info.minor}\")")
-              if [ "${FORCE_ISOLATED}" != "true" ] &&
-                  [ -n "${SYS_PYVER}" ] &&
-                  [ "${TARGET_PYVER}" = "${SYS_PYVER}" ]; then
-                "${PYBIN}" -m venv --system-site-packages "${VENV}"
-              else
-                "${PYBIN}" -m venv "${VENV}"
-              fi
-            fi
-            "${VENV}/bin/pip" install --upgrade pip
-            echo "${VENV}" > /tmp/tmol_target_venv
-          '
-
-          TARGET_VENV=$($CONTAINER_EXEC "$CONTAINER_TARGET" cat /tmp/tmol_target_venv)
-          echo "TARGET_VENV=${TARGET_VENV}" >> "$GITHUB_ENV"
-
-      - name: Install PyTorch for target runtime
-        run: |
-          if [ "${{ inputs.enable-cuda }}" != "true" ]; then
-            TORCH_INDEX_URL="${{ inputs.pip-torch-cuda-url }}"
-            if [ -z "$TORCH_INDEX_URL" ]; then
-              TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
-            fi
-            NEED_INSTALL=1
-          elif [ "${{ inputs.use-manylinux-build }}" = "true" ]; then
-            TORCH_INDEX_URL="${{ inputs.pip-torch-cuda-url }}"
-            if [ -z "$TORCH_INDEX_URL" ]; then
-              case "${{ inputs.torch-version }}" in
-                2.8) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu128" ;;
-                2.9) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130" ;;
-                # Torch 2.10 wheels are no longer consistently available on cu131
-                # for our manylinux target runtime; cu128 remains available.
-                2.10) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu128" ;;
-                2.11) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130" ;;
-                2.12) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu132" ;;
-                2.13) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130" ;;
-                2.14) TORCH_INDEX_URL="https://download.pytorch.org/whl/cu132" ;;
-                *)
-                  echo "ERROR: set pip-torch-cuda-url for torch ${{ inputs.torch-version }}"
-                  exit 1
-                  ;;
-              esac
-            fi
-            NEED_INSTALL=1
-          else
-            DEFAULT_CUDA_TAG=$($CONTAINER_EXEC "$CONTAINER_TARGET" python3 -c "import torch; print(torch.version.cuda.replace('.','')[:3])" 2>/dev/null || echo "")
-            if [ -n "$DEFAULT_CUDA_TAG" ]; then
-              TORCH_INDEX_URL="https://download.pytorch.org/whl/cu${DEFAULT_CUDA_TAG}"
-            else
-              TORCH_INDEX_URL="https://download.pytorch.org/whl/cu130"
-            fi
-            if [ -n "${{ inputs.pip-torch-cuda-url }}" ]; then
-              TORCH_INDEX_URL="${{ inputs.pip-torch-cuda-url }}"
-            fi
-            NEED_INSTALL=1
-          fi
-
-          $CONTAINER_EXEC "$CONTAINER_TARGET" bash -x -e -o pipefail -c "
-            unset PYTHONPATH
-            export PYTHONNOUSERSITE=1
-            NEED_INSTALL=${NEED_INSTALL}
-            TORCH_PACKAGE_VERSION='${{ inputs.torch-package-version }}'
-            if [ -z \"\${TORCH_PACKAGE_VERSION}\" ]; then
-              TORCH_PACKAGE_VERSION='${{ inputs.torch-version }}.*'
-            fi
-            if [ '${{ inputs.use-manylinux-build }}' != 'true' ] && [ -z '${{ inputs.pip-torch-cuda-url }}' ]; then
-              if ${TARGET_VENV}/bin/python -c \"import torch, sys; v='.'.join(torch.__version__.split('.')[:2]); sys.exit(0 if v=='${{ inputs.torch-version }}' else 1)\"; then
-                NEED_INSTALL=0
-                echo 'Using bundled NGC torch for target runtime'
-              fi
-            fi
-
-            if [ \$NEED_INSTALL -eq 1 ]; then
-              unset PIP_CONSTRAINT
-              PIP_CONFIG_FILE=/dev/null env -u PIP_CONSTRAINT ${TARGET_VENV}/bin/pip install --force-reinstall \
-                \"torch==\${TORCH_PACKAGE_VERSION}\" \
-                --index-url ${TORCH_INDEX_URL}
-            fi
-
-            TORCH_FILE=\$(${TARGET_VENV}/bin/python -c \"import os, torch; print(os.path.realpath(torch.__file__))\")
-            TARGET_PY=\$(${TARGET_VENV}/bin/python -c \"import sys; print(f'python{sys.version_info.major}.{sys.version_info.minor}')\")
-            if ! echo \"\${TORCH_FILE}\" | grep -q \"\${TARGET_PY}\"; then
-              echo \"ERROR: torch module path does not match target interpreter.\"
-              echo \"torch.__file__=\${TORCH_FILE}\"
-              echo \"target=\${TARGET_PY}\"
-              exit 1
-            fi
-
-            ${TARGET_VENV}/bin/python -c \"import torch; print(f'Installed: PyTorch {torch.__version__}, CUDA {torch.version.cuda}, ABI={torch._C._GLIBCXX_USE_CXX11_ABI}')\"
-          "
-
-      - name: Set version variables
-        run: |
-          PYTHON_VERSION=$($CONTAINER_EXEC "$CONTAINER_TARGET" bash -e -o pipefail -c "unset PYTHONPATH; export PYTHONNOUSERSITE=1; ${TARGET_VENV}/bin/python -c \"import sys; print(f'{sys.version_info.major}{sys.version_info.minor}')\"")
-          TORCH_VERSION=$($CONTAINER_EXEC "$CONTAINER_TARGET" bash -e -o pipefail -c "unset PYTHONPATH; export PYTHONNOUSERSITE=1; ${TARGET_VENV}/bin/python -c \"import torch; v=torch.__version__.split('.')[:2]; print(f'{v[0]}.{v[1]}')\"")
-
-          echo "MATRIX_PYTHON_VERSION=${PYTHON_VERSION}" >> "$GITHUB_ENV"
-          echo "MATRIX_TORCH_VERSION=${TORCH_VERSION}" >> "$GITHUB_ENV"
-
-          if [ "${{ inputs.enable-cuda }}" = "true" ]; then
-            CUDA_VERSION="${{ inputs.cuda-version }}"
-            echo "WHEEL_LOCAL_TAG=cu${CUDA_VERSION%%.*}" >> "$GITHUB_ENV"
-            echo "CUDA_VERSION=${CUDA_VERSION}" >> "$GITHUB_ENV"
-          else
-            echo "WHEEL_LOCAL_TAG=cpu" >> "$GITHUB_ENV"
-          fi
-
-          if [ "${{ inputs.enable-cuda }}" != "true" ]; then
-            echo "CPU-only wheel build; nvcc is not required."
-          elif [ "${{ inputs.use-manylinux-build }}" != "true" ]; then
-            $CONTAINER_EXEC "$CONTAINER_TARGET" nvcc --version
-          else
-            $CONTAINER_EXEC "$CONTAINER_TARGET" bash -e -o pipefail -c "${TARGET_VENV}/bin/python -c \"import shutil; print(shutil.which('nvcc') or 'nvcc from pip package')\""
-          fi
-          $CONTAINER_EXEC "$CONTAINER_TARGET" bash -e -o pipefail -c "unset PYTHONPATH; export PYTHONNOUSERSITE=1; ${TARGET_VENV}/bin/python -c \"import torch; print(f'PyTorch: {torch.__version__}, CUDA: {torch.version.cuda}')\""
-
-      - name: Install manylinux CUDA build toolchain
-        if: inputs.use-manylinux-build && inputs.enable-cuda
-        run: |
-          if [ "${{ inputs.runs-on }}" = "self-hosted" ]; then
-            $CONTAINER_EXEC "$CONTAINER_TARGET" bash -x -e -o pipefail -c "
-              ${TARGET_VENV}/bin/pip install \
-                'nvidia-cuda-nvcc==13.2.86' \
-                'nvidia-nvvm==13.2.86' \
-                'nvidia-cuda-crt==13.2.86' \
-                'nvidia-cuda-cccl==13.2.86'
-              CUDA_HOME=\$(${TARGET_VENV}/bin/python -c 'from pathlib import Path; import site; print(Path(site.getsitepackages()[0]) / \"nvidia/cu13\")')
-              test -x \"\${CUDA_HOME}/bin/nvcc\"
-              test -f \"\${CUDA_HOME}/include/cublas_v2.h\"
-              test -f \"\${CUDA_HOME}/include/nvtx3/nvToolsExt.h\"
-              for CUDA_LIBRARY in cudart nvrtc; do
-                VERSIONED_LIBRARY=\$(find \"\${CUDA_HOME}/lib\" -maxdepth 1 -name \"lib\${CUDA_LIBRARY}.so.*\" -print -quit)
-                test -n \"\${VERSIONED_LIBRARY}\"
-                test -e \"\${CUDA_HOME}/lib/lib\${CUDA_LIBRARY}.so\" || \
-                  ln -s \"\$(basename \"\${VERSIONED_LIBRARY}\")\" \"\${CUDA_HOME}/lib/lib\${CUDA_LIBRARY}.so\"
-              done
-              test -e \"\${CUDA_HOME}/lib64\" || ln -s lib \"\${CUDA_HOME}/lib64\"
-              \"\${CUDA_HOME}/bin/nvcc\" --version
-              echo \"\${CUDA_HOME}\" > /tmp/tmol_cuda_home
-            "
-          else
-            $CONTAINER_EXEC "$CONTAINER_TARGET" bash -x -e -o pipefail -c "
-            unset PYTHONPATH
-            export PYTHONNOUSERSITE=1
-            CUDA_VERSION='${{ inputs.cuda-version }}'
-            CUDA_MAJOR=\${CUDA_VERSION%%.*}
-            CUDA_MINOR=\${CUDA_VERSION#*.}
-            CUDA_MINOR=\${CUDA_MINOR%%.*}
-            CUDA_PKG_VERSION=\${CUDA_MAJOR}-\${CUDA_MINOR}
-            MACHINE=\$(uname -m)
-            if [ \"\${MACHINE}\" = \"aarch64\" ]; then
-              CUDA_REPO_ARCH=sbsa
-            else
-              CUDA_REPO_ARCH=x86_64
-            fi
-            dnf install -y dnf-plugins-core
-            dnf config-manager --add-repo \
-              https://developer.download.nvidia.com/compute/cuda/repos/rhel8/\${CUDA_REPO_ARCH}/cuda-rhel8.repo
-            dnf clean expire-cache
-            install_cuda_component() {
-              PRIMARY=\$1
-              FALLBACK=\$2
-              if ! dnf install -y --nobest "\${PRIMARY}-\${CUDA_PKG_VERSION}"; then
-                dnf install -y --nobest "\${FALLBACK}-\${CUDA_PKG_VERSION}"
-              fi
-            }
-            dnf install -y --nobest \
-              cuda-nvcc-\${CUDA_PKG_VERSION} \
-              cuda-cudart-devel-\${CUDA_PKG_VERSION} \
-              cuda-cccl-\${CUDA_PKG_VERSION}
-            if ! dnf install -y --nobest cuda-libraries-devel-\${CUDA_PKG_VERSION}; then
-              install_cuda_component cuda-nvrtc-devel libnvrtc-devel
-              install_cuda_component libcublas-devel cuda-cublas-devel
-            fi
-            install_cuda_component cuda-nvtx-devel cuda-nvtx
-            CUDA_HOME=/usr/local/cuda-\${CUDA_MAJOR}.\${CUDA_MINOR}
-            test -x \"\${CUDA_HOME}/bin/nvcc\"
-            test -f \"\${CUDA_HOME}/include/cublas_v2.h\"
-            test -f \"\${CUDA_HOME}/include/nvtx3/nvToolsExt.h\"
-            find \"\${CUDA_HOME}\" -name 'libnvrtc.so*' -print -quit > /tmp/tmol_nvrtc_path
-            test -s /tmp/tmol_nvrtc_path
-            \"\${CUDA_HOME}/bin/nvcc\" --version
-            echo \"\${CUDA_HOME}\" > /tmp/tmol_cuda_home
-            "
-          fi
-          CUDA_HOME=$($CONTAINER_EXEC "$CONTAINER_TARGET" cat /tmp/tmol_cuda_home)
-          echo "CUDA_HOME=${CUDA_HOME}" >> "$GITHUB_ENV"
-
-      - name: Install build dependencies
-        run: |
-          $CONTAINER_EXEC "$CONTAINER_TARGET" bash -x -e -o pipefail -c "
-            unset PYTHONPATH
-            export PYTHONNOUSERSITE=1
-            ${TARGET_VENV}/bin/pip install \
-              'cmake>=3.24,<4' 'scikit-build-core>=0.10' ninja 'packaging>=24.2' 'pybind11>=2.12' auditwheel
-          "
-
-      - name: Build wheel
-        run: |
-          # Size concurrent build jobs and per-nvcc threads to the runner while
-          # passing CMAKE_BUILD_PARALLEL_LEVEL (honored by scikit-build-core)
-          # alongside MAX_JOBS. Split CUDA TUs keep per-TU memory bounded so
-          # hosted runners can utilize all 4 vCPUs (2 jobs x 2 nvcc threads)
-          # and self-hosted builders can run 8 concurrent jobs.
-          BUILD_MAX_JOBS=4
-          BUILD_NVCC_THREADS=2
-          if [ "${{ inputs.enable-cuda }}" = "true" ]; then
-            if [ "${{ inputs.runs-on }}" = "self-hosted" ]; then
-              BUILD_MAX_JOBS=8
-              BUILD_NVCC_THREADS=2
-            else
-              BUILD_MAX_JOBS=2
-              BUILD_NVCC_THREADS=2
-            fi
-          fi
-          $CONTAINER_EXEC \
-            "$CONTAINER_ENV_FLAG" MAX_JOBS="$BUILD_MAX_JOBS" \
-            "$CONTAINER_ENV_FLAG" CMAKE_BUILD_PARALLEL_LEVEL="$BUILD_MAX_JOBS" \
-            "$CONTAINER_ENV_FLAG" BUILD_NVCC_THREADS="$BUILD_NVCC_THREADS" \
-            "$CONTAINER_ENV_FLAG" CUDA_ARCHS_OVERRIDE="${{ inputs.cuda-archs }}" \
-            "$CONTAINER_ENV_FLAG" CUDA_HOME="${CUDA_HOME}" \
-            "$CONTAINER_ENV_FLAG" CUDAToolkit_ROOT="${CUDA_HOME}" \
-            "$CONTAINER_TARGET" bash -x -e -o pipefail -c '
-            source /etc/bash.bashrc 2>/dev/null || true
-            if [ -f /opt/rh/devtoolset-10/enable ]; then
-              source /opt/rh/devtoolset-10/enable
-            elif [ -f /opt/rh/devtoolset-11/enable ]; then
-              source /opt/rh/devtoolset-11/enable
-            fi
-            unset PYTHONPATH
-            export PYTHONNOUSERSITE=1
-            if [ -n "${CUDA_HOME}" ]; then
-              export PATH="${CUDA_HOME}/bin:${PATH}"
-              export LD_LIBRARY_PATH="${CUDA_HOME}/lib64:${LD_LIBRARY_PATH:-}"
-              CUDA_TARGET_LIB=$(find "${CUDA_HOME}/targets" -mindepth 2 -maxdepth 2 -type d -name lib -print -quit 2>/dev/null || true)
-              if [ -n "${CUDA_TARGET_LIB}" ]; then
-                export LD_LIBRARY_PATH="${CUDA_TARGET_LIB}:${LD_LIBRARY_PATH}"
-                export LIBRARY_PATH="${CUDA_TARGET_LIB}:${LIBRARY_PATH:-}"
-              fi
-              CUDA_COMPILER_DEFINE=(-Ccmake.define.CMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc")
-            else
-              CUDA_COMPILER_DEFINE=()
-            fi
-            if [ "${{ inputs.enable-cuda }}" = "true" ]; then
-              CUDA_MAJOR="${{ inputs.cuda-version }}"
-              CUDA_MAJOR=${CUDA_MAJOR%%.*}
-              if [ -n "${CUDA_ARCHS_OVERRIDE}" ]; then
-                CUDA_ARCHS="${CUDA_ARCHS_OVERRIDE}"
-              elif [ "$CUDA_MAJOR" -ge 13 ]; then
-                CUDA_ARCHS="all"
-              else
-                CUDA_ARCHS="75;80;86;89;90"
-              fi
-            fi
-            export CMAKE_PREFIX_PATH=$('"${TARGET_VENV}"'/bin/python -c "import torch; print(torch.utils.cmake_prefix_path)")
-            PYBIND11_CMAKE_DIR=$('"${TARGET_VENV}"'/bin/python -c "import pybind11; print(pybind11.get_cmake_dir())")
-            if [ "${{ inputs.enable-cuda }}" = "true" ]; then
-              '"${TARGET_VENV}"'/bin/pip wheel ./packages/cu${CUDA_MAJOR} --no-build-isolation --no-deps -w dist \
-                -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
-                -Ccmake.define.CMAKE_CUDA_FLAGS=--compress-mode=size \
-                "${CUDA_COMPILER_DEFINE[@]}" \
-                -Ccmake.define.pybind11_DIR="${PYBIND11_CMAKE_DIR}" \
-                -Ccmake.define.TMOL_NVCC_THREADS="${BUILD_NVCC_THREADS}"
-            else
-              '"${TARGET_VENV}"'/bin/pip wheel -v . --no-build-isolation --no-deps -w dist \
-                -Ccmake.define.TMOL_ENABLE_CUDA=OFF \
-                -Cbuild.verbose=true \
-                -Ccmake.define.pybind11_DIR="${PYBIND11_CMAKE_DIR}"
-            fi
-          '
-
-      - name: Validate CUDA architecture contract
-        if: inputs.enable-cuda
-        run: |
-          $CONTAINER_EXEC \
-            "$CONTAINER_ENV_FLAG" CUDA_ARCHS_OVERRIDE="${{ inputs.cuda-archs }}" \
-            "$CONTAINER_ENV_FLAG" CUDA_HOME="${CUDA_HOME}" \
-            "$CONTAINER_TARGET" bash -euo pipefail -c '
-            cache=$(find build -name CMakeCache.txt -print -quit)
-            test -n "${cache}"
-            actual=$(sed -n "s/^CMAKE_CUDA_ARCHITECTURES:STRING=//p" "${cache}")
-            test -n "${actual}"
-            echo "Built CMAKE_CUDA_ARCHITECTURES=${actual}"
-
-            cuda_major=$("${CUDA_HOME}/bin/nvcc" --version \
-              | sed -n "s/.*release \([0-9][0-9]*\)\..*/\1/p" \
-              | head -1)
-            validate_all=false
-            if [ "${CUDA_ARCHS_OVERRIDE}" = all ] || {
-              [ -z "${CUDA_ARCHS_OVERRIDE}" ] && [ "${cuda_major}" -ge 13 ]
-            }; then
-              validate_all=true
-            fi
-            if [ "${validate_all}" = true ]; then
-              mapfile -t supported < <(
-                "${CUDA_HOME}/bin/nvcc" --list-gpu-code \
-                  | sed -n "s/^sm_\([0-9][0-9]*\)$/\1/p" \
-                  | awk "\$1 >= 75" \
-                  | sort -nu
-              )
-              test "${#supported[@]}" -gt 0
-              expected=""
-              last=$((${#supported[@]} - 1))
-              for index in "${!supported[@]}"; do
-                arch=${supported[$index]}
-                if [ "${index}" -lt "${last}" ]; then
-                  arch="${arch}-real"
-                fi
-                expected="${expected:+${expected};}${arch}"
-              done
-              test "${actual}" = "${expected}" || {
-                echo "Expected CUDA architectures ${expected}, got ${actual}" >&2
-                exit 1
-              }
-
-              ninja_file=$(dirname "${cache}")/build.ninja
-              test -f "${ninja_file}"
-              for arch in "${supported[@]}"; do
-                grep -Fq "arch=compute_${arch}" "${ninja_file}" || {
-                  echo "Generated build omits compute_${arch}" >&2
-                  exit 1
-                }
-              done
-            fi
-          '
-
-      - name: Repair wheel (auditwheel / manylinux)
-        if: inputs.use-manylinux-build
-        run: |
-          $CONTAINER_EXEC \
-            "$CONTAINER_ENV_FLAG" PYTHON="${TARGET_VENV}/bin/python" \
-            "$CONTAINER_ENV_FLAG" TMOL_AUDITWHEEL_PLAT="${MANYLINUX_PLATFORM}" \
-            "$CONTAINER_TARGET" bash -x -e -o pipefail -c '
-            chmod +x scripts/repair_linux_wheel.sh
-            scripts/repair_linux_wheel.sh dist
-          '
-
-      - name: Audit stable ABI and wheel size
-        run: |
-          $CONTAINER_EXEC "$CONTAINER_TARGET" "${TARGET_VENV}/bin/python" scripts/check_native_abi.py dist/*.whl
-          for wheel in dist/*.whl; do
-            test "$(wc -c < "$wheel")" -le 100000000
-          done
-
-      - name: Log built wheels
-        run: ls -lh dist/
-
-      - name: Detect arch
-        id: arch
-        run: |
-          if [ -n "${TARGET_ARCH}" ]; then
-            echo "arch=${TARGET_ARCH}" >> "$GITHUB_OUTPUT"
-          else
-            echo "arch=$($CONTAINER_EXEC "$CONTAINER_TARGET" uname -m)" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6
         with:
-          name: wheel-cp${{ env.MATRIX_PYTHON_VERSION }}-${{ env.WHEEL_LOCAL_TAG }}-${{ steps.arch.outputs.arch }}
+          name: wheel-cp${{ inputs.python-tag }}-${{ inputs.local-tag }}-${{ inputs.arch }}
           path: dist/*.whl
-
-      - name: Cleanup container
-        if: always()
-        run: |
-          if [ "${{ inputs.runs-on }}" = "self-hosted" ]; then
-            [ -z "${BUILDER_IMAGE:-}" ] || rm -f "$BUILDER_IMAGE"
-          else
-            docker rm -f "$BUILDER" 2>/dev/null || true
-          fi
+          if-no-files-found: error

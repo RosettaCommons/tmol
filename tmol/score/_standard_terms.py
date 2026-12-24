@@ -949,12 +949,17 @@ def _constraint_torsion(tensor: torch.Tensor) -> torch.Tensor:
     return torch.ops.tmol_constraint.get_torsion_angle(tensor)
 
 
+def _weighted_torsion(tensor: torch.Tensor) -> torch.Tensor:
+    _load_bridge()
+    return torch.ops.tmol_constraint.weighted_torsion(tensor)
+
+
 _CONSTRAINT_OPS = _cphys.ConstraintOps(
     norm=lambda v: torch.linalg.norm(v, dim=-1),
     where=torch.where,
     trunc=torch.trunc,
     sign=torch.sign,
-    torsion=_constraint_torsion,
+    torsion=_weighted_torsion,
     cross=torch.linalg.cross,
     atan2=torch.atan2,
 )

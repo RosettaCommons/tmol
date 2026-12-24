@@ -64,6 +64,40 @@ def test_native_boundary_gradients(torch_device):
     torch.testing.assert_close(hooked, gradient.detach())
     assert not torsion(coords.detach()).requires_grad
 
+    weighted = torch.ops.tmol_constraint.weighted_torsion
+    assert torch.autograd.gradcheck(weighted, (coords,))
+    assert torch.autograd.gradcheck(weighted, (torch._neg_view(coords),))
+    expected_w = torch.autograd.grad(weighted(-coords).sum(), coords)[0]
+    actual_w = torch.autograd.grad(weighted(torch._neg_view(coords)).sum(), coords)[0]
+    torch.testing.assert_close(actual_w, expected_w)
+    upstream_w = torch.ones(
+        2, 2, dtype=torch.double, device=torch_device, requires_grad=True
+    )
+    gradient_w = torch.autograd.grad(
+        weighted(coords), coords, upstream_w, create_graph=True
+    )[0]
+    assert (
+        torch.autograd.grad(gradient_w.square().sum(), upstream_w)[0].isfinite().all()
+    )
+    with torch.autograd.graph.saved_tensors_hooks(
+        lambda tensor: tensor.detach().clone(), lambda tensor: tensor
+    ):
+        hooked_w = torch.autograd.grad(weighted(coords).sum(), coords)[0]
+    torch.testing.assert_close(hooked_w, gradient_w.detach())
+    assert not weighted(coords.detach()).requires_grad
+
+    empty = torch.empty(
+        0, 4, 3, dtype=torch.double, device=torch_device, requires_grad=True
+    )
+    out_empty = weighted(empty)
+    assert out_empty.shape == (2, 0)
+    assert torch.autograd.grad(out_empty.sum(), empty)[0].shape == (0, 4, 3)
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match=r"\(N, 4, 3\)"):
+        weighted(torch.zeros(2, 3, 3, device=torch_device))
+
 
 def test_native_boundary_saved_input_version(ubq_pdb, torch_device):
     import pytest
