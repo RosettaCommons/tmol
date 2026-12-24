@@ -501,6 +501,12 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             graph, static_in, static_e, static_g, captured_weights = self._direct_cg
             if self.whole_pose_scoring_module.weights is captured_weights:
                 with torch.no_grad():
+                    if torch.cuda.is_current_stream_capturing():
+                        energy, grad = self._direct_eval_body(
+                            self.masked_dofs.detach(), for_graph_capture=True
+                        )
+                        self.masked_dofs.grad = grad
+                        return energy
                     static_in.copy_(self.masked_dofs.detach())
                     graph.replay()
                     self.masked_dofs.grad = static_g.clone() if copy_grad else static_g
@@ -714,6 +720,11 @@ def _run_min(
         total = E.sum()
         total.backward()
         return E if segmented else total
+
+    scorer = getattr(sfxn_module, "whole_pose_scoring_module", None)
+    closure._graph_objective = getattr(
+        sfxn_module, "_direct_cg", None
+    ) is not None or getattr(scorer, "_use_plan_cuda_graph", False)
 
     def value_only_closure() -> torch.Tensor:
         with torch.no_grad():

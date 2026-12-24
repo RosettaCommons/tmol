@@ -1,3 +1,4 @@
+import gc
 import weakref
 
 import numpy
@@ -415,3 +416,38 @@ def test_fast_relax_retains_zero_weight_terms_and_cuda_imposition(
         assert torch.equal(fast_pose.block_type_ind, ref_pose.block_type_ind)
         assert torch.equal(fast_pose.block_coord_offset, ref_pose.block_coord_offset)
         assert torch.allclose(fast_pose.coords, ref_pose.coords, atol=0.0, rtol=0.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cold_relax_reuses_graph_across_weight_ramp(ubq_pdb):
+    device = torch.device("cuda")
+    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=20)
+    score = tmol.beta2016_score_function(device=device)
+    captures = []
+
+    class RecordingMinimizer(CartesianRelaxMinimizer):
+        def __call__(self, current, stage_score, **kwargs):
+            gc.collect()
+            result = super().__call__(current, stage_score, **kwargs)
+            module = self.minimizer.network.whole_pose_scoring_module
+            graph = module._whole_pose_plan._last_vg[1][0]
+            captures.append((graph, module.weights, module.weights.clone()))
+            return result
+
+    stream = torch.cuda.current_stream()
+    result = fast_relax(
+        pose,
+        score,
+        minimizer=RecordingMinimizer(max_iter=3),
+        num_repeats=1,
+        seed=0,
+        release_between_stages=False,
+    )
+    gc.collect()
+    assert torch.cuda.current_stream() == stream
+    assert torch.isfinite(result.coords).all()
+    assert len(captures) == 4
+    graph, weights, initial = captures[0]
+    for current_graph, current_weights, snapshot in captures[1:]:
+        assert current_graph is graph and current_weights is weights
+        assert torch.count_nonzero(snapshot != initial) == 1
