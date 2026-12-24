@@ -118,6 +118,23 @@ void run_ig_note(ContextManager& mgr, Ctx c) {
   if (n == 0) return;
   KernelOps<D>::template forall_independent<Launch>(
       mgr, n, [c] TMOL_DEVICE_FUNC(int i) {
+        // Adjacent entries in a page often share a left rotamer and a
+        // contiguous run on the right. Only the first entry needs to mark
+        // identical support. Energy accumulation still visits every entry.
+        if constexpr (D == Device::CUDA) {
+          if (i && c.sparse_inds[1][i] == c.sparse_inds[1][i - 1]) {
+            int const right = c.sparse_inds[2][i];
+            if (right > 0 && c.sparse_inds[2][i - 1] == right - 1) {
+              int const block = c.block_ind_for_rot[right];
+              if (block == c.block_ind_for_rot[right - 1]) {
+                if constexpr (!Chunks) return;
+                auto local =
+                    right - c.rot_offset_for_block[c.sparse_inds[0][i]][block];
+                if (local % c.chunk_size != 0) return;
+              }
+            }
+          }
+        }
         if constexpr (Chunks)
           pack::compiled::ig_note_chunk_pair<KernelOps, D>(c, i);
         else
@@ -218,12 +235,13 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
   launch_ig_pose_block_counts<KernelOps, D>(
       mgr, blk_pose_off.view, blk_pose_cnt.view, n_molten);
 
-  int64_t max_m = int64_t(
-      KernelOps<D>::reduce(
-          mgr,
-          blk_pose_cnt.view.data(),
-          int(poses),
-          tmol::portable::maximum_t<Int>()));
+  int64_t max_m = poses == 1 ? n_molten
+                             : int64_t(
+                                   KernelOps<D>::reduce(
+                                       mgr,
+                                       blk_pose_cnt.view.data(),
+                                       int(poses),
+                                       tmol::portable::maximum_t<Int>()));
 
   auto rot_pose_off = Pack<Int, 1, D>::zeros({poses});
   auto rot_pose_cnt = Pack<Int, 1, D>::zeros({poses});

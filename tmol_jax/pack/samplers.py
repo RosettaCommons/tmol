@@ -247,7 +247,7 @@ class DunbrackChiSampler(ChiSampler):
             metadata,
             sampler_index,
             atom_downstream_of_conn(pbt),
-            to_numpy=np.asarray,
+            to_numpy_many=lambda *arrays: tuple(map(np.asarray, arrays)),
             real_dtype=pose_stack.coords.dtype,
             measure_frozen=_measure_frozen,
         )

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -246,7 +247,13 @@ struct rot_neighbor_indices_from_block_neighbors {
 
     // Step 2: check an int64 reduction before scanning int32 offsets. This
     // preserves the signed-32-bit dispatch limit without two int64 pair arrays.
-    if (pair_count_overflow_t.tensor.template item<int64_t>() != 0) {
+    // Each candidate enumerates at most the Cartesian square of all
+    // rotamers. Small tables cannot set the per-candidate overflow flag.
+    // The sum across candidates still needs its independent int64 check.
+    auto const n_rotamers = rot_spheres.size(0);
+    if (n_rotamers != 0
+        && n_rotamers > std::numeric_limits<Int>::max() / n_rotamers
+        && pair_count_overflow_t.tensor.template item<int64_t>() != 0) {
       throw std::overflow_error(
           "rotamer block-pair dispatch exceeds the signed 32-bit native "
           "dispatch limit (2147483647)");

@@ -1044,21 +1044,22 @@ __device__ __forceinline__ void eval_spec_step(
     bool use_res_e,
     double const* __restrict__ cur_res_e2b,
     float inv_temp,
-    SpecStep& out) {
+    SpecStep& out,
+    int src_lane = 0) {
   int const lane = g.thread_rank();
-  p.res = g.shfl(p.res, 0);
-  p.local_new_rot = g.shfl(p.local_new_rot, 0);
+  p.res = g.shfl(p.res, src_lane);
+  p.local_new_rot = g.shfl(p.local_new_rot, src_lane);
   int const local_prev_rot = cur_ptr[p.res];
   if (p.local_new_rot == local_prev_rot) {
     if (lane == 0) out.accept = 0;
     return;
   }
-  p.n_choices = g.shfl(p.n_choices, 0);
-  p.first = g.shfl(p.first, 0);
-  p.row_begin = g.shfl(p.row_begin, 0);
-  p.row_end = g.shfl(p.row_end, 0);
-  p.e1b_new = g.shfl(p.e1b_new, 0);
-  if constexpr (Metropolis) p.accept_rand = g.shfl(p.accept_rand, 0);
+  p.n_choices = g.shfl(p.n_choices, src_lane);
+  p.first = g.shfl(p.first, src_lane);
+  p.row_begin = g.shfl(p.row_begin, src_lane);
+  p.row_end = g.shfl(p.row_end, src_lane);
+  p.e1b_new = g.shfl(p.e1b_new, src_lane);
+  if constexpr (Metropolis) p.accept_rand = g.shfl(p.accept_rand, src_lane);
 
   float e2b_new = 0.0f;
   float const total_delta_e = evaluate_proposed_move<ChunkSize, false>(
@@ -1166,17 +1167,23 @@ __device__ void run_cooling_phase(
         rng_base + static_cast<uint64_t>(i) * static_cast<uint64_t>(steps);
 
     if constexpr (is_spec) {
+      // Each lane prepares one state-independent proposal. Rejected lookahead
+      // is retried against the new assignment, reusing only its RNG and static
+      // graph metadata (never a previous rotamer or an acceptance decision).
+      int batch_base = -1;
+      MoveProposal batch{};
       int j = 0;
       while (j < steps) {
         int const step_idx = j + warp_idx;
         if (step_idx < steps) {
-          MoveProposal p{};
-          if (tid_lane == 0) {
-            p = sample_cooling_proposal(
+          int const base = step_idx & ~31;
+          if (batch_base != base) {
+            batch_base = base;
+            batch = sample_cooling_proposal(
                 g_ig,
                 meta,
                 rng,
-                round_base + static_cast<uint64_t>(step_idx),
+                round_base + static_cast<uint64_t>(base + tid_lane),
                 n_rotamers,
                 pose_rotamer_offset);
           }
@@ -1185,12 +1192,13 @@ __device__ void run_cooling_phase(
               g,
               cur_ptr,
               meta,
-              p,
+              batch,
               chunk_size,
               use_res_e_round,
               cur_res_e2b,
               inv_temp,
-              s_step[parity][warp_idx]);
+              s_step[parity][warp_idx],
+              step_idx & 31);
         } else if (tid_lane == 0) {
           s_step[parity][warp_idx].accept = 0;
         }

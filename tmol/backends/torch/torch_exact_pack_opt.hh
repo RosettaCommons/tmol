@@ -119,12 +119,14 @@ inline std::vector<Tensor> pack_build_ig_typed(
           /*wide_cuda=*/!bump_check,
           /*validate_entries=*/false);
   int const n_poses = int(ret.rotamer_pose_counts.view.size(0));
-  int64_t const max_bc_pose = int64_t(
-      KernelOps<D>::reduce(
-          mgr,
-          ret.rotamer_pose_counts.view.data(),
-          n_poses,
-          tmol::portable::maximum_t<Int>()));
+  int64_t const max_bc_pose = n_poses == 1
+                                  ? ret.n_kept_rotamers
+                                  : int64_t(
+                                        KernelOps<D>::reduce(
+                                            mgr,
+                                            ret.rotamer_pose_counts.view.data(),
+                                            n_poses,
+                                            tmol::portable::maximum_t<Int>()));
   auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
   return {
@@ -154,7 +156,7 @@ inline std::vector<Tensor> pack_stream_ig_typed(
   using namespace pack::compiled;
   TorchViews<D> in{a};
   int const cs = int(chunk_size_in);
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
   if (op == 0) {
     TView<Int, 2, D> nr = TCAST(a[0]);
     TView<Int, 2, D> nrm = TCAST(a[1]);

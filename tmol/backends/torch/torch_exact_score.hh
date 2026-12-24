@@ -473,8 +473,14 @@ auto exact_rotamer_typed(
       int const cand = score::common::checked_dispatch_product(
           n_rots, max_e, "connection candidates");
       auto offsets = TPack<int64_t, 1, D>::zeros({n_rots});
-      int const total = kernels::scan_counts(
-          mgr, counts.view, offsets.view, int(n_rots), "connection output");
+      // A zero maximum proves every count is zero. No offsets are read.
+      int const total = max_e ? kernels::scan_counts(
+                                    mgr,
+                                    counts.view,
+                                    offsets.view,
+                                    int(n_rots),
+                                    "connection output")
+                              : 0;
       disp = TPack<I, 2, D>::zeros({3, total});
       meta = TPack<I, 2, D>::zeros({Term::identities, total});
       Term::template topology<true, KernelOps>(
