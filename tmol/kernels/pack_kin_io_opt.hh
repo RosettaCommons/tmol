@@ -514,28 +514,12 @@ struct KinematicWorkspace {
   using Sum = Eigen::Matrix<SumReal, 6, 1>;
   PackedWorkspace storage;
   Sum* forces = nullptr;
-  Sum *carryout = nullptr, *scan = nullptr;
-  int32_t *codes = nullptr, *lbs = nullptr;
-  int32_t scan_count = 0, carry_count = 0, lbs_count = 0;
   KinematicWorkspace(int64_t nodes, HostGenerations gens, void* data = nullptr)
       : storage(data) {
+    (void)gens;
     check(
         nodes >= 0 && nodes <= INT32_MAX, "kinematic node count exceeds int32");
     if constexpr (Derivative) forces = storage.take<Sum>(nodes);
-#ifdef __CUDACC__
-    if constexpr (D == Device::CUDA && Derivative) {
-      auto sizes = kinematics::getScanBufferSize<int32_t>(gens, 256, 3);
-      scan_count = mgpu::get<0>(sizes);
-      carry_count = mgpu::get<1>(sizes);
-      lbs_count = mgpu::get<2>(sizes);
-      carryout = storage.take<Sum>(carry_count);
-      codes = storage.take<int32_t>(carry_count);
-      lbs = storage.take<int32_t>(lbs_count);
-      scan = storage.take<Sum>(scan_count);
-    }
-#else
-    (void)gens;
-#endif
   }
 };
 
@@ -596,33 +580,14 @@ void execute_kinematic_scan(
   auto hts = ref_view<Transform, 1, D>(transforms);
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
-    detail::KernelMgpuContext stream(detail::tu_cuda_stream());
+    cudaStream_t stream = detail::tu_cuda_stream();
     if constexpr (Derivative) {
-      auto carryout = contiguous_view<typename Work::Sum, 1, D>(
-          work.carryout, {work.carry_count});
-      auto codes = contiguous_view<I, 1, D>(work.codes, {work.carry_count});
-      auto lbs = contiguous_view<I, 1, D>(work.lbs, {work.lbs_count});
-      auto scan = contiguous_view<typename Work::Sum, 1, D>(
-          work.scan, {work.scan_count});
       auto forces =
           contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});
       auto dx = ref_view<Coord, 1, D>(args[0]);
       auto ddofs = ref_view<Dofs, 1, D>(result);
       kinematics::kin_derivatives_cuda_native<Real, I, typename Work::SumReal>(
-          stream,
-          dx,
-          hts,
-          dofs,
-          nodes,
-          scans,
-          gens,
-          tree,
-          forces,
-          ddofs,
-          carryout,
-          codes,
-          lbs,
-          scan);
+          stream, dx, hts, dofs, nodes, scans, gens, tree, forces, ddofs);
     } else {
       auto xyz = ref_view<Coord, 1, D>(result);
       kinematics::forward_kinematics_cuda_native<Real, I>(
@@ -800,14 +765,12 @@ struct SamplingWorkspace {
 };
 
 struct SamplingContext : ContextManager {
-  detail::KernelMgpuContext execution;
+  cudaStream_t stream;
   int32_t* starts;
   score::common::SegmentedScanWorkspace<int32_t, Device::CUDA> scan_workspace;
   template <typename Real>
-  SamplingContext(cudaStream_t stream, SamplingWorkspace<Real>& work)
-      : execution(stream),
-        starts(work.starts),
-        scan_workspace(work.integer_scan) {
+  SamplingContext(cudaStream_t s, SamplingWorkspace<Real>& work)
+      : stream(s), starts(work.starts), scan_workspace(work.integer_scan) {
     detail::check_cuda(cudaMemsetAsync(starts, 0, sizeof(int32_t), stream));
   }
 };
@@ -826,7 +789,7 @@ struct SamplingKernelOps : KernelOps<D> {
       T id,
       score::common::SegmentedScanWorkspace<T, D> ws) {
     score::common::segmented_scan_into_cuda<Scan>(
-        ctx.execution, src, starts, dst, count, segments, op, id, ws);
+        ctx.stream, src, starts, dst, count, segments, op, id, ws);
   }
   template <portable::scan_type Scan, typename Op>
   static void scan(

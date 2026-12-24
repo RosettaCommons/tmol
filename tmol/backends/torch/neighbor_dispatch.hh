@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/score/common/device_operations.hh>
 #include <tmol/score/common/sphere_overlap.impl.hh>
 
@@ -123,34 +124,6 @@ TPack<int32_t, 2, D> resolve_rot_dispatch(
 }
 
 }  // namespace detail
-
-template <Device D>
-struct NeighborDispatch {
- private:
-  template <typename Fn>
-  static auto with_real(const Tensor& anchor, const char* name, Fn fn) {
-    if constexpr (D == Device::MPS) {
-      detail::check_mps_f32(anchor, name);
-      return fn(float{});
-    } else {
-      return dispatch_float_ret<D>(anchor, fn);
-    }
-  }
-
- public:
-  // Define these out of class so extern template keeps CUDA kernel
-  // instantiation in the nvcc translation unit, including under GCC.
-  static Tensor build_compact_block_neighbors(
-      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach);
-  static std::vector<Tensor> rotamer_spheres(
-      const Tensor& rot_coords, const std::vector<Tensor>& a);
-  static Tensor rotamer_dispatch_page(
-      const Tensor& block_spheres,
-      const std::vector<Tensor>& a,
-      double reach,
-      int64_t cand_begin,
-      int64_t cand_end);
-};
 
 template <Device D>
 Tensor NeighborDispatch<D>::build_compact_block_neighbors(

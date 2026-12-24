@@ -589,6 +589,9 @@ class OptHSamplerBase(IncludeCurrentSampler):
         lambda self: (self.chi_sample_expanded_limit, self.chi_sample_limit)
     )
 
+    def _annotation_key(self):
+        return (self.chi_sample_expanded_limit, self.chi_sample_limit, self.flip_NHQ)
+
     @classmethod
     def sampler_name(cls) -> str:
         return "OptHSampler"
@@ -891,6 +894,8 @@ class NaChiSamplerBase(ChiSampler):
             k: be.from_numpy(v, device=pbt.device) if isinstance(v, np.ndarray) else v
             for k, v in host.items()
         }
+        cache["_has_any_na"] = bool(np.any(host["builds_bt"]))
+        cache["_chi_atom_dtype"] = host["chi_atom"].dtype
         pbt.na_chi_sampler_cache, pbt._na_chi_sampler_key = cache, key
         return cache
 
@@ -1001,6 +1006,30 @@ class NaChiSamplerBase(ChiSampler):
         if configured is not self:
             return configured.sample_chi_for_poses(pose_stack, task)
         cache = self.annotate_packed_block_types(pose_stack.packed_block_types)
+        has_na = cache.get("_has_any_na", True) and bool(
+            be.any(cache["builds_bt"][task.cons_bt_block_type])
+        )
+        if not has_na:
+            counts = be.zeros(
+                task.cons_bt_pose.shape,
+                dtype=be.dtype("int32"),
+                device=pose_stack.device,
+            )
+            n_chi = int(cache["chi_atom"].shape[1])
+            chi_atom_dtype = cache.get("_chi_atom_dtype", np.int32)
+            owners = be.from_numpy(
+                np.empty((0,), dtype=np.int32), device=pose_stack.device
+            )
+            atoms = be.from_numpy(
+                np.empty((0, n_chi), dtype=chi_atom_dtype),
+                device=pose_stack.device,
+            )
+            chi = be.from_numpy(
+                np.empty((0, n_chi), dtype=np.float32),
+                device=pose_stack.device,
+                dtype=be.dtype("float32"),
+            )
+            return counts, owners, atoms, chi
         host = {
             k: be.to_numpy(cache[k])
             for k in ("base", "ring", "n_combos", "chi_atom", "builds_bt")

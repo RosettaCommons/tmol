@@ -50,7 +50,7 @@ def _intra_score_function(
     Rosetta ``GridScorer.cc:338-343`` defines the full one-body terms.
     """
 
-    beta = score_function or beta2016_score_function(device=device, param_db=param_db)
+    beta = score_function or beta2016_score_function(device=torch.device("cpu"))
     if whole_movable:
         # Metal coordination is excluded: docking declares and scores the
         # ligand's bonds through the backend, and counting them here too would

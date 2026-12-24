@@ -89,7 +89,6 @@ from tmol_core.scoring.plan import (
     pose_score_inputs,
     rotamer_score_indices,
 )
-from tmol_core.scoring.ref import reference_energies
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
 
@@ -865,6 +864,7 @@ class _ResidueEnergyTerm(EnergyTerm):
         self._annotation = f"_{self._term_key}_annotation"
         self._field = f"{self._term_key}_weight"
         self._packed_field = self._field + "s"
+        self._padded_values: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def setup_block_type(self, block_type: RefinedResidueType) -> float:
         value = self.block_type_value(block_type)
@@ -902,13 +902,25 @@ class _ResidueEnergyTerm(EnergyTerm):
             self._annotation,
             self._annotation_key(self.device),
         )
-        block_values, pose_values = reference_energies(
-            pose_stack.block_type_ind.detach().cpu().numpy(),
-            values.detach().cpu().numpy(),
-        )
+        bt_ind = pose_stack.block_type_ind64
+        if bt_ind.device != self.device:
+            bt_ind = bt_ind.to(self.device)
+        if bt_ind.is_inference():
+            bt_ind = bt_ind.clone()
+        cached = self._padded_values
+        if cached is not None and cached[0] is values:
+            padded = cached[1]
+        else:
+            padded = torch.cat((values, values.new_zeros((1,))))
+            self._padded_values = (values, padded)
+        # Index -1 hits the trailing zero sentinel for all negative padding entries.
+        block_values = padded[bt_ind.clamp_min(-1)]
+        # Accumulate in float64 before rounding once to values.dtype so device
+        # reduction trees match host reference_energies across devices.
+        pose_values = block_values.sum(dim=1, dtype=torch.float64).to(values.dtype)
         return [
-            torch.as_tensor(block_values, device=self.device),
-            torch.as_tensor(pose_values, device=self.device).unsqueeze(0),
+            block_values,
+            pose_values.unsqueeze(0),
             values,
         ]
 

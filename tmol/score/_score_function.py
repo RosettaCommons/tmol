@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
@@ -46,6 +47,7 @@ from tmol_core.pack.streaming import (
     PACK_ROTAMER_BLOCK_PAIR_WINDOW as _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
     packing_windows,
 )
+from tmol_core.scoring.elec import charge_override_settings
 from tmol_core.scoring.channels import (
     FUSED_PAIR_TERMS,
     NATIVE_SCORES,
@@ -576,6 +578,149 @@ class _RenderedTopology:
         return True
 
 
+_WHOLE_POSE_CACHE_MAXSIZE = 16
+
+
+class _CachedWholePose:
+    """Topology-validated cached template for repeated whole-pose rendering."""
+
+    __slots__ = (
+        "topology",
+        "template",
+        "override_snapshot",
+        "live_term_versions",
+        "charge_overrides",
+    )
+
+    def __init__(
+        self,
+        topology,
+        template,
+        override_snapshot,
+        live_term_versions,
+        charge_overrides,
+    ):
+        self.topology = topology
+        self.template = template
+        self.override_snapshot = override_snapshot
+        self.live_term_versions = live_term_versions
+        self.charge_overrides = charge_overrides
+
+
+def _override_snapshot(terms) -> tuple:
+    """Capture mutable term option mappings (e.g. ref_weights) for cache validation."""
+    snapshots = []
+    for term in terms:
+        override = getattr(term, "weights_override", None)
+        if override is not None:
+            snapshots.append((id(term), term.value_source()))
+    return tuple(snapshots)
+
+
+def _live_term_param_versions(terms) -> dict:
+    """Track mutable global parameter tensors read live at render time."""
+    tensors = []
+    for term in terms:
+        gp = getattr(term, "global_params", None)
+        if gp is None:
+            continue
+        gp_dict = getattr(gp, "__dict__", None)
+        if gp_dict is None:
+            continue
+        for val in gp_dict.values():
+            if isinstance(val, torch.Tensor) and val.is_floating_point():
+                tensors.append(val)
+    return _parameter_versions(tensors)
+
+
+def _clone_nn_module_shell(src: torch.nn.Module) -> torch.nn.Module:
+    dst = object.__new__(type(src))
+    d = src.__dict__.copy()
+    d["_parameters"] = src._parameters.copy()
+    d["_buffers"] = src._buffers.copy()
+    d["_non_persistent_buffers_set"] = src._non_persistent_buffers_set.copy()
+    d["_modules"] = src._modules.copy()
+    d["_backward_pre_hooks"] = OrderedDict()
+    d["_backward_hooks"] = OrderedDict()
+    d["_forward_hooks"] = OrderedDict()
+    d["_forward_hooks_with_kwargs"] = OrderedDict()
+    d["_forward_hooks_always_called"] = OrderedDict()
+    d["_forward_pre_hooks"] = OrderedDict()
+    d["_forward_pre_hooks_with_kwargs"] = OrderedDict()
+    d["_state_dict_hooks"] = OrderedDict()
+    d["_state_dict_pre_hooks"] = OrderedDict()
+    d["_load_state_dict_pre_hooks"] = OrderedDict()
+    d["_load_state_dict_post_hooks"] = OrderedDict()
+    dst.__dict__ = d
+    return dst
+
+
+def _clone_term_module(src: torch.nn.Module) -> torch.nn.Module:
+    dst = _clone_nn_module_shell(src)
+    if type(src) is TermWholePoseScoringModule:
+        is_ref = src.classname == "Ref"
+        new_params = []
+        param_versions = {}
+        for idx, p in enumerate(src.term_parameters):
+            if isinstance(p, torch.nn.Parameter) and p.is_floating_point():
+                # Clone tiny per-pose Ref buffers so caller in-place edits
+                # never affect cached templates or sibling clones; wrap other
+                # floating tables in fresh Parameter objects to isolate requires_grad_().
+                data = p.data.clone() if (is_ref and idx < 2) else p.data
+                wrapped = torch.nn.Parameter(data, requires_grad=False)
+                new_params.append(wrapped)
+                param_versions[wrapped] = (
+                    None if wrapped.is_inference() else wrapped._version
+                )
+            else:
+                new_params.append(p)
+        dst.term_parameters = new_params
+        dst._static_tail_f32 = (*dst.common_parameters, *new_params, False)
+        dst._static_tail_f64 = None
+        dst._parameter_versions = param_versions
+    return dst
+
+
+def _clone_whole_pose_module(
+    template: "WholePoseScoringModule", weights: torch.Tensor
+) -> "WholePoseScoringModule":
+    cloned_map = {}
+    cloned_terms = []
+    score_parameters = {}
+    for term in template.term_modules:
+        c = _clone_term_module(term)
+        cloned_map[id(term)] = c
+        cloned_terms.append(c)
+        versions = getattr(c, "_parameter_versions", None)
+        if versions:
+            score_parameters.update(versions)
+    cloned_terms_tuple = tuple(cloned_terms)
+
+    cloned_exec = []
+    for mod in template._execution_modules:
+        if type(mod) is _FusedLJLKAndElecWholePoseModule:
+            c = _clone_nn_module_shell(mod)
+            c._modules["ljlk_module"] = cloned_map[id(mod.ljlk_module)]
+            c._modules["elec_module"] = cloned_map[id(mod.elec_module)]
+            cloned_exec.append(c)
+        else:
+            cloned_exec.append(cloned_map[id(mod)])
+
+    dst = object.__new__(type(template))
+    d = template.__dict__.copy()
+    d["_weights"] = torch.nn.Parameter(
+        weights.unsqueeze(1).detach().clone(), requires_grad=False
+    )
+    d["term_modules"] = cloned_terms_tuple
+    d["_execution_modules"] = tuple(cloned_exec)
+    d["_score_parameters"] = score_parameters
+    d["_whole_pose_plan"] = None
+    d["_whole_pose_plan_checked"] = False
+    dst.__dict__ = d
+    dst._reset_cuda_state()
+    return dst
+
+
 class ScoreFunction(ScoreTermLifecycle):
     """Weighted collection of energy terms rendered for a pose topology."""
 
@@ -595,6 +740,7 @@ class ScoreFunction(ScoreTermLifecycle):
         self._prepared_versions = self._prepared_block_type_ids = None
         self._prepared_packed_annotation_names = ()
         self._setup_token = object()
+        self._whole_pose_cache: OrderedDict[tuple, _CachedWholePose] = OrderedDict()
 
     device = property(
         lambda self: self._device, doc="Device holding the score weights."
@@ -650,6 +796,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def _term_membership_changed(self):
         self._weights_tensor = self._weight_indices_tensor = None
+        self._whole_pose_cache.clear()
 
     @staticmethod
     def _render_terms(terms, render_fn):
@@ -702,6 +849,49 @@ class ScoreFunction(ScoreTermLifecycle):
         )
         mask = normalized_movable_blocks(pose_stack, movable_blocks)
         terms = self.all_terms()
+        cacheable = (
+            mask is None
+            and not cuda_graph
+            and plan is None
+            and not self._trainable_weights
+            and not _global_score_hooks()
+            and pose_stack.device.type in ("cpu", "cuda")
+            and pose_stack.get_constraint_set() is None
+            and all(getattr(t, "_is_stock", False) for t in terms)
+        )
+        cache_key = None
+        charge_overrides = None
+        if cacheable:
+            charge_overrides = charge_override_settings(
+                pose_stack.packed_block_types.active_block_types
+            )
+            cpu_threads = (
+                torch.get_num_threads() if pose_stack.device.type == "cpu" else 0
+            )
+            cache_key = (
+                id(pose_stack.packed_block_types),
+                id(pose_stack.block_type_ind),
+                pose_stack.coords.shape,
+                pose_stack.coords.device,
+                self._terms_version,
+                self._options_version,
+                cpu_threads,
+            )
+            entry = self._whole_pose_cache.get(cache_key)
+            if entry is not None:
+                if (
+                    entry.topology.matches(pose_stack)
+                    and not _parameters_changed(entry.template._score_parameters)
+                    and not _parameters_changed(entry.live_term_versions)
+                    and entry.override_snapshot == _override_snapshot(terms)
+                    and entry.charge_overrides == charge_overrides
+                ):
+                    self._whole_pose_cache.move_to_end(cache_key)
+                    return _clone_whole_pose_module(
+                        entry.template, self.weights_tensor()
+                    )
+                self._whole_pose_cache.pop(cache_key, None)
+
         modules = self._render_terms(
             terms, lambda t: t.render_whole_pose_scoring_module(pose_stack)
         )
@@ -722,6 +912,25 @@ class ScoreFunction(ScoreTermLifecycle):
         if mask is None and self._param_db is not None:
             # OptH can reuse this context at export without extending its lifetime.
             scoring_module._param_db_ref = weakref.ref(self._param_db)
+        if (
+            cache_key is not None
+            and type(scoring_module) is WholePoseScoringModule
+            and not scoring_module._has_trainable_term_parameters
+            and all(
+                type(m) in (TermWholePoseScoringModule, ZeroTermPoseScoringModule)
+                for m in scoring_module.term_modules
+            )
+        ):
+            self._whole_pose_cache[cache_key] = _CachedWholePose(
+                topology=scoring_module._rendered_topology,
+                template=scoring_module,
+                override_snapshot=_override_snapshot(terms),
+                live_term_versions=_live_term_param_versions(terms),
+                charge_overrides=charge_overrides,
+            )
+            if len(self._whole_pose_cache) > _WHOLE_POSE_CACHE_MAXSIZE:
+                self._whole_pose_cache.popitem(last=False)
+            return _clone_whole_pose_module(scoring_module, self.weights_tensor())
         return scoring_module
 
     @_reusable_setup

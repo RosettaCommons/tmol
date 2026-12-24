@@ -391,17 +391,34 @@ def _packing_annotation_key(chem_db, samplers, keyed_types):
 
     # Only the built-ins below have a complete key. Custom sampler ownership
     # can change between calls, even when the sampler object is unchanged.
+    # Duplicate sampler names key residue fingerprints by id(sampler), so skip
+    # cross-instance reuse in that case.
+    names = [sampler.sampler_name() for sampler in samplers]
+    if len(set(names)) != len(names):
+        return None
+    sources = [chem_db]
     settings = []
-    for sampler in samplers:
-        if type(sampler) in keyed_types:
-            settings.append(sampler._annotation_key())
-        elif type(sampler) not in (
+    for sampler, name in zip(samplers, names):
+        stype = type(sampler)
+        if stype in keyed_types:
+            skey = sampler._annotation_key()
+            if isinstance(skey, AnnotationKey):
+                live = [ref() for ref in skey.sources]
+                if any(src is None for src in live):
+                    return None
+                sources.extend(live)
+                settings.append((stype, name, skey.settings))
+            else:
+                settings.append((stype, name, skey))
+        elif stype in (
             FallbackSampler,
             FixedAAChiSampler,
             IncludeCurrentSampler,
         ):
+            settings.append((stype, name))
+        else:
             return None
-    return AnnotationKey.from_sources(chem_db, *samplers, settings=settings)
+    return AnnotationKey.from_sources(*sources, settings=settings)
 
 
 def prepare_sampler_fingerprints(
@@ -431,7 +448,29 @@ def prepare_sampler_fingerprints(
                     sampler.annotate_residue_type(rt)
             sampler.annotate_packed_block_types(pbt)
     if reuse:
-        return pbt.mc_fingerprints
+        mapping = pbt.mc_fingerprints
+        slot_for_pos = previous[3]
+        if any(
+            slot is not None and mapping.sampler_mapping.get(id(s)) != slot
+            for s, slot in zip(samplers, slot_for_pos)
+        ):
+            updated = {
+                k: v
+                for k, v in mapping.sampler_mapping.items()
+                if not isinstance(k, int)
+            }
+            for s, slot in zip(samplers, slot_for_pos):
+                if slot is not None:
+                    updated[id(s)] = slot
+            name_to_id = {s.sampler_name(): id(s) for s in samplers}
+            for rt in pbt.active_block_types:
+                rt._mc_sampler_aliases = {
+                    name_to_id[slot]: slot for slot in rt.mc_fingerprints
+                }
+            mapping = attr.evolve(mapping, sampler_mapping=updated)
+            pbt.mc_fingerprints = mapping
+            pbt._rotamer_annotations = (previous[0], mapping, previous[2], slot_for_pos)
+        return mapping
 
     prepare_pbt_rotamer_kinematics(pbt)
     for rt in pbt.active_block_types:
@@ -440,7 +479,12 @@ def prepare_sampler_fingerprints(
     pbt._rotamer_annotations = (
         None
         if key is None
-        else (key, mapping, tuple(rt.mc_fingerprints for rt in pbt.active_block_types))
+        else (
+            key,
+            mapping,
+            tuple(rt.mc_fingerprints for rt in pbt.active_block_types),
+            tuple(mapping.sampler_mapping.get(id(s)) for s in samplers),
+        )
     )
     return mapping
 

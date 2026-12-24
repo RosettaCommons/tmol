@@ -43,7 +43,8 @@ TMOL_DEVICE_FUNC bool unchanged_interactions(
   int const n2 = c.block_type_n_atoms[pair.type2];
   if (n1 <= atom_pair_tile_size && n2 <= atom_pair_tile_size) return false;
 #ifdef __CUDACC__
-  int const lane = threadIdx.x;
+  // Each warp of a multi-warp CTA evaluates its own candidate.
+  int const lane = threadIdx.x & 31u;
   constexpr int stride = atom_pair_tile_size;
 #else
   constexpr int lane = 0, stride = 1;
@@ -93,7 +94,7 @@ template <
 void launch_rotamer_pairs(
     ContextManager& mgr, int n, bool wide, Eval eval, Reuse reuse) {
   if (!wide || !n) {
-    Ops<D>::template foreach_independent_workgroup<Launch>(mgr, n, eval);
+    Ops<D>::template foreach_independent_warp_workgroup<Launch>(mgr, n, eval);
     return;
   }
   constexpr int batch = atom_pair_tile_size;
@@ -103,7 +104,7 @@ void launch_rotamer_pairs(
     for (int i = begin; i < end; ++i)
       if (i == begin || !reuse(i)) eval(i);
   };
-  Ops<D>::template foreach_independent_workgroup<Launch>(
+  Ops<D>::template foreach_independent_warp_workgroup<Launch>(
       mgr, (n - 1) / batch + 1, eval_range);
 }
 #endif

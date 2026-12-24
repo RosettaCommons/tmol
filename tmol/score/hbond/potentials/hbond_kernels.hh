@@ -49,7 +49,7 @@ TMOL_DEVICE_FUNC bool has_hbond_contact(
     for (int j = 0; j * TILE_SIZE < ctx.block_type_n_atoms[p.type2]; ++j) {
       bool contact = false;
       common::for_each_directed_pair<TILE_SIZE>(
-          threadIdx.x,
+          int(threadIdx.x & 31u),
           dh,
           acc,
           ctx.block_type_tile_n_donH[p.type2][j],
@@ -106,9 +106,35 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
 #ifdef __CUDACC__
     if constexpr (Dev == Device::CUDA) {
       static_assert(nt == 32);
-      if (!detail::has_hbond_contact(ctx, pair)) {
+      bool contact_possible = true;
+      if (ctx.block_bounds != nullptr && pair.block1 != pair.block2) {
+        Real const max_ha = ctx.global_params[0].max_ha_dis;
+        const Real* const b1 =
+            ctx.block_bounds
+            + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;
+        const Real* const b2 =
+            ctx.block_bounds
+            + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block2) * 10;
+        Real const dx = b1[0] - b2[0];
+        Real const dy = b1[1] - b2[1];
+        Real const dz = b1[2] - b2[2];
+        Real const sr = b1[3] + b2[3] + max_ha;
+        if (dx * dx + dy * dy + dz * dz >= sr * sr) {
+          contact_possible = false;
+        } else {
+          Real const xa = b1[4] - b2[7], xb = b2[4] - b1[7];
+          Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
+          Real const ya = b1[5] - b2[8], yb = b2[5] - b1[8];
+          Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
+          Real const za = b1[6] - b2[9], zb = b2[6] - b1[9];
+          Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
+          if (gx * gx + gy * gy + gz * gz >= max_ha * max_ha)
+            contact_possible = false;
+        }
+      }
+      if (!contact_possible || !detail::has_hbond_contact(ctx, pair)) {
         if constexpr (Mode != PairEvaluationMode::Backward) {
-          if (threadIdx.x == 0) {
+          if ((threadIdx.x & 31u) == 0) {
             if constexpr (Ctx::is_rotamer)
               ctx.output[0][cta] = Real(0);
             else if (ctx.output_block_pair_energies)

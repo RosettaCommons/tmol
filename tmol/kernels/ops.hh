@@ -8,12 +8,13 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 
 #include <tmol/kernels/host_parallel.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/accumulate.hh>
-#include <tmol/score/common/load_balance.hh>
+#include <tmol/score/common/load_balance_core.hh>
 #include <tmol/score/common/segmented_scan_workspace.hh>
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/device.hh>
@@ -23,12 +24,13 @@
 #ifdef __CUDACC__
 #include <cooperative_groups.h>
 #include <cuda_runtime_api.h>
-#include <moderngpu/cta_reduce.hxx>
-#include <moderngpu/kernel_reduce.hxx>
-#include <moderngpu/kernel_scan.hxx>
-#include <moderngpu/kernel_segsort.hxx>
-#include <moderngpu/loadstore.hxx>
+#include <cub/block/block_reduce.cuh>
+#include <cub/device/device_reduce.cuh>
+#include <cub/device/device_scan.cuh>
+#include <cub/device/device_segmented_sort.cuh>
 #include <tmol/score/common/segmented_scan_cuda.cuh>
+#include <iterator>
+#include <type_traits>
 #endif
 
 namespace tmol::kernels {
@@ -99,6 +101,15 @@ struct KernelOps<Device::CPU> {
   static void foreach_workgroup(ContextManager&, int n, F f) {
     for (int i = 0; i < n; ++i) f(i);
   }
+  template <typename Launch, typename F>
+  static void foreach_warp_workgroup(ContextManager& ctx, int n, F f) {
+    foreach_workgroup<Launch>(ctx, n, f);
+  }
+  template <typename Launch, typename F>
+  static void foreach_pose_warp_workgroup(
+      ContextManager& ctx, int poses, int groups, F f) {
+    foreach_pose_workgroup<Launch>(ctx, poses, groups, f);
+  }
   template <typename F>
   static void foreach_independent_range(int n, F run) {
     // Adjacent rotamer pairs have different costs. Only independent
@@ -127,6 +138,11 @@ struct KernelOps<Device::CPU> {
     foreach_independent_range(n, [&](int begin, int end) {
       for (int i = begin; i < end; ++i) f(i);
     });
+  }
+  template <typename Launch, typename F>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& ctx, int n, F f) {
+    foreach_independent_workgroup<Launch>(ctx, n, f);
   }
   template <typename Launch, typename F>
   static void forall(ContextManager&, int n, F f) {
@@ -296,6 +312,37 @@ inline void check_cuda(cudaError_t status) {
     throw std::runtime_error(cudaGetErrorString(status));
 }
 
+inline bool is_stream_capturing(cudaStream_t stream) {
+  cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+  cudaError_t err = cudaStreamIsCapturing(stream, &status);
+  if (err == cudaErrorStreamCaptureImplicit) {
+    (void)cudaGetLastError();
+    return true;
+  }
+  return err == cudaSuccess && status != cudaStreamCaptureStatusNone;
+}
+
+inline void require_not_capturing(cudaStream_t stream, const char* op_name) {
+  if (is_stream_capturing(stream)) {
+    throw std::runtime_error(
+        std::string(op_name)
+        + " performs a host synchronization and cannot run during CUDA Graph capture");
+  }
+}
+
+struct RelaxedCaptureModeGuard {
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  bool exchanged = false;
+  RelaxedCaptureModeGuard() {
+    exchanged = (cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess);
+  }
+  ~RelaxedCaptureModeGuard() {
+    if (exchanged) (void)cudaThreadExchangeStreamCaptureMode(&mode);
+  }
+  RelaxedCaptureModeGuard(const RelaxedCaptureModeGuard&) = delete;
+  RelaxedCaptureModeGuard& operator=(const RelaxedCaptureModeGuard&) = delete;
+};
+
 inline cudaStream_t& tu_cuda_stream() {
   thread_local cudaStream_t s = nullptr;
   return s;
@@ -322,11 +369,22 @@ using TuMathTag = TuMathTagExact;
 #endif
 
 template <typename Launch, typename MathTag, typename F>
-__global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_workgroups(F f) {
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt, Launch::sm_ptx::occ) void kernel_workgroups(F f) {
   f(blockIdx.x);
 }
 template <typename Launch, typename MathTag, typename F>
-__global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_independent(int count, F f) {
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt,
+    Launch::sm_ptx::occ) void kernel_warp_workgroups(int count, F f) {
+  constexpr int warps = Launch::sm_ptx::nt / 32;
+  int const wg = blockIdx.x * warps + int(threadIdx.x >> 5);
+  if (wg < count) f(wg);
+}
+template <typename Launch, typename MathTag, typename F>
+__global__ __launch_bounds__(
+    Launch::sm_ptx::nt,
+    Launch::sm_ptx::occ) void kernel_independent(int count, F f) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < count) f(i);
 }
@@ -416,54 +474,225 @@ struct CudaWorkerPool {
   }
 };
 
-struct KernelMgpuContext final : public mgpu::context_t {
-  cudaStream_t s;
-  int ptx;
-  const cudaDeviceProp* prop_ptr;
-  explicit KernelMgpuContext(cudaStream_t stream) : s(stream) {
-    static cudaDeviceProp cached[kMaxDevices];
-    static int cached_ptx[kMaxDevices] = {};
-    static std::once_flag flags[kMaxDevices];
-    int dev = 0;
-    check_cuda(cudaGetDevice(&dev));
-    if (dev < 0 || dev >= kMaxDevices)
-      throw std::out_of_range(
-          "CUDA device index exceeds KernelMgpuContext limit");
-    std::call_once(flags[dev], [dev]() {
-      check_cuda(cudaGetDeviceProperties(&cached[dev], dev));
-      cudaFuncAttributes attrs{};
-      check_cuda(cudaFuncGetAttributes(&attrs, mgpu::dummy_k<0>));
-      cached_ptx[dev] = attrs.ptxVersion;
-    });
-    prop_ptr = &cached[dev];
-    ptx = cached_ptx[dev];
+// Private per-device CUDA memory pool for stream-ordered CUB scratch.
+// Retaining up to 64 MiB avoids returning small temporary workspaces to the OS
+// driver on every cudaFreeAsync, while leaving the process default pool
+// untouched.
+struct CudaTempMemPool {
+  std::mutex mu;
+  cudaMemPool_t pools[kMaxDevices] = {};
+  std::atomic<bool> ready[kMaxDevices] = {};
+
+  static CudaTempMemPool& instance() {
+    static CudaTempMemPool* p = new CudaTempMemPool();
+    return *p;
   }
-  const cudaDeviceProp& props() const override { return *prop_ptr; }
-  int ptx_version() const override { return ptx; }
-  cudaStream_t stream() override { return s; }
-  void* alloc(size_t bytes, mgpu::memory_space_t space) override {
-    void* p = nullptr;
-    if (space == mgpu::memory_space_device) {
-      if (cudaMallocAsync(&p, std::max<size_t>(bytes, 16), s) != cudaSuccess)
+
+  cudaMemPool_t get(int dev) {
+    if (dev < 0 || dev >= kMaxDevices) return nullptr;
+    if (ready[dev].load(std::memory_order_acquire)) return pools[dev];
+    std::lock_guard<std::mutex> lock(mu);
+    if (ready[dev].load(std::memory_order_relaxed)) return pools[dev];
+    int supported = 0;
+    if (cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, dev)
+            == cudaSuccess
+        && supported) {
+      RelaxedCaptureModeGuard capture_guard;
+      cudaMemPoolProps props{};
+      props.allocType = cudaMemAllocationTypePinned;
+      props.handleTypes = cudaMemHandleTypeNone;
+      props.location.type = cudaMemLocationTypeDevice;
+      props.location.id = dev;
+      cudaMemPool_t pool = nullptr;
+      if (cudaMemPoolCreate(&pool, &props) == cudaSuccess) {
+        uint64_t threshold = uint64_t(64) << 20;
+        (void)cudaMemPoolSetAttribute(
+            pool, cudaMemPoolAttrReleaseThreshold, &threshold);
+        pools[dev] = pool;
+      } else {
+        (void)cudaGetLastError();
+      }
+    } else {
+      (void)cudaGetLastError();
+    }
+    ready[dev].store(true, std::memory_order_release);
+    return pools[dev];
+  }
+};
+
+// Stream-ordered RAII scratch buffer (cold CUDA-Graph capture safe).
+// Uses caller-provided scratch when large enough, a private per-device pool
+// outside graph capture, and default cudaMallocAsync/cudaFreeAsync during
+// CUDA Graph capture (recording graph-private MemAlloc/MemFree nodes).
+struct StreamTempBuffer {
+  void* ptr = nullptr;
+  cudaStream_t stream = nullptr;
+  bool owned = false;
+  StreamTempBuffer(
+      size_t bytes,
+      cudaStream_t s,
+      void* external_ptr = nullptr,
+      size_t external_bytes = 0)
+      : stream(s) {
+    if (bytes == 0) return;
+    if (external_ptr && external_bytes >= bytes) {
+      ptr = external_ptr;
+      return;
+    }
+    bool const capturing = detail::is_stream_capturing(stream);
+    int dev = -1;
+    cudaMemPool_t pool = (!capturing && cudaGetDevice(&dev) == cudaSuccess)
+                             ? CudaTempMemPool::instance().get(dev)
+                             : nullptr;
+    if (pool) {
+      if (cudaMallocFromPoolAsync(&ptr, bytes, pool, stream) != cudaSuccess)
         throw std::bad_alloc();
     } else {
-      p = std::malloc(std::max<size_t>(bytes, 16));
-      if (!p) throw std::bad_alloc();
+      if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
+        throw std::bad_alloc();
     }
-    return p;
+    owned = true;
   }
-  void free(void* p, mgpu::memory_space_t space) override {
-    if (!p) return;
-    if (space == mgpu::memory_space_device)
-      cudaFreeAsync(p, s);
-    else
-      std::free(p);
+  ~StreamTempBuffer() {
+    if (owned && ptr) (void)cudaFreeAsync(ptr, stream);
   }
-  void synchronize() override { check_cuda(cudaStreamSynchronize(s)); }
-  cudaEvent_t event() override { return nullptr; }
-  void timer_begin() override {}
-  double timer_end() override { return 0.0; }
+  StreamTempBuffer(const StreamTempBuffer&) = delete;
+  StreamTempBuffer& operator=(const StreamTempBuffer&) = delete;
 };
+
+template <typename Int>
+struct SegmentEndIterator {
+  using iterator_category = std::random_access_iterator_tag;
+  using value_type = Int;
+  using difference_type = std::ptrdiff_t;
+  using pointer = const Int*;
+  using reference = Int;
+
+  const Int* starts;
+  int n_segs;
+  int count;
+  int offset = 0;
+
+  __host__ __device__ __forceinline__ Int operator[](difference_type i) const {
+    int const idx = offset + static_cast<int>(i);
+    return (idx + 1 < n_segs) ? starts[idx + 1] : static_cast<Int>(count);
+  }
+  __host__ __device__ __forceinline__ Int operator*() const {
+    return (*this)[0];
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator
+  operator+(difference_type n) const {
+    return {starts, n_segs, count, offset + static_cast<int>(n)};
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator& operator+=(
+      difference_type n) {
+    offset += static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator
+  operator-(difference_type n) const {
+    return {starts, n_segs, count, offset - static_cast<int>(n)};
+  }
+  __host__ __device__ __forceinline__ SegmentEndIterator& operator-=(
+      difference_type n) {
+    offset -= static_cast<int>(n);
+    return *this;
+  }
+  __host__ __device__ __forceinline__ difference_type
+  operator-(const SegmentEndIterator& other) const {
+    return static_cast<difference_type>(offset)
+           - static_cast<difference_type>(other.offset);
+  }
+};
+
+template <typename T>
+struct OptionalAcc {
+  T val;
+  bool has;
+};
+
+template <typename T>
+struct WrapOptionalIterator {
+  using iterator_category = std::random_access_iterator_tag;
+  using value_type = OptionalAcc<T>;
+  using difference_type = std::ptrdiff_t;
+  using pointer = const OptionalAcc<T>*;
+  using reference = OptionalAcc<T>;
+
+  const T* ptr;
+  __host__ __device__ __forceinline__ OptionalAcc<T> operator[](
+      difference_type i) const {
+    return {ptr[i], true};
+  }
+  __host__ __device__ __forceinline__ OptionalAcc<T> operator*() const {
+    return {*ptr, true};
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator
+  operator+(difference_type n) const {
+    return {ptr + n};
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator& operator+=(
+      difference_type n) {
+    ptr += n;
+    return *this;
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator
+  operator-(difference_type n) const {
+    return {ptr - n};
+  }
+  __host__ __device__ __forceinline__ WrapOptionalIterator& operator-=(
+      difference_type n) {
+    ptr -= n;
+    return *this;
+  }
+  __host__ __device__ __forceinline__ difference_type
+  operator-(const WrapOptionalIterator& other) const {
+    return ptr - other.ptr;
+  }
+};
+
+template <typename T, typename Op>
+struct OptionalAccOp {
+  Op op;
+  __host__ __device__ __forceinline__ OptionalAcc<T> operator()(
+      const OptionalAcc<T>& a, const OptionalAcc<T>& b) const {
+    if (!a.has) return b;
+    if (!b.has) return a;
+    return {op(a.val, b.val), true};
+  }
+};
+
+template <typename T, typename Op>
+__global__ void k_combine_exclusive_scan_total(
+    const T* __restrict__ last_dst,
+    const T* __restrict__ saved_last_src,
+    T* __restrict__ out_total,
+    int n,
+    Op op) {
+  *out_total = (n == 1) ? *saved_last_src : op(*last_dst, *saved_last_src);
+}
+
+template <typename T, typename Int, typename Comp>
+__global__ void k_segmented_sort_generic(
+    T* __restrict__ keys,
+    int n,
+    const Int* __restrict__ starts,
+    int n_segs,
+    Comp comp) {
+  int const seg = blockIdx.x * blockDim.x + threadIdx.x;
+  if (seg >= n_segs) return;
+  int const begin = static_cast<int>(starts[seg]);
+  int const end = (seg + 1 < n_segs) ? static_cast<int>(starts[seg + 1]) : n;
+  for (int i = begin + 1; i < end; ++i) {
+    T key = keys[i];
+    int j = i - 1;
+    while (j >= begin && comp(key, keys[j])) {
+      keys[j + 1] = keys[j];
+      --j;
+    }
+    keys[j + 1] = key;
+  }
+}
 }  // namespace detail
 
 template <>
@@ -508,8 +737,37 @@ struct KernelOps<Device::CUDA> {
           <<<n, Launch::sm_ptx::nt, 0, detail::tu_cuda_stream()>>>(f);
   }
   template <typename Launch, typename F>
+  static void foreach_warp_workgroup(ContextManager&, int n, F f) {
+    if (n < 0) throw std::invalid_argument("negative CUDA workgroup count");
+    if (n <= 0) return;
+    constexpr int nt = Launch::sm_ptx::nt;
+    static_assert(nt >= 32 && (nt % 32) == 0);
+    constexpr int warps = nt / 32;
+    if constexpr (warps == 1) {
+      detail::kernel_workgroups<Launch, detail::TuMathTag>
+          <<<n, nt, 0, detail::tu_cuda_stream()>>>(f);
+    } else {
+      int const ctas = (n + warps - 1) / warps;
+      detail::kernel_warp_workgroups<Launch, detail::TuMathTag>
+          <<<ctas, nt, 0, detail::tu_cuda_stream()>>>(n, f);
+    }
+  }
+  template <typename Launch, typename F>
+  static void foreach_pose_warp_workgroup(
+      ContextManager& ctx, int poses, int groups, F f) {
+    int n = score::common::checked_dispatch_product(
+        poses, groups, "CUDA workgroups");
+    foreach_warp_workgroup<Launch>(ctx, n, f);
+  }
+  template <typename Launch, typename F>
   static void foreach_independent_workgroup(ContextManager& ctx, int n, F f) {
     foreach_workgroup<Launch>(ctx, n, f);
+  }
+  // One independent workgroup per warp, packed into Launch-sized CTAs.
+  template <typename Launch, typename F>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& ctx, int n, F f) {
+    foreach_warp_workgroup<Launch>(ctx, n, f);
   }
   template <typename Launch, typename F>
   static void forall(ContextManager& ctx, int n, F f) {
@@ -525,7 +783,8 @@ struct KernelOps<Device::CUDA> {
       T* __restrict__ src,
       int n,
       score::common::WorkgroupLane<LaneD> = {}) {
-    mgpu::mem_to_shared<N, Width>(src, threadIdx.x, n, dst, false);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    for (int i = tid; i < n; i += N) dst[i] = src[i];
   }
   template <
       int N,
@@ -538,12 +797,14 @@ struct KernelOps<Device::CUDA> {
       const U* __restrict__ src,
       int n,
       score::common::WorkgroupLane<LaneD> = {}) {
-    for (int i = threadIdx.x; i < n; i += N) dst[i] = static_cast<T>(src[i]);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    for (int i = tid; i < n; i += N) dst[i] = static_cast<T>(src[i]);
   }
   template <int N, typename F, Device LaneD = Device::CUDA>
   __device__ static void for_each_in_workgroup(
       F f, score::common::WorkgroupLane<LaneD> = {}) {
-    f(threadIdx.x);
+    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+    f(tid);
   }
   template <
       int N,
@@ -553,11 +814,34 @@ struct KernelOps<Device::CUDA> {
       Device LaneD = Device::CUDA>
   __device__ static T reduce_in_workgroup(
       T v, Shared& s, Op op, score::common::WorkgroupLane<LaneD> = {}) {
-    return mgpu::cta_reduce_t<N, T>().reduce(threadIdx.x, v, s.reduce, N, op);
+    if constexpr (N == 32 && std::is_arithmetic_v<T>) {
+#pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        v = op(v, __shfl_down_sync(0xffffffffu, v, offset));
+      }
+      return __shfl_sync(0xffffffffu, v, 0);
+    } else {
+      T const agg = cub::BlockReduce<T, N>(s.reduce.temp).Reduce(v, op);
+      if constexpr (N == 32) {
+        return __shfl_sync(0xffffffffu, agg, 0);
+      } else {
+        if (threadIdx.x == 0) s.reduce.broadcast = agg;
+        __syncthreads();
+        T const out = s.reduce.broadcast;
+        __syncthreads();
+        return out;
+      }
+    }
   }
   template <Device LaneD = Device::CUDA>
   __device__ static void synchronize_workgroup(
-      score::common::WorkgroupLane<LaneD> = {}) {
+      score::common::WorkgroupLane<LaneD> lane = {}) {
+    if constexpr (LaneD == Device::CUDA) {
+      if (lane.warp_scoped) {
+        __syncwarp();
+        return;
+      }
+    }
     __syncthreads();
   }
   template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
@@ -576,6 +860,8 @@ struct KernelOps<Device::CUDA> {
   }
 
   struct ScalarD2HScratch {
+    static constexpr size_t kSlotBytes = 32;
+    static constexpr size_t kBytes = 64;
     void* dev_buf[detail::kMaxDevices] = {};
     void* host_buf = nullptr;
     ~ScalarD2HScratch() {
@@ -594,41 +880,32 @@ struct KernelOps<Device::CUDA> {
       }
     }
     template <typename T>
-    T* device_slot() {
+    T* device_slot(int idx = 0) {
+      static_assert(sizeof(T) <= kSlotBytes);
       int dev = 0;
       if (cudaGetDevice(&dev) != cudaSuccess || dev < 0
           || dev >= detail::kMaxDevices)
         throw std::runtime_error("Invalid CUDA device for scalar staging");
       if (!dev_buf[dev]) {
-        if (cudaMalloc(&dev_buf[dev], 16) != cudaSuccess)
+        detail::RelaxedCaptureModeGuard capture_guard;
+        if (cudaMalloc(&dev_buf[dev], kBytes) != cudaSuccess)
           throw std::bad_alloc();
       }
-      return static_cast<T*>(dev_buf[dev]);
+      return reinterpret_cast<T*>(
+          static_cast<unsigned char*>(dev_buf[dev]) + idx * kSlotBytes);
     }
     template <typename T>
-    T* host_slot() {
+    T* host_slot(int idx = 0) {
+      static_assert(sizeof(T) <= kSlotBytes);
       if (!host_buf) {
-        if (cudaMallocHost(&host_buf, 16) != cudaSuccess)
+        detail::RelaxedCaptureModeGuard capture_guard;
+        if (cudaMallocHost(&host_buf, kBytes) != cudaSuccess)
           throw std::bad_alloc();
       }
-      return static_cast<T*>(host_buf);
+      return reinterpret_cast<T*>(
+          static_cast<unsigned char*>(host_buf) + idx * kSlotBytes);
     }
   };
-  // Only eager operations returning a host scalar need this synchronization.
-  template <typename T, typename Run>
-  static T scalar_result(int n, Run run) {
-    static_assert(sizeof(T) <= 16);
-    if (n <= 0) return T{};
-    detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
-    auto& scratch = scalar_scratch();
-    T* device = scratch.template device_slot<T>();
-    T* host = scratch.template host_slot<T>();
-    run(ctx, device);
-    detail::check_cuda(cudaMemcpyAsync(
-        host, device, sizeof(T), cudaMemcpyDeviceToHost, ctx.stream()));
-    ctx.synchronize();
-    return *host;
-  }
 
   static ScalarD2HScratch& scalar_scratch() {
     thread_local ScalarD2HScratch s;
@@ -636,44 +913,140 @@ struct KernelOps<Device::CUDA> {
   }
 
   template <tmol::portable::scan_type Scan, typename T, typename Op>
+  static void scan_on_stream(
+      cudaStream_t stream, const T* src, T* dst, int n, Op op) {
+    if (n <= 0) return;
+    size_t temp_bytes = 0;
+    auto dispatch = [&](void* temp) {
+      if constexpr (Scan == tmol::portable::scan_type::inclusive) {
+        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
+          detail::check_cuda(
+              cub::DeviceScan::InclusiveSum(
+                  temp, temp_bytes, src, dst, n, stream));
+        } else {
+          detail::check_cuda(
+              cub::DeviceScan::InclusiveScan(
+                  temp, temp_bytes, src, dst, op, n, stream));
+        }
+      } else {
+        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
+          detail::check_cuda(
+              cub::DeviceScan::ExclusiveSum(
+                  temp, temp_bytes, src, dst, n, stream));
+        } else {
+          detail::check_cuda(
+              cub::DeviceScan::ExclusiveScan(
+                  temp, temp_bytes, src, dst, op, T{}, n, stream));
+        }
+      }
+    };
+    dispatch(nullptr);
+    detail::StreamTempBuffer tmp(temp_bytes, stream);
+    dispatch(tmp.ptr);
+  }
+
+  template <tmol::portable::scan_type Scan, typename T, typename Op>
   static T scan_and_return_total(
       ContextManager&, const T* src, T* dst, int n, Op op) {
-    return scalar_result<T>(n, [&](auto& ctx, T* total) {
-      constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
-                                ? mgpu::scan_type_inc
-                                : mgpu::scan_type_exc;
-      mgpu::scan<kind>(src, n, dst, op, total, ctx);
-    });
+    static_assert(sizeof(T) <= 16);
+    if (n <= 0) return T{};
+    cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::scan_and_return_total");
+    auto& scratch = scalar_scratch();
+    if constexpr (Scan == tmol::portable::scan_type::inclusive) {
+      scan_on_stream<Scan>(stream, src, dst, n, op);
+      T* host = scratch.template host_slot<T>(0);
+      detail::check_cuda(cudaMemcpyAsync(
+          host, dst + (n - 1), sizeof(T), cudaMemcpyDeviceToHost, stream));
+      detail::check_cuda(cudaStreamSynchronize(stream));
+      return *host;
+    } else {
+      T* dev_total = scratch.template device_slot<T>(0);
+      T* dev_saved_src = scratch.template device_slot<T>(1);
+      T* host_total = scratch.template host_slot<T>(0);
+      detail::check_cuda(cudaMemcpyAsync(
+          dev_saved_src,
+          src + (n - 1),
+          sizeof(T),
+          cudaMemcpyDeviceToDevice,
+          stream));
+      scan_on_stream<Scan>(stream, src, dst, n, op);
+      detail::k_combine_exclusive_scan_total<T, Op>
+          <<<1, 1, 0, stream>>>(dst + (n - 1), dev_saved_src, dev_total, n, op);
+      detail::check_cuda(cudaMemcpyAsync(
+          host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, stream));
+      detail::check_cuda(cudaStreamSynchronize(stream));
+      return *host_total;
+    }
   }
 
   template <typename T, typename Op>
   static T reduce(ContextManager&, const T* src, int n, Op op) {
-    return scalar_result<T>(
-        n, [&](auto& ctx, T* total) { mgpu::reduce(src, n, total, op, ctx); });
+    static_assert(sizeof(T) <= 16);
+    if (n <= 0) return T{};
+    cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::reduce");
+    auto& scratch = scalar_scratch();
+    size_t temp_bytes = 0;
+    if constexpr (
+        std::is_same_v<Op, tmol::portable::plus_t<T>>
+        || std::is_same_v<Op, tmol::portable::maximum_t<T>>
+        || std::is_same_v<Op, tmol::portable::minimum_t<T>>) {
+      T* device = scratch.template device_slot<T>();
+      T* host = scratch.template host_slot<T>(0);
+      auto dispatch = [&](void* temp) {
+        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
+          detail::check_cuda(
+              cub::DeviceReduce::Sum(temp, temp_bytes, src, device, n, stream));
+        } else if constexpr (std::is_same_v<Op, tmol::portable::maximum_t<T>>) {
+          detail::check_cuda(
+              cub::DeviceReduce::Max(temp, temp_bytes, src, device, n, stream));
+        } else {
+          detail::check_cuda(
+              cub::DeviceReduce::Min(temp, temp_bytes, src, device, n, stream));
+        }
+      };
+      dispatch(nullptr);
+      detail::StreamTempBuffer tmp(temp_bytes, stream);
+      dispatch(tmp.ptr);
+      detail::check_cuda(cudaMemcpyAsync(
+          host, device, sizeof(T), cudaMemcpyDeviceToHost, stream));
+      detail::check_cuda(cudaStreamSynchronize(stream));
+      return *host;
+    } else {
+      using Acc = detail::OptionalAcc<T>;
+      detail::WrapOptionalIterator<T> it{src};
+      Acc* device = scratch.template device_slot<Acc>();
+      Acc* host = reinterpret_cast<Acc*>(scratch.template host_slot<char>(0));
+      detail::OptionalAccOp<T, Op> acc_op{op};
+      Acc init{T{}, false};
+      detail::check_cuda(
+          cub::DeviceReduce::Reduce(
+              nullptr, temp_bytes, it, device, n, acc_op, init, stream));
+      detail::StreamTempBuffer tmp(temp_bytes, stream);
+      detail::check_cuda(
+          cub::DeviceReduce::Reduce(
+              tmp.ptr, temp_bytes, it, device, n, acc_op, init, stream));
+      detail::check_cuda(cudaMemcpyAsync(
+          host, device, sizeof(Acc), cudaMemcpyDeviceToHost, stream));
+      detail::check_cuda(cudaStreamSynchronize(stream));
+      return host->val;
+    }
   }
 
-  static int load_balance_spacing() {
-    detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
-    return mgpu::default_load_balance_launch_t::nv(ctx);
-  }
+  static int load_balance_spacing() { return 1; }
 
   template <typename Offset, typename Int>
   static void load_balance_into(
       ContextManager&, int total, const Offset* offsets, int gens, Int* out) {
     if (total <= 0) return;
-    detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
-    score::common::load_balancing_search_into_cuda(
-        total, offsets, gens, out, mctx);
+    score::common::load_balancing_search_into_cuda_stream(
+        total, offsets, gens, out, detail::tu_cuda_stream());
   }
 
   template <tmol::portable::scan_type Scan, typename T, typename Op>
   static void scan(ContextManager&, const T* src, T* dst, int n, Op op) {
-    if (n <= 0) return;
-    detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
-    constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
-                              ? mgpu::scan_type_inc
-                              : mgpu::scan_type_exc;
-    mgpu::scan<kind>(src, n, dst, op, mgpu::discard_iterator_t<T>(), mctx);
+    scan_on_stream<Scan>(detail::tu_cuda_stream(), src, dst, n, op);
   }
 
   template <tmol::portable::scan_type Scan, typename T, typename I, typename Op>
@@ -687,9 +1060,16 @@ struct KernelOps<Device::CUDA> {
       Op op,
       T id,
       score::common::SegmentedScanWorkspace<T, Device::CUDA> ws) {
-    detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
     score::common::segmented_scan_into_cuda<Scan>(
-        mctx, src, starts, dst, count, segments, op, id, ws);
+        detail::tu_cuda_stream(),
+        src,
+        starts,
+        dst,
+        count,
+        segments,
+        op,
+        id,
+        ws);
   }
   template <typename Int, typename F>
   static void foreach_combination_triple(
@@ -709,13 +1089,45 @@ struct KernelOps<Device::CUDA> {
   template <typename T, typename Int, typename Comp>
   static void segmented_sort(
       ContextManager&, T* keys, int n, Int* starts, int n_segs, Comp comp) {
-    if (n <= 1) return;
-    detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
-    mgpu::segmented_sort(keys, n, starts, n_segs, comp, mctx);
+    if (n <= 1 || n_segs <= 0) return;
+    cudaStream_t stream = detail::tu_cuda_stream();
+    if constexpr (
+        std::is_arithmetic_v<T>
+        && std::is_same_v<Comp, tmol::portable::less_t<T>>) {
+      detail::SegmentEndIterator<Int> end_it{starts, n_segs, n, 0};
+      size_t const alt_bytes = (size_t(n) * sizeof(T) + 255) & ~size_t(255);
+      size_t temp_bytes = 0;
+      cub::DoubleBuffer<T> d_keys(keys, nullptr);
+      detail::check_cuda(
+          cub::DeviceSegmentedSort::SortKeys(
+              nullptr, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
+      detail::StreamTempBuffer buf(alt_bytes + temp_bytes, stream);
+      T* alt = static_cast<T*>(buf.ptr);
+      void* temp = static_cast<unsigned char*>(buf.ptr) + alt_bytes;
+      d_keys = cub::DoubleBuffer<T>(keys, alt);
+      detail::check_cuda(
+          cub::DeviceSegmentedSort::SortKeys(
+              temp, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
+      if (d_keys.Current() != keys) {
+        detail::check_cuda(cudaMemcpyAsync(
+            keys,
+            d_keys.Current(),
+            size_t(n) * sizeof(T),
+            cudaMemcpyDeviceToDevice,
+            stream));
+      }
+    } else {
+      constexpr int kThreads = 128;
+      int const blocks = (n_segs + kThreads - 1) / kThreads;
+      detail::k_segmented_sort_generic<T, Int, Comp>
+          <<<blocks, kThreads, 0, stream>>>(keys, n, starts, n_segs, comp);
+    }
   }
 
   static void synchronize_device() {
-    detail::check_cuda(cudaStreamSynchronize(detail::tu_cuda_stream()));
+    cudaStream_t stream = detail::tu_cuda_stream();
+    detail::require_not_capturing(stream, "KernelOps::synchronize_device");
+    detail::check_cuda(cudaStreamSynchronize(stream));
   }
 };
 #endif

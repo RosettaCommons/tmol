@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.24...3.31)
 
 set(TMOL_OPS_CUDA "" CACHE STRING "Build an optional CUDA ops package: 12 or 13")
 option(TMOL_ENABLE_CUDA "Build CUDA extensions (Metal is TMOL_ENABLE_MPS)" OFF)
+option(TMOL_USE_COMPILER_CACHE "Use sccache or ccache as compiler launcher when available" OFF)
+option(TMOL_CUDA_LINEINFO "Emit CUDA lineinfo (-lineinfo) for profiler attribution" OFF)
+option(TMOL_CUDA_PTXAS_VERBOSE "Print ptxas register and spill statistics (-Xptxas=-v)" OFF)
 set(_TMOL_NATIVE_PACKAGE tmol)
 if(TMOL_OPS_CUDA)
   if(NOT TMOL_OPS_CUDA MATCHES "^(12|13)$")
@@ -9,6 +12,19 @@ if(TMOL_OPS_CUDA)
   endif()
   set(TMOL_ENABLE_CUDA ON)
   set(_TMOL_NATIVE_PACKAGE "tmol_ops_cu${TMOL_OPS_CUDA}")
+endif()
+
+if(TMOL_USE_COMPILER_CACHE)
+  find_program(_TMOL_COMPILER_CACHE NAMES sccache ccache)
+  if(_TMOL_COMPILER_CACHE)
+    if(NOT CMAKE_CXX_COMPILER_LAUNCHER)
+      set(CMAKE_CXX_COMPILER_LAUNCHER "${_TMOL_COMPILER_CACHE}" CACHE STRING "CXX compiler launcher")
+    endif()
+    if(TMOL_ENABLE_CUDA AND NOT CMAKE_CUDA_COMPILER_LAUNCHER)
+      set(CMAKE_CUDA_COMPILER_LAUNCHER "${_TMOL_COMPILER_CACHE}" CACHE STRING "CUDA compiler launcher")
+    endif()
+    message(STATUS "tmol: using compiler cache ${_TMOL_COMPILER_CACHE}")
+  endif()
 endif()
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -217,6 +233,21 @@ find_package(pybind11 CONFIG REQUIRED)
 
 if(TMOL_HAS_CUDA)
   set(TMOL_NVCC_THREADS "4" CACHE STRING "Threads per nvcc invocation")
+  set(_TMOL_CUDA_COMPRESS_FLAGS "")
+  if(NOT CMAKE_CUDA_FLAGS MATCHES "compress")
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.8")
+      set(_TMOL_CUDA_COMPRESS_FLAGS "--compress-mode=size")
+    else()
+      set(_TMOL_CUDA_COMPRESS_FLAGS "-Xfatbin=-compress-all")
+    endif()
+  endif()
+  set(_TMOL_CUDA_DIAG_FLAGS "")
+  if(TMOL_CUDA_LINEINFO)
+    list(APPEND _TMOL_CUDA_DIAG_FLAGS "-lineinfo")
+  endif()
+  if(TMOL_CUDA_PTXAS_VERBOSE)
+    list(APPEND _TMOL_CUDA_DIAG_FLAGS "-Xptxas=-v")
+  endif()
 endif()
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -235,6 +266,8 @@ if(TMOL_HAS_CUDA)
   find_package(CUDAToolkit QUIET)
   if(CUDAToolkit_FOUND)
     list(APPEND TMOL_INCLUDE_DIRS "${CUDAToolkit_INCLUDE_DIRS}")
+  elseif(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES)
+    list(APPEND TMOL_INCLUDE_DIRS ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
   endif()
   execute_process(
     COMMAND ${Python_EXECUTABLE} -c
@@ -257,9 +290,18 @@ endif()
 # when an extension does not use them.  Keep those libraries out of DT_NEEDED
 # so wheels remain loadable with PyTorch distributions that do not ship every
 # optional CUDA component (notably the monolithic aarch64 wheels).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_TMOL_EXPORT_VERSION_SCRIPT "${CMAKE_BINARY_DIR}/tmol_exports.map")
+  file(WRITE "${_TMOL_EXPORT_VERSION_SCRIPT}"
+    "{\n  global:\n    PyInit_*;\n  local:\n    *;\n};\n")
+endif()
+
 function(tmol_set_portable_link_flags TARGET)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(${TARGET} PRIVATE "-Wl,--as-needed")
+    target_link_options(${TARGET} PRIVATE
+      "-Wl,--as-needed"
+      "-Wl,--version-script=${_TMOL_EXPORT_VERSION_SCRIPT}"
+    )
     # Resolve the C++ runtime before Torch's incidental template exports.
     # Otherwise an extension can silently depend on its build Torch's STL.
     if("stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
@@ -305,6 +347,8 @@ function(tmol_set_cuda_flags TARGET)
       --expt-relaxed-constexpr
       -DWITH_NVTX -DWITH_CUDA -DUSE_CUDA
       --threads=${TMOL_NVCC_THREADS}
+      ${_TMOL_CUDA_COMPRESS_FLAGS}
+      ${_TMOL_CUDA_DIAG_FLAGS}
     >
   )
   target_include_directories(${TARGET} PRIVATE ${TMOL_INCLUDE_DIRS})
@@ -354,6 +398,11 @@ endfunction()
 set(_C_SOURCES
   tmol/native.cpp
   tmol/backends/torch/torch_bridge.cpp
+  tmol/backends/torch/torch_bridge_cpu_exact_score.cpp
+  tmol/backends/torch/torch_bridge_cpu_exact_kin.cpp
+  tmol/backends/torch/torch_bridge_cpu_nb_pair.cpp
+  tmol/backends/torch/torch_bridge_cpu_nb_fused.cpp
+  tmol/backends/torch/torch_bridge_plan.cpp
   # dock
   tmol/dock/lbfgs_compiled.ops.cpp
   tmol/backends/cpu/dock/lbfgs_compiled.cpu.cpp
@@ -363,9 +412,28 @@ set(_C_SOURCES
 )
 
 if(TMOL_HAS_CUDA)
+  set(_C_CUDA_NONBONDED_SOURCES
+    tmol/backends/torch/torch_bridge_nb_pair_pose_fwd.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_hbond_pose_fwd.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_pair_pose_bwd.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_pair_rot.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_ljlk_pose.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_ljlk_rot_plan.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_lk_ball_pose.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_lk_ball_rot.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_lk_ball_plan.cuda.cu
+    tmol/backends/torch/torch_bridge_nb_hbond_plan.cuda.cu
+  )
   list(APPEND _C_SOURCES
-    tmol/backends/torch/torch_bridge_exact.cuda.cu
-    tmol/backends/torch/torch_bridge_nonbonded.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_pose_fwd.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_pose_bwd.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_na_constraint.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_rot_fwd.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_rot_bwd.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_kin.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_pack.cuda.cu
+    tmol/backends/torch/torch_bridge_exact_plan.cuda.cu
+    ${_C_CUDA_NONBONDED_SOURCES}
     tmol/backends/cuda/score/common/whole_pose_scoring.cuda.cu
     tmol/backends/cuda/dock/lbfgs_compiled.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/gridscore.cuda.cu
@@ -374,7 +442,7 @@ if(TMOL_HAS_CUDA)
   # materially improves their throughput. Keep every other term exact:
   # torsion-heavy gradients are substantially more sensitive to approximation.
   set_source_files_properties(
-    tmol/backends/torch/torch_bridge_nonbonded.cuda.cu
+    ${_C_CUDA_NONBONDED_SOURCES}
     PROPERTIES COMPILE_OPTIONS "--use_fast_math"
   )
 endif()

@@ -36,6 +36,8 @@ if command -v ccache >/dev/null; then
   )
 fi
 extras="${TMOL_INSTALL_EXTRAS:-dev}"
-MAX_JOBS="${MAX_JOBS:-4}" uv pip install --find-links "${core_dist}" \
+build_jobs="${MAX_JOBS:-4}"
+CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-${build_jobs}}" \
+  MAX_JOBS="${build_jobs}" uv pip install --find-links "${core_dist}" \
   --no-build-isolation-package tmol -e ".[${extras}]" \
   "${cmake_args[@]}"

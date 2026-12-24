@@ -66,3 +66,24 @@ def test_nonfinite_rms_matches_sequential_eligibility(threshold):
     )
     assert selected.tolist() == [0, 2]
     assert count.item() == 2
+
+
+def test_select_diverse_low_energy_cuda_zero_sync():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    device = torch.device("cuda")
+    torch.manual_seed(7)
+    coords = 2.0 * torch.randn((256, 30, 3), dtype=torch.float32, device=device)
+    energies = torch.randn(256, dtype=torch.float32, device=device)
+    select_diverse_low_energy(energies, coords, npool=128, rmsdthreshold=2.0)
+    torch.cuda.synchronize()
+    try:
+        torch.cuda.set_sync_debug_mode("error")
+        selected, n_diverse = select_diverse_low_energy(
+            energies, coords, npool=128, rmsdthreshold=2.0
+        )
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+    expected, expected_diverse = _sequential_selection(energies, coords, 128, 2.0)
+    assert int(n_diverse) == expected_diverse
+    torch.testing.assert_close(selected, expected, rtol=0.0, atol=0.0)

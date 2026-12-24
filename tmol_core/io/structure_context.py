@@ -7,6 +7,7 @@ retain the mature host policy here.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 import warnings
@@ -743,6 +744,11 @@ def pose_build_result(pose, details, *, context, return_missing):
     return pose
 
 
+_PRE_PROTONATED_INPUT: ContextVar[tuple[object, object, float] | None] = ContextVar(
+    "tmol_pre_protonated_input", default=None
+)
+
+
 def prepare_pose_input(
     structure,
     context,
@@ -757,6 +763,8 @@ def prepare_pose_input(
     **options,
 ):
     """Use the same protonation states for ligand typing and pose construction."""
+    pre_protonated = False
+    base_chemdb = None
     if context is not None:
         if param_db is not None or options.get("ligand_params_files"):
             raise ValueError(
@@ -768,24 +776,36 @@ def prepare_pose_input(
                 "context= already contains prepared ligands; do not also pass prepare_ligands=True."
             )
     else:
+        token = None
         if prepare_ligands and atom37_coords is None:
             # Keep residue-specific hydrogen assignments. Once a ligand has been
             # registered, the second pass defers to its prepared chemistry.
+            base_chemdb = (param_db or default_database()).chemical
             structure = _with_input_hydrogens(
                 structure,
                 ligand_ph,
                 None,
-                (param_db or default_database()).chemical,
+                base_chemdb,
                 find_metal_coordination,
             )
-        context = build_context(
-            structure,
-            param_db=param_db,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            **options,
-        )
-    if atom37_coords is None:
+            pre_protonated = True
+            token = _PRE_PROTONATED_INPUT.set(
+                (structure, base_chemdb, float(ligand_ph))
+            )
+        try:
+            context = build_context(
+                structure,
+                param_db=param_db,
+                prepare_ligands=prepare_ligands,
+                ligand_ph=ligand_ph,
+                **options,
+            )
+        finally:
+            if token is not None:
+                _PRE_PROTONATED_INPUT.reset(token)
+    if atom37_coords is None and not (
+        pre_protonated and context.parameter_database.chemical is base_chemdb
+    ):
         structure = _with_input_hydrogens(
             structure,
             ligand_ph,
@@ -841,13 +861,20 @@ def prepare_structure_context(
             strict_atom_types=strict_atom_types,
         )
     chemical = (db or default_database()).chemical
+    pre = _PRE_PROTONATED_INPUT.get()
+    already_protonated = (
+        pre is not None
+        and pre[0] is structure
+        and pre[1] is chemical
+        and pre[2] == float(ligand_ph)
+    )
     structure = _normalize_input_identifiers(
         structure, {alias.name3: alias.read_as for alias in chemical.name3_aliases}
     )
     structure = _with_input_chemistry_normalized(
         structure, _metal_atom_names(chemdb=chemical)
     )
-    if prepare_ligands:
+    if prepare_ligands and not (already_protonated and structure is pre[0]):
         structure = _with_input_hydrogens(structure, ligand_ph, None, chemical, True)
     structure, coordinating_atoms = _without_metal_coordination_bonds(structure)
     if not prepare_ligands:

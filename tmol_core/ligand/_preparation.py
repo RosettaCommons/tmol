@@ -9,6 +9,9 @@ from tmol_core.chemical.default import default_patched_chemical_database
 import hashlib
 import itertools
 import logging
+import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Optional
@@ -1006,6 +1009,112 @@ def _missing_cif_heavy_atom_names(
     return cif_heavy_names - restype_heavy
 
 
+_LIGAND_PREP_CACHE_MAXSIZE = 128
+_LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
+_LIGAND_PREP_CACHE_LOCK = threading.RLock()
+_LAST_SEEDED_COORD_GEN = 0
+_DEFAULT_PREPARE_SINGLE_LIGAND = prepare_single_ligand
+_DEFAULT_NONSTANDARD_FROM_SMILES = nonstandard_residue_info_from_smiles_via_mol2
+
+
+def _ligand_prep_cache_key(
+    smiles: str,
+    ligand_info: NonStandardResidueInfo,
+    *,
+    ph: float,
+    protonate: bool,
+    seed: int,
+    geometry: str,
+    assign_ring_chis: bool,
+    generate_heavy_chi_samples: bool,
+    input_hydrogen_names: bool,
+    execution,
+) -> tuple:
+    array = ligand_info.atom_array
+    coords_key = (
+        (array.coord.dtype.str, array.coord.shape, array.coord.tobytes())
+        if geometry == "keep"
+        else None
+    )
+    bonds_key = None if array.bonds is None else array.bonds.as_array().tobytes()
+    template = getattr(array, "_custom_ccd_registry", {}).get(ligand_info.res_name)
+    frame_excluded: tuple[str, ...] = ()
+    if (
+        template is not None
+        and "is_leaving_atom" in template.get_annotation_categories()
+    ):
+        frame_excluded = tuple(
+            sorted(str(name) for name in template.atom_name[template.is_leaving_atom])
+        )
+    return (
+        smiles,
+        ligand_info.res_name,
+        ligand_info.atom_names,
+        ligand_info.elements,
+        float(ph),
+        bool(protonate),
+        int(seed),
+        geometry,
+        coords_key,
+        bonds_key,
+        frame_excluded,
+        bool(assign_ring_chis),
+        bool(generate_heavy_chi_samples),
+        bool(input_hydrogen_names),
+        execution,
+    )
+
+
+def _ligand_prep_cache_allowed() -> bool:
+    global _LAST_SEEDED_COORD_GEN
+    if (
+        prepare_single_ligand is not _DEFAULT_PREPARE_SINGLE_LIGAND
+        or nonstandard_residue_info_from_smiles_via_mol2
+        is not _DEFAULT_NONSTANDARD_FROM_SMILES
+    ):
+        return False
+    rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
+    if rdkit_backend is not None:
+        for attr_name, expected_mod in (
+            ("_generate_coordinates", "tmol_core.ligand._rdkit_backend"),
+            ("_embed_ligand", "tmol_core.ligand._conformer_generation"),
+            ("_forcefield_minimize", "tmol_core.ligand._rdkit_backend"),
+            ("_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("_mmff94_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("mmff94_charges", "tmol_core.ligand._rdkit_backend"),
+            ("_eem_partial_charges", "tmol_core.ligand._rdkit_backend"),
+            ("smiles_to_charged_mol2", "tmol_core.ligand._rdkit_backend"),
+            ("_seeded_coordinates", "tmol_core.ligand._rdkit_backend"),
+        ):
+            fn = getattr(rdkit_backend, attr_name, None)
+            if (
+                getattr(fn, "__module__", None) != expected_mod
+                or getattr(fn, "__qualname__", None) != attr_name
+            ):
+                return False
+        gen = getattr(rdkit_backend, "_SEEDED_COORDINATES_GENERATION", 0)
+        if gen != _LAST_SEEDED_COORD_GEN:
+            with _LIGAND_PREP_CACHE_LOCK:
+                if gen != _LAST_SEEDED_COORD_GEN:
+                    _LIGAND_PREP_CACHE.clear()
+                    _LAST_SEEDED_COORD_GEN = gen
+    conformer_gen = sys.modules.get("tmol_core.ligand._conformer_generation")
+    if conformer_gen is not None:
+        embed_fn = getattr(conformer_gen, "_embed_ligand", None)
+        if (
+            getattr(embed_fn, "__module__", None)
+            != "tmol_core.ligand._conformer_generation"
+            or getattr(embed_fn, "__qualname__", None) != "_embed_ligand"
+        ):
+            return False
+    return True
+
+
+def _clear_ligand_prep_cache() -> None:
+    with _LIGAND_PREP_CACHE_LOCK:
+        _LIGAND_PREP_CACHE.clear()
+
+
 def _prepare_ligand_via_smiles(
     ligand_info: NonStandardResidueInfo,
     *,
@@ -1059,6 +1168,35 @@ def _prepare_ligand_via_smiles(
         keep_hydrogens=not protonate and not ligand_info.covalently_linked,
     )
 
+    cache_key: tuple | None = None
+    allow_cache = seed is not None and _ligand_prep_cache_allowed()
+    if seed is not None:
+        from tmol_core.ligand.execution import current_conformer_execution
+
+        execution = (
+            current_conformer_execution()
+            if conformer_execution is None
+            else conformer_execution
+        )
+        cache_key = _ligand_prep_cache_key(
+            smiles,
+            ligand_info,
+            ph=ph,
+            protonate=protonate,
+            seed=seed,
+            geometry=geometry,
+            assign_ring_chis=assign_ring_chis,
+            generate_heavy_chi_samples=generate_heavy_chi_samples,
+            input_hydrogen_names=input_hydrogen_names,
+            execution=execution,
+        )
+        if allow_cache:
+            with _LIGAND_PREP_CACHE_LOCK:
+                cached = _LIGAND_PREP_CACHE.get(cache_key)
+                if cached is not None:
+                    _LIGAND_PREP_CACHE.move_to_end(cache_key)
+                    return cached
+
     try:
         smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
             smiles,
@@ -1090,6 +1228,12 @@ def _prepare_ligand_via_smiles(
             "source heavy-atom names: "
             f"{', '.join(missing_heavy_names)}"
         )
+    if cache_key is not None and _ligand_prep_cache_allowed():
+        with _LIGAND_PREP_CACHE_LOCK:
+            _LIGAND_PREP_CACHE[cache_key] = prep
+            _LIGAND_PREP_CACHE.move_to_end(cache_key)
+            while len(_LIGAND_PREP_CACHE) > _LIGAND_PREP_CACHE_MAXSIZE:
+                _LIGAND_PREP_CACHE.popitem(last=False)
     return prep
 
 

@@ -2,10 +2,12 @@ import torch
 import pytest
 import attrs
 
+from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol.optimization._minimizers import (
     CartesianMinimizer,
     _build_kinforest_network,
     KinematicMinimizer,
+    _ReusableLBFGSFactory,
     _run_min,
 )
 from tmol import (
@@ -154,3 +156,112 @@ def test_kinematic_minimizer_reuses_compatible_network(
     assert minimizer.optimizer is optimizer
     assert minimizer.last_optimizer_reused
     torch.testing.assert_close(second.coords, first.coords, atol=1e-4, rtol=1e-4)
+
+
+class _SegmentedRosenbrock(torch.nn.Module):
+    """Three independent 2-D Rosenbrock segments with per-segment energies."""
+
+    def __init__(self, device, segment_ids=None):
+        super().__init__()
+        start = torch.tensor([-1.2, 1.0, 0.5, -0.4, 2.0, 2.5], dtype=torch.float64)
+        self.x = torch.nn.Parameter(start.to(device))
+        self.segment_ids = (
+            torch.arange(3, device=device).repeat_interleave(2)
+            if segment_ids is None
+            else segment_ids
+        )
+
+    def forward(self):
+        a, b = self.x[0::2], self.x[1::2]
+        return (1 - a) ** 2 + 100 * (b - a * a) ** 2
+
+    def pose_stack_from_dofs(self):
+        return self.x.detach().clone()
+
+
+_BASE = {"max_iter": 20, "history_size": 3, "rtol": 0.0, "atol": 0.0, "gradtol": 0.0}
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        pytest.param([{"max_iter": 12}, {"max_iter": 30}], id="max_iter"),
+        pytest.param([{"lr": 0.5}, {"lr": 1.0}], id="lr"),
+        pytest.param(
+            [{"rtol": 1e-3, "atol": 1e-2}, {"gradtol": 1e-1, "patience": 1}],
+            id="tolerances",
+        ),
+        pytest.param(
+            [{"history_size": 5}, {"history_size": 200, "max_iter": 4}],
+            id="history_capacity",
+        ),
+        pytest.param(
+            [{"minstep": 1e-3, "fixed_iterations": True}, {}], id="minstep_fixed"
+        ),
+        pytest.param([{"value_only_line_search": True}, {}], id="value_only"),
+    ],
+)
+def test_reused_lbfgs_matches_fresh_after_scalar_changes(stages, torch_device):
+    """Changing scalar options reuses the optimizer and keeps fresh trajectories."""
+    factory = _ReusableLBFGSFactory()
+    reused = _SegmentedRosenbrock(torch_device)
+    start = reused.x.detach().clone()
+    for stage, change in enumerate([{}, *stages, {}]):
+        kwargs = {**_BASE, **change}
+        with torch.no_grad():
+            reused.x.copy_(start)
+        actual = _run_min(reused, optimizer_cls=factory, optimizer_kwargs=kwargs)
+        assert factory.last_reused == (stage > 0)
+        fresh, fresh_factory = (
+            _SegmentedRosenbrock(torch_device),
+            _ReusableLBFGSFactory(),
+        )
+        expected = _run_min(fresh, optimizer_cls=fresh_factory, optimizer_kwargs=kwargs)
+        torch.testing.assert_close(actual, expected, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(reused.x.grad, fresh.x.grad, rtol=0.0, atol=0.0)
+        actual_state = factory.optimizer.state[reused.x]
+        expected_state = fresh_factory.optimizer.state[fresh.x]
+        for name in ("n_iter", "func_evals", "history_count", "history_start"):
+            assert actual_state[name] == expected_state[name], name
+        assert (
+            actual_state["old_dirs_mat"].shape == expected_state["old_dirs_mat"].shape
+        )
+
+
+@pytest.mark.parametrize(
+    "change, reused",
+    [
+        ({"n_segments": 3}, False),
+        ({"segment_ids": "new"}, False),
+        ({"patience": 3}, True),
+    ],
+)
+def test_reused_lbfgs_rebuilds_for_segment_layout(change, reused, torch_device):
+    factory = _ReusableLBFGSFactory()
+    network = _SegmentedRosenbrock(torch_device)
+    _run_min(network, optimizer_cls=factory, optimizer_kwargs=_BASE)
+    first = factory.optimizer
+    change = dict(change)
+    if change.pop("segment_ids", None) == "new":
+        network.segment_ids = network.segment_ids.clone()
+    if "n_segments" in change:
+        network.n_segments = change.pop("n_segments")
+    _run_min(network, optimizer_cls=factory, optimizer_kwargs={**_BASE, **change})
+    assert factory.last_reused == reused
+    assert (factory.optimizer is first) == reused
+
+
+def test_reused_lbfgs_rejects_invalid_settings_like_fresh(torch_device):
+    factory = _ReusableLBFGSFactory()
+    network = _SegmentedRosenbrock(torch_device)
+    _run_min(network, optimizer_cls=factory, optimizer_kwargs=_BASE)
+    layout = {**_BASE, "segment_ids": network.segment_ids}
+    for bad in ({"patience": 0}, {"rtol": -1.0}):
+        with pytest.raises(ValueError, match="must be"):
+            LBFGS_Armijo([network.x], **{**layout, **bad})
+        with pytest.raises(ValueError, match="must be"):
+            factory([network.x], **{**layout, **bad})
+        assert factory.optimizer.param_groups[0]["patience"] == 5
+        assert factory.optimizer.param_groups[0]["rtol"] == 0.0
+    with pytest.raises(TypeError):
+        factory([network.x], **layout, unknown_option=1)

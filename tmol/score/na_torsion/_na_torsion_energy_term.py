@@ -92,6 +92,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             )
             for name, v in zip(_BLOCK_ATTRS, vals):
                 setattr(pbt, name, v)
+            pbt.na_torsion_has_any = bool((packed["base"] >= 0).any())
             return vals
 
         return _get_or_store_annotation(
@@ -99,7 +100,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             "_na_torsion_annotation",
             self._packed_annotation_key,
             build,
-            fields=_BLOCK_ATTRS,
+            fields=(*_BLOCK_ATTRS, "na_torsion_has_any"),
             block_fields=("na_torsion_params",),
         )
 
@@ -110,6 +111,31 @@ class NaTorsionEnergyTerm(EnergyTerm):
 
         def build():
             pbt = pose_stack.packed_block_types
+            bt = pose_stack.block_type_ind64
+            has_na = bool(getattr(pbt, "na_torsion_has_any", True)) and bool(
+                (pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any()
+            )
+            if not has_na:
+                shape = pose_stack.block_coord_offset.shape
+                dev = pose_stack.device
+                uaids_shape = pbt.na_torsion_uaids.shape
+                ring_shape = pbt.na_torsion_ring.shape
+                params = (
+                    torch.full(shape, -1, dtype=torch.int64, device=dev),
+                    torch.zeros(shape, dtype=torch.bool, device=dev),
+                    torch.zeros(
+                        (*shape, uaids_shape[1], uaids_shape[2]),
+                        dtype=torch.int64,
+                        device=dev,
+                    ),
+                    torch.zeros((*shape, uaids_shape[1]), dtype=torch.bool, device=dev),
+                    torch.zeros((*shape, ring_shape[1]), dtype=torch.int64, device=dev),
+                    torch.zeros((*shape, ring_shape[1]), dtype=torch.bool, device=dev),
+                    torch.full(shape, -1, dtype=torch.int64, device=dev),
+                )
+                pose_stack.na_torsion_pose_params = params
+                pose_stack.na_torsion_has_na = False
+                return (params, False)
             params = _pose_indices(
                 pose_stack.block_type_ind_for_rot,
                 *_block_parameters(pbt),

@@ -13,7 +13,7 @@ existing cache contents, the default jump connection atom, or global
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Sequence
 
 import attrs
@@ -41,12 +41,25 @@ def _coord_dihedrals(a, b, c, d):
     ba = a - b
     bc = c - b
     cd = d - c
-    unit_bc = bc / torch.linalg.vector_norm(bc, dim=1, keepdim=True)
+    all_finite = (
+        torch.isfinite(a).all(dim=1)
+        & torch.isfinite(b).all(dim=1)
+        & torch.isfinite(c).all(dim=1)
+        & torch.isfinite(d).all(dim=1)
+    )
+    bc_norm = torch.linalg.vector_norm(bc, dim=1, keepdim=True)
+    zero_bond = (bc_norm == 0) & all_finite.unsqueeze(1)
+    safe_bc_norm = torch.where(zero_bond, torch.ones_like(bc_norm), bc_norm)
+    unit_bc = torch.where(zero_bond, torch.zeros_like(bc), bc / safe_bc_norm)
     v = ba - torch.sum(ba * unit_bc, dim=1, keepdim=True) * unit_bc
     w = cd - torch.sum(cd * unit_bc, dim=1, keepdim=True) * unit_bc
     x = torch.sum(v * w, dim=1)
     y = torch.sum(torch.linalg.cross(unit_bc, v) * w, dim=1)
-    return torch.atan2(y, x)
+    zero_xy = (x == 0) & (y == 0) & all_finite
+    degenerate = zero_bond.squeeze(1) | zero_xy
+    safe_x = torch.where(degenerate, torch.ones_like(x), x)
+    safe_y = torch.where(degenerate, torch.zeros_like(y), y)
+    return torch.where(degenerate, torch.zeros_like(x), torch.atan2(safe_y, safe_x))
 
 
 @dataclass(frozen=True)
@@ -111,6 +124,30 @@ class LigandVariantDOFs:
     atom_map: dict[int, torch.Tensor]
     #: block type index -> [n_columns] torsion index into its own tuple, -1 absent
     torsion_map: dict[int, torch.Tensor]
+    _atom_map_host: dict[int, tuple[int, ...]] | None = field(
+        default=None, kw_only=True, repr=False
+    )
+    _torsion_map_host: dict[int, tuple[int, ...]] | None = field(
+        default=None, kw_only=True, repr=False
+    )
+    _reference_block_type_cache: int | None = field(
+        default=None, kw_only=True, repr=False
+    )
+
+    def atom_map_host(self, block_type_index: int) -> tuple[int, ...]:
+        """Host copy of ``atom_map[block_type_index]`` without syncing CUDA."""
+        if self._atom_map_host is not None and block_type_index in self._atom_map_host:
+            return self._atom_map_host[block_type_index]
+        return tuple(self.atom_map[block_type_index].tolist())
+
+    def torsion_map_host(self, block_type_index: int) -> tuple[int, ...]:
+        """Host copy of ``torsion_map[block_type_index]`` without syncing CUDA."""
+        if (
+            self._torsion_map_host is not None
+            and block_type_index in self._torsion_map_host
+        ):
+            return self._torsion_map_host[block_type_index]
+        return tuple(self.torsion_map[block_type_index].tolist())
 
     @classmethod
     def single(
@@ -141,6 +178,9 @@ class LigandVariantDOFs:
                     len(torsion_names), dtype=torch.int64, device=device
                 )
             },
+            _atom_map_host={block_type_index: tuple(range(len(atom_names)))},
+            _torsion_map_host={block_type_index: tuple(range(len(torsion_names)))},
+            _reference_block_type_cache=block_type_index,
         )
 
     def with_variant(
@@ -171,14 +211,26 @@ class LigandVariantDOFs:
                 f"union: {sorted(missing)}"
             )
         local = {name: i for i, name in enumerate(names)}
+        atom_list = tuple(local.get(name, -1) for name in self.atom_names)
+        torsion_list = tuple(held.get(name, -1) for name in self.torsion_names)
+        atom_map_host = {
+            **({k: self.atom_map_host(k) for k in self.dofs}),
+            block_type_index: atom_list,
+        }
+        torsion_map_host = {
+            **({k: self.torsion_map_host(k) for k in self.dofs}),
+            block_type_index: torsion_list,
+        }
+        new_dofs = {**self.dofs, block_type_index: docking_dofs}
+        ref_bt = max(new_dofs, key=lambda i: sum(1 for a in atom_map_host[i] if a >= 0))
         return LigandVariantDOFs(
             atom_names=self.atom_names,
             torsion_names=self.torsion_names,
-            dofs={**self.dofs, block_type_index: docking_dofs},
+            dofs=new_dofs,
             atom_map={
                 **self.atom_map,
                 block_type_index: torch.tensor(
-                    [local.get(name, -1) for name in self.atom_names],
+                    atom_list,
                     dtype=torch.int64,
                     device=device,
                 ),
@@ -186,11 +238,14 @@ class LigandVariantDOFs:
             torsion_map={
                 **self.torsion_map,
                 block_type_index: torch.tensor(
-                    [held.get(name, -1) for name in self.torsion_names],
+                    torsion_list,
                     dtype=torch.int64,
                     device=device,
                 ),
             },
+            _atom_map_host=atom_map_host,
+            _torsion_map_host=torsion_map_host,
+            _reference_block_type_cache=ref_bt,
         )
 
     @property
@@ -200,6 +255,10 @@ class LigandVariantDOFs:
 
     @property
     def reference_block_type(self) -> int:
+        if self._reference_block_type_cache is not None:
+            return self._reference_block_type_cache
+        if len(self.dofs) == 1:
+            return next(iter(self.dofs))
         return max(self.dofs, key=lambda i: int((self.atom_map[i] >= 0).sum()))
 
 
@@ -219,10 +278,10 @@ def repeat_docking_dofs(
         return value.repeat((n_poses,) + (1,) * (value.ndim - 1))
 
     move_map = copy.copy(docking_dofs.move_map)
-    for field in attrs.fields(type(move_map)):
-        value = getattr(move_map, field.name)
+    for attribute in attrs.fields(type(move_map)):
+        value = getattr(move_map, attribute.name)
         if isinstance(value, torch.Tensor):
-            setattr(move_map, field.name, tile(value))
+            setattr(move_map, attribute.name, tile(value))
     return replace(
         docking_dofs,
         fold_forest=FoldForest.from_edges(numpy.repeat(forest.edges, n_poses, 0)),
@@ -267,13 +326,16 @@ def per_pose_fold_forest_and_move_map(
         own = built[index].fold_forest.edges[0]
         edges[pose, : own.shape[0]] = own
     move_map = copy.copy(built[present[0]].move_map)
-    for field in attrs.fields(type(move_map)):
-        if isinstance(getattr(move_map, field.name), torch.Tensor):
+    for attribute in attrs.fields(type(move_map)):
+        if isinstance(getattr(move_map, attribute.name), torch.Tensor):
             setattr(
                 move_map,
-                field.name,
+                attribute.name,
                 torch.cat(
-                    [getattr(built[index].move_map, field.name) for index in host_types]
+                    [
+                        getattr(built[index].move_map, attribute.name)
+                        for index in host_types
+                    ]
                 ),
             )
     return FoldForest.from_edges(edges), move_map
@@ -295,6 +357,8 @@ def merge_ligand_variant_dofs(
 
     atom_map: dict[int, torch.Tensor] = {}
     torsion_map: dict[int, torch.Tensor] = {}
+    atom_map_host: dict[int, tuple[int, ...]] = {}
+    torsion_map_host: dict[int, tuple[int, ...]] = {}
     for index, names in atoms.items():
         extra = set(names) - set(atom_names)
         if extra:
@@ -303,8 +367,10 @@ def merge_ligand_variant_dofs(
                 f"{sorted(extra)}"
             )
         local = {name: i for i, name in enumerate(names)}
+        atom_list = tuple(local.get(name, -1) for name in atom_names)
+        atom_map_host[index] = atom_list
         atom_map[index] = torch.tensor(
-            [local.get(name, -1) for name in atom_names],
+            atom_list,
             dtype=torch.int64,
             device=device,
         )
@@ -315,8 +381,10 @@ def merge_ligand_variant_dofs(
                 f"ligand block type {index} has torsions the widest one lacks: "
                 f"{sorted(missing)}"
             )
+        torsion_list = tuple(held.get(name, -1) for name in torsion_names)
+        torsion_map_host[index] = torsion_list
         torsion_map[index] = torch.tensor(
-            [held.get(name, -1) for name in torsion_names],
+            torsion_list,
             dtype=torch.int64,
             device=device,
         )
@@ -326,6 +394,9 @@ def merge_ligand_variant_dofs(
         dofs=dofs,
         atom_map=atom_map,
         torsion_map=torsion_map,
+        _atom_map_host=atom_map_host,
+        _torsion_map_host=torsion_map_host,
+        _reference_block_type_cache=widest,
     )
 
 
@@ -343,6 +414,7 @@ class GeneIndex:
     #: deprotonated on binding a metal loses that hydroxyl's rotor, so the gene
     #: columns are the union over block types and the rest ride along frozen.
     torsion_valid: torch.Tensor  # [pose, chi]
+    all_torsions_valid: bool = field(default=False, kw_only=True)
 
     @classmethod
     def build(
@@ -411,15 +483,24 @@ class GeneIndex:
         n_poses = pose_stack.n_poses
         ligand_block = variants.reference.ligand_block
         block_types = pose_stack.block_type_ind64[:, ligand_block]
-        unknown = sorted(set(block_types.tolist()) - set(variants.dofs))
+        block_types_list = block_types.tolist()
+        present_variants = sorted(set(block_types_list))
+        unknown = [v for v in present_variants if v not in variants.dofs]
         if unknown:
             raise ValueError(f"ligand block types {unknown} have no docking DOFs")
 
         jump_nodes = cls._jump_nodes(pose_stack, forest, dof_mask)
         if ligand_nodes is None:
-            local_atom_map = torch.stack(
-                [variants.atom_map[int(i)] for i in block_types], dim=0
-            )
+            if len(present_variants) == 1:
+                local_atom_map = (
+                    variants.atom_map[present_variants[0]]
+                    .unsqueeze(0)
+                    .expand(n_poses, -1)
+                )
+            else:
+                local_atom_map = torch.stack(
+                    [variants.atom_map[i] for i in block_types_list], dim=0
+                )
             ligand_nodes = _block_kinforest_nodes(
                 pose_stack,
                 ligand_block,
@@ -437,29 +518,52 @@ class GeneIndex:
         offsets = torch.zeros((n_poses, n_columns), dtype=dtype, device=device)
         valid = torch.zeros((n_poses, n_columns), dtype=torch.bool, device=device)
 
-        for variant in sorted(set(block_types.tolist())):
-            chosen = block_types == variant
+        single_variant = len(present_variants) == 1
+        all_variants_have_column = True
+        all_columns_valid = True
+        for variant in present_variants:
             variant_dofs = variants.dofs[variant]
-            held = variants.torsion_map[variant]
-            atom_map = variants.atom_map[variant]
-            present = atom_map >= 0
-            slot_of_local = torch.empty(
-                int(present.sum()), dtype=torch.int64, device=device
-            )
-            slot_of_local[atom_map[present]] = torch.nonzero(present).flatten()
-            for column in range(n_ligand):
-                index = int(held[column])
-                if index < 0:
-                    continue
-                mapping = variant_dofs.torsions[index]
-                slot = int(slot_of_local[mapping.raw_atom])
-                nodes[chosen, column] = ligand_nodes[chosen, slot]
-                types[chosen, column] = int(mapping.dof_type)
-                signs[chosen, column] = mapping.sign
-                offsets[chosen, column] = mapping.offset.to(device=device, dtype=dtype)[
-                    chosen
-                ]
-                valid[chosen, column] = True
+            held_host = variants.torsion_map_host(variant)
+            atom_map_host = variants.atom_map_host(variant)
+            slot_of_local = {
+                atom: slot for slot, atom in enumerate(atom_map_host) if atom >= 0
+            }
+            variant_has_column = bool(sidechains)
+            if single_variant:
+                for column in range(n_ligand):
+                    index = held_host[column]
+                    if index < 0:
+                        all_columns_valid = False
+                        continue
+                    variant_has_column = True
+                    mapping = variant_dofs.torsions[index]
+                    slot = slot_of_local[mapping.raw_atom]
+                    nodes[:, column] = ligand_nodes[:, slot]
+                    types[:, column] = int(mapping.dof_type)
+                    signs[:, column] = mapping.sign
+                    offsets[:, column] = mapping.offset.to(device=device, dtype=dtype)
+                    valid[:, column] = True
+            else:
+                chosen_idx = torch.nonzero(
+                    block_types == variant, as_tuple=False
+                ).flatten()
+                for column in range(n_ligand):
+                    index = held_host[column]
+                    if index < 0:
+                        all_columns_valid = False
+                        continue
+                    variant_has_column = True
+                    mapping = variant_dofs.torsions[index]
+                    slot = slot_of_local[mapping.raw_atom]
+                    nodes[chosen_idx, column] = ligand_nodes[chosen_idx, slot]
+                    types[chosen_idx, column] = int(mapping.dof_type)
+                    signs[chosen_idx, column] = mapping.sign
+                    offsets[chosen_idx, column] = mapping.offset.to(
+                        device=device, dtype=dtype
+                    )[chosen_idx]
+                    valid[chosen_idx, column] = True
+            if not variant_has_column:
+                all_variants_have_column = False
 
         for k, mapping in enumerate(sidechains):
             column = n_ligand + k
@@ -475,27 +579,28 @@ class GeneIndex:
             offsets[:, column] = mapping.offset.to(device=device, dtype=dtype)
             valid[:, column] = True
 
-        if n_columns:
+        if n_columns and not all_columns_valid:
             # A dead write needs a bond node: slot 8 of one is unused, while on
             # the jump node it is RBgamma. A pose holding no column lands on
             # any bond node of its own ligand.
             first = valid.to(torch.int64).argmax(dim=1)
             fallback = nodes[torch.arange(n_poses, device=device), first]
-            held_none = ~valid.any(dim=1)
-            if bool(held_none.any()):
-                doftype = forest.doftype.to(device)
-                bond = (ligand_nodes >= 0) & (
-                    doftype[ligand_nodes.clamp(min=0)] == int(NodeType.bond)
-                )
-                if not bool(bond[held_none].any(dim=1).all()):
-                    raise ValueError(
-                        "a pose holds no torsion and no ligand bond node for "
-                        "its dead DOF writes"
+            if not all_variants_have_column:
+                held_none = ~valid.any(dim=1)
+                if bool(held_none.any()):
+                    doftype = forest.doftype.to(device)
+                    bond = (ligand_nodes >= 0) & (
+                        doftype[ligand_nodes.clamp(min=0)] == int(NodeType.bond)
                     )
-                bond_node = ligand_nodes.gather(
-                    1, bond.to(torch.int64).argmax(dim=1, keepdim=True)
-                )[:, 0]
-                fallback = torch.where(held_none, bond_node, fallback)
+                    if not bool(bond[held_none].any(dim=1).all()):
+                        raise ValueError(
+                            "a pose holds no torsion and no ligand bond node for "
+                            "its dead DOF writes"
+                        )
+                    bond_node = ligand_nodes.gather(
+                        1, bond.to(torch.int64).argmax(dim=1, keepdim=True)
+                    )[:, 0]
+                    fallback = torch.where(held_none, bond_node, fallback)
             nodes = torch.where(valid, nodes, fallback[:, None])
 
         return cls(
@@ -506,6 +611,7 @@ class GeneIndex:
             torsion_offsets=offsets,
             ligand_nodes=ligand_nodes,
             torsion_valid=valid,
+            all_torsions_valid=all_columns_valid,
         )
 
     def genes_from_raw_dofs(

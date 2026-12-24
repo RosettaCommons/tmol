@@ -10,6 +10,7 @@ from tmol.score.gridscore.live_ligand_intra import (
     build_live_ligand_intra_data,
     score_ligand_intra_with_gradients,
 )
+from tmol.score.gridscore.potentials.compiled import grid_score_atoms, grid_score_waters
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
 from tmol.tests.ligand.complexes import (
     find_ligand_block,
@@ -102,3 +103,57 @@ def test_single_block_intra_rep_scale(cdk2_grid_and_ligand, torch_device):
             grid.block_pair_energies(coords), expected[:, None, None]
         )
         torch.testing.assert_close(data.score_function.weights_tensor(), configured)
+
+
+@pytest.mark.parametrize(
+    "error", ["contiguous", "spatial dimensions", "4D", "32-bit voxel"]
+)
+def test_grid_layout_checked_before_dispatch(torch_device, error):
+    grid = torch.zeros(1, 5, 5, 5, device=torch_device)
+    if error == "32-bit voxel":
+        # Empty channel axis: check the 3D bound without allocating 8 GiB.
+        grid = grid.new_empty(0, 2048, 2048, 512)
+        bad = grid
+    else:
+        bad = {
+            "contiguous": grid.transpose(1, 2),
+            "spatial dimensions": grid[:, :4],
+            "4D": grid[0],
+        }[error]
+    x = grid.new_zeros(1, 1, 3)
+    indices = torch.zeros(1, dtype=torch.int32, device=torch_device)
+    with pytest.raises(RuntimeError, match=error):
+        grid_score_atoms(
+            x,
+            indices,
+            indices[None],
+            x[..., 0],
+            grid,
+            grid,
+            grid,
+            bad,
+            grid[:0],
+            x.flatten(),
+            1.0,
+            grid.new_ones(5),
+            0.0,
+        )
+    with pytest.raises(RuntimeError, match=error):
+        grid_score_waters(
+            x,
+            indices[None],
+            indices,
+            indices,
+            x,
+            indices.bool(),
+            indices[None],
+            grid,
+            bad,
+            x.flatten(),
+            1.0,
+            1.0,
+            1.0,
+            True,
+            grid.new_zeros(1),
+            x,
+        )

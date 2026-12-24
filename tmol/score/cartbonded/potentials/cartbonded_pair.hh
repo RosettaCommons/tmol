@@ -146,8 +146,9 @@ struct CartBondedTables {
               atoms,
               cbtorsion_V_dV(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]));
         else
-          out.scores[channel] +=
-              cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]);
+          out.add_score(
+              channel,
+              cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]));
       }
     };
     if (a.conn < 0) {
@@ -174,9 +175,6 @@ struct CartBondedTables {
       common::BondedBlock first,
       common::BondedBlock second,
       ScoreSubgraph const& score_subgraph) const {
-    // Try all permutations of the three substituents.
-    int const ORDER[6][3] = {
-        {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
     for (int i = tid; i < 2 * 6; i += nt) {
       bool const reverse = i % 2 == 1;
       int const ordering = i / 2;
@@ -188,12 +186,16 @@ struct CartBondedTables {
       if (centre == -1 || partner == -1) continue;
 
       // paths 1..3 are the connection atom plus one neighbour each
-      Int nbr[2] = {-1, -1};
+      Int nbr0 = -1, nbr1 = -1;
       int n_nbr = 0;
+#pragma unroll
       for (int p = 1; p <= 3; ++p) {
         Int const cand = atom_paths[a.type][a.conn][p][1];
         if (cand == -1) continue;
-        if (n_nbr < 2) nbr[n_nbr] = cand;
+        if (n_nbr == 0)
+          nbr0 = cand;
+        else if (n_nbr == 1)
+          nbr1 = cand;
         ++n_nbr;
       }
       // a planarity centre has exactly three substituents, one across
@@ -202,25 +204,41 @@ struct CartBondedTables {
       // term, which carries its own improper for it
       if (!is_rosetta[a.type][centre]) continue;
 
-      Int const item[3] = {nbr[0], nbr[1], partner};
-      int const* order = ORDER[ordering];
+      // Six permutations of {0: nbr0, 1: nbr1, 2: partner} for slots (0, 1, 3),
+      // with centre fixed at slot 2.
+      int const o0 = ordering >> 1;
+      int const o1 =
+          ordering == 0
+              ? 1
+              : (ordering == 1
+                     ? 2
+                     : (ordering == 2
+                            ? 0
+                            : (ordering == 3 ? 2 : (ordering == 4 ? 0 : 1))));
+      int const o3 = 3 - o0 - o1;
+      auto pick = [&](int which) -> Int {
+        return which == 0 ? nbr0 : (which == 1 ? nbr1 : partner);
+      };
 
-      Vec<Int, 4> local, atom_indices;
-      bool is_b[4] = {false, false, false, false};
+      Vec<Int, 4> local{pick(o0), pick(o1), centre, pick(o3)};
+      int const is_b_mask =
+          ((o0 == 2) ? 1 : 0) | ((o1 == 2) ? 2 : 0) | ((o3 == 2) ? 8 : 0);
+      Vec<Int, 4> atom_indices;
+#pragma unroll
       for (int slot = 0; slot < 4; ++slot) {
-        int const which = (slot == 2) ? -1 : order[slot < 2 ? slot : 2];
-        local[slot] = (which == -1) ? centre : item[which];
-        is_b[slot] = which == 2;
-        atom_indices[slot] = local[slot] + (is_b[slot] ? b.offset : a.offset);
+        atom_indices[slot] =
+            local[slot] + (((is_b_mask >> slot) & 1) ? b.offset : a.offset);
       }
 
       for (int lookup_mode = 1; lookup_mode < 3; ++lookup_mode) {
         Vec<Int, 4> ids;
+#pragma unroll
         for (int slot = 0; slot < 4; ++slot) {
-          ids[slot] = is_b[slot] ? atom_cross_ids[b.type][local[slot]]
-                                 : (lookup_mode == 2
-                                        ? atom_wildcard_ids[a.type][local[slot]]
-                                        : atom_unique_ids[a.type][local[slot]]);
+          ids[slot] =
+              ((is_b_mask >> slot) & 1)
+                  ? atom_cross_ids[b.type][local[slot]]
+                  : (lookup_mode == 2 ? atom_wildcard_ids[a.type][local[slot]]
+                                      : atom_unique_ids[a.type][local[slot]]);
         }
         int const param = common::hash_lookup<Int, 4, D>(ids, hash_keys);
         if (param < 0) continue;
@@ -249,6 +267,7 @@ struct CartBondedTables {
         for (int i = tid; i < count; i += nt) {
           auto const path = connection_paths[start + i];
           Vec<Int, 4> atoms = {-1, -1, -1, -1};
+#pragma unroll
           for (int j = 0; j < 4; ++j) {
             int const encoded = sign * path[j];
             if (encoded != 0) {
@@ -295,13 +314,17 @@ struct CartBondedTables {
         auto second_ids =
             lookup == 0 ? atom_unique_ids[b.type] : atom_cross_ids[b.type];
         auto ids = Vec<Int, 4>::Constant(-1);
-        for (int j = 0; j < count; ++j)
-          ids[j] = (j < na ? first_ids : second_ids)[local[j]];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          if (j < count) ids[j] = (j < na ? first_ids : second_ids)[local[j]];
+        }
         int const param = common::hash_lookup<Int, 4, D>(ids, hash_keys);
         if (param < 0) continue;
         auto atoms = Vec<Int, 4>::Constant(-1);
-        for (int j = 0; j < count; ++j)
-          atoms[j] = local[j] + (j < na ? a.offset : b.offset);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          if (j < count) atoms[j] = local[j] + (j < na ? a.offset : b.offset);
+        }
         score_subgraph(atoms, param);
         break;
       }

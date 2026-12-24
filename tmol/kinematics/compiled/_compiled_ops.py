@@ -4,7 +4,9 @@ _bridge = _load_bridge()
 
 _forward_kin_op = _bridge.kin_forward
 _forward_with_ht_op = _bridge.kin_forward_with_ht
+_forward_with_ht_batched_op = _bridge.kin_forward_with_ht_batched
 _kin_deriv_op = _bridge.kin_deriv
+_kin_deriv_batched_op = _bridge.kin_deriv_batched
 _inverse_kin = _bridge.kin_inverse
 
 

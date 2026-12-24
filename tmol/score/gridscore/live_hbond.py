@@ -13,13 +13,13 @@ from tmol.score._standard_terms import HBondEnergyTerm
 
 from ._common import (
     LiveData,
+    _SharedReceptorTerms,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
     live_energy,
     validate_ligand_coords,
     pad_variant_tables,
-    stack_variant_tables,
 )
 from ._movable import ligand_variants, live_query_atoms
 
@@ -163,6 +163,7 @@ def build_live_hbond_data(
     movable_atoms: Sequence[int] | None = None,
     extra_blocks: tuple[int, ...] = (),
     ligand_atom_maps: dict | None = None,
+    _shared: _SharedReceptorTerms | None = None,
 ) -> LiveHBondData:
     """Build movable-atom topology and shared fixed-receptor hbond cells.
 
@@ -175,9 +176,20 @@ def build_live_hbond_data(
         pose_stack, ligand_block, sidechain_blocks, extra_blocks, movable_atoms, "hbond"
     )
     atom_map = moving.atom_map
-    term = HBondEnergyTerm(param_db, device=device)
-    term.setup_packed_block_types(pose_stack.packed_block_types)
-    donors, acceptors = _hbond_sites(pose_stack, derived_atom_indices(pose_stack))
+    if _shared is not None and _shared.hbond_term is not None:
+        term = _shared.hbond_term
+    else:
+        term = HBondEnergyTerm(param_db, device=device)
+        term.setup_packed_block_types(pose_stack.packed_block_types)
+        if _shared is not None:
+            _shared.hbond_term = term
+    if _shared is not None and _shared.derived_atoms is not None:
+        derived = _shared.derived_atoms
+    else:
+        derived = derived_atom_indices(pose_stack)
+        if _shared is not None:
+            _shared.derived_atoms = derived
+    donors, acceptors = _hbond_sites(pose_stack, derived)
     donor, hydrogen, donor_type = donors
     acceptor, base, base0, acceptor_type = acceptors
 
@@ -258,12 +270,20 @@ def build_live_hbond_data(
     )
 
 
-def set_hbond_pose_variants(data: LiveHBondData, block_types) -> None:
-    """Point the kernel's ligand tables at each pose's own bound form."""
+def set_hbond_pose_variants(
+    data: LiveHBondData, block_types, *, validate: bool = True
+) -> None:
+    """Point the kernel's ligand tables at each pose's own bound form.
+
+    ``block_types`` may be a device tensor; ``validate=False`` skips the
+    block-type check when the caller has already made it.
+    """
     if not data.variant_sites:
         return
     data._set_variant_tables(
-        stack_variant_tables(data.variant_sites, block_types, "hbond sites"),
+        data._stack_variants(
+            data.variant_sites, block_types, "hbond sites", validate=validate
+        ),
     )
 
 

@@ -15,3 +15,4 @@ _ops = _load_ops(
 
 lbfgs_direction = _ops.lbfgs_direction
 lbfgs_update = _ops.lbfgs_update
+greedy_diverse_mask = _ops.greedy_diverse_mask

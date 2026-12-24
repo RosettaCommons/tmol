@@ -159,10 +159,12 @@ def get_polymer_type_mask(pose_stack: PoseStack, polymer_type: str | None) -> Ar
 
 def metal_blocks(pose_stack: PoseStack, pose: int) -> list[int]:
     """Indices of the blocks in one pose that carry metal sites."""
+    types = pose_stack.packed_block_types.active_block_types
+    if not any(bt.metal_sites for bt in types):
+        return []
     row = backend_for_array(pose_stack.block_type_ind).to_numpy(
         pose_stack.block_type_ind[pose]
     )
-    types = pose_stack.packed_block_types.active_block_types
     return [b for b, i in enumerate(row) if i >= 0 and types[int(i)].metal_sites]
 
 

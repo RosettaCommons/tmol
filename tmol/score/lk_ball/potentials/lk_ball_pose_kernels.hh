@@ -62,13 +62,13 @@ void launch_lk_ball_pose_pair_workgroups(
     auto eval_intrares = ([=] TMOL_DEVICE_FUNC(int cta) {
       eval(cta, TilePairModeTag<common::TilePairMode::Intra>{});
     });
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
         mgr, n_poses, n_pairs - max_n_blocks, eval_interres);
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
         mgr, n_poses, max_n_blocks, eval_intrares);
     return;
   }
-  DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
+  DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
       mgr, n_poses, n_pairs, eval_all);
 #else
   DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
@@ -105,7 +105,7 @@ void launch_lk_ball_compact_pose_pair_workgroups(
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
             mgr, neighbors, n_poses, max_n_blocks, eval_inter);
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
         mgr, n_poses, max_n_blocks, eval_intra);
   } else {
     auto eval_all = ([=] TMOL_DEVICE_FUNC(int cta) {
@@ -128,7 +128,9 @@ template <
     class Ctx>
 struct LKBallPoseEvaluator {
   Ctx ctx;
-  using Shared = LKBallSharedMem<typename Ctx::Scalar, Launch>;
+  using WG = common::WarpGroupConfig<Dev, Launch>;
+  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
+  using Shared = LKBallSharedMem<typename Ctx::Scalar, warp_launch_t>;
 #ifdef __NVCC__
   template <typename ModeTag>
   TMOL_DEVICE_FUNC void operator()(int cta, ModeTag pair_mode_tag) const {
@@ -139,7 +141,7 @@ struct LKBallPoseEvaluator {
     constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
     constexpr auto index_mode = pair_mode;
 #endif
-    SHARED_MEMORY Shared shared;
+    SHARED_MEMORY Shared shared[WG::warps];
     evaluate_lk_ball_block<
         Potential,
         Backward,
@@ -147,7 +149,7 @@ struct LKBallPoseEvaluator {
         Dev,
         AccumulateEnergy,
         pair_mode,
-        index_mode>(ctx, shared, cta);
+        index_mode>(ctx, shared[WG::warp_id()], cta, WG::lane());
   }
 };
 
@@ -168,7 +170,9 @@ void lk_ball_pose_native(
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   ctx.n_block_pairs = common::checked_triangular_size(
       ctx.max_n_blocks, true, "LK-ball block-pair dispatch");
-  LAUNCH_BOX_32_OCC(16);
+  LAUNCH_BOX_128_OCC_AS(fwd_launch_t, 5);
+  LAUNCH_BOX_128_OCC_AS(bwd_launch_t, 5);
+  using launch_t = std::conditional_t<Backward, bwd_launch_t, fwd_launch_t>;
   LKBallPoseEvaluator<
       Potential,
       Backward,
@@ -205,7 +209,7 @@ void lk_ball_pose_native(
       for (int i = cta; i < n_candidates; i += n_workgroups)
         eval(i, TilePairModeTag<common::TilePairMode::InterAndIntra>{});
     };
-    DeviceDispatch<Dev>::template foreach_workgroup<launch_t>(
+    DeviceDispatch<Dev>::template foreach_warp_workgroup<launch_t>(
         mgr, n_workgroups, strided);
   } else {
     launch_lk_ball_pose_pair_workgroups<DeviceDispatch, Dev, launch_t>(
@@ -237,8 +241,11 @@ TMOL_DEVICE_FUNC int changed_occluder(
   if (!common::detail::same_xyz(c.rot_coords[old + j], c.rot_coords[now + j]))
     return j;
   auto const& p = c.block_type_tile_lk_ball_params[type][tile][occ];
-  if (occ < c.block_type_tile_n_polar_atoms[type][tile] || p.is_donor
-      || p.is_acceptor) {
+  if (occ < c.block_type_tile_n_polar_atoms[type][tile]
+      || (tmol::score::ljlk::potentials::ljlk_flag_bits(p.flags)
+          & (tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR
+             | tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+             != 0u) {
 #ifdef __NVCC__
     for (int w = 0; w < lk_max_n_water; ++w) {
       auto const& a = c.water_coords[old + j][w];
@@ -393,15 +400,19 @@ template <
     class Ctx>
 void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   using Real = typename Ctx::Scalar;
-  LAUNCH_BOX_32;
+  // One warp per rotamer pair, four warps per CTA (as in the pose kernels).
+  LAUNCH_BOX_128_OCC(5);
+  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
+  using WG = common::WarpGroupConfig<D, launch_t>;
+  using Shared = LKBallSharedMem<Real, warp_launch_t>;
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
-    using Shared = LKBallSharedMem<Real, launch_t>;
-    SHARED_MEMORY Shared shared;
-    evaluate_lk_ball_block<Potential, Backward, Ops, D>(ctx, shared, cta);
+    SHARED_MEMORY Shared shared[WG::warps];
+    evaluate_lk_ball_block<Potential, Backward, Ops, D>(
+        ctx, shared[WG::warp_id()], cta, WG::lane());
   };
   int const count = ctx.dispatch_indices.size(1);
   if constexpr (Backward) {
-    Ops<D>::template foreach_workgroup<launch_t>(mgr, count, evaluate);
+    Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, count, evaluate);
   } else {
     bool const wide = ctx.output_block_pair_energies
                       && common::detail::multi_tile_rotamers(ctx);
@@ -423,7 +434,6 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
     common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
         mgr, count, wide, evaluate, reuse);
 #else
-    using Shared = LKBallSharedMem<Real, launch_t>;
     using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
     Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
       Cache cache;

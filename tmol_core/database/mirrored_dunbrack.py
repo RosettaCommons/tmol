@@ -21,11 +21,101 @@ semirotameric residue's rotamer -- indexes those rows in order, so relabeling
 in place leaves both correct.
 """
 
+from threading import RLock
+import weakref
+
 import attr
 import numpy as np
 
 # a d library is named for the l library it mirrors
 D_PREFIX = "d"
+
+# Pending deferred mirror builds keyed by object id, cleaned up on GC.
+_PENDING_MIRRORS: dict[int, tuple[weakref.ref, list]] = {}
+_PENDING_LOCK = RLock()
+
+
+def _register_pending_mirrors(
+    library,
+    rot_required: frozenset[str],
+    semi_required: frozenset[str],
+    mirror_rotameric,
+    mirror_semi,
+) -> None:
+    obj_id = id(library)
+
+    def _cleanup(ref, key=obj_id):
+        with _PENDING_LOCK:
+            entry = _PENDING_MIRRORS.get(key)
+            if entry is not None and entry[0] is ref:
+                _PENDING_MIRRORS.pop(key, None)
+
+    ref = weakref.ref(library, _cleanup)
+    with _PENDING_LOCK:
+        _PENDING_MIRRORS[obj_id] = (
+            ref,
+            [rot_required, semi_required, mirror_rotameric, mirror_semi],
+        )
+
+
+def _materialize_pending_field(library, field_name: str) -> None:
+    obj_id = id(library)
+    if obj_id not in _PENDING_MIRRORS:
+        return
+    with _PENDING_LOCK:
+        entry = _PENDING_MIRRORS.get(obj_id)
+        if entry is None or entry[0]() is not library:
+            return
+        spec = entry[1]
+        rot_req, semi_req, mirror_rot, mirror_semi = spec
+        if field_name == "rotameric_libraries":
+            if not rot_req:
+                return
+            base = object.__getattribute__(library, "rotameric_libraries")
+            materialized = (
+                *base,
+                *(mirror_rot(lib) for lib in base if lib.table_name in rot_req),
+            )
+            object.__setattr__(library, "rotameric_libraries", materialized)
+            spec[0] = frozenset()
+        elif field_name == "semi_rotameric_libraries":
+            if not semi_req:
+                return
+            base = object.__getattribute__(library, "semi_rotameric_libraries")
+            materialized = (
+                *base,
+                *(mirror_semi(lib) for lib in base if lib.table_name in semi_req),
+            )
+            object.__setattr__(library, "semi_rotameric_libraries", materialized)
+            spec[1] = frozenset()
+        if not spec[0] and not spec[1]:
+            _PENDING_MIRRORS.pop(obj_id, None)
+
+
+class _LazyMirroredLibraryMixin:
+    """Materialize deferred D-amino-acid mirror libraries on first access."""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str):
+        if name in ("rotameric_libraries", "semi_rotameric_libraries"):
+            _materialize_pending_field(self, name)
+        return object.__getattribute__(self, name)
+
+    def __getstate__(self):
+        _materialize_pending_field(self, "rotameric_libraries")
+        _materialize_pending_field(self, "semi_rotameric_libraries")
+        return (
+            object.__getattribute__(self, "dun_lookup"),
+            object.__getattribute__(self, "rotameric_libraries"),
+            object.__getattribute__(self, "semi_rotameric_libraries"),
+        )
+
+    def __setstate__(self, state):
+        dun_lookup, rot, semi = state
+        object.__setattr__(self, "dun_lookup", dun_lookup)
+        object.__setattr__(self, "rotameric_libraries", rot)
+        object.__setattr__(self, "semi_rotameric_libraries", semi)
 
 
 def _d_table_name(table_name: str) -> str:
@@ -244,6 +334,27 @@ def _with_mirrored_libraries(
 
     if not added:
         return library
+
+    if isinstance(library, _LazyMirroredLibraryMixin):
+        rot_base = library.rotameric_libraries
+        semi_base = library.semi_rotameric_libraries
+        rot_req = frozenset(
+            lib.table_name for lib in rot_base if lib.table_name in required
+        )
+        semi_req = frozenset(
+            lib.table_name for lib in semi_base if lib.table_name in required
+        )
+        result = attr.evolve(
+            library,
+            dun_lookup=tuple(lookup),
+            rotameric_libraries=rot_base,
+            semi_rotameric_libraries=semi_base,
+        )
+        if rot_req or semi_req:
+            _register_pending_mirrors(
+                result, rot_req, semi_req, mirror_rotameric, mirror_semi
+            )
+        return result
 
     return attr.evolve(
         library,

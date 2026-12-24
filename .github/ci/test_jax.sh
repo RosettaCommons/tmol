@@ -17,6 +17,13 @@ case "$device" in
     workers=2
     jax_spec=${JAX_SPEC:-jax>=0.11.2}
     export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    if [[ -z "${CXX:-}" ]] && command -v ccache >/dev/null; then
+      ccache --max-size="${CCACHE_MAXSIZE:-500M}"
+      ccache --zero-stats
+      export CCACHE_NOHASHDIR=true
+      export CCACHE_BASEDIR="$work"
+      export CXX="ccache c++"
+    fi
     ;;
   cuda)
     workers=0

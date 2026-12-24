@@ -4,8 +4,15 @@
 
 #ifdef __NVCC__
 #include <tmol/utility/portable/math.hh>
-#include <moderngpu/cta_reduce.hxx>
-// #include <moderngpu/transform.hxx>
+#include <cub/block/block_reduce.cuh>
+
+namespace tmol::score::common {
+template <int NT, typename T>
+struct CtaReduceStorage {
+  typename cub::BlockReduce<T, NT>::TempStorage temp;
+  T broadcast;
+};
+}  // namespace tmol::score::common
 #endif
 
 // Common macros for creating x.impl.hh files that complete
@@ -64,8 +71,8 @@
 #ifdef __NVCC__
 #define CTA_REAL_REDUCE_T_TYPEDEF \
   CTA_LAUNCH_T_PARAMS;            \
-  typedef mgpu::cta_reduce_t<nt, Real> reduce_t
-#define CTA_REAL_REDUCE_T_VARIABLE typename reduce_t::storage_t reduce
+  typedef tmol::score::common::CtaReduceStorage<nt, Real> reduce_t
+#define CTA_REAL_REDUCE_T_VARIABLE reduce_t reduce
 #else
 
 #define CTA_REAL_REDUCE_T_TYPEDEF CTA_LAUNCH_T_PARAMS

@@ -64,7 +64,11 @@ class ParameterDatabase:
     def _from_file_with_chemical(cls, path, patched_chemdb):
         """Load scoring tables for an explicitly supplied immutable chemistry."""
         scoring = cls._load_scoring(os.path.join(path, "scoring"))
+        return cls._from_scoring_and_chemical(scoring, patched_chemdb)
 
+    @classmethod
+    def _from_scoring_and_chemical(cls, scoring, patched_chemdb):
+        """Combine scoring tables with immutable chemistry and D-residue mirrors."""
         # a d-amino acid's rotamer statistics are its l form's at negated
         #    torsions; the mirrored libraries are built here rather than stored,
         #    since which residues need them is a property of the chemical database

@@ -16,6 +16,10 @@ from tmol.types._torch import Tensor
 from tmol import FoldForest, EdgeType
 from tmol.kinematics import PoseStackKinematicsModule, inverseKin
 
+from tmol.kinematics.compiled._compiled_ops import (
+    _forward_with_ht_batched_op,
+    _kin_deriv_batched_op,
+)
 from tmol.tests import requires_cuda
 
 
@@ -386,3 +390,76 @@ def test_forward_with_ht_and_kin_deriv_match_autograd(
         module.kinforest,
     )
     torch.testing.assert_close(actual, expected)
+
+
+def test_kinematics_module_caches_forest_and_invalidates_on_change(
+    pose_stack_system2,
+):
+    pose, ff = pose_stack_system2
+
+    mod1 = PoseStackKinematicsModule(pose, ff)
+    # Coordinate-only replacement hits the exact-identity cache.
+    pose_moved = pose.replace(coords=pose.coords + 0.1)
+    mod2 = PoseStackKinematicsModule(pose_moved, ff)
+    assert mod2.kmd is mod1.kmd
+    assert mod2.kinforest is mod1.kinforest
+
+    # clone_sharing_topology clones block_type_ind/block_coord_offset with same values.
+    pose_cloned = pose.clone_sharing_topology()
+    mod3 = PoseStackKinematicsModule(pose_cloned, ff)
+    assert mod3.kmd is mod1.kmd
+    assert mod3.kinforest is mod1.kinforest
+
+    # Changing fold-forest edges misses the cache and builds a distinct forest.
+    ff_alt = FoldForest.reasonable_fold_forest(pose)
+    mod_alt = PoseStackKinematicsModule(pose, ff_alt)
+    assert mod_alt.kmd is not mod1.kmd
+
+    # In-place mutation of block_type_ind invalidates the cache via tensor version.
+    pose_mut = pose.clone_sharing_topology()
+    mod_mut_before = PoseStackKinematicsModule(pose_mut, ff)
+    assert mod_mut_before.kmd is mod1.kmd
+    pose_mut.block_type_ind.copy_(pose_mut.block_type_ind)
+    mod_mut_after = PoseStackKinematicsModule(pose_mut, ff)
+    assert mod_mut_after.kmd is mod1.kmd  # irc fallback still finds identical values
+
+    # Distinct block_type_ind values miss both caches.
+    if pose.packed_block_types.n_types > 1:
+        pose_diff = pose.clone_sharing_topology()
+        orig = int(pose_diff.block_type_ind[0, 0].item())
+        for alt in range(pose.packed_block_types.n_types):
+            if alt != orig and int(pose.packed_block_types.n_atoms[alt].item()) == int(
+                pose.packed_block_types.n_atoms[orig].item()
+            ):
+                pose_diff.block_type_ind[0, 0] = alt
+                break
+        if int(pose_diff.block_type_ind[0, 0].item()) != orig:
+            mod_diff = PoseStackKinematicsModule(pose_diff, ff)
+            assert mod_diff.kmd is not mod1.kmd
+
+
+@requires_cuda
+def test_batched_root_only_and_invalid_generations():
+    dofs = torch.zeros(3, 9, device="cuda")
+    tree = torch.zeros(3, 6, dtype=torch.int32, device="cuda")
+    empty = tree.new_empty(0)
+    gens = torch.zeros(1, 2, dtype=torch.int32)
+    args = (dofs, empty, empty, gens, tree, 2, 1)
+    xyz, hts = _forward_with_ht_batched_op(*args)
+    torch.testing.assert_close(xyz, torch.zeros_like(xyz))
+    grad = torch.ones_like(xyz)
+    torch.testing.assert_close(
+        _kin_deriv_batched_op(grad, hts, *args), torch.zeros_like(dofs)
+    )
+    for table, forest, message in (
+        (gens.long(), tree, "gens_0"),
+        (gens, tree.long(), "kintree"),
+        (gens, tree[:, :5], "kintree"),
+        (gens.new_tensor([[0, 0], [1, 0]]), tree, "offsets"),
+        (gens.new_tensor([[0, 0], [0, 1], [0, 0]]), tree, "monotonic"),
+    ):
+        bad = (dofs, empty, empty, table, forest, 2, 1)
+        with pytest.raises((RuntimeError, ValueError), match=message):
+            _forward_with_ht_batched_op(*bad)
+        with pytest.raises((RuntimeError, ValueError), match=message):
+            _kin_deriv_batched_op(grad, hts, *bad)

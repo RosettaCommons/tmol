@@ -36,12 +36,21 @@ struct build_coordinate {
   // C = great-grant parent
   static def V(Real3 A, Real3 B, Real3 C, Real dist, Real angle, Real torsion)
       -> Real3 {
+    Real3 const AB = A - B;
+    Real const length = AB.norm();
+    return V_from_axes(
+        A, length == 0 ? AB : AB / length, C - B, dist, angle, torsion);
+  }
+
+  static def V_from_axes(
+      Real3 A, Real3 axis, Real3 CB, Real dist, Real angle, Real torsion)
+      -> Real3 {
     const Real pi = tmol::portable::math::pi<Real>();
 
     // Generate orientation frame
     Mat<Real, 3, 3> M{};
-    col_ref(M, 0) = (A - B).normalized();
-    col_ref(M, 1) = (C - B);
+    col_ref(M, 0) = axis;
+    col_ref(M, 1) = CB;
     col_ref(M, 2) = M.col(0).cross(M.col(1));
 
     Real M2_norm = M.col(2).norm();
@@ -77,17 +86,27 @@ struct build_coordinate {
   // C = great-grant parent
   static def dV(Real3 A, Real3 B, Real3 C, Real dist, Real angle, Real torsion)
       -> dV_t {
+    Real3 const AB = A - B;
+    return dV_from_frame(A, B, C, AB, C - B, AB.norm(), dist, angle, torsion);
+  }
+
+  static def dV_from_frame(
+      Real3 A,
+      Real3 B,
+      Real3 C,
+      Real3 AB,
+      Real3 CB,
+      Real a_m_b,
+      Real dist,
+      Real angle,
+      Real torsion) -> dV_t {
     const Real pi = tmol::portable::math::pi<Real>();
 
     Real sin_a = tmol::portable::math::sin(pi - angle);
     Real cos_a = tmol::portable::math::cos(pi - angle);
     Real sin_t = tmol::portable::math::sin(torsion);
     Real cos_t = tmol::portable::math::cos(torsion);
-    Real3 AB = A - B;
-    Real3 CB = C - B;
-    Real a_m_b = AB.norm();
     Real a_m_b2 = a_m_b * a_m_b;
-    Real c_m_b = CB.norm();
     Real3 ABXCB = AB.cross(CB);
     Real abxcb2 = ABXCB.squaredNorm();
 

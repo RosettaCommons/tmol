@@ -60,6 +60,12 @@ bool launch_partitioned_block_neighbors(
   int groups = tasks < (1 << 14) ? tasks : (1 << 14);
   PartitionedNeighborEvaluator<Int, D, Eval> work{
       neighbors, evaluate, tasks, groups, partitions, implicit};
+#ifdef __NVCC__
+  if constexpr (Launch::sm_ptx::nt > 32) {
+    Ops<D>::template foreach_warp_workgroup<Launch>(mgr, groups, work);
+    return true;
+  }
+#endif
   Ops<D>::template foreach_workgroup<Launch>(mgr, groups, work);
   return true;
 }
@@ -93,17 +99,23 @@ void launch_precomputed_block_neighbors(
   int const n_candidates = neighbor_indices.size(0) - 1;
   if (n_candidates <= 0) return;
 #ifdef __NVCC__
-  constexpr int normal_workgroups = 1 << 12;
+  constexpr int normal_workgroups = 1 << 13;
   int const n_workgroups =
       n_candidates < normal_workgroups ? n_candidates : normal_workgroups;
   auto eval_compact = ([=] TMOL_DEVICE_FUNC(int cta) {
-    for (int index = cta; index < n_candidates; index += n_workgroups) {
-      if (index >= neighbor_indices[0]) return;
+    int const n_neighbors = neighbor_indices[0];
+    int const limit = n_neighbors < n_candidates ? n_neighbors : n_candidates;
+    for (int index = cta; index < limit; index += n_workgroups) {
       eval(neighbor_indices[index + 1]);
     }
   });
-  DeviceDispatch<D>::template foreach_workgroup<Launch>(
-      mgr, n_workgroups, eval_compact);
+  if constexpr (Launch::sm_ptx::nt > 32) {
+    DeviceDispatch<D>::template foreach_warp_workgroup<Launch>(
+        mgr, n_workgroups, eval_compact);
+  } else {
+    DeviceDispatch<D>::template foreach_workgroup<Launch>(
+        mgr, n_workgroups, eval_compact);
+  }
 #else
   int const n_neighbors = neighbor_indices[0];
   bool ordered = n_poses > 1;
@@ -195,12 +207,21 @@ void launch_pose_pairs(
   int const pairs = ctx.max_n_upper_triangle_inds;
   int const candidates =
       checked_dispatch_product(n_poses, pairs, "pose block-pair dispatch");
+  auto dispatch_pose = [&](auto tag) {
+    using L = decltype(tag);
+#ifdef __NVCC__
+    if constexpr (L::sm_ptx::nt > 32) {
+      Ops<D>::template foreach_pose_warp_workgroup<L>(
+          mgr, n_poses, pairs, evaluate);
+      return;
+    }
+#endif
+    Ops<D>::template foreach_pose_workgroup<L>(mgr, n_poses, pairs, evaluate);
+  };
   if (!ctx.output_block_pair_energies && candidates >= (1 << 14))
-    Ops<D>::template foreach_pose_workgroup<HighOccupancy>(
-        mgr, n_poses, pairs, evaluate);
+    dispatch_pose(HighOccupancy{});
   else
-    Ops<D>::template foreach_pose_workgroup<Launch>(
-        mgr, n_poses, pairs, evaluate);
+    dispatch_pose(Launch{});
 }
 
 }  // namespace sphere_overlap

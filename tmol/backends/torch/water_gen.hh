@@ -5,14 +5,13 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh>
 #include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge::detail {
-
-constexpr size_t water_input_count = 27;
 
 template <Device D, typename Real>
 auto bind_water_inputs(const Tensor& rot_coords, const std::vector<Tensor>& a) {

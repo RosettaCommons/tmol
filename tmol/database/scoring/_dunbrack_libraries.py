@@ -5,6 +5,7 @@ from typing import Tuple, Optional
 
 from tmol.types._torch import Tensor
 from tmol_core.database.library_records import DunMappingParams
+from tmol_core.database.mirrored_dunbrack import _LazyMirroredLibraryMixin
 
 from ._content_hash import _load_legacy_torch_archive
 
@@ -67,7 +68,7 @@ class SemiRotamericAADunbrackLibrary:
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
-class DunbrackRotamerLibrary:
+class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
     dun_lookup: Tuple[DunMappingParams, ...]
     rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...]
     semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...]

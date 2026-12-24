@@ -96,10 +96,20 @@ auto ljlk_elec_native_forward(
 
   int constexpr n_output_scores = weighted ? 1 : 4;
   int const n_outputs = rotamer_pairs ? c.dispatch_indices.size(1) : n_poses;
-  LAUNCH_BOX_32_OCC_AS(launch_t, 32);
-  CTA_REAL_REDUCE_T_TYPEDEF;
+  // One warp per block pair, four warps per CTA. Pose forward trades a few
+  // spills for six resident CTAs; rotamer pairs keep float scoring spill-free.
+  LAUNCH_BOX_128_OCC_AS(pose_fwd_launch_t, 6);
+  LAUNCH_BOX_128_OCC_AS(wide_launch_t, 5);
+  using launch_t = std::conditional_t<
+      require_gradient || rotamer_pairs,
+      wide_launch_t,
+      pose_fwd_launch_t>;
+  using WG = common::WarpGroupConfig<D, launch_t>;
+#ifdef __NVCC__
+  typedef tmol::score::common::CtaReduceStorage<WG::lane_nt, Real> reduce_t;
+#endif
   // CPU workgroup lanes run serially; one lane traverses each tile directly.
-  constexpr int score_nt = D == tmol::Device::CPU ? 1 : nt;
+  constexpr int score_nt = D == tmol::Device::CPU ? 1 : WG::lane_nt;
   // An empty view for a single-block pose requests its implicit self pair.
   // An explicit compact list containing only count=0 still requests no pairs.
   // Invalid rotamers/types and atom-distance cutoffs remain the pair body's
@@ -173,17 +183,21 @@ auto ljlk_elec_native_forward(
         return;
     }
 
+    using AtomType =
+        std::conditional_t<D == tmol::Device::CPU, int32_t, int16_t>;
     SHARED_MEMORY union shared_mem_union {
       shared_mem_union() {}
-      LJLKElecSharedData<Real, tile_size, max_n_conn, int32_t> m;
+      LJLKElecSharedData<Real, tile_size, max_n_conn, AtomType> m;
       CTA_REAL_REDUCE_T_VARIABLE;
-    } shared;
+    } shared_warps[WG::warps];
+    auto& shared = shared_warps[WG::warp_id()];
+    auto const lane = WG::lane();
 
-    using Data = LJLKElecScoringData<Real, int32_t>;
+    using Data = LJLKElecScoringData<Real, AtomType>;
     Data data{};
     tmol::portable::array<Real, n_output_scores> totals{};
     prepare_ljlk_elec_pair<DeviceOperations, D, score_nt>(
-        c, pair, data, shared.m, {});
+        c, pair, data, shared.m, lane);
 #ifndef __NVCC__
     if (use_cache && cache) {
       if (pair.block1 == pair.block2 || data.r1.n_atoms > tile_size
@@ -197,10 +211,10 @@ auto ljlk_elec_native_forward(
     auto load_tile = [&](int,
                          int start,
                          int count,
-                         LJLKElecSingleResData<Real, int32_t>& res,
+                         LJLKElecSingleResData<Real, AtomType>& res,
                          int const* conn_ats) {
       load_ljlk_elec_tile<DeviceOperations, D, score_nt, tile_size>(
-          c, res, conn_ats, start, count);
+          c, res, conn_ats, start, count, lane);
     };
 
     auto eval_pairs = ([&](Data& data, int start1, int start2, bool intra) {
@@ -265,17 +279,18 @@ auto ljlk_elec_native_forward(
           }
         }
       });
-      DeviceOperations<D>::template for_each_in_workgroup<score_nt>(evaluate);
+      DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
+          evaluate, lane);
     });
 
     common::tile_evaluate_rot_pair<DeviceOperations, D, tile_size, pair_mode>(
-        pair, data, shared.m, load_tile, eval_pairs);
+        pair, data, shared.m, load_tile, eval_pairs, lane);
     if (compute_scores) {
       // Every lane participates. Only lane zero writes the reduced score.
       auto reduce = [&](int tid) {
         auto const values =
             common::reduce_pair_scores<DeviceOperations, D, score_nt>(
-                totals, shared, {});
+                totals, shared, lane);
         if (tid != 0) return;
         if (rotamer_pairs) {
           c.output[0][0][0][candidate] = values[0];
@@ -287,7 +302,8 @@ auto ljlk_elec_native_forward(
                 pose_accum[t * n_outputs + pair.pose], double(values[t]));
         }
       };
-      DeviceOperations<D>::template for_each_in_workgroup<score_nt>(reduce);
+      DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
+          reduce, lane);
     }
   });
 
@@ -342,7 +358,7 @@ auto ljlk_elec_native_forward(
           n_poses,
           max_n_blocks,
           eval_inter);
-      DeviceOperations<D>::template foreach_pose_workgroup<launch_t>(
+      DeviceOperations<D>::template foreach_pose_warp_workgroup<launch_t>(
           mgr, n_poses, max_n_blocks, eval_intra);
       finalize_pose_scores();
       return;
@@ -354,7 +370,7 @@ auto ljlk_elec_native_forward(
     if constexpr (require_gradient) {
       // Rotamer pairs share coordinate outputs. Keep CPU workgroups serial;
       // CUDA accumulation is atomic, so its workgroups remain concurrent.
-      DeviceOperations<D>::template foreach_workgroup<launch_t>(
+      DeviceOperations<D>::template foreach_warp_workgroup<launch_t>(
           mgr, n_outputs, eval_neighbor);
     } else {
       bool const wide = common::detail::multi_tile_rotamers(c);
@@ -389,7 +405,7 @@ auto ljlk_elec_native_forward(
     }
   } else {
     if (implicit_self_pairs) {
-      DeviceOperations<D>::template foreach_pose_workgroup<launch_t>(
+      DeviceOperations<D>::template foreach_pose_warp_workgroup<launch_t>(
           mgr, n_poses, 1, eval_neighbor);
     } else {
       common::sphere_overlap::launch_precomputed_block_neighbors<

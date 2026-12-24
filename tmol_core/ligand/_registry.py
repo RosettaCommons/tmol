@@ -4,8 +4,11 @@ Extends tmol's ParameterDatabase with new residue types and their
 scoring parameters built by the ligand preparation pipeline.
 """
 
+import hashlib
 import logging
 import math
+import pickle
+import sys
 from dataclasses import dataclass, replace
 from itertools import chain, combinations
 from typing import Optional
@@ -26,8 +29,17 @@ from tmol_core.database.cartbonded import (
     LengthGroup,
 )
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.ligand import _metal_deprotonation as _metal_dep
 from tmol_core.ligand._chemistry_tables import _get_hbond_properties
 from tmol_core.ligand._metal_deprotonation import _metal_deprotonation_charges
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+_INJECT_ADDITIONS_CACHE = WeakIdentityLRU(capacity=32)
+_INJECT_UNCHANGED = object()
+_DEFAULT_MMFF94_CHARGES = _metal_dep.mmff94_charges
+_DEFAULT_EEM_PARTIAL_CHARGES = _metal_dep._eem_partial_charges
+_DEFAULT_DEPROTONATED_CHARGES = _metal_dep._deprotonated_charges
+_DEFAULT_METAL_DEPROTONATION_CHARGES = _metal_deprotonation_charges
 
 logger = logging.getLogger(__name__)
 
@@ -493,7 +505,69 @@ def _inject_ligand_preparations(
     )
 
 
+def _preparations_digest(preparations: tuple[LigandPreparation, ...]) -> bytes | None:
+    try:
+        return hashlib.sha256(
+            pickle.dumps(preparations, protocol=pickle.HIGHEST_PROTOCOL)
+        ).digest()
+    except Exception:
+        return None
+
+
+def _charge_models_patched() -> bool:
+    if (
+        _metal_dep.mmff94_charges is not _DEFAULT_MMFF94_CHARGES
+        or _metal_dep._eem_partial_charges is not _DEFAULT_EEM_PARTIAL_CHARGES
+        or _metal_dep._deprotonated_charges is not _DEFAULT_DEPROTONATED_CHARGES
+        or _metal_dep._metal_deprotonation_charges
+        is not _DEFAULT_METAL_DEPROTONATION_CHARGES
+        or _metal_deprotonation_charges is not _DEFAULT_METAL_DEPROTONATION_CHARGES
+    ):
+        return True
+    rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
+    if rdkit_backend is not None:
+        for attr in (
+            "mmff94_charges",
+            "_mmff94_partial_charges",
+            "_partial_charges",
+            "_eem_partial_charges",
+        ):
+            fn = getattr(rdkit_backend, attr, None)
+            if (
+                getattr(fn, "__module__", None) != "tmol_core.ligand._rdkit_backend"
+                or getattr(fn, "__qualname__", None) != attr
+            ):
+                return True
+    return False
+
+
 def _inject_additions(param_db, preparations, strict_atom_types):
+    if not preparations:
+        return param_db
+    preparations = tuple(preparations)
+    if _charge_models_patched():
+        return _inject_additions_uncached(param_db, preparations, strict_atom_types)
+    digest = _preparations_digest(preparations)
+    if digest is None:
+        return _inject_additions_uncached(param_db, preparations, strict_atom_types)
+    result = _INJECT_ADDITIONS_CACHE.get_or_create(
+        param_db,
+        (digest, bool(strict_atom_types)),
+        lambda: (
+            _INJECT_UNCHANGED
+            if (
+                built := _inject_additions_uncached(
+                    param_db, preparations, strict_atom_types
+                )
+            )
+            is param_db
+            else built
+        ),
+    )
+    return param_db if result is _INJECT_UNCHANGED else result
+
+
+def _inject_additions_uncached(param_db, preparations, strict_atom_types):
     from tmol_core.database.context import _inject_residue_params
 
     if not preparations:

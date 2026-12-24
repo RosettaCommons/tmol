@@ -34,18 +34,23 @@ def connectivity_weight(Real bonded_path_length) -> Real {
 }
 
 // Sigmoidal distance-dependent dielectric and its radial derivative.
+// Horner form `2 + ds * (2 + ds)` keeps the dielectric polynomial independent
+// of `ds * ds` in the derivative term so FMA contraction matches between
+// energy-only and energy+derivative evaluation on FMA-capable CPUs.
 def eps_deps_ddist(Real dist, Real D, Real D0, Real S) -> tuple<Real, Real> {
-  Real const exp_term = tmol::portable::math::exp(-dist * S);
-  return {
-      D
-          - Real(0.5) * (D - D0)
-                * (Real(2) + Real(2) * dist * S + dist * dist * S * S)
-                * exp_term,
-      Real(0.5) * (D - D0) * dist * dist * S * S * S * exp_term};
+  Real const ds = dist * S;
+  Real const exp_term = tmol::portable::math::exp(-ds);
+  Real const half_dd = Real(0.5) * (D - D0);
+  Real const poly = Real(2) + ds * (Real(2) + ds);
+  return {D - half_dd * poly * exp_term, half_dd * (ds * ds) * S * exp_term};
 }
 
 def eps(Real dist, Real D, Real D0, Real S) -> Real {
-  return get<0>(eps_deps_ddist(dist, D, D0, S));
+  Real const ds = dist * S;
+  Real const exp_term = tmol::portable::math::exp(-ds);
+  Real const half_dd = Real(0.5) * (D - D0);
+  Real const poly = Real(2) + ds * (Real(2) + ds);
+  return D - half_dd * poly * exp_term;
 }
 
 def deps_ddist(Real dist, Real D, Real D0, Real S) -> Real {
@@ -58,23 +63,21 @@ def elec_delec_ddist(
     Real e_j,
     Real bonded_path_length,
     TMOL_THREAD ElecGlobalParams<Real> const& params) -> tuple<Real, Real> {
-  if (bonded_path_length < Real(4)) {
+  Real hi_poly_end = params.max_dis;
+  if (bonded_path_length < Real(4) || dist >= hi_poly_end) {
+    return {0, 0};
+  }
+  Real eiej = e_i * e_j;
+  if (eiej == 0) {
+    // Early exit for virtual atoms / atoms with a charge of 0
     return {0, 0};
   }
   Real low_poly_start = params.min_dis - Real(0.25);
   Real low_poly_end = params.min_dis + Real(0.25);
-  Real hi_poly_start = params.max_dis - Real(1);
-  Real hi_poly_end = params.max_dis;
-
+  Real hi_poly_start = hi_poly_end - Real(1);
   Real weight = connectivity_weight<Real>(bonded_path_length);
 
-  Real eiej = e_i * e_j;
-
   Real elecE = 0, delec_ddist = 0;
-  if (eiej == 0) {
-    // Early exit for virtual atoms / atoms with a charge of 0
-    return {elecE, delec_ddist};
-  }
 
   if (dist < low_poly_start) {
     // flat part
@@ -98,11 +101,12 @@ def elec_delec_ddist(
     tie(eps_elec, deps_elec_d_dist) =
         eps_deps_ddist(dist, params.D, params.D0, params.S);
 
-    elecE = eiej * (Real(322.0637) / (dist * eps_elec) - params.cutoff_offset);
+    Real const inv_de = Real(1) / (dist * eps_elec);
+    elecE = eiej * (Real(322.0637) * inv_de - params.cutoff_offset);
     delec_ddist = -Real(322.0637) * eiej * (eps_elec + dist * deps_elec_d_dist)
-                  / (dist * dist * eps_elec * eps_elec);
+                  * (inv_de * inv_de);
 
-  } else if (dist < hi_poly_end) {
+  } else {
     // long range fade
     tie(elecE, delec_ddist) = interpolate_to_zero_V_dV(
         dist,
@@ -121,7 +125,44 @@ def elec(
     Real e_j,
     Real bonded_path_length,
     TMOL_THREAD ElecGlobalParams<Real> const& params) -> Real {
-  return get<0>(elec_delec_ddist(dist, e_i, e_j, bonded_path_length, params));
+  Real hi_poly_end = params.max_dis;
+  if (bonded_path_length < Real(4) || dist >= hi_poly_end) {
+    return 0;
+  }
+  Real eiej = e_i * e_j;
+  if (eiej == 0) {
+    return 0;
+  }
+  Real low_poly_start = params.min_dis - Real(0.25);
+  Real low_poly_end = params.min_dis + Real(0.25);
+  Real hi_poly_start = hi_poly_end - Real(1);
+  Real weight = connectivity_weight<Real>(bonded_path_length);
+
+  Real elecE;
+  if (dist < low_poly_start) {
+    elecE = eiej * params.min_score;
+  } else if (dist < low_poly_end) {
+    elecE = interpolate<Real>(
+        dist,
+        low_poly_start,
+        eiej * params.min_score,
+        0.0,
+        low_poly_end,
+        eiej * params.low_score,
+        eiej * params.low_deriv);
+  } else if (dist < hi_poly_start) {
+    Real const eps_elec = eps(dist, params.D, params.D0, params.S);
+    Real const inv_de = Real(1) / (dist * eps_elec);
+    elecE = eiej * (Real(322.0637) * inv_de - params.cutoff_offset);
+  } else {
+    elecE = interpolate_to_zero(
+        dist,
+        hi_poly_start,
+        eiej * params.high_score,
+        eiej * params.high_deriv,
+        hi_poly_end);
+  }
+  return weight * elecE;
 }
 
 #undef def
