@@ -21,7 +21,7 @@ on:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   lint:
@@ -345,6 +345,9 @@ jobs:
     name: Upload coverage reports
     needs: [cpu, jax-cpu, gpu]
     if: always() && !cancelled() && github.event.action != 'closed'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -358,7 +361,7 @@ jobs:
           path: reports
       - uses: codecov/codecov-action@v5
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
           files: reports/test-results-cpu-linux-x86_64/coverage.cpu.xml,reports/test-results-jax-cpu/coverage.jax-cpu.xml
           flags: cpu
           use_pypi: true
@@ -366,7 +369,7 @@ jobs:
       - uses: codecov/codecov-action@v5
         if: always() && hashFiles('reports/test-results-cuda/coverage.cuda.xml') != ''
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
           files: reports/test-results-cuda/coverage.cuda.xml,reports/test-results-cuda/coverage.jax-cuda.xml
           flags: cuda
           use_pypi: true

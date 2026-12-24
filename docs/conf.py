@@ -170,6 +170,11 @@ html_theme_options = {
             "url": "https://github.com/RosettaCommons/tmol",
             "icon": "fa-brands fa-github",
         },
+        {
+            "name": "Paper (arXiv)",
+            "url": "https://arxiv.org/abs/2611.21857",
+            "icon": "fa-solid fa-file-lines",
+        },
     ],
 }
 

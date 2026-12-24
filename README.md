@@ -6,13 +6,14 @@
 </p>
 
 <p align="center">
+  <a href="https://arxiv.org/abs/2611.21857"><img src="https://img.shields.io/badge/arXiv-2611.21857-b31b1b.svg" alt="arXiv"></a>
   <a href="https://pypi.org/project/tmol/"><img src="https://img.shields.io/pypi/v/tmol.svg" alt="PyPI version"></a>
   <a href="https://pypi.org/project/tmol/"><img src="https://img.shields.io/pypi/pyversions/tmol.svg" alt="Python versions"></a>
-  <a href="https://pypi.org/project/tmol/"><img src="https://img.shields.io/pypi/dm/tmol.svg" alt="PyPI downloads"></a>
-  <a href="https://github.com/RosettaCommons/tmol/actions/workflows/ci.yml"><img src="https://github.com/RosettaCommons/tmol/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="https://rosettacommons.github.io/tmol/"><img src="https://github.com/RosettaCommons/tmol/actions/workflows/docs.yml/badge.svg" alt="Documentation"></a>
-  <a href="https://codecov.io/gh/RosettaCommons/tmol"><img src="https://codecov.io/gh/RosettaCommons/tmol/graph/badge.svg" alt="Code coverage"></a>
-  <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/github/license/RosettaCommons/tmol.svg" alt="License"></a>
+  <a href="https://pepy.tech/projects/tmol"><img src="https://static.pepy.tech/badge/tmol" alt="PyPI downloads"></a>
+  <a href="https://github.com/RosettaCommons/tmol/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush"><img src="https://github.com/RosettaCommons/tmol/actions/workflows/ci.yml/badge.svg?branch=master&event=push" alt="CI status"></a>
+  <a href="https://rosettacommons.github.io/tmol/"><img src="https://github.com/RosettaCommons/tmol/actions/workflows/docs.yml/badge.svg?branch=master" alt="Documentation"></a>
+  <a href="https://app.codecov.io/gh/RosettaCommons/tmol"><img src="https://codecov.io/gh/RosettaCommons/tmol/branch/master/graph/badge.svg" alt="Code coverage"></a>
+  <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="License"></a>
 </p>
 
 TMol provides all-atom scoring, packing, minimization, and FastRelax in
@@ -20,6 +21,7 @@ PyTorch and JAX. Both frontends support batches of proteins, nucleic acids,
 ligands, and complexes on CPU or CUDA, with gradients through coordinate
 scoring. On Apple silicon, the PyTorch frontend can offload work to Metal.
 
+[Paper](https://arxiv.org/abs/2611.21857) ·
 [Documentation](https://rosettacommons.github.io/tmol/) ·
 [Tutorials](https://rosettacommons.github.io/tmol/latest/examples_index.html) ·
 [API reference](https://rosettacommons.github.io/tmol/latest/api_reference.html)
@@ -27,36 +29,33 @@ scoring. On Apple silicon, the PyTorch frontend can offload work to Metal.
 ## Quick start
 
 Try the [interactive tutorial in Colab](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/tutorial/01_tmol_tutorial.ipynb)
-with a GPU runtime, or use the
+with a GPU runtime, or explore the
 [score playground](https://rosettacommons.github.io/tmol/latest/playground.html)
 in your browser without installing anything.
 
 ### Install
 
-Use Python 3.12–3.14. For **JAX**, follow the
-[JAX build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
-The published TMol 1.1.0 wheel predates the JAX frontend. Build both frontends
-from the same checkout to switch between them.
+Requires **Python 3.12–3.14** and **PyTorch 2.11+**. For GPU use, install
+[CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) first and
+match the extra below to your `torch.version.cuda` major version:
 
-For **PyTorch** 2.11 or newer, choose one installation. For GPU use, first
-install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) and
-check `torch.version.cuda` in Python. Match its major version to the extra.
-
-| Device | Install |
+| Target | Command |
 | --- | --- |
-| CPU, including Apple silicon | `python -m pip install tmol` |
-| NVIDIA GPU with CUDA 12 PyTorch | `python -m pip install "tmol[cu12]"` |
-| NVIDIA GPU with CUDA 13 PyTorch | `python -m pip install "tmol[cu13]"` |
+| CPU (including Apple silicon Metal offload) | `python -m pip install tmol` |
+| NVIDIA GPU (CUDA 12 PyTorch) | `python -m pip install "tmol[cu12]"` |
+| NVIDIA GPU (CUDA 13 PyTorch) | `python -m pip install "tmol[cu13]"` |
 
 GPU extras include CPU support and require a compatible NVIDIA driver.
+For **JAX** (or switching between PyTorch and JAX from the same checkout), see the
+[JAX build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
 See [installation and troubleshooting](https://rosettacommons.github.io/tmol/latest/installation.html)
-for supported platforms, CPU-only PyTorch and source builds.
+for supported platforms, CPU-only PyTorch, and source builds.
 
 ### Score a protein
 
 This example downloads ubiquitin from the Protein Data Bank and prints one
-weighted score per pose. You can also pass a local PDB or CIF path to
-`pose_stack_from_file`.
+weighted score per pose. Pass a local PDB or mmCIF path to `pose_stack_from_file`
+to score your own structure.
 
 ```python
 from io import StringIO
@@ -72,33 +71,47 @@ score = sfxn.render_whole_pose_scoring_module(pose)
 print(score(pose.coords))
 ```
 
-Reuse the scorer when only coordinates change. Render a new one after packing
-or changing the atom layout. The [quickstart](https://rosettacommons.github.io/tmol/latest/quickstart.html)
-covers gradients, minimization, repacking, FastRelax and batches.
-For predictions from a model, try the
-[model input notebook](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb).
+Reuse the rendered scorer when only coordinates change; render a new one after
+packing or changing atom layout. See the
+[quickstart](https://rosettacommons.github.io/tmol/latest/quickstart.html) for
+gradients, minimization, repacking, FastRelax, and batching, or the
+[model input notebook](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb)
+for scoring model predictions.
 
 ## Development
 
-Use the [source build instructions](https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source)
-to install the matching core and PyTorch frontend from a checkout.
-The [development guide](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#local-setup)
-covers native test extensions, tests, benchmarks, and releases. See the
+Follow the [source build instructions](https://rosettacommons.github.io/tmol/latest/installation.html#build-from-source)
+to install `tmol-core` and `tmol` from a checkout. See the
+[development guide](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#local-setup)
+for native tests, benchmarks, and releases, the
 [contributor guide](https://rosettacommons.github.io/tmol/latest/contributor_guide.html)
-for code and documentation conventions, or [agent skills](https://github.com/RosettaCommons/tmol/blob/master/skills/README.md)
+for conventions, and [agent skills](https://github.com/RosettaCommons/tmol/blob/master/skills/README.md)
 for reusable coding-agent instructions.
 
 ## Citation
 
-If you use TMol in your work, please cite:
+If you use TMol in your work, please cite our [manuscript](https://arxiv.org/abs/2611.21857):
 
 > Andrew Leaver-Fay\*, Kieran Didi\*, Jeff Flatten\*, Alex Ford, Guangfeng Zhou,
 > Nathaniel Corley, Hahnbeom Park, Maxwell W. Kazman, Rafael I. Brent,
 > Joseph Kleinhenz, Henry Solberg, Andrew M. Watkins, Brian Kuhlman, David Baker,
-> Frank DiMaio, *tmol: a GPU-accelerated implementation of the Rosetta energy
-> function for machine learning*
-> (manuscript in preparation).
+> Frank DiMaio.
+> *[tmol: a GPU-accelerated implementation of the Rosetta energy function for machine learning](https://arxiv.org/abs/2611.21857)*.
+> arXiv:2611.21857 (2026).
 
 \* Core contributor.
+
+```bibtex
+@misc{leaverfay2026tmol,
+  title         = {tmol: a GPU-accelerated implementation of the Rosetta energy function for machine learning},
+  author        = {Andrew Leaver-Fay and Kieran Didi and Jeff Flatten and Alex Ford and Guangfeng Zhou and Nathaniel Corley and Hahnbeom Park and Maxwell W. Kazman and Rafael I. Brent and Joseph Kleinhenz and Henry Solberg and Andrew M. Watkins and Brian Kuhlman and David Baker and Frank DiMaio},
+  year          = {2026},
+  eprint        = {2611.21857},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  doi           = {10.48550/arXiv.2611.21857},
+  url           = {https://arxiv.org/abs/2611.21857},
+}
+```
 
 TMol is available under the terms in [LICENSE](https://github.com/RosettaCommons/tmol/blob/master/LICENSE).

@@ -15,7 +15,7 @@ from tmol.dock import GASchedule, GridBackend, run_docking
 
 complex_pose, context = pose_stack_from_atom_array(
     atom_array_from_file("complex.cif"),
-    torch.device("cuda"),
+    device=torch.device("cuda"),
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,

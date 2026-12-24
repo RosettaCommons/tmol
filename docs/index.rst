@@ -12,6 +12,7 @@ to load, score, and relax a protein.
 Explore the :doc:`Glossary <terminology>` for visual explanations, or try the
 :doc:`score playground <playground>` without installing anything.
 The tutorials contain runnable notebooks for more detailed workflows.
+For methods and benchmarks, see the `TMol manuscript (arXiv:2611.21857) <https://arxiv.org/abs/2611.21857>`_.
 
 .. toctree::
    :maxdepth: 1
