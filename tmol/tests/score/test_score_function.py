@@ -1,5 +1,6 @@
 import torch
 from tmol._load_ext import _load_bridge
+import gc
 import os
 import subprocess
 import sys
@@ -1475,6 +1476,10 @@ def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
     pose_stack = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
     # Reweighting the graph below must not alter later tests' beta2016 scores.
     sfxn = _non_memoized_beta2016(torch_device)
+    # Capture the first scorer before an eager call can warm its native plan.
+    gc.collect()
+    graphed = sfxn.render_whole_pose_scoring_module(pose_stack, cuda_graph=True)
+
     eager = sfxn.render_whole_pose_scoring_module(pose_stack)
 
     eager_coords = pose_stack.coords.detach().clone().requires_grad_(True)
@@ -1482,7 +1487,6 @@ def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
     (expected_grad,) = torch.autograd.grad(expected_score.sum(), eager_coords)
     expected_terms = eager(pose_stack.coords, sum_terms=False, apply_weights=False)
 
-    graphed = sfxn.render_whole_pose_scoring_module(pose_stack, cuda_graph=True)
     assert graphed._cuda_forward_graph_uses_fused_execution
     assert graphed._cuda_forward_graph_uses_weighted_fusion
     graph_coords = pose_stack.coords.detach().clone().requires_grad_(True)
