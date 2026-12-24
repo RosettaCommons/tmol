@@ -292,14 +292,15 @@ def _spline_coefficients(values: torch.Tensor) -> torch.Tensor:
     need_copy = (
         values.device.type == "cpu"
         or (values.is_cuda and _has_triton_bspline())
+        or all(size <= 1 for size in values.shape[-3:])
         or any(size > _GPU_GEMM_MAX_AXIS for size in values.shape[-3:])
     )
     coefficients = values.detach().to(
         dtype=torch.float64,
         copy=need_copy,
-        memory_format=torch.contiguous_format
-        if values.is_cuda
-        else torch.preserve_format,
+        memory_format=(
+            torch.contiguous_format if values.is_cuda else torch.preserve_format
+        ),
     )
     coefficients = _solve_bspline_float64(coefficients)
     return coefficients.contiguous().to(values.dtype)

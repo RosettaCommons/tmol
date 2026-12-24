@@ -89,12 +89,14 @@ def test_thomas_expanded_input(dtype, torch_device):
     )
 
 
-def test_thomas_without_triton(monkeypatch, torch_device):
+@pytest.mark.parametrize("shape", [(1, 1, 1), (7, 8, 9)])
+def test_thomas_without_triton(monkeypatch, shape, torch_device):
     monkeypatch.setattr(_grid_mod, "_has_triton_bspline", lambda: False)
-    values = torch.randn((7, 8, 9), device=torch_device, dtype=torch.float64)
+    values = torch.randn(shape, device=torch_device, dtype=torch.float64)
     before = values.clone()
     coeffs = compute_cubic_bspline_coefficients(values)
     torch.testing.assert_close(values, before, atol=0, rtol=0)
+    assert coeffs.data_ptr() != values.data_ptr()
     torch.testing.assert_close(
         _apply_mirror_interpolation(coeffs), before, atol=1e-12, rtol=0
     )
