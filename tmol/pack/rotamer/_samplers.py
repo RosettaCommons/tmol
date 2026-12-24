@@ -26,7 +26,7 @@ from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
-from tmol.utility._device import _check_same_device, _dev_tensor
+from tmol.utility._device import _check_same_device, _dev_tensor, _numpy_from_tensors
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.kinematics.scan_ordering import (
     repeat_local_kinforest,
@@ -480,8 +480,8 @@ class DunbrackChiSampler(ChiSampler):
             task,
             pbt._dun_sampler_host_metadata,
             task.conformer_sampler_index[id(self)],
-            to_numpy(pbt.atom_downstream_of_conn),
-            to_numpy=to_numpy,
+            pbt.atom_downstream_of_conn,
+            to_numpy_many=_numpy_from_tensors,
             real_dtype=(
                 numpy.float64
                 if pose_stack.coords.dtype == torch.float64
@@ -500,7 +500,9 @@ class DunbrackChiSampler(ChiSampler):
 
         def dev_arr(v):
             dtype = pose_stack.coords.dtype if v.dtype.kind == "f" else None
-            return _dev_tensor(v, self.device, dtype)
+            return _dev_tensor(
+                v, self.device, dtype, non_blocking=self.device.type == "cuda"
+            )
 
         sampled_chi = self.launch_rotamer_building(
             pose_stack.coords.reshape(-1, 3),

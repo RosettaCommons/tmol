@@ -25,7 +25,11 @@ from tmol.score._score_function import ScoreFunction
 from tmol.types._attrs import ConvertAttrs
 from tmol.types._tensor import TensorGroup
 from tmol.types._torch import Tensor
-from tmol.utility._device import _check_same_device, _synchronize_device
+from tmol.utility._device import (
+    _check_same_device,
+    _numpy_from_tensors,
+    _synchronize_device,
+)
 from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
@@ -274,24 +278,44 @@ def _impose_top_rotamer_assignments(
 
     pbt, device = orig_pose_stack.packed_block_types, orig_pose_stack.device
     n_poses = orig_pose_stack.n_poses
-    orig_types_np = orig_pose_stack.block_type_ind64.cpu().numpy()
-    orig_offsets_np = orig_pose_stack.block_coord_offset.cpu().numpy()
-    n_atoms_np = pbt.n_atoms.cpu().numpy()
+    (
+        orig_types_np,
+        orig_offsets_np,
+        n_atoms_np,
+        nonmolten,
+        n_molten,
+        molten_offsets,
+        rot_to_orig,
+        assignment,
+        rot_types,
+        rot_offsets,
+    ) = _numpy_from_tensors(
+        orig_pose_stack.block_type_ind64,
+        orig_pose_stack.block_coord_offset,
+        pbt.n_atoms,
+        rotamer_for_nonmolten_block,
+        n_molten_blocks_per_pose,
+        bc_rot_offset_for_molten_block,
+        bc_rot_to_orig_rot,
+        bc_assignment[:, 0, :],
+        rotamer_set.block_type_ind_for_rot,
+        rotamer_set.coord_offset_for_rot,
+    )
     selected = select_pose_rotamers(
         orig_types_np,
-        rotamer_for_nonmolten_block.cpu().numpy(),
-        n_molten_blocks_per_pose.cpu().numpy(),
-        bc_rot_offset_for_molten_block.cpu().numpy(),
-        bc_rot_to_orig_rot.cpu().numpy(),
-        bc_assignment[:, 0, :].cpu().numpy(),
+        nonmolten,
+        n_molten,
+        molten_offsets,
+        rot_to_orig,
+        assignment,
         collapse=collapse,
     )
     _, types_np, offsets_np, src_np, dst_np, capacity, changed = plan_pose_imposition(
         orig_types_np,
         selected,
-        rotamer_set.block_type_ind_for_rot.cpu().numpy(),
+        rot_types,
         n_atoms_np,
-        rotamer_set.coord_offset_for_rot.cpu().numpy(),
+        rot_offsets,
         orig_offsets_np,
         orig_pose_stack.max_n_pose_atoms,
         rotamer_set.coords.shape[0],
@@ -299,9 +323,9 @@ def _impose_top_rotamer_assignments(
     new_coords = torch.zeros(
         (n_poses * capacity, 3), dtype=orig_pose_stack.coords.dtype, device=device
     )
-    new_coords[torch.from_numpy(dst_np).to(device)] = rotamer_set.coords[
-        torch.from_numpy(src_np).to(device)
-    ].to(new_coords.dtype)
+    dst = torch.from_numpy(dst_np).to(device, non_blocking=True)
+    src = torch.from_numpy(src_np).to(device, non_blocking=True)
+    new_coords[dst] = rotamer_set.coords[src].to(new_coords.dtype)
     return build_imposition_pose(
         orig_pose_stack,
         orig_types_np,

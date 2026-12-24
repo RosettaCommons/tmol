@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import operator
 from typing import TYPE_CHECKING, Any, Collection
@@ -55,28 +56,34 @@ def chi_sample_budget(expanded_limit: int, limit: int) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class PackingTaskRows:
-    real_block_pose: np.ndarray
-    real_block_block: np.ndarray
-    cons_bt_pose: np.ndarray
-    cons_bt_block: np.ndarray
-    cons_bt_which_block_type: np.ndarray
-    cons_bt_block_type: np.ndarray
-    global_block_ind_for_considered_block_types: np.ndarray
-    allowed_bt_pose: np.ndarray
-    allowed_bt_block: np.ndarray
-    allowed_bt_which_block_type: np.ndarray
-    allowed_bt_block_type: np.ndarray
-    is_cons_bt_allowed: np.ndarray
-    allowed_cons_bt: np.ndarray
+    real_block_pose: Array
+    real_block_block: Array
+    cons_bt_pose: Array
+    cons_bt_block: Array
+    cons_bt_which_block_type: Array
+    cons_bt_block_type: Array
+    global_block_ind_for_considered_block_types: Array
+    allowed_bt_pose: Array
+    allowed_bt_block: Array
+    allowed_bt_which_block_type: Array
+    allowed_bt_block_type: Array
+    is_cons_bt_allowed: Array
+    allowed_cons_bt: Array
 
 
 def prepare_packing_task_rows(
     is_real_block: np.ndarray, considered: np.ndarray, allowed: np.ndarray
 ) -> PackingTaskRows:
     """Map padded choices to stable pose/block/slot-ordered concrete rows."""
-    real_pose, real_block = np.nonzero(is_real_block)
-    pose, block, slot = np.nonzero(considered != -1)
-    allowed_pose, allowed_block, allowed_slot = np.nonzero(allowed)
+    return _packing_rows(is_real_block, considered, allowed, np.nonzero)
+
+
+def _packing_rows(
+    is_real_block: Array, considered: Array, allowed: Array, nonzero: Callable
+) -> PackingTaskRows:
+    real_pose, real_block = nonzero(is_real_block)
+    pose, block, slot = nonzero(considered != -1)
+    allowed_pose, allowed_block, allowed_slot = nonzero(allowed)
     selected = allowed[pose, block, slot]
     return PackingTaskRows(
         real_pose,
@@ -91,7 +98,7 @@ def prepare_packing_task_rows(
         allowed_slot,
         considered[allowed_pose, allowed_block, allowed_slot],
         selected,
-        np.flatnonzero(selected),
+        nonzero(selected)[0],
     )
 
 
@@ -489,10 +496,18 @@ class SetPackerTask:
     def from_packer_task(cls, task: PackerTask) -> SetPackerTask:
         """Freeze a mutable ``PackerTask`` into concrete indexed packing rows."""
         be = task._backend
-        rows = prepare_packing_task_rows(
-            be.to_numpy(task.is_real_block),
-            be.to_numpy(task.per_block_considered_block_types),
-            be.to_numpy(task.per_block_is_block_type_allowed),
+        inputs = (
+            task.is_real_block,
+            task.per_block_considered_block_types,
+            task.per_block_is_block_type_allowed,
+        )
+        # Dynamic nonzero sizes synchronize, but leave the thirteen result
+        # columns on the device that will consume them.
+        device_rows = be.name == "torch" and be.device_kind(task.device) == "cuda"
+        rows = (
+            _packing_rows(*inputs, be.nonzero_tuple)
+            if device_rows
+            else prepare_packing_task_rows(*(be.to_numpy(v) for v in inputs))
         )
         snapshot = cls()
         for name, value in vars(task).items():
@@ -505,6 +520,11 @@ class SetPackerTask:
         snapshot.conformer_samplers = list(task.conformer_samplers)
         snapshot.conformer_sampler_index = dict(task.conformer_sampler_index)
         for name, value in vars(rows).items():
+            if device_rows:
+                if not be.is_bool_dtype(value):
+                    value = be.cast(value, be.idx_dtype)
+                setattr(snapshot, name, value)
+                continue
             dtype = None
             if value.dtype.kind in "iu":
                 dtype = be.idx_dtype

@@ -65,6 +65,36 @@ def test_streaming_graph_on_cuda_preserves_assignments_and_rng_advancement():
 
 
 @requires_cuda
+def test_captured_seeded_annealer_observes_changed_one_body_energies():
+    device = torch.device("cuda")
+    counts = [[17, 5, 13, 2]]
+    metadata = graph_metadata(counts, device)
+    indices, values = score_entries(metadata, [])
+    graph = staged_graph(metadata, [(indices, values)], chunk_size=7)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor([41, 839, 107], dtype=torch.int64, device=device)
+    inputs = [*arrays, seeds]
+
+    def anneal(inputs):
+        return _bridge.pack_anneal(maximum, 7, 8, inputs)
+
+    _, before = anneal(inputs)
+    assert torch.count_nonzero(before).item() == 0
+    capture = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(capture):
+        scores, choices = anneal(inputs)
+    # Without edges, negating the increasing one-body scores moves every
+    # block's unique minimum from its first rotamer to its last.
+    inputs[10].neg_()
+    expected_scores, expected_choices = anneal([x.clone() for x in inputs])
+    capture.replay()
+    last = torch.tensor(counts[0], device=device) - 1
+    assert torch.equal(choices, last.expand_as(choices))
+    assert torch.equal(choices, expected_choices)
+    assert torch.equal(scores, expected_scores)
+
+
+@requires_cuda
 def test_large_single_pose_topology_has_exact_cpu_cuda_parity():
     """Produce identical graph storage across devices without a global hash."""
     counts = [[65] * 129]
@@ -77,6 +107,28 @@ def test_large_single_pose_topology_has_exact_cpu_cuda_parity():
 
     for cpu_tensor, cuda_tensor in zip(*graphs):
         assert torch.equal(cpu_tensor, cuda_tensor.cpu())
+
+
+@requires_cuda
+@pytest.mark.parametrize("permute", [False, True])
+def test_streamed_runs_across_chunks_and_page_boundaries(permute):
+    # Include a fixed right block and adjacent molten blocks. Even with the
+    # same left rotamer, a run cannot cross a block, chunk or page boundary.
+    counts = [[3, 5, 1, 8], [2, 0, 4, 5]]
+    edges = [(0, 0, j) for j in (1, 2, 3)] + [(1, 0, j) for j in (2, 3)]
+    meta = graph_metadata(counts, torch.device("cpu"))
+    indices, values = score_entries(meta, edges, duplicate=True)
+    if permute:
+        order = torch.randperm(len(values), generator=torch.Generator().manual_seed(19))
+        indices, values = indices[:, order], values[order]
+    graphs = []
+    for device in ("cpu", "cuda"):
+        pages = list(zip(indices.to(device).split(7, 1), values.to(device).split(7)))
+        graphs.append(
+            staged_graph(tuple(x.to(device) for x in meta), pages, chunk_size=3)
+        )
+    for cpu, cuda in zip(*graphs, strict=True):
+        assert torch.equal(cuda.cpu(), cpu)
 
 
 @requires_cuda

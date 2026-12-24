@@ -15,7 +15,13 @@ def resolve_device(device: torch.device | str | None) -> torch.device:
     return torch.device("cpu") if device.type == "cpu" else device
 
 
-def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.Tensor:
+def _dev_tensor(
+    arr: numpy.ndarray,
+    device: torch.device,
+    dtype: torch.dtype | None = None,
+    *,
+    non_blocking: bool = False,
+) -> torch.Tensor:
     """Keep contiguous native strides even for empty NumPy tables."""
     if arr.size == 0:
         return torch.empty(
@@ -24,7 +30,21 @@ def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.T
             device=device,
         )
     t = torch.from_numpy(numpy.ascontiguousarray(arr))
-    return t.to(device=device, dtype=dtype or t.dtype)
+    return t.to(device=device, dtype=dtype or t.dtype, non_blocking=non_blocking)
+
+
+def _numpy_from_tensors(*tensors: torch.Tensor) -> tuple[numpy.ndarray, ...]:
+    """Copy same-device metadata to the host with one CUDA stream wait."""
+    if not tensors:
+        return ()
+    device = tensors[0].device
+    if any(x.device != device for x in tensors):
+        raise ValueError("metadata tensors must share a device")
+    cuda = device.type == "cuda"
+    host = [x.detach().to("cpu", non_blocking=cuda) for x in tensors]
+    if cuda:
+        torch.cuda.current_stream(device).synchronize()
+    return tuple(x.numpy() for x in host)
 
 
 def _synchronize_device(device: torch.device) -> None:

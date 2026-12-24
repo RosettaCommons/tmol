@@ -653,7 +653,7 @@ def _merge_conformer_samples(
             dst = conformer_destinations(
                 offsets[i], indices, torch.arange(indices.numel(), device=device)
             )
-            samplers[dst] = i
+            samplers.index_fill_(0, dst, i)
             considered[dst] = indices.to(index_dtype)
             destinations.append(dst)
         counts = merged.to(counts.dtype)

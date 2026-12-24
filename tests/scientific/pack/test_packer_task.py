@@ -209,6 +209,22 @@ def test_set_packer_task_ctor(poses, device):
         assert not to_numpy(chunk.allowed_bt_pose).any()
         np.testing.assert_array_equal(to_numpy(chunk.real_block_block), np.arange(size))
 
+    # Freezing after a mask edit must rebuild concrete choices without changing
+    # the previous snapshot. Padding in the ragged first pose is not a choice.
+    task.disable_packing_by_block_mask(_mask(task, 0, 2))
+    updated = SetPackerTask.from_packer_task(task)
+    allowed = np.stack(
+        [to_numpy(set_task.allowed_bt_pose), to_numpy(set_task.allowed_bt_block)]
+    )
+    expected = allowed[:, ~np.all(allowed == [[0], [2]], axis=0)]
+    np.testing.assert_array_equal(
+        np.stack(
+            [to_numpy(updated.allowed_bt_pose), to_numpy(updated.allowed_bt_block)]
+        ),
+        expected,
+    )
+    assert expected.shape[1] == n_allowed - 1
+
 
 def test_types_only_metal_detection_selects_keep_their_own_palette(pbt, backend):
     # metals are never packed, and a deprotonated form belongs to the residue
