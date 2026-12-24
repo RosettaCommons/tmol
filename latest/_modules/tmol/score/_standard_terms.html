@@ -1434,12 +1434,17 @@
     <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">ops</span><span class="o">.</span><span class="n">tmol_constraint</span><span class="o">.</span><span class="n">get_torsion_angle</span><span class="p">(</span><span class="n">tensor</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_weighted_torsion</span><span class="p">(</span><span class="n">tensor</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+    <span class="n">_load_bridge</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">ops</span><span class="o">.</span><span class="n">tmol_constraint</span><span class="o">.</span><span class="n">weighted_torsion</span><span class="p">(</span><span class="n">tensor</span><span class="p">)</span>
+
+
 <span class="n">_CONSTRAINT_OPS</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">ConstraintOps</span><span class="p">(</span>
     <span class="n">norm</span><span class="o">=</span><span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">),</span>
     <span class="n">where</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">,</span>
     <span class="n">trunc</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">trunc</span><span class="p">,</span>
     <span class="n">sign</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">sign</span><span class="p">,</span>
-    <span class="n">torsion</span><span class="o">=</span><span class="n">_constraint_torsion</span><span class="p">,</span>
+    <span class="n">torsion</span><span class="o">=</span><span class="n">_weighted_torsion</span><span class="p">,</span>
     <span class="n">cross</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">cross</span><span class="p">,</span>
     <span class="n">atan2</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">atan2</span><span class="p">,</span>
 <span class="p">)</span>
