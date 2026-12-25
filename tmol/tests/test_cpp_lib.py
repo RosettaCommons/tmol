@@ -181,3 +181,186 @@ def test_has_mps_in_jit_mode_is_false_without_loading_precompiled_library(
     monkeypatch.setenv("TMOL_USE_JIT", "1")
     monkeypatch.setattr(cpp_lib, "_ensure_loaded", must_not_load)
     assert cpp_lib.has_mps() is False
+
+
+def test_register_namespace_dispatch_cold_discovery():
+    """Cold namespace discovery registers Autograd, BackendSelect, and Negative handlers."""
+    import uuid
+
+    import pytest
+    import torch
+    import tmol._cpp_lib as cpp_lib
+
+    ns = f"_tmol_cold_ns_{uuid.uuid4().hex[:8]}"
+    lib_def = torch.library.Library(ns, "DEF")
+    lib_def.define("add_one_(Tensor(a!) x) -> Tensor(a!)")
+    lib_cpu = torch.library.Library(ns, "IMPL", "CPU")
+
+    def _add_one_cpu(x):
+        # Verify factory ops (which dispatch via BackendSelect) work inside the kernel,
+        # and mutate raw storage like a native C++ kernel without bumping _version.
+        delta = torch.ones(x.shape, dtype=x.dtype, device=x.device)
+        x.detach().numpy()[...] += delta.numpy()
+        return x
+
+    lib_cpu.impl("add_one_", _add_one_cpu)
+
+    # Register dispatch BEFORE ever touching getattr(torch.ops, ns).add_one_.
+    cpp_lib._register_namespace_dispatch(ns)
+
+    qualname = f"{ns}::add_one_"
+    for key in ("Autograd", "BackendSelect", "Negative"):
+        assert torch._C._dispatch_has_kernel_for_dispatch_key(qualname, key), key
+
+    op = getattr(getattr(torch.ops, ns), "add_one_")
+
+    # BackendSelect guard rejects leaf requires_grad tensor when grad is enabled.
+    leaf = torch.zeros(3, requires_grad=True)
+    with pytest.raises(RuntimeError, match="in-place"):
+        op(leaf)
+
+    # Version counter increments under no_grad.
+    base = torch.ones(3, requires_grad=True)
+    saved = base * 2.0
+    loss = saved.square().sum()
+    v0 = saved._version
+    with torch.no_grad():
+        op(saved)
+    assert saved._version == v0 + 1
+    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+        loss.backward()
+
+    # Negative handler resolves and writes back into negated views.
+    raw = torch.tensor([1.0, 2.0, 3.0])
+    neg = raw._neg_view()
+    ret = op(neg)
+    assert ret is neg
+    torch.testing.assert_close(neg, torch.tensor([0.0, -1.0, -2.0]))
+    torch.testing.assert_close(raw, torch.tensor([0.0, 1.0, 2.0]))
+
+
+def test_tmol_constraint_dispatch_registration(monkeypatch):
+    """tmol_constraint has Autograd and Negative handlers without warnings in AOT and JIT."""
+    import warnings
+
+    import torch
+    import tmol._cpp_lib as cpp_lib
+    import tmol._load_ext as load_ext
+
+    cpp_lib._ensure_loaded()
+    for op_name in (
+        "expand_constraint_candidates",
+        "weighted_torsion",
+        "get_torsion_angle",
+    ):
+        qualname = f"tmol_constraint::{op_name}"
+        assert torch._C._dispatch_has_kernel_for_dispatch_key(qualname, "Autograd")
+        assert torch._C._dispatch_has_kernel_for_dispatch_key(qualname, "Negative")
+
+    coords = torch.randn(2, 4, 3, dtype=torch.double, requires_grad=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = torch.ops.tmol_constraint.get_torsion_angle(torch._neg_view(coords))
+        out.sum().backward()
+    assert not caught, [str(w.message) for w in caught]
+
+    # JIT _load_bridge must register both tmol_bridge and tmol_constraint.
+    registered = []
+    monkeypatch.setattr(load_ext, "_ensure_compiled_or_jit", lambda: True)
+    import tmol.utility._cpp_extension as cpp_ext
+
+    monkeypatch.setattr(cpp_ext, "_load", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        cpp_lib, "_register_namespace_dispatch", lambda ns: registered.append(ns)
+    )
+    load_ext._load_bridge.cache_clear()
+    try:
+        load_ext._load_bridge()
+    finally:
+        load_ext._load_bridge.cache_clear()
+    assert registered == ["tmol_bridge", "tmol_constraint"]
+
+
+def test_mps_tensors_overlap_uses_storage_identity_and_offset():
+    """MPS data_ptr() is an MTLBuffer handle; overlap must check storage identity + offset."""
+    from types import SimpleNamespace
+
+    import pytest
+    import torch
+    import tmol._cpp_lib as cpp_lib
+
+    class _FakeMPSTensor:
+        def __init__(self, *, cdata, ptr, offset, shape, strides, elem=4):
+            self.device = torch.device("mps", 0)
+            self._storage = SimpleNamespace(_cdata=cdata)
+            self._ptr = ptr
+            self._offset = offset
+            self._shape = shape
+            self._strides = strides
+            self._elem = elem
+            self._numel = 1
+            for s in shape:
+                self._numel *= s
+            self.nbytes = self._numel * elem
+
+        def untyped_storage(self):
+            return self._storage
+
+        def data_ptr(self):
+            return self._ptr
+
+        def storage_offset(self):
+            return self._offset
+
+        def element_size(self):
+            return self._elem
+
+        def numel(self):
+            return self._numel
+
+        def dim(self):
+            return len(self._shape)
+
+        def size(self, d):
+            return self._shape[d]
+
+        def stride(self, d):
+            return self._strides[d]
+
+        def is_contiguous(self):
+            return self._strides == (1,)
+
+        def is_inference(self):
+            return False
+
+    # Two distinct MTLBuffer handles 64 bytes apart with 4096-byte payloads must NOT overlap.
+    buf_a = _FakeMPSTensor(
+        cdata=101, ptr=0x600000000000, offset=0, shape=(1024,), strides=(1,)
+    )
+    buf_b = _FakeMPSTensor(
+        cdata=202, ptr=0x600000000040, offset=0, shape=(1024,), strides=(1,)
+    )
+    assert cpp_lib._tensors_overlap(buf_a, buf_b) is False
+    cpp_lib._check_ro_aliases([buf_a], [buf_b], False)
+
+    # Views of the same MPS storage use storage_offset * element_size for exact overlap.
+    v_lo = _FakeMPSTensor(
+        cdata=303, ptr=0x600000001000, offset=0, shape=(4,), strides=(1,)
+    )
+    v_hi = _FakeMPSTensor(
+        cdata=303, ptr=0x600000001000, offset=4, shape=(4,), strides=(1,)
+    )
+    v_mid = _FakeMPSTensor(
+        cdata=303, ptr=0x600000001000, offset=2, shape=(4,), strides=(1,)
+    )
+    v_even = _FakeMPSTensor(
+        cdata=303, ptr=0x600000001000, offset=0, shape=(4,), strides=(2,)
+    )
+    v_odd = _FakeMPSTensor(
+        cdata=303, ptr=0x600000001000, offset=1, shape=(4,), strides=(2,)
+    )
+    assert cpp_lib._tensors_overlap(v_lo, v_hi) is False
+    assert cpp_lib._tensors_overlap(v_even, v_odd) is False
+    assert cpp_lib._tensors_overlap(v_lo, v_mid) is True
+    with pytest.raises(RuntimeError, match="aliases a read-only operand"):
+        cpp_lib._check_ro_aliases([v_lo], [v_mid], False)

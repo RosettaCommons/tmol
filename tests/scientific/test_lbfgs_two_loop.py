@@ -180,3 +180,60 @@ def test_circular_history_matches_chronological_history(
         gradients(circular), gradients(chronological), strict=True
     ):
         _check(actual, expected, atol=tol, rtol=tol)
+
+
+@pytest.mark.jax_only
+def test_jax_update_convergence_huge_fp32_no_overflow(backend):
+    """Compiled JAX rtol check must not overflow FP32 ~1e38 losses under XLA."""
+    jnp = backend.module.numpy
+    from tmol_jax._compilation import jit_without_autotuning
+    from tmol_jax.optimization.armijo import _update_convergence
+
+    fn = jit_without_autotuning(
+        lambda g, loss, prev_loss, conv, stalled, needs_reset, small_steps, rtol: _update_convergence(
+            g,
+            loss,
+            prev_loss,
+            conv,
+            stalled,
+            needs_reset,
+            small_steps,
+            None,
+            jnp.float32(0.0),
+            jnp.float32(0.0),
+            rtol,
+            jnp.int32(1),
+            shape=(1, 2),
+            has_gtol=False,
+            has_atol=False,
+            has_rtol=True,
+        )
+    )
+    g = jnp.ones((2,), jnp.float32)
+    false = jnp.zeros((1,), jnp.bool_)
+    zero_steps = jnp.zeros((1,), jnp.int32)
+
+    cases = [
+        (2.4e38, 2.2e38, 1e-3, False),
+        (2.0e38, 1.9998e38, 1e-3, True),
+        (3.4e38, -3.4e38, 1e-3, False),
+        (-3.4e38, -3.4e38, 1e-3, True),
+        (1.8472282886505127, 1.941957950592041, 0.05, False),
+        (1.981386661529541, 2.001300096511841, 0.01, False),
+        (4.0591188297280775e31, 4.0187295852354084e31, 0.01, False),
+        (float("inf"), 1.0, 0.01, False),
+        (float("inf"), float("inf"), 0.01, False),
+        (float("nan"), 1.0, 0.01, False),
+    ]
+    for loss_val, prev_val, rtol_val, expected in cases:
+        converged, _, _ = fn(
+            g,
+            jnp.array([loss_val], jnp.float32),
+            jnp.array([prev_val], jnp.float32),
+            false,
+            false,
+            false,
+            zero_steps,
+            jnp.float32(rtol_val),
+        )
+        assert bool(converged[0]) is expected, (loss_val, prev_val, rtol_val)

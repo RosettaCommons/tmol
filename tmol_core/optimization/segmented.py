@@ -200,11 +200,14 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
             if ctx.atol is not None:
                 small |= dE <= ctx.atol
             if ctx.rtol is not None:
-                rdiff = (
-                    2
-                    * dE
-                    / (self._abs(ctx.loss_vec) + self._abs(ctx.prev_loss_vec) + 1e-10)
-                )
+                abs_loss = self._abs(ctx.loss_vec)
+                abs_prev = self._abs(ctx.prev_loss_vec)
+                large = (abs_loss >= 1.0) | (abs_prev >= 1.0)
+                half_dE = self._abs(0.5 * ctx.loss_vec - 0.5 * ctx.prev_loss_vec)
+                half_sum = 0.5 * abs_loss + 0.5 * abs_prev
+                rdiff_large = 2.0 * (half_dE / (half_sum + 0.5e-10))
+                rdiff_small = (2.0 * dE) / (abs_loss + abs_prev + 1e-10)
+                rdiff = self._where(large, rdiff_large, rdiff_small)
                 small |= rdiff <= ctx.rtol
             # A rejected zero step also has dE == 0, but it is not progress or
             # its absence: the next iteration must try the scheduled

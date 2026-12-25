@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include <tmol/dock/lbfgs_compiled.hh>
+#include <tmol/score/common/counting.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 
@@ -25,11 +26,16 @@ LBFGSDispatch<DeviceDispatch, D, Real>::direction(
     TView<Real, 1, D> gamma,
     TView<Real, 1, D> shrink,
     int64_t n_trials) {
-  int const n_poses = x.size(0);
-  int const n_dofs = x.size(1);
-  int const history = s_hist.size(1);
-  auto trial_x_t = TPack<Real, 3, D>::empty({n_poses, n_trials, n_dofs});
-  auto alpha_t = TPack<Real, 2, D>::empty({n_poses, n_trials});
+  int const n_poses =
+      score::common::checked_dispatch_size(x.size(0), "lbfgs_direction");
+  int const n_dofs =
+      score::common::checked_dispatch_size(x.size(1), "lbfgs_direction");
+  int const history =
+      score::common::checked_dispatch_size(s_hist.size(1), "lbfgs_direction");
+  int const n_trials_i =
+      score::common::checked_dispatch_size(n_trials, "lbfgs_direction");
+  auto trial_x_t = TPack<Real, 3, D>::empty({n_poses, n_trials_i, n_dofs});
+  auto alpha_t = TPack<Real, 2, D>::empty({n_poses, n_trials_i});
   auto gd_t = TPack<Real, 1, D>::empty({n_poses});
   auto trial_x = trial_x_t.view;
   auto alpha = alpha_t.view;
@@ -79,7 +85,7 @@ LBFGSDispatch<DeviceDispatch, D, Real>::direction(
         Real const scale = fresh ? shrink[i] / gmax : Real(1);
         gd_out[i] = gdv;
         // t = 0 last: it overwrites the direction held in its own slot.
-        for (int t = n_trials - 1; t >= 0; --t) {
+        for (int t = n_trials_i - 1; t >= 0; --t) {
           Real const step = scale * std::pow(Real(0.5), Real(t));
           alpha[i][t] = step;
           for (int k = 0; k < n_dofs; ++k) {
@@ -114,10 +120,14 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
     Real c1,
     Real atol,
     int64_t patience) {
-  int const n_poses = x.size(0);
-  int const n_dofs = x.size(1);
-  int const history = s_hist.size(1);
-  int const n_trials = trial_f.size(1);
+  int const n_poses =
+      score::common::checked_dispatch_size(x.size(0), "lbfgs_update");
+  int const n_dofs =
+      score::common::checked_dispatch_size(x.size(1), "lbfgs_update");
+  int const history =
+      score::common::checked_dispatch_size(s_hist.size(1), "lbfgs_update");
+  int const n_trials =
+      score::common::checked_dispatch_size(trial_f.size(1), "lbfgs_update");
 
   LAUNCH_BOX_32;
   DeviceDispatch<D>::template forall_independent<launch_t>(

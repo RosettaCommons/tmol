@@ -96,8 +96,9 @@ auto ljlk_elec_native_forward(
 
   int constexpr n_output_scores = weighted ? 1 : 4;
   int const n_outputs = rotamer_pairs ? c.dispatch_indices.size(1) : n_poses;
-  // One warp per block pair, four warps per CTA. Pose forward trades a few
-  // spills for six resident CTAs; rotamer pairs keep float scoring spill-free.
+  // One warp per block pair, four warps per CTA. Pose forward targets six
+  // resident CTAs for FP32 (five for FP64 on sm_86 with int32_t atom types);
+  // rotamer pairs keep float scoring spill-free.
   LAUNCH_BOX_128_OCC_AS(pose_fwd_launch_t, 6);
   LAUNCH_BOX_128_OCC_AS(wide_launch_t, 5);
   using launch_t = std::conditional_t<
@@ -183,8 +184,7 @@ auto ljlk_elec_native_forward(
         return;
     }
 
-    using AtomType =
-        std::conditional_t<D == tmol::Device::CPU, int32_t, int16_t>;
+    using AtomType = int32_t;
     SHARED_MEMORY union shared_mem_union {
       shared_mem_union() {}
       LJLKElecSharedData<Real, tile_size, max_n_conn, AtomType> m;

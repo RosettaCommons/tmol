@@ -37,11 +37,16 @@ __device__ __forceinline__ double block_reduce_sum(double val) {
 }
 
 template <typename Real>
+__device__ __forceinline__ Real nan_propagating_max(Real a, Real b) {
+  return (isnan(b) || b > a) ? b : a;
+}
+
+template <typename Real>
 __device__ __forceinline__ Real block_reduce_max(Real val) {
   unsigned const mask = 0xffffffffu;
   for (int off = 16; off > 0; off >>= 1) {
     Real other = __shfl_down_sync(mask, val, off);
-    val = other > val ? other : val;
+    val = nan_propagating_max(val, other);
   }
   __shared__ Real sh[kBlockThreads / 32];
   int const lane = int(threadIdx.x) & 31;
@@ -52,7 +57,7 @@ __device__ __forceinline__ Real block_reduce_max(Real val) {
     val = (lane < kBlockThreads / 32) ? sh[lane] : Real(0);
     for (int off = (kBlockThreads / 32) >> 1; off > 0; off >>= 1) {
       Real other = __shfl_down_sync(mask, val, off);
-      val = other > val ? other : val;
+      val = nan_propagating_max(val, other);
     }
     if (lane == 0) sh[0] = val;
   }
@@ -780,8 +785,14 @@ __device__ __forceinline__ void update_convergence_segment(
   bool small = false;
   if (has_atol) small = small || (dE <= Real(atol_d));
   if (has_rtol) {
+    Real const abs_loss = fabs(loss_p);
+    Real const abs_prev = fabs(prev_p);
+    bool const large = (abs_loss >= Real(1)) || (abs_prev >= Real(1));
+    Real const half_dE = fabs(Real(0.5) * loss_p - Real(0.5) * prev_p);
+    Real const half_sum = Real(0.5) * abs_loss + Real(0.5) * abs_prev;
     Real const rdiff =
-        Real(2) * dE / (fabs(loss_p) + fabs(prev_p) + Real(1e-10));
+        large ? (Real(2) * (half_dE / (half_sum + Real(0.5e-10))))
+              : ((Real(2) * dE) / (abs_loss + abs_prev + Real(1e-10)));
     small = small || (rdiff <= Real(rtol_d));
   }
   int64_t const prev_small = small_steps[p];
@@ -948,7 +959,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
     if (params[9] == 0.0 && !isnan(params[5])) {
       for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
         Real const ag = fabs(flat_grad[base + k]);
-        if (ag > max_g) max_g = ag;
+        max_g = nan_propagating_max(max_g, ag);
       }
       max_g = block_reduce_max(max_g);
     }
@@ -1106,7 +1117,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
       grad_accepted[base + k] = gk;
       if (want_max) {
         Real const ag = fabs(gk);
-        if (ag > max_g) max_g = ag;
+        max_g = nan_propagating_max(max_g, ag);
       }
     }
     if (want_max) max_g = block_reduce_max(max_g);

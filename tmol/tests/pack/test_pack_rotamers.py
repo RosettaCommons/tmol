@@ -428,7 +428,12 @@ def test_bonded_packing_topology_without_scores(rotamer_scorer, torch_device, dt
     )
     tested = set()
     for term in scorer.term_modules:
-        if term.classname not in {"CartBonded", "GenBonded", "BackboneTorsion"}:
+        if term.classname not in {
+            "CartBonded",
+            "GenBonded",
+            "BackboneTorsion",
+            "Dunbrack",
+        }:
             continue
         tested.add(term.classname)
         coords = rotamers.coords.to(dtype).detach().requires_grad_(True)
@@ -454,7 +459,7 @@ def test_bonded_packing_topology_without_scores(rotamer_scorer, torch_device, dt
         assert empty.numel() == 0
         assert not empty.requires_grad
         assert torch.equal(topology, expected_indices)
-    assert tested == {"CartBonded", "GenBonded", "BackboneTorsion"}
+    assert tested == {"CartBonded", "GenBonded", "BackboneTorsion", "Dunbrack"}
 
 
 def test_packing_pages_shared_lk_ball_dispatch(

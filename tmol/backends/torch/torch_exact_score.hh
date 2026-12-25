@@ -14,11 +14,34 @@
 #include <tmol/backends/torch/torch_exact_common.hh>
 #include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/kernels/score_bonded.hh>
+#include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
 
 namespace tmol::torch_bridge {
 
 namespace detail {
+template <Device D, typename Int>
+void fill_dunbrack_topology(
+    ContextManager& mgr,
+    TView<Int, 1, D> pose_ind_for_rot,
+    TView<Int, 1, D> block_type_ind_for_rot,
+    TView<Int, 2, D> disp) {
+  int const n_rots = score::common::checked_dispatch_size(
+      pose_ind_for_rot.size(0), "fill_dunbrack_topology");
+  TORCH_CHECK(
+      block_type_ind_for_rot.size(0) == n_rots && disp.size(0) == 3
+          && disp.size(1) == n_rots,
+      "dunbrack topology tensor lengths must match n_rots");
+  LAUNCH_BOX_128;
+  KernelOps<D>::template forall<launch_t>(
+      mgr, n_rots, [=] TMOL_DEVICE_FUNC(int r) {
+        if (block_type_ind_for_rot[r] < 0) return;
+        disp[0][r] = pose_ind_for_rot[r];
+        disp[1][r] = r;
+        disp[2][r] = r;
+      });
+}
+
 // The Torch argument prefix differs between pose and sparse calls. Borrow
 // the contiguous table payload and use the same shape checks as JAX and
 // fused scoring. Only descriptors live on the stack, never tensor storage.
@@ -301,6 +324,14 @@ auto exact_rotamer_typed(
   auto n_rots_for_block = tv<I, 2, D>(a[9]);
   int64_t const n_atoms = rot_coords.size(0), n_rots = rot_coord_offset.size(0);
   int64_t const n_poses = first_rot_for_block.size(0);
+  TORCH_CHECK(
+      a[1].dim() == 1
+          && ((topology_only && n_atoms == 0) || a[1].size(0) == n_atoms),
+      "pose_ind_for_atom must match rot_coords atom count");
+  TORCH_CHECK(
+      block_ind_for_rot.size(0) == n_rots && pose_ind_for_rot.size(0) == n_rots
+          && block_type_ind_for_rot.size(0) == n_rots,
+      "rotamer metadata arrays must match rot_coord_offset length");
   ContextManager mgr;
 
   // The backward pass reuses the dispatch saved by the forward pass.
@@ -416,33 +447,45 @@ auto exact_rotamer_typed(
     return result(V, dV, disp, rotconn);
   };
   auto dunbrack = [&]() {
-    auto V = energies(3, n_rots);
+    score::common::checked_dispatch_size(n_rots, "dunbrack_pose");
+    auto V = energies(3, n_rots, topology_only);
     TPack<I, 2, D> disp;
-    if constexpr (!Backward) disp = TPack<I, 2, D>::zeros({3, V.view.size(1)});
-    auto dV = make_buf<Vec<GradReal, 3>, 2, D>({3, acc ? n_atoms : 0}, acc);
-    detail::DunbrackBuffer<D, Real> scratch(n_rots, a.at(32).size(1), acc);
-    std::apply(
-        [&](auto&&... p) {
-          score::dunbrack::potentials::
-              dunbrack_pose<Backward, KernelOps, D, Real, I, int64_t, 2>(
-                  mgr,
-                  rot_coords,
-                  rot_coord_offset,
-                  first_rot_for_block,
-                  first_rot_block_type,
-                  p...,
-                  {},
-                  output_block_pair,
-                  compute_derivs,
-                  Backward ? dTdV.view : V.view,
-                  dV.view,
-                  scratch.work,
-                  pose_ind_for_rot,
-                  block_ind_for_rot,
-                  block_type_ind_for_rot,
-                  disp.view);
-        },
-        detail::dunbrack_views<D, Real>(a));
+    if constexpr (!Backward) {
+      int64_t const disp_n = output_block_pair ? n_rots : n_poses;
+      disp = TPack<I, 2, D>::zeros({3, disp_n});
+    }
+    auto dV = make_buf<Vec<GradReal, 3>, 2, D>(
+        {3, acc && !topology_only ? n_atoms : 0}, acc);
+    if (!topology_only) {
+      detail::DunbrackBuffer<D, Real> scratch(n_rots, a.at(32).size(1), acc);
+      std::apply(
+          [&](auto&&... p) {
+            score::dunbrack::potentials::
+                dunbrack_pose<Backward, KernelOps, D, Real, I, int64_t, 2>(
+                    mgr,
+                    rot_coords,
+                    rot_coord_offset,
+                    first_rot_for_block,
+                    first_rot_block_type,
+                    p...,
+                    {},
+                    output_block_pair,
+                    compute_derivs,
+                    Backward ? dTdV.view : V.view,
+                    dV.view,
+                    scratch.work,
+                    pose_ind_for_rot,
+                    block_ind_for_rot,
+                    block_type_ind_for_rot,
+                    disp.view);
+          },
+          detail::dunbrack_views<D, Real>(a));
+    } else if constexpr (!Backward) {
+      if (output_block_pair) {
+        detail::fill_dunbrack_topology<D>(
+            mgr, pose_ind_for_rot, block_type_ind_for_rot, disp.view);
+      }
+    }
     return result(V, dV, disp);
   };
   auto connection = [&](auto spec) {

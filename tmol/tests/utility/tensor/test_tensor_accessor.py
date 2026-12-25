@@ -34,6 +34,11 @@ def test_tensor_vector_accessors(accessor_funcs):
     for _rn, r in results.items():
         torch.testing.assert_close(r, expected)
 
+    # Outer stride 4 is not divisible by packed vector width 3; must fail loudly.
+    misaligned = torch.arange(40, dtype=torch.float).reshape(10, 4)[:, :3]
+    with pytest.raises(RuntimeError, match="divisible by packed element width"):
+        accessor_funcs["eigen"](misaligned)
+
 
 @pytest.fixture
 def matrix_accessor_funcs(tensor_accessor):

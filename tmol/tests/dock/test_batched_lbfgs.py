@@ -84,9 +84,10 @@ def test_zero_trials_rejected_before_evaluation(torch_device):
     with pytest.raises(ValueError, match="n_trials"):
         BatchedLBFGS(_quadratic_evaluate(x, x), x, n_trials=0)
     hist = x[:, None, :]
+    rho = x.new_zeros(2, 1)
     scale = x.new_ones(2)
     with pytest.raises(RuntimeError, match="n_trials"):
-        lbfgs_direction(x, x, hist, hist, hist[:, :, 0], scale, scale, 0)
+        lbfgs_direction(x, x, hist, hist, rho, scale, scale, 0)
 
 
 @pytest.mark.parametrize("n_dofs", [7, 35])
@@ -97,8 +98,9 @@ def test_direction_emits_contiguous_pose_major_trials(torch_device, n_dofs):
     )
     g = x + 1
     hist = torch.zeros_like(x[:, None])
+    rho = x.new_zeros(3, 1)
     scale = x.new_ones(3)
-    trial, alpha, gd = lbfgs_direction(x, g, hist, hist, hist[:, :, 0], scale, scale, 4)
+    trial, alpha, gd = lbfgs_direction(x, g, hist, hist, rho, scale, scale, 4)
     expected = 0.5 ** torch.arange(4, device=torch_device, dtype=x.dtype) / g.amax(
         1, keepdim=True
     )
@@ -108,3 +110,332 @@ def test_direction_emits_contiguous_pose_major_trials(torch_device, n_dofs):
         trial, x[:, None] - expected[..., None] * g[:, None], rtol=0, atol=1e-12
     )
     torch.testing.assert_close(gd, -g.square().sum(1), rtol=0, atol=1e-12)
+
+
+def test_lbfgs_direction_mutable_rho_guards_and_overlap(torch_device):
+    """rho is mutated in place: check autograd/inference/version guards and overlap validation."""
+    n_poses, n_dofs, m = 2, 3, 2
+    x = torch.zeros((n_poses, n_dofs), device=torch_device, dtype=torch.float64)
+    g = torch.ones((n_poses, n_dofs), device=torch_device, dtype=torch.float64)
+    s_hist = torch.randn((n_poses, m, n_dofs), device=torch_device, dtype=torch.float64)
+    y_hist = torch.randn((n_poses, m, n_dofs), device=torch_device, dtype=torch.float64)
+    scale = torch.ones((n_poses,), device=torch_device, dtype=torch.float64)
+
+    # 1. Inference-mode rho is rejected (no silent mutation).
+    with torch.inference_mode():
+        inf_rho = torch.zeros((n_poses, m), device=torch_device, dtype=torch.float64)
+    with pytest.raises(RuntimeError, match="inference"):
+        lbfgs_direction(x, g, s_hist, y_hist, inf_rho, scale, scale, 1)
+
+    # 2. Leaf and non-leaf requires_grad rho are rejected when grad is enabled.
+    grad_rho = torch.zeros(
+        (n_poses, m), device=torch_device, dtype=torch.float64, requires_grad=True
+    )
+    with pytest.raises(RuntimeError, match="in-place"):
+        lbfgs_direction(x, g, s_hist, y_hist, grad_rho, scale, scale, 1)
+    with pytest.raises(RuntimeError, match="in-place"):
+        lbfgs_direction(x, g, s_hist, y_hist, grad_rho * 2.0, scale, scale, 1)
+
+    # 3. Under no_grad, mutating a tensor saved for backward bumps its version counter.
+    base = torch.ones(
+        (n_poses, m), device=torch_device, dtype=torch.float64, requires_grad=True
+    )
+    saved = base * 2.0
+    loss = (saved * saved).sum()
+    v0 = saved._version
+    v_x = x._version
+    with torch.no_grad():
+        lbfgs_direction(x, g, s_hist, y_hist, saved, scale, scale, 1)
+    assert saved._version == v0 + 1
+    assert x._version == v_x
+    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+        loss.backward()
+
+    # 3b. 0-row poses still increment writable rho version by 1; 0-D scalar is rejected.
+    z_x = torch.zeros((0, n_dofs), device=torch_device, dtype=torch.float64)
+    z_g = torch.zeros((0, n_dofs), device=torch_device, dtype=torch.float64)
+    z_s = torch.zeros((0, m, n_dofs), device=torch_device, dtype=torch.float64)
+    z_y = torch.zeros((0, m, n_dofs), device=torch_device, dtype=torch.float64)
+    z_rho = torch.zeros((0, m), device=torch_device, dtype=torch.float64)
+    z_scale = torch.ones((0,), device=torch_device, dtype=torch.float64)
+    zv0 = z_rho._version
+    lbfgs_direction(z_x, z_g, z_s, z_y, z_rho, z_scale, z_scale, 1)
+    assert z_rho._version == zv0 + 1
+    with pytest.raises(RuntimeError, match="shape"):
+        lbfgs_direction(
+            x,
+            g,
+            s_hist,
+            y_hist,
+            torch.zeros((n_poses, m), device=torch_device, dtype=torch.float64),
+            torch.tensor(1.0, device=torch_device, dtype=torch.float64),
+            scale,
+            1,
+        )
+
+    # 4. Internal overlap in rho (e.g. expanded/broadcast rho) is rejected.
+    shared_rho = torch.zeros((1, m), device=torch_device, dtype=torch.float64).expand(
+        n_poses, m
+    )
+    with pytest.raises(RuntimeError, match="non-overlapping|overlap"):
+        lbfgs_direction(x, g, s_hist, y_hist, shared_rho, scale, scale, 1)
+
+    # 5. Any overlap between mutable rho and another operand (including s_hist) is rejected.
+    with pytest.raises(RuntimeError, match="alias|overlap"):
+        lbfgs_direction(x, g, s_hist, y_hist, s_hist[:, :, 0], scale, scale, 1)
+
+    # 6. Mismatched dtype or shape is rejected cleanly before dispatch.
+    with pytest.raises(RuntimeError, match="dtype"):
+        lbfgs_direction(
+            x,
+            g.float(),
+            s_hist,
+            y_hist,
+            torch.zeros((n_poses, m), device=torch_device, dtype=torch.float64),
+            scale,
+            scale,
+            1,
+        )
+    with pytest.raises(RuntimeError, match="shape"):
+        lbfgs_direction(
+            x,
+            g,
+            s_hist,
+            y_hist,
+            torch.zeros((n_poses, m + 1), device=torch_device, dtype=torch.float64),
+            scale,
+            scale,
+            1,
+        )
+
+
+def test_lbfgs_update_negative_view_writeback(torch_device):
+    """Compiled lbfgs_update writes back into negated views without corrupting values."""
+    from tmol.dock._lbfgs_compiled import lbfgs_update
+
+    base_x = torch.tensor([[1.0, 2.0]], dtype=torch.float32, device=torch_device)
+    neg_x = base_x._neg_view()
+    f = torch.tensor([10.0], dtype=torch.float32, device=torch_device)
+    g = torch.tensor([[1.0, -1.0]], dtype=torch.float32, device=torch_device)
+    s_hist = torch.zeros((1, 2, 2), dtype=torch.float32, device=torch_device)
+    y_hist = torch.zeros((1, 2, 2), dtype=torch.float32, device=torch_device)
+    rho = torch.zeros((1, 2), dtype=torch.float32, device=torch_device)
+    gamma = torch.ones((1,), dtype=torch.float32, device=torch_device)
+    shrink = torch.ones((1,), dtype=torch.float32, device=torch_device)
+    small = torch.zeros((1,), dtype=torch.int64, device=torch_device)
+    active = torch.ones((1,), dtype=torch.bool, device=torch_device)
+    trial_x = torch.tensor([[[3.0, -4.0]]], dtype=torch.float32, device=torch_device)
+    trial_f = torch.tensor([[1.0]], dtype=torch.float32, device=torch_device)
+    trial_g = torch.tensor([[[0.5, -0.5]]], dtype=torch.float32, device=torch_device)
+    alpha = torch.tensor([[1.0]], dtype=torch.float32, device=torch_device)
+    gd = torch.tensor([-2.0], dtype=torch.float32, device=torch_device)
+
+    out = lbfgs_update(
+        neg_x,
+        f,
+        g,
+        s_hist,
+        y_hist,
+        rho,
+        gamma,
+        shrink,
+        small,
+        active,
+        trial_x,
+        trial_f,
+        trial_g,
+        alpha,
+        gd,
+        1e-4,
+        1e-6,
+        5,
+    )
+    assert out is active
+    torch.testing.assert_close(neg_x, trial_x[:, 0], atol=0, rtol=0)
+    torch.testing.assert_close(base_x, -trial_x[:, 0], atol=0, rtol=0)
+
+
+def _make_lbfgs_update_inputs(n_poses, n_dofs, m, device, dtype=torch.float64):
+    gen = torch.Generator().manual_seed(123)
+    x = torch.randn((n_poses, n_dofs), generator=gen, dtype=dtype).to(device)
+    f = torch.full((n_poses,), 10.0, dtype=dtype, device=device)
+    g = torch.randn((n_poses, n_dofs), generator=gen, dtype=dtype).to(device)
+    s_hist = torch.zeros((n_poses, m, n_dofs), dtype=dtype, device=device)
+    y_hist = torch.zeros((n_poses, m, n_dofs), dtype=dtype, device=device)
+    rho = torch.zeros((n_poses, m), dtype=dtype, device=device)
+    gamma = torch.ones((n_poses,), dtype=dtype, device=device)
+    shrink = torch.ones((n_poses,), dtype=dtype, device=device)
+    small = torch.zeros((n_poses,), dtype=torch.int64, device=device)
+    active = torch.ones((n_poses,), dtype=torch.bool, device=device)
+    trial_x = x[:, None, :] - 0.5 * g[:, None, :]
+    trial_f = torch.full((n_poses, 1), 1.0, dtype=dtype, device=device)
+    trial_g = 0.5 * g[:, None, :]
+    alpha = torch.ones((n_poses, 1), dtype=dtype, device=device)
+    gd = -(g.square().sum(dim=1) + 1.0)
+    return [
+        x,
+        f,
+        g,
+        s_hist,
+        y_hist,
+        rho,
+        gamma,
+        shrink,
+        small,
+        active,
+        trial_x,
+        trial_f,
+        trial_g,
+        alpha,
+        gd,
+    ]
+
+
+def test_lbfgs_update_version_deltas_empty_and_scalar(torch_device):
+    """lbfgs_update bumps writable versions by exactly 1 and validates 0-row / 0-D shapes."""
+    from tmol.dock._lbfgs_compiled import lbfgs_update
+
+    tensors = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    versions_before = [t._version for t in tensors]
+    out = lbfgs_update(*tensors, 1e-4, 1e-6, 5)
+    assert out is tensors[9]
+    for i, t in enumerate(tensors):
+        expected = versions_before[i] + (1 if i < 10 else 0)
+        assert t._version == expected
+
+    # 0-row batch succeeds and bumps writable tensor versions by exactly 1.
+    empty_tensors = _make_lbfgs_update_inputs(0, 3, 2, torch_device)
+    empty_v0 = [t._version for t in empty_tensors]
+    lbfgs_update(*empty_tensors, 1e-4, 1e-6, 5)
+    for i, t in enumerate(empty_tensors):
+        assert t._version == empty_v0[i] + (1 if i < 10 else 0)
+
+    # 0-D scalar f is rejected cleanly.
+    bad = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    bad[1] = torch.tensor(10.0, dtype=torch.float64, device=torch_device)
+    with pytest.raises(RuntimeError, match="shape"):
+        lbfgs_update(*bad, 1e-4, 1e-6, 5)
+
+
+def test_lbfgs_update_aliased_and_expanded_negative_views_fail_atomically(torch_device):
+    """Aliased or expanded negative views fail before mutating any state tensor."""
+    from tmol.dock._lbfgs_compiled import lbfgs_update
+
+    # 1. g = x._neg_view() aliases x: must raise and leave x (and f) untouched.
+    tensors = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    x_orig = tensors[0].clone()
+    f_orig = tensors[1].clone()
+    v_x = tensors[0]._version
+    v_f = tensors[1]._version
+    tensors[2] = tensors[0]._neg_view()
+    with pytest.raises(RuntimeError, match="alias|overlap"):
+        lbfgs_update(*tensors, 1e-4, 1e-6, 5)
+    torch.testing.assert_close(tensors[0], x_orig, atol=0, rtol=0)
+    torch.testing.assert_close(tensors[1], f_orig, atol=0, rtol=0)
+    assert tensors[0]._version == v_x
+    assert tensors[1]._version == v_f
+
+    # 2. Expanded negative x has internal overlap: must raise BEFORE mutating f.
+    tensors2 = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    base_row = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64, device=torch_device)
+    tensors2[0] = base_row.expand(2, 3)._neg_view()
+    f_orig2 = tensors2[1].clone()
+    v_f2 = tensors2[1]._version
+    with pytest.raises(RuntimeError, match="memory location|overlap"):
+        lbfgs_update(*tensors2, 1e-4, 1e-6, 5)
+    torch.testing.assert_close(tensors2[1], f_orig2, atol=0, rtol=0)
+    assert tensors2[1]._version == v_f2
+
+
+def test_lbfgs_update_legal_strided_and_interleaved_views(torch_device):
+    """Non-overlapping strided (3, 2) and interleaved views match contiguous reference."""
+    from tmol.dock._lbfgs_compiled import lbfgs_update
+
+    ref = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    strided = [t.clone() for t in ref]
+
+    # Legal non-contiguous [2, 3] view with strides (3, 2) (offsets {0, 2, 4, 3, 5, 7}).
+    x_buf = torch.zeros(8, dtype=torch.float64, device=torch_device)
+    x_view = torch.as_strided(x_buf, (2, 3), (3, 2))
+    x_view.copy_(ref[0])
+    strided[0] = x_view
+
+    # Disjoint interleaved views from one backing buffer: g = buf[:, ::2], rho = buf[:, 1::2].
+    buf = torch.zeros((2, 6), dtype=torch.float64, device=torch_device)
+    g_view = buf[:, ::2]
+    rho_view = buf[:, 1::2][:, :2]
+    g_view.copy_(ref[2])
+    rho_view.copy_(ref[5])
+    strided[2] = g_view
+    strided[5] = rho_view
+
+    lbfgs_update(*ref, 1e-4, 1e-6, 5)
+    lbfgs_update(*strided, 1e-4, 1e-6, 5)
+    for actual, expected in zip(strided[:10], ref[:10], strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    # Disjoint periodic-slab slices from one backing buffer: x = buf[:, :3], g = buf[:, 3:].
+    ref2 = _make_lbfgs_update_inputs(2, 3, 2, torch_device)
+    slab = [t.clone() for t in ref2]
+    slab_buf = torch.zeros((2, 6), dtype=torch.float64, device=torch_device)
+    slab_x = slab_buf[:, :3]
+    slab_g = slab_buf[:, 3:]
+    slab_x.copy_(ref2[0])
+    slab_g.copy_(ref2[2])
+    slab[0] = slab_x
+    slab[2] = slab_g
+    lbfgs_update(*ref2, 1e-4, 1e-6, 5)
+    lbfgs_update(*slab, 1e-4, 1e-6, 5)
+    for actual, expected in zip(slab[:10], ref2[:10], strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    # Large outer-peeled strided tensor (11000, 2, 3) with strides (8, 3, 2) (> 65536 elems).
+    ref3 = _make_lbfgs_update_inputs(11000, 3, 2, torch_device)
+    peeled = [t.clone() for t in ref3]
+    s_buf = torch.zeros(11000 * 8, dtype=torch.float64, device=torch_device)
+    s_view = torch.as_strided(s_buf, (11000, 2, 3), (8, 3, 2))
+    s_view.copy_(ref3[3])
+    peeled[3] = s_view
+    lbfgs_update(*ref3, 1e-4, 1e-6, 5)
+    lbfgs_update(*peeled, 1e-4, 1e-6, 5)
+    for actual, expected in zip(peeled[:10], ref3[:10], strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    # Large residue-peeled strided tensor (11000, 2, 3) with strides (6, 3, 4) (66,000 distinct offsets).
+    ref4 = _make_lbfgs_update_inputs(11000, 3, 2, torch_device)
+    res_peeled = [t.clone() for t in ref4]
+    r_buf = torch.zeros(
+        10999 * 6 + 3 + 2 * 4 + 1, dtype=torch.float64, device=torch_device
+    )
+    r_view = torch.as_strided(r_buf, (11000, 2, 3), (6, 3, 4))
+    r_view.copy_(ref4[3])
+    res_peeled[3] = r_view
+    lbfgs_update(*ref4, 1e-4, 1e-6, 5)
+    lbfgs_update(*res_peeled, 1e-4, 1e-6, 5)
+    for actual, expected in zip(res_peeled[:10], ref4[:10], strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_lbfgs_direction_disjoint_nonperiodic_small_views(torch_device):
+    """Exact small-tensor interval check accepts disjoint non-periodic slices rho={0,3}, x={1,5}."""
+    gen = torch.Generator().manual_seed(321)
+    x_ref = torch.randn((2, 1), generator=gen, dtype=torch.float64).to(torch_device)
+    g = torch.randn((2, 1), generator=gen, dtype=torch.float64).to(torch_device)
+    s_hist = torch.randn((2, 1, 1), generator=gen, dtype=torch.float64).to(torch_device)
+    y_hist = torch.randn((2, 1, 1), generator=gen, dtype=torch.float64).to(torch_device)
+    rho_ref = torch.zeros((2, 1), dtype=torch.float64, device=torch_device)
+    gamma = torch.ones((2,), dtype=torch.float64, device=torch_device)
+    shrink = torch.ones((2,), dtype=torch.float64, device=torch_device)
+
+    buf = torch.zeros(7, dtype=torch.float64, device=torch_device)
+    rho = buf[0:6:3].reshape(2, 1)
+    x = buf[1:7:4].reshape(2, 1)
+    rho.copy_(rho_ref)
+    x.copy_(x_ref)
+
+    out_ref = lbfgs_direction(x_ref, g, s_hist, y_hist, rho_ref, gamma, shrink, 2)
+    out = lbfgs_direction(x, g, s_hist, y_hist, rho, gamma, shrink, 2)
+    for actual, expected in zip(out, out_ref, strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    torch.testing.assert_close(rho, rho_ref, atol=0, rtol=0)
+    torch.testing.assert_close(x, x_ref, atol=0, rtol=0)
