@@ -879,11 +879,14 @@ class NaChiSamplerBase(ChiSampler):
 
         pbt = packed_block_types
         key = self._annotation_key()
-        if getattr(pbt, "_na_chi_sampler_key", None) == key and hasattr(
-            pbt, "na_chi_sampler_cache"
-        ):
-            return pbt.na_chi_sampler_cache
         be = backend_for_array(pbt.n_atoms)
+        cached = getattr(pbt, "na_chi_sampler_cache", None)
+        if (
+            getattr(pbt, "_na_chi_sampler_key", None) == key
+            and cached is not None
+            and be.device_of(cached["chi_atom"]) == be.device_of(pbt.n_atoms)
+        ):
+            return cached
         host = pack_na_sampler_params(
             [
                 self.annotate_residue_type(bt, backend=be)
@@ -993,6 +996,169 @@ class NaChiSamplerBase(ChiSampler):
             be.from_numpy(chi, device=device, dtype=be.dtype("float32")),
         )
 
+    def _empty_na_samples(self, be, device, cache, counts_shape):
+        counts = be.zeros(counts_shape, dtype=be.dtype("int32"), device=device)
+        chi_atom = cache["chi_atom"]
+        n_chi = int(chi_atom.shape[1])
+        atoms_dtype = chi_atom.dtype if be.is_array(chi_atom) else be.dtype("int32")
+        owners = be.zeros((0,), dtype=be.dtype("int32"), device=device)
+        atoms = be.zeros((0, n_chi), dtype=atoms_dtype, device=device)
+        chi = be.zeros((0, n_chi), dtype=be.dtype("float32"), device=device)
+        return counts, owners, atoms, chi
+
+    def _param_on_device(self, be, name: str, device):
+        val = self._param_value(name)
+        if isinstance(val, (int, float)):
+            return val
+        if be.is_array(val) and be.device_of(val) == device:
+            return val
+        return be.from_numpy(val, device=device)
+
+    def _sample_chi_device(self, be, pose_stack, task, sampler_idx, cache):
+        from tmol_core.pack.na_sampling import CHI_STEPS, MAX_SYN_WELL
+        from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER, SYN_MEAN
+        from tmol_core.scoring.na_torsion_reference import pucker_weights
+
+        device = pose_stack.device
+        n_cons = int(task.cons_bt_pose.shape[0])
+        if (
+            n_cons == 0
+            or pose_stack.coords.shape[1] == 0
+            or pose_stack.block_type_ind.shape[1] == 0
+        ):
+            return self._empty_na_samples(be, device, cache, task.cons_bt_pose.shape)
+
+        idx_dtype = be.dtype("int64")
+        c_poses = be.cast(task.cons_bt_pose, idx_dtype)
+        c_blocks = be.cast(task.cons_bt_block, idx_dtype)
+        c_types = be.cast(task.cons_bt_block_type, idx_dtype)
+
+        base_table = cache["base"]
+        ring_table = cache["ring"]
+        n_combos_table = cache["n_combos"]
+        chi_atom_table = cache["chi_atom"]
+        builds_bt = cache["builds_bt"]
+        proton_table = cache["proton"]
+
+        active = (
+            be.cast(
+                task.per_block_conformer_sampler_allowed[
+                    c_poses, c_blocks, sampler_idx
+                ],
+                be.dtype("bool"),
+            )
+            & be.cast(task.is_cons_bt_allowed, be.dtype("bool"))
+            & builds_bt[c_types]
+        )
+
+        # Measure only unique active NA sugar rings on device.
+        n_poses = int(pose_stack.block_type_ind.shape[0])
+        max_n_blocks = int(pose_stack.block_type_ind.shape[1])
+        pb_key = c_poses * max_n_blocks + c_blocks
+        active_blocks_mask = be.scatter_add(
+            be.zeros((n_poses * max_n_blocks,), dtype=be.dtype("int32"), device=device),
+            pb_key,
+            be.cast(active, be.dtype("int32")),
+        )
+        unique_pb = be.nonzero_flat(active_blocks_mask > 0)
+        if unique_pb.shape[0] == 0:
+            return self._empty_na_samples(be, device, cache, task.cons_bt_pose.shape)
+
+        u_poses = unique_pb // max_n_blocks
+        u_blocks = unique_pb % max_n_blocks
+        bt = be.cast(pose_stack.block_type_ind[u_poses, u_blocks], idx_dtype)
+        rings = ring_table[be.clip_min(bt, 0)]
+        valid = (rings >= 0) & (bt[:, None] >= 0)
+        flat = (
+            u_poses * pose_stack.coords.shape[1]
+            + be.cast(pose_stack.block_coord_offset[u_poses, u_blocks], idx_dtype)
+        )[:, None] + rings
+        coords_flat = be.detach(pose_stack.coords).reshape(-1, 3)
+        xyz = coords_flat[be.where(valid, flat, 0)]
+        temp = self._param_on_device(be, "pucker_temperature", device)
+        best = pucker_weights(xyz, temp).argmax(-1)
+        u_pucker = be.where(valid.all(-1), best, -1)
+        pucker_grid = be.scatter_set(
+            be.full((n_poses * max_n_blocks,), -1, dtype=idx_dtype, device=device),
+            unique_pb,
+            be.cast(u_pucker, idx_dtype),
+        )
+        pucker = be.where(active, pucker_grid[pb_key], -1)
+
+        base = base_table[c_types]
+        ok = active & (pucker >= 0) & (base >= 0)
+        safe_base = be.clip_min(base, 0)
+        safe_pk = be.clip_min(pucker, 0)
+        n_steps = len(CHI_STEPS[self.chi_sample_level])
+        if self.sample_syn:
+            polymer = safe_base // N_BASE_PER_POLYMER
+            well_syn = self._param_on_device(be, "well_chi_syn", device)
+            syn = (polymer == 1) & (well_syn[1, safe_pk, safe_base] <= MAX_SYN_WELL)
+            well_mult = be.where(syn, 2, 1)
+        else:
+            well_mult = 1
+        raw_combos = be.cast(n_combos_table[c_types], idx_dtype)
+        safe_combos = be.where(
+            raw_combos > (1 << 31),
+            1 << 31,
+            be.clip_min(raw_combos, -1),
+        )
+        counts_i64 = be.where(ok, well_mult * n_steps * safe_combos, 0)
+
+        # Single 3-scalar sync for budget validation and sync-free output sizing.
+        stats = be.stack((be.sum(counts_i64), be.amin(counts_i64), be.amax(counts_i64)))
+        total, minimum, maximum = (int(v) for v in be.to_numpy(stats))
+        checked_sample_count(
+            n_cons,
+            total,
+            minimum,
+            maximum,
+            self.chi_sample_expanded_limit,
+            self.chi_sample_limit,
+        )
+        if total == 0:
+            return self._empty_na_samples(be, device, cache, task.cons_bt_pose.shape)
+
+        offsets = be.cumsum(counts_i64, axis=0) - counts_i64
+        owners_i64 = be.repeat_interleave(
+            be.arange(n_cons, dtype=idx_dtype, device=device),
+            counts_i64,
+            output_size=total,
+        )
+        local = be.arange(total, dtype=idx_dtype, device=device) - offsets[owners_i64]
+        rows = c_types[owners_i64]
+        row_n_combos = n_combos_table[rows]
+        slot = local // row_n_combos
+        combo = local % row_n_combos
+        anti = slot < n_steps
+        base_r = base_table[rows]
+        pk_r = pucker[owners_i64]
+
+        steps_cache = cache.setdefault("_steps", {})
+        steps_dev = steps_cache.get(self.chi_sample_level)
+        if steps_dev is None:
+            steps_dev = be.from_numpy(
+                np.asarray(CHI_STEPS[self.chi_sample_level], dtype=np.float32),
+                device=device,
+                dtype=be.dtype("float32"),
+            )
+            steps_cache[self.chi_sample_level] = steps_dev
+        step_r = steps_dev[slot % n_steps]
+
+        means = self._param_on_device(be, "chi_means", device)
+        sdev = self._param_on_device(be, "sdev_chi", device)
+        center = be.where(anti, means[base_r, pk_r], SYN_MEAN)
+        degrees = center + step_r * sdev[base_r // N_BASE_PER_POLYMER]
+        chi = be.concatenate(
+            ((degrees * (np.pi / 180.0))[:, None], proton_table[rows, combo]), axis=1
+        )
+        return (
+            be.cast(counts_i64, be.dtype("int32")),
+            be.cast(owners_i64, be.dtype("int32")),
+            chi_atom_table[rows],
+            be.cast(chi, be.dtype("float32")),
+        )
+
     def sample_chi_for_poses(
         self, pose_stack: PoseStack, task: Any
     ) -> tuple[Array, Array, Array, Array]:
@@ -1006,30 +1172,16 @@ class NaChiSamplerBase(ChiSampler):
         if configured is not self:
             return configured.sample_chi_for_poses(pose_stack, task)
         cache = self.annotate_packed_block_types(pose_stack.packed_block_types)
-        has_na = cache.get("_has_any_na", True) and bool(
-            be.any(cache["builds_bt"][task.cons_bt_block_type])
-        )
-        if not has_na:
-            counts = be.zeros(
-                task.cons_bt_pose.shape,
-                dtype=be.dtype("int32"),
-                device=pose_stack.device,
+        if not cache.get("_has_any_na", True):
+            return self._empty_na_samples(
+                be, pose_stack.device, cache, task.cons_bt_pose.shape
             )
-            n_chi = int(cache["chi_atom"].shape[1])
-            chi_atom_dtype = cache.get("_chi_atom_dtype", np.int32)
-            owners = be.from_numpy(
-                np.empty((0,), dtype=np.int32), device=pose_stack.device
+        if not _sample_on_host(be, pose_stack.coords):
+            return self._sample_chi_device(be, pose_stack, task, sampler_idx, cache)
+        if not bool(be.any(cache["builds_bt"][task.cons_bt_block_type])):
+            return self._empty_na_samples(
+                be, pose_stack.device, cache, task.cons_bt_pose.shape
             )
-            atoms = be.from_numpy(
-                np.empty((0, n_chi), dtype=chi_atom_dtype),
-                device=pose_stack.device,
-            )
-            chi = be.from_numpy(
-                np.empty((0, n_chi), dtype=np.float32),
-                device=pose_stack.device,
-                dtype=be.dtype("float32"),
-            )
-            return counts, owners, atoms, chi
         host = {
             k: be.to_numpy(cache[k])
             for k in ("base", "ring", "n_combos", "chi_atom", "builds_bt")
@@ -1091,6 +1243,54 @@ def conjugated_groups_for_pose(pose: PoseStack):
     return _find_conjugated_groups(pose)
 
 
+def _extract_annotation_key_parts(value, sources: list):
+    """Flatten nested ``AnnotationKey`` values into ``sources`` and pure settings."""
+    from tmol_core.cache import AnnotationKey
+
+    if isinstance(value, AnnotationKey):
+        live = [ref() for ref in value.sources]
+        if any(src is None for src in live):
+            return False, True, None
+        start = len(sources)
+        sources.extend(live)
+        alive, _, cleaned = _extract_annotation_key_parts(value.settings, sources)
+        if not alive:
+            return False, True, None
+        return True, True, ("__annotation_key__", start, len(live), cleaned)
+    if isinstance(value, (tuple, list)):
+        cleaned = []
+        found = False
+        for item in value:
+            alive, item_found, cleaned_item = _extract_annotation_key_parts(
+                item, sources
+            )
+            if not alive:
+                return False, True, None
+            found = found or item_found
+            cleaned.append(cleaned_item)
+        return True, found, tuple(cleaned) if isinstance(value, tuple) else cleaned
+    if isinstance(value, dict):
+        cleaned_dict = {}
+        found = False
+        for k, v in value.items():
+            alive_k, key_found, _ = _extract_annotation_key_parts(k, [])
+            if not alive_k or key_found:
+                return False, True, None
+            alive_v, val_found, cv = _extract_annotation_key_parts(v, sources)
+            if not alive_v:
+                return False, True, None
+            found = found or val_found
+            cleaned_dict[k] = cv
+        return True, found, cleaned_dict
+    if isinstance(value, (frozenset, set)):
+        for item in value:
+            alive, item_found, _ = _extract_annotation_key_parts(item, [])
+            if not alive or item_found:
+                return False, True, None
+        return True, False, value
+    return True, False, value
+
+
 @attr.s(auto_attribs=True)
 class ConjugatedChiSamplerBase(ChiSampler):
     """Shared joint planning and enumeration for covalently conjugated groups."""
@@ -1103,6 +1303,34 @@ class ConjugatedChiSamplerBase(ChiSampler):
     @classmethod
     def sampler_name(cls) -> str:
         return "ConjugatedChiSampler"
+
+    def _annotation_key(self):
+        from tmol_core.cache import AnnotationKey
+
+        lib = self.library_sampler
+        base = (
+            self.chi_sample_expanded_limit,
+            self.chi_sample_limit,
+            bool(self.include_current),
+        )
+        if lib is None:
+            return (*base, None)
+        lib_key_fn = getattr(lib, "_annotation_key", None)
+        if callable(lib_key_fn):
+            lib_key = lib_key_fn()
+            sources = []
+            alive, _, cleaned = _extract_annotation_key_parts(lib_key, sources)
+            if not alive:
+                return AnnotationKey((lambda: None,), settings=(*base, type(lib)))
+            if sources or isinstance(lib_key, AnnotationKey):
+                return AnnotationKey.from_sources(
+                    *sources, settings=(*base, type(lib), cleaned)
+                )
+            return (*base, type(lib), cleaned)
+        try:
+            return AnnotationKey.from_sources(lib, settings=(*base, type(lib)))
+        except TypeError:
+            return AnnotationKey((lambda: None,), settings=(*base, type(lib)))
 
     def defines_rotamers_for_residue_type(self, rt: RefinedResidueType) -> bool:
         from tmol_core.pack.conjugated import has_conjugation_connection
@@ -1147,19 +1375,20 @@ class ConjugatedChiSamplerBase(ChiSampler):
 
     @staticmethod
     def _measure_group_angles(pose: PoseStack, group, columns):
-        from tmol_core.pose.query import _measure_torsions, _torsion_requests
+        from tmol_core.pose.query import _measure_torsions, torsion_requests
 
-        return _measure_torsions(
-            pose,
-            [
-                req
-                for owner, name, _b, _c in columns
-                for req in _torsion_requests(
-                    pose, group.pose, group.blocks[owner], name
-                )
-            ],
-            degrees=False,
-        )
+        if not columns:
+            return np.empty(0, dtype=np.float64)
+        bt_np = backend_for_array(pose.block_type_ind).to_numpy(pose.block_type_ind)
+        active_types = pose.packed_block_types.active_block_types
+        requests = [
+            req
+            for owner, name, _b, _c in columns
+            for req in torsion_requests(
+                active_types, bt_np, group.pose, group.blocks[owner], name
+            )
+        ]
+        return _measure_torsions(pose, requests, degrees=False)
 
     def group_conformers(
         self, pose_stack: PoseStack, anchor_chi=None, budget=None, *, plans=None

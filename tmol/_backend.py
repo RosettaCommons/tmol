@@ -51,12 +51,15 @@ class TorchBackend(Backend):
     stack = staticmethod(lambda arrays, axis=0: torch.stack(list(arrays), dim=axis))
     tile = staticmethod(lambda arr, reps: arr.repeat(*reps))
     repeat_interleave = staticmethod(
-        lambda arr, repeats, axis=None: torch.repeat_interleave(arr, repeats, dim=axis)
+        lambda arr, repeats, axis=None, output_size=None: torch.repeat_interleave(
+            arr, repeats, dim=axis, output_size=output_size
+        )
     )
     broadcast_to = staticmethod(torch.broadcast_to)
     clip_min = staticmethod(lambda arr, minimum: arr.clamp_min(minimum))
     where = staticmethod(torch.where)
     amin = staticmethod(torch.amin)
+    amax = staticmethod(torch.amax)
     cross = staticmethod(torch.linalg.cross)
     vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
     double_precision = staticmethod(nullcontext)

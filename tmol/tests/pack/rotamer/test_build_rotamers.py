@@ -576,3 +576,407 @@ def test_rotamer_coordinates_and_origins(repeated_rotamers):
     torch.testing.assert_close(counts, per_block.sum(1).to(counts.dtype))
     torch.testing.assert_close(starts, exclusive_cumsum(counts))
     torch.testing.assert_close(offsets.flatten(), exclusive_cumsum(per_block.flatten()))
+
+
+def test_conjugated_sampler_fingerprint_cache_reuse(
+    default_database, ubq_pdb, torch_device, dun_sampler
+):
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+    from tmol_core.pack import fingerprint as fp_mod
+
+    chem_db = default_database.chemical
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 12)
+    pbt = poses.packed_block_types
+    samplers = (
+        dun_sampler,
+        ConjugatedChiSampler(library_sampler=dun_sampler),
+    )
+
+    _annotate_everything(chem_db, samplers, pbt)
+    first_fp = pbt.mc_fingerprints
+    key = fp_mod._packing_annotation_key(
+        chem_db, samplers, (type(dun_sampler), ConjugatedChiSampler)
+    )
+    assert key is not None
+
+    # Second annotation with identical samplers and database must hit the cache.
+    _annotate_everything(chem_db, samplers, pbt)
+    assert pbt.mc_fingerprints is first_fp
+
+
+def test_device_conformer_layout_matches_host(
+    default_database, ubq_pdb, torch_device, dun_sampler
+):
+    from tmol.pack.rotamer._build_rotamers import _prepare_conformer_layout_device
+    from tmol_core.pack.conformer_layout import prepare_conformer_layout
+
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 20)
+    pbt = poses.packed_block_types
+    _annotate_everything(default_database.chemical, (dun_sampler,), pbt)
+    n_atoms_by_type = numpy.asarray(
+        [rt.n_atoms for rt in pbt.active_block_types], dtype=numpy.int32
+    )
+
+    for types_np in (
+        numpy.empty((0,), dtype=numpy.int64),
+        poses.block_type_ind.reshape(-1).cpu().numpy().astype(numpy.int64),
+        numpy.tile(
+            poses.block_type_ind.reshape(-1).cpu().numpy().astype(numpy.int64), 4
+        ),
+    ):
+        types_np = types_np[types_np >= 0]
+        host = prepare_conformer_layout(
+            pbt.rotamer_kinforest, pbt.max_n_atoms, n_atoms_by_type, types_np
+        )
+        bt_dev = torch.as_tensor(types_np, dtype=torch.int64, device=torch_device)
+        (
+            n_atoms,
+            offsets,
+            total,
+            forest,
+            nodes,
+            scans,
+            gens,
+            ideal_indices,
+        ) = _prepare_conformer_layout_device(pbt, bt_dev)
+        assert total == host.total
+        assert gens.device.type == "cpu"
+        assert gens.dtype == torch.int32
+        numpy.testing.assert_array_equal(n_atoms.cpu().numpy(), host.n_atoms)
+        numpy.testing.assert_array_equal(offsets.cpu().numpy(), host.offsets)
+        numpy.testing.assert_array_equal(forest.cpu().numpy(), host.forest)
+        numpy.testing.assert_array_equal(nodes.cpu().numpy(), host.nodes)
+        numpy.testing.assert_array_equal(scans.cpu().numpy(), host.scans)
+        numpy.testing.assert_array_equal(gens.numpy(), host.gens)
+        numpy.testing.assert_array_equal(
+            ideal_indices.cpu().numpy(), host.ideal_indices
+        )
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "load_kwargs"),
+    [
+        ("pdb/1bna.pdb", {}),
+        (
+            "covalent_fixtures/lys_biotin_1bdo.cif",
+            {"prepare_ligands": True, "ligand_seed": 42},
+        ),
+    ],
+)
+def test_device_build_rotamers_matches_cpu(torch_device, rel_path, load_kwargs):
+    if torch_device.type == "cpu":
+        pytest.skip("Device vs CPU parity test requires a non-CPU device")
+    from pathlib import Path
+    from tmol.pack import build_rotamers
+    from tmol_core.relax import default_relax_task_operation
+
+    data_path = Path(tmol.__file__).resolve().parent / "tests" / "data" / rel_path
+    cpu_dev = torch.device("cpu")
+    pose_cpu, ctx_cpu = tmol.pose_stack_from_file(
+        str(data_path), device=cpu_dev, return_context=True, **load_kwargs
+    )
+    pose_dev, ctx_dev = tmol.pose_stack_from_file(
+        str(data_path), device=torch_device, return_context=True, **load_kwargs
+    )
+    sfxn_cpu = tmol.beta2016_score_function(ctx_cpu.parameter_database, device=cpu_dev)
+    sfxn_dev = tmol.beta2016_score_function(
+        ctx_dev.parameter_database, device=torch_device
+    )
+    task_cpu = PackerTask(pose_cpu, PackerPalette())
+    default_relax_task_operation(pose_cpu, sfxn_cpu)(task_cpu)
+    task_dev = PackerTask(pose_dev, PackerPalette())
+    default_relax_task_operation(pose_dev, sfxn_dev)(task_dev)
+    _, rot_cpu = build_rotamers(
+        pose_cpu,
+        SetPackerTask.from_packer_task(task_cpu),
+        ctx_cpu.parameter_database.chemical,
+    )
+    _, rot_dev = build_rotamers(
+        pose_dev,
+        SetPackerTask.from_packer_task(task_dev),
+        ctx_dev.parameter_database.chemical,
+    )
+    for field in (
+        "block_type_ind_for_rot",
+        "coord_offset_for_rot",
+        "n_rots_for_block",
+        "rot_offset_for_block",
+        "n_rots_for_pose",
+        "rot_offset_for_pose",
+        "pose_for_rot",
+        "block_ind_for_rot",
+    ):
+        numpy.testing.assert_array_equal(
+            getattr(rot_dev, field).cpu().numpy(),
+            getattr(rot_cpu, field).cpu().numpy(),
+        )
+    torch.testing.assert_close(
+        rot_dev.coords.cpu(), rot_cpu.coords.cpu(), rtol=1e-4, atol=1e-4
+    )
+
+
+def test_rotamer_device_caches_cuda_cross_stream_wait(
+    default_database, ubq_pdb, monkeypatch
+):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for cross-stream readiness test")
+    from tests.scientific.pack.groups import group_pose
+    from tmol.pack.rotamer._build_rotamers import _rotamer_kinforest_device_tables
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+
+    waits = []
+    orig_wait = torch.cuda.Stream.wait_event
+
+    def record_wait(stream, event):
+        waits.append((stream, event))
+        return orig_wait(stream, event)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_event", record_wait)
+
+    cuda_dev = torch.device("cuda", torch.cuda.current_device())
+    poses = pdb_fragment(tmol, ubq_pdb, cuda_dev, 8)
+    pbt = poses.packed_block_types
+    _annotate_everything(default_database.chemical, (FixedAAChiSampler(),), pbt)
+
+    producer = torch.cuda.Stream(device=cuda_dev)
+    consumer = torch.cuda.Stream(device=cuda_dev)
+
+    with torch.cuda.stream(producer):
+        tables_prod = _rotamer_kinforest_device_tables(pbt, cuda_dev)
+    with torch.cuda.stream(consumer):
+        tables_cons = _rotamer_kinforest_device_tables(pbt, cuda_dev)
+        observed = tables_cons[0].clone()
+        done = torch.cuda.Event()
+        done.record(consumer)
+    done.synchronize()
+    assert tables_cons is tables_prod
+    readiness = next(event for stream, event in waits if stream == producer)
+    assert (consumer, readiness) in waits
+    assert observed.shape == tables_prod[0].shape
+
+    waits.clear()
+    g_pose, _ = group_pose("lys_biotin_1bdo", cuda_dev)
+    g_pbt = g_pose.packed_block_types
+    sampler = ConjugatedChiSampler()
+    group, _, _ = sampler.group_conformers(g_pose)[0]
+    bt_tuple = tuple(g_pose.block_type_ind[group.pose, list(group.blocks)].tolist())
+    rot_kf, _ = sampler._group_kinforest(g_pose, group, block_type_tuple=bt_tuple)
+    key = (bt_tuple, group.links)
+
+    with torch.cuda.stream(producer):
+        kf_prod = ConjugatedChiSampler._group_device_kinforest(
+            g_pbt, key, rot_kf, cuda_dev
+        )
+    with torch.cuda.stream(consumer):
+        kf_cons = ConjugatedChiSampler._group_device_kinforest(
+            g_pbt, key, rot_kf, cuda_dev
+        )
+        observed_id = kf_cons[1].clone()
+        done2 = torch.cuda.Event()
+        done2.record(consumer)
+    done2.synchronize()
+    assert kf_cons is kf_prod
+    readiness2 = next(event for stream, event in waits if stream == producer)
+    assert (consumer, readiness2) in waits
+    assert observed_id.shape == kf_prod[1].shape
+
+    # Verify consumer stream lifetime protection (record_stream) when owner is dropped
+    # before a delayed consumer copy finishes and producer allocates new storage.
+    import gc
+
+    p_life = pdb_fragment(tmol, ubq_pdb, cuda_dev, 12)
+    pbt_life = p_life.packed_block_types
+    _annotate_everything(default_database.chemical, (FixedAAChiSampler(),), pbt_life)
+    with torch.cuda.stream(producer):
+        prod_t = _rotamer_kinforest_device_tables(pbt_life, cuda_dev)
+        expected_fields = prod_t[0].clone()
+    with torch.cuda.stream(consumer):
+        cons_t = _rotamer_kinforest_device_tables(pbt_life, cuda_dev)
+        torch.cuda._sleep(50_000_000)
+        copied_fields = cons_t[0].clone()
+        done_life = torch.cuda.Event()
+        done_life.record(consumer)
+    del p_life, pbt_life, prod_t, cons_t
+    gc.collect()
+    with torch.cuda.stream(producer):
+        clobber = torch.full_like(expected_fields, -123456)
+        assert clobber.numel() == expected_fields.numel()
+    done_life.synchronize()
+    torch.cuda.synchronize()
+    assert torch.equal(copied_fields, expected_fields)
+
+
+def test_pbt_cpu_does_not_retain_cuda_rotamer_caches():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for CUDA cache retention test")
+    import gc
+    import weakref
+
+    from tests.scientific.pack.groups import group_pose
+    from tmol.pack.rotamer._build_rotamers import _rotamer_kinforest_device_tables
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+
+    cuda_dev = torch.device("cuda", torch.cuda.current_device())
+    pose_cuda, ctx = group_pose("lys_biotin_1bdo", cuda_dev)
+    pbt_cuda = pose_cuda.packed_block_types
+    _annotate_everything(
+        ctx.parameter_database.chemical, (FixedAAChiSampler(),), pbt_cuda
+    )
+    tables = _rotamer_kinforest_device_tables(pbt_cuda, cuda_dev)
+    table_ref = weakref.ref(tables[0])
+
+    sampler = ConjugatedChiSampler()
+    group, _, _ = sampler.group_conformers(pose_cuda)[0]
+    bt_tuple = tuple(pose_cuda.block_type_ind[group.pose, list(group.blocks)].tolist())
+    rot_kf, _ = sampler._group_kinforest(pose_cuda, group, block_type_tuple=bt_tuple)
+    kf, id_plus1 = ConjugatedChiSampler._group_device_kinforest(
+        pbt_cuda, (bt_tuple, group.links), rot_kf, cuda_dev
+    )
+    kf_id_ref = weakref.ref(kf.id)
+    id_plus1_ref = weakref.ref(id_plus1)
+
+    pbt_cpu = pbt_cuda.cpu()
+    assert not hasattr(pbt_cpu, "_rotamer_kinforest_device_tables")
+    assert not hasattr(pbt_cpu, "_conjugated_device_kinforest_cache")
+
+    del pose_cuda, pbt_cuda, tables, kf, id_plus1, rot_kf, group, ctx
+    gc.collect()
+
+    assert table_ref() is None
+    assert kf_id_ref() is None
+    assert id_plus1_ref() is None
+    assert pbt_cpu.device.type == "cpu"
+
+
+def test_build_rotamers_inference_mode_then_grad_on_linked_pose(torch_device):
+    import attr
+    from tests.scientific.pack.groups import linked_pose
+    from tmol.pack import build_rotamers
+    from tmol.pack.rotamer._build_rotamers import _rotamer_kinforest_device_tables
+    from tmol.pack.rotamer._samplers import (
+        ConjugatedChiSampler,
+        IncludeCurrentSampler,
+        _add_conjugated_group_sampler,
+    )
+
+    pose, ctx = linked_pose("external", torch_device)
+    chem_db = ctx.parameter_database.chemical
+    task = PackerTask(pose, PackerPalette())
+    task.add_conformer_sampler(IncludeCurrentSampler())
+    sampler = _add_conjugated_group_sampler(task, pose, sampler=ConjugatedChiSampler())
+    task.restrict_to_repacking()
+    set_task = SetPackerTask.from_packer_task(task)
+
+    with torch.inference_mode():
+        _, rot_inf = build_rotamers(pose, set_task, chem_db)
+
+    pbt = pose.packed_block_types
+    tables = _rotamer_kinforest_device_tables(pbt, torch_device)
+    assert all(not t.is_inference() for t in tables[:4])
+    group, _, _ = sampler.group_conformers(pose)[0]
+    bt_tuple = tuple(pose.block_type_ind[group.pose, list(group.blocks)].tolist())
+    rot_kf, _ = sampler._group_kinforest(pose, group, block_type_tuple=bt_tuple)
+    kf, id_plus1 = ConjugatedChiSampler._group_device_kinforest(
+        pbt, (bt_tuple, group.links), rot_kf, torch_device
+    )
+    assert not kf.id.is_inference()
+    assert not id_plus1.is_inference()
+
+    pose_grad = attr.evolve(
+        pose, coords=pose.coords.detach().clone().requires_grad_(True)
+    )
+    _, rot_grad = build_rotamers(pose_grad, set_task, chem_db)
+    assert torch.isfinite(rot_grad.coords).all()
+    torch.testing.assert_close(
+        rot_grad.coords.detach(), rot_inf.coords, rtol=1e-5, atol=1e-5
+    )
+
+
+def test_empty_na_samples_cpu_pose_with_pbt_cpu_after_cuda_warmup(
+    default_database, ubq_pdb
+):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for CUDA-warmup to pbt.cpu() NA device test")
+    import attr
+    from tmol.pack.rotamer._samplers import NaChiRotamerSampler
+
+    cuda_dev = torch.device("cuda", torch.cuda.current_device())
+    cpu_dev = torch.device("cpu")
+
+    pose_cuda = pdb_fragment(tmol, ubq_pdb, cuda_dev, 6)
+    pbt_cuda = PackedBlockTypes.from_restype_list(
+        pose_cuda.packed_block_types.chem_db,
+        pose_cuda.packed_block_types.restype_set,
+        pose_cuda.packed_block_types.active_block_types,
+        device=cuda_dev,
+    )
+    na_cuda = NaChiRotamerSampler.from_database(default_database, device=cuda_dev)
+    cuda_cache = na_cuda.annotate_packed_block_types(pbt_cuda)
+    assert cuda_cache["chi_atom"].device.type == "cuda"
+
+    pbt_cpu = pbt_cuda.cpu()
+    assert pbt_cpu.na_chi_sampler_cache["chi_atom"].device.type == "cuda"
+    pose_cpu = attr.evolve(pose_cuda.to(cpu_dev), packed_block_types=pbt_cpu)
+    na_cpu = NaChiRotamerSampler.from_database(default_database, device=cpu_dev)
+    task_cpu = PackerTask(pose_cpu, PackerPalette())
+    task_cpu.restrict_to_repacking()
+    task_cpu.add_conformer_sampler(na_cpu)
+    outputs = na_cpu.sample_chi_for_poses(
+        pose_cpu, SetPackerTask.from_packer_task(task_cpu)
+    )
+    assert len(outputs) == 4
+    assert all(t.device.type == "cpu" for t in outputs)
+    assert pbt_cpu.na_chi_sampler_cache["chi_atom"].device.type == "cpu"
+
+    # Even if a stale CUDA cache dict is passed directly to _empty_na_samples,
+    # every returned tensor must live on the requested CPU device.
+    from tmol_core.runtime import backend_for_array
+
+    be = backend_for_array(pose_cpu.coords)
+    direct = na_cpu._empty_na_samples(be, cpu_dev, cuda_cache, (3,))
+    assert all(t.device.type == "cpu" for t in direct)
+
+
+def test_conjugated_group_coords_returns_detached_dofs(torch_device):
+    import attr
+    from tests.scientific.pack.groups import group_pose
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+
+    pose, _ = group_pose("lys_biotin_1bdo", torch_device)
+    pose_grad = attr.evolve(
+        pose, coords=pose.coords.detach().clone().requires_grad_(True)
+    )
+    sampler = ConjugatedChiSampler()
+    group, columns, conformers = sampler.group_conformers(pose_grad)[0]
+    assert columns
+    _, stacked, _ = sampler.group_coords(pose_grad, group, columns, conformers)
+    assert not stacked.requires_grad
+    assert stacked.grad_fn is None
+
+
+def test_conjugated_sampler_subclass_group_coords_override_called(torch_device):
+    from tests.scientific.pack.groups import group_pose, group_task
+    from tmol.pack import build_rotamers
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+
+    calls = []
+
+    class _SpyConjugatedChiSampler(ConjugatedChiSampler):
+        def group_coords(self, pose_stack, group, columns, conformers):
+            calls.append((group, len(columns), int(conformers.shape[0])))
+            return super().group_coords(pose_stack, group, columns, conformers)
+
+    pose, ctx = group_pose("lys_biotin_1bdo", torch_device)
+    chem_db = ctx.parameter_database.chemical
+
+    base_task, base_sampler = group_task(pose, ctx.parameter_database)
+    _, rot_base = build_rotamers(
+        pose, SetPackerTask.from_packer_task(base_task), chem_db
+    )
+
+    spy = _SpyConjugatedChiSampler(library_sampler=base_sampler.library_sampler)
+    spy_task, _ = group_task(pose, ctx.parameter_database, sampler=spy)
+    _, rot_spy = build_rotamers(pose, SetPackerTask.from_packer_task(spy_task), chem_db)
+
+    assert len(calls) > 0
+    torch.testing.assert_close(rot_spy.coords, rot_base.coords, rtol=1e-5, atol=1e-5)

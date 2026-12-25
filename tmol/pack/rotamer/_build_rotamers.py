@@ -13,6 +13,7 @@ from tmol_core.chemical import ChemicalDatabase
 from tmol.kinematics._kinematics import KinForest
 from tmol.pack.rotamer._samplers import (
     ChiSampler,
+    ConjugatedChiSampler,
     DunbrackChiSampler,
     NaChiRotamerSampler,
     OptHSampler,
@@ -28,6 +29,7 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device
+from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.pack.chi import (
     chi4_by_defining_atom,
     ring_chi_phi_c_corrections,
@@ -425,7 +427,8 @@ class _ChiCorrectionCoordinateGradient(torch.autograd.Function):
 
 def _pbt_cached(pbt, attr_name, build):
     if not hasattr(pbt, attr_name):
-        object.__setattr__(pbt, attr_name, build())
+        with torch.inference_mode(False), torch.no_grad():
+            object.__setattr__(pbt, attr_name, build())
     return getattr(pbt, attr_name)
 
 
@@ -464,6 +467,191 @@ def _chi4_and_kfo_device_tables(pbt, device):
     )
 
 
+_ROTAMER_KINFOREST_DEVICE_TABLES = WeakIdentityLRU(capacity=32)
+
+
+def _rotamer_kinforest_device_tables(pbt: PackedBlockTypes, device: torch.device):
+    rk = pbt.rotamer_kinforest
+
+    def build():
+        with torch.inference_mode(False), torch.no_grad():
+            forest_np = numpy.stack(
+                [getattr(rk, name) for name in KINFOREST_FIELDS], axis=0
+            ).astype(numpy.int32, copy=False)
+            return (
+                torch.from_numpy(forest_np.reshape(len(KINFOREST_FIELDS), -1)).to(
+                    device, non_blocking=True
+                ),
+                torch.from_numpy(
+                    numpy.asarray(rk.nodes, dtype=numpy.int32).reshape(-1)
+                ).to(device, non_blocking=True),
+                torch.from_numpy(
+                    numpy.asarray(rk.scans, dtype=numpy.int32).reshape(-1)
+                ).to(device, non_blocking=True),
+                torch.from_numpy(numpy.asarray(rk.gens, dtype=numpy.int32)).to(
+                    device, non_blocking=True
+                ),
+                int(rk.id.shape[1]),
+                int(rk.nodes.shape[1]),
+                int(rk.scans.shape[1]),
+            )
+
+    entry = _ROTAMER_KINFOREST_DEVICE_TABLES.get_or_create_many(
+        (pbt, rk.id), device, build
+    )
+    if device.type == "cuda":
+        stream = torch.cuda.current_stream(device)
+        for item in entry[:4]:
+            item.record_stream(stream)
+    return entry
+
+
+def _compact_conformer_forest_device(
+    pbt: PackedBlockTypes,
+    conf_block_type_ind: Tensor[torch.int64][:],
+    n_atoms_for_conf: Tensor[torch.int64][:],
+    starts: Tensor[torch.int64][:],
+    block_offset_for_conf: Tensor[torch.int64][:],
+    total: int,
+    device: torch.device,
+    *,
+    return_ideal_indices: bool = False,
+):
+    forest_fields, _, _, _, stride_atoms, _, _ = _rotamer_kinforest_device_tables(
+        pbt, device
+    )
+    compact = torch.zeros(
+        (len(KINFOREST_FIELDS), total + 1), dtype=torch.int32, device=device
+    )
+    compact[0, 0] = -1
+    if total == 0:
+        ideal = torch.empty((0,), dtype=torch.int64, device=device)
+        return (compact, ideal) if return_ideal_indices else compact
+    conf_ids = torch.arange(n_atoms_for_conf.shape[0], dtype=torch.int64, device=device)
+    owner = torch.repeat_interleave(conf_ids, n_atoms_for_conf, output_size=total)
+    local_idx = torch.arange(total, dtype=torch.int64, device=device) - starts[owner]
+    source = conf_block_type_ind[owner] * stride_atoms + local_idx
+    compact[:, 1:] = forest_fields[:, source]
+    compact[0, 1:] += block_offset_for_conf[owner].to(torch.int32)
+    offsets_i32 = (starts[owner] + 1).to(torch.int32)
+    compact[2:, 1:] += offsets_i32.unsqueeze(0)
+    compact[2, 1:] = torch.where(local_idx == 0, 0, compact[2, 1:])
+    return (compact, source) if return_ideal_indices else compact
+
+
+def _prepare_conformer_layout_device(
+    pbt: PackedBlockTypes,
+    bt_for_conf: Tensor[torch.int64][:],
+    coordinate_offsets: Tensor[torch.int64][:] | None = None,
+):
+    device = bt_for_conf.device
+    _, nodes_flat, scans_flat, gens_table, _, stride_n, stride_s = (
+        _rotamer_kinforest_device_tables(pbt, device)
+    )
+    n_conf = int(bt_for_conf.shape[0])
+    n_atoms_i32 = pbt.n_atoms[bt_for_conf].to(torch.int32)
+    n_atoms_i64 = n_atoms_i32.to(torch.int64)
+    ends = n_atoms_i64.cumsum(0)
+    offsets = ends - n_atoms_i64
+    total_t = ends[-1:] if n_conf > 0 else ends.new_zeros((1,))
+
+    n_gens = int(gens_table.shape[1])
+    bounds = gens_table[bt_for_conf]  # (n_conf, n_gens, 2)
+    gens_dev = bounds.sum(dim=0, dtype=torch.int64)  # (n_gens, 2)
+    # Single small D2H sync for total atom count and per-generation scan counts.
+    summary = torch.cat((total_t, gens_dev.reshape(-1))).cpu()
+    total = int(summary[0])
+    if total >= numpy.iinfo(numpy.int32).max:
+        raise ValueError(
+            "Conformer atoms exceed 32-bit index capacity; reduce the sampling budget"
+        )
+    gens_cpu = summary[1:].view(n_gens, 2).to(torch.int32)
+
+    coord_off = offsets if coordinate_offsets is None else coordinate_offsets
+    forest, ideal_indices = _compact_conformer_forest_device(
+        pbt,
+        bt_for_conf,
+        n_atoms_i64,
+        offsets,
+        coord_off,
+        total,
+        device,
+        return_ideal_indices=True,
+    )
+
+    node_count = int(gens_cpu[-1, 0]) if n_gens > 0 else 0
+    scan_count = int(gens_cpu[-1, 1]) if n_gens > 0 else 0
+    if n_conf == 0 or n_gens <= 1 or (node_count == 0 and scan_count == 0):
+        nodes = torch.empty((0,), dtype=torch.int32, device=device)
+        scans = torch.empty((0,), dtype=torch.int32, device=device)
+    else:
+        bounds_t = bounds.transpose(0, 1).contiguous()  # (n_gens, n_conf, 2)
+        n_segs = (n_gens - 1) * n_conf
+        seg_ids = torch.arange(n_segs, dtype=torch.int64, device=device)
+
+        starts_n = bounds_t[:-1, :, 0].to(torch.int64)
+        n_nodes = bounds_t[1:, :, 0].to(torch.int64) - starts_n
+        gen_node_offsets = (n_nodes.cumsum(dim=1) - n_nodes).to(torch.int32)
+
+        if node_count > 0:
+            n_nodes_flat = n_nodes.reshape(-1)
+            global_node_off = n_nodes_flat.cumsum(0) - n_nodes_flat
+            node_seg = torch.repeat_interleave(
+                seg_ids, n_nodes_flat, output_size=node_count
+            )
+            conf_of_node = node_seg % n_conf
+            local_n_idx = (
+                torch.arange(node_count, dtype=torch.int64, device=device)
+                - global_node_off[node_seg]
+            )
+            src_node = (
+                bt_for_conf[conf_of_node] * stride_n
+                + starts_n.reshape(-1)[node_seg]
+                + local_n_idx
+            )
+            local_nodes = nodes_flat[src_node]
+            offsets_i32 = offsets.to(torch.int32)
+            nodes = torch.where(
+                local_nodes != 0,
+                local_nodes + offsets_i32[conf_of_node],
+                local_nodes,
+            )
+        else:
+            nodes = torch.empty((0,), dtype=torch.int32, device=device)
+
+        if scan_count > 0:
+            starts_s = bounds_t[:-1, :, 1].to(torch.int64)
+            n_scans_flat = (bounds_t[1:, :, 1].to(torch.int64) - starts_s).reshape(-1)
+            global_scan_off = n_scans_flat.cumsum(0) - n_scans_flat
+            scan_seg = torch.repeat_interleave(
+                seg_ids, n_scans_flat, output_size=scan_count
+            )
+            conf_of_scan = scan_seg % n_conf
+            local_s_idx = (
+                torch.arange(scan_count, dtype=torch.int64, device=device)
+                - global_scan_off[scan_seg]
+            )
+            src_scan = (
+                bt_for_conf[conf_of_scan] * stride_s
+                + starts_s.reshape(-1)[scan_seg]
+                + local_s_idx
+            )
+            scans = scans_flat[src_scan] + gen_node_offsets.reshape(-1)[scan_seg]
+        else:
+            scans = torch.empty((0,), dtype=torch.int32, device=device)
+
+    return (
+        n_atoms_i32,
+        offsets,
+        total,
+        forest,
+        nodes,
+        scans,
+        gens_cpu,
+        ideal_indices,
+    )
+
+
 def _correct_phi_c_from_measured_chi(
     pbt,
     conformer_samples,
@@ -476,6 +664,12 @@ def _correct_phi_c_from_measured_chi(
     gens,
     conf_dofs_kto,
 ):
+    if not any(
+        "chi_for_rotamers" in sample_data[2]
+        and sample_data[2]["chi_for_rotamers"].shape[0] > 0
+        for sample_data in conformer_samples
+    ):
+        return
     trial_dofs = (
         conf_dofs_kto.clone()
         if torch.is_grad_enabled() and conf_dofs_kto.requires_grad
@@ -532,7 +726,12 @@ def _annotate_everything(
         pbt,
         samplers,
         chem_db,
-        keyed_types=(DunbrackChiSampler, OptHSampler, NaChiRotamerSampler),
+        keyed_types=(
+            DunbrackChiSampler,
+            OptHSampler,
+            NaChiRotamerSampler,
+            ConjugatedChiSampler,
+        ),
         annotate_samplers=True,
     )
 
@@ -577,8 +776,36 @@ def _measure_pose_dofs(
     poses: PoseStack,
 ) -> tuple[KinForest, Tensor[torch.float32][:, 9]]:
     pbt = poses.packed_block_types
-    # compact_conformer_forest consumes host arrays. Transfer the layout once
-    # and compact padding on the host instead of sizing CUDA gathers twice.
+    if poses.device.type != "cpu":
+        pbti = poses.block_type_ind.reshape(-1).to(torch.int64)
+        n_blocks = pbti.shape[0]
+        safe_bt = pbti.clamp_min(0)
+        n_atoms_per_slot = torch.where(
+            pbti >= 0, pbt.n_atoms[safe_bt].to(torch.int64), 0
+        )
+        ends = n_atoms_per_slot.cumsum(0)
+        starts = ends - n_atoms_per_slot
+        total = int(ends[-1]) if n_blocks > 0 else 0
+        per_pose_offset = poses.max_n_pose_atoms * torch.arange(
+            poses.coords.shape[0], dtype=torch.int64, device=poses.device
+        ).unsqueeze(1)
+        orig_offsets = (
+            poses.block_coord_offset.to(torch.int64) + per_pose_offset
+        ).reshape(-1)
+        forest = _compact_conformer_forest_device(
+            pbt,
+            safe_bt,
+            n_atoms_per_slot,
+            starts,
+            orig_offsets,
+            total,
+            poses.device,
+        )
+        orig_kinforest = KinForest(**dict(zip(KINFOREST_FIELDS, forest.unbind(0))))
+        return orig_kinforest, _measure_dofs_from_orig_coords(
+            poses.coords, orig_kinforest
+        )
+    # compact_conformer_forest consumes host arrays on CPU.
     n_blocks = poses.block_type_ind.numel()
     layout = torch.cat(
         (
@@ -670,9 +897,9 @@ def _calculate_rotamer_coords(
     pbt: PackedBlockTypes,
     n_atoms_total: int,
     rot_kinforest: KinForest,
-    nodes: NDArray[numpy.int32][:],
-    scans: NDArray[numpy.int32][:],
-    gens: NDArray[numpy.int32][:],
+    nodes: NDArray[numpy.int32][:] | Tensor[torch.int32][:],
+    scans: NDArray[numpy.int32][:] | Tensor[torch.int32][:],
+    gens: NDArray[numpy.int32][:] | Tensor[torch.int32][:],
     rot_dofs_kto: Tensor[torch.float32][:, 9],
 ) -> Tensor[torch.float32][:, 3]:
     from tmol.kinematics.compiled._compiled_ops import (
@@ -681,9 +908,13 @@ def _calculate_rotamer_coords(
     )
 
     def _t(x):
+        if isinstance(x, torch.Tensor):
+            return x.to(pbt.device, dtype=torch.int32, non_blocking=True)
         return torch.from_numpy(x).to(pbt.device, dtype=torch.int32, non_blocking=True)
 
     def _tcpu(x):
+        if isinstance(x, torch.Tensor):
+            return x.to(device=torch.device("cpu"), dtype=torch.int32)
         return torch.tensor(x, dtype=torch.int32, device=torch.device("cpu"))
 
     kf_stack = torch.nn.Parameter(
@@ -703,8 +934,11 @@ def _calculate_rotamer_coords(
     if torch.is_grad_enabled() and rot_dofs_kto.requires_grad:
         from tmol_core.kinematics.scan_ordering import scan_ordering_from_forward
 
+        nodes_np = nodes.cpu().numpy() if isinstance(nodes, torch.Tensor) else nodes
+        scans_np = scans.cpu().numpy() if isinstance(scans, torch.Tensor) else scans
+        gens_np = gens.cpu().numpy() if isinstance(gens, torch.Tensor) else gens
         backward = scan_ordering_from_forward(
-            rot_kinforest.parent.cpu().numpy(), nodes, scans, gens
+            rot_kinforest.parent.cpu().numpy(), nodes_np, scans_np, gens_np
         ).backward
         new_coords_kto = _forward_kin_op(
             rot_dofs_kto,
@@ -791,37 +1025,55 @@ def build_rotamers(
         new_ind_for_sampler_rotamer,
     ) = _merge_conformer_samples(conformer_samples)
 
-    def _t(x, dtype):
-        return torch.from_numpy(x).to(pbt.device, dtype=dtype, non_blocking=True)
-
     gbt_for_conformer_torch = gbt_for_conformer.to(dtype=torch.int64, device=pbt.device)
     bt_for_conf_torch = task.cons_bt_block_type[gbt_for_conformer_torch].long()
-    bt_for_conf = bt_for_conf_torch.int().cpu().numpy()
-    n_atoms_by_type = numpy.asarray(
-        [rt.n_atoms for rt in pbt.active_block_types], dtype=numpy.int32
-    )
-    layout = prepare_conformer_layout(
-        pbt.rotamer_kinforest, pbt.max_n_atoms, n_atoms_by_type, bt_for_conf
-    )
-    n_atoms_for_conformer = torch.from_numpy(layout.n_atoms).to(
-        pbt.device, non_blocking=True
-    )
-    n_atoms_offset_torch = _t(layout.offsets, torch.int64)
-    conformer_kinforest = KinForest(
-        **dict(
-            zip(
-                KINFOREST_FIELDS,
-                _t(layout.forest, torch.int32).unbind(0),
+    if pbt.device.type == "cpu":
+
+        def _t(x, dtype):
+            return torch.from_numpy(x).to(pbt.device, dtype=dtype, non_blocking=True)
+
+        bt_for_conf = bt_for_conf_torch.int().cpu().numpy()
+        n_atoms_by_type = numpy.asarray(
+            [rt.n_atoms for rt in pbt.active_block_types], dtype=numpy.int32
+        )
+        layout = prepare_conformer_layout(
+            pbt.rotamer_kinforest, pbt.max_n_atoms, n_atoms_by_type, bt_for_conf
+        )
+        n_atoms_for_conformer = torch.from_numpy(layout.n_atoms).to(
+            pbt.device, non_blocking=True
+        )
+        n_atoms_offset_torch = _t(layout.offsets, torch.int64)
+        total_atoms = layout.total
+        conformer_kinforest = KinForest(
+            **dict(
+                zip(
+                    KINFOREST_FIELDS,
+                    _t(layout.forest, torch.int32).unbind(0),
+                )
             )
         )
-    )
-    nodes, scans, gens = layout.nodes, layout.scans, layout.gens
+        nodes, scans, gens = layout.nodes, layout.scans, layout.gens
+        ideal_indices = _t(layout.ideal_indices, torch.int64)
+    else:
+        (
+            n_atoms_for_conformer,
+            n_atoms_offset_torch,
+            total_atoms,
+            forest_dev,
+            nodes,
+            scans,
+            gens,
+            ideal_indices,
+        ) = _prepare_conformer_layout_device(pbt, bt_for_conf_torch)
+        conformer_kinforest = KinForest(
+            **dict(zip(KINFOREST_FIELDS, forest_dev.unbind(0)))
+        )
     orig_kinforest, orig_dofs_kto = _measure_pose_dofs(pose_stack)
     conf_dofs_kto = torch.zeros(
-        (layout.total + 1, 9), dtype=torch.float32, device=pbt.device
+        (total_atoms + 1, 9), dtype=torch.float32, device=pbt.device
     )
     conf_dofs_kto[1:] = pbt.rotamer_kinforest.dofs_ideal.reshape(-1, 9)[
-        _t(layout.ideal_indices, torch.int64)
+        ideal_indices
     ].to(dtype=torch.float32, device=pbt.device)
     for i, sampler in enumerate(samplers):
         sampler.fill_dofs_for_samples(
@@ -852,7 +1104,7 @@ def build_rotamers(
         conf_dofs_kto,
     )
     rotamer_coords = _calculate_rotamer_coords(
-        pbt, layout.total, conformer_kinforest, nodes, scans, gens, conf_dofs_kto
+        pbt, total_atoms, conformer_kinforest, nodes, scans, gens, conf_dofs_kto
     )
     origins = _get_rotamer_origin_data(task, gbt_for_conformer_torch)
 
