@@ -66,23 +66,45 @@ def _database_forms(chemdb) -> dict[str, Forms]:
 
     Only plain, histidine and deprotonated forms count; tmol's disulfide search
     decides CYD. Connection atoms have no fixed count."""
-    return _FORMS.get_or_create(chemdb, (), lambda: _database_forms_impl(chemdb))
+    from tmol_core.io.input_termini import _snapshot_matches
+
+    entry = _FORMS.get_or_create(chemdb, (), lambda: _database_forms_impl(chemdb))
+    forms, res_snap, at_snap = entry
+    if not _snapshot_matches(chemdb.residues, chemdb.atom_types, res_snap, at_snap):
+        forms = _database_forms_impl(chemdb)[0]
+    return forms
 
 
-def _database_forms_impl(chemdb) -> dict[str, Forms]:
+def _database_forms_impl(chemdb) -> tuple[dict[str, Forms], tuple, tuple]:
     from tmol_core.chemical.default import default_patched_chemical_database
     from tmol_core.io.canonical_ordering import CanonicalOrdering
+    from tmol_core.io.input_termini import _parent_prefix, _snapshot_matches
 
+    res_snap = tuple(chemdb.residues)
+    at_snap = tuple(chemdb.atom_types)
     known = set(
         CanonicalOrdering.from_chemdb(
             default_patched_chemical_database()
         ).restype_io_equiv_classes
     )
-    element = {t.name: t.element.upper() for t in chemdb.atom_types}
+    parent, prefix_len = _parent_prefix(chemdb)
+    if parent is not None and all(
+        res.io_equiv_class not in known for res in res_snap[prefix_len:]
+    ):
+        parent_forms, p_res_snap, p_at_snap = _FORMS.get_or_create(
+            parent, (), lambda: _database_forms_impl(parent)
+        )
+        if _snapshot_matches(
+            res_snap[:prefix_len], at_snap[: len(p_at_snap)], p_res_snap, p_at_snap
+        ) and _snapshot_matches(
+            parent.residues, parent.atom_types, p_res_snap, p_at_snap
+        ):
+            return parent_forms, res_snap, at_snap
+    element = {t.name: t.element.upper() for t in at_snap}
     counts = {}
     linked = {}
     amine = {}
-    for res in chemdb.residues:
+    for res in res_snap:
         variant = _special_case_variant_index(res)
         if (
             res.io_equiv_class not in known
@@ -121,7 +143,7 @@ def _database_forms_impl(chemdb) -> dict[str, Forms]:
             if a not in atoms and a not in linked[name]
         }
         out[name] = (atoms, table, fixed, amine.get(name))
-    return out
+    return out, res_snap, at_snap
 
 
 def _template(structure):

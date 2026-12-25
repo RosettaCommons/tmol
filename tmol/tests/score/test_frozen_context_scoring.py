@@ -234,3 +234,27 @@ def test_kinematic_reset_checks_declared_mask_and_frozen_coordinates(
     assert not net._reset(
         sfxn, attrs.evolve(pose, coords=coords), ff, mm, movable_blocks=mask
     )
+
+
+def test_frozen_context_offset_under_inference_mode(pose, torch_device):
+    mask = block_mask(pose, [5])
+    with torch.inference_mode():
+        sfxn_inf = beta2016_score_function(device=torch_device)
+        scorer_inf = sfxn_inf.render_whole_pose_scoring_module(
+            pose, movable_blocks=mask
+        )
+        energy_inf = scorer_inf(pose.coords)
+    assert torch.isfinite(energy_inf).all()
+
+    # Calling a normal scorer inside inference_mode must not cache an inference offset.
+    sfxn = beta2016_score_function(device=torch_device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
+    with torch.inference_mode():
+        in_inf = scorer(pose.coords)
+    assert scorer._cached_offset is None
+    outside_inf = scorer(pose.coords)
+    assert (
+        scorer._cached_offset is not None and not scorer._cached_offset.is_inference()
+    )
+    torch.testing.assert_close(in_inf, outside_inf, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(energy_inf, outside_inf, atol=1e-5, rtol=1e-5)

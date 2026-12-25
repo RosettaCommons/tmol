@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 
 from typing import Tuple
+import weakref
 
 from tmol_core.chemical import (
     Element,
@@ -940,6 +941,17 @@ class PatchedChemicalDatabase:
     variants: Tuple[VariantType, ...]
     name3_aliases: Tuple[Name3Alias, ...] = attr.ib(default=(), kw_only=True)
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_parent_db", None)
+        state.pop("_prefix_len", None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._parent_db = None
+        self._prefix_len = 0
+
     @classmethod
     def from_chem_db(cls, chemdb: ChemicalDatabase) -> "PatchedChemicalDatabase":
         G = RestypeGraphBuilder({x.name: x.element for x in chemdb.atom_types})
@@ -995,9 +1007,12 @@ class PatchedChemicalDatabase:
                 if form.name not in present:
                     added.append(form)
                     present.add(form.name)
-        return attr.evolve(
+        result = attr.evolve(
             self, residues=(*self.residues, *added), variants=all_variants
         )
+        result._parent_db = weakref.ref(self)
+        result._prefix_len = len(self.residues)
+        return result
 
     def with_added_residues(
         self,
@@ -1017,9 +1032,12 @@ class PatchedChemicalDatabase:
             for res in residues
             for form in _patch_residue(res, all_variants, graph)
         ]
-        return attr.evolve(
+        result = attr.evolve(
             self,
             atom_types=atom_types,
             residues=(*self.residues, *added),
             variants=all_variants,
         )
+        result._parent_db = weakref.ref(self)
+        result._prefix_len = len(self.residues)
+        return result

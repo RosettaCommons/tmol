@@ -297,10 +297,10 @@ class ScoreTermLifecycle:
         return self._body_terms(None)
 
 
-def normalized_movable_blocks(
+def _normalized_movable_blocks_np(
     pose_stack: Any, movable_blocks: Any, *, collapse_all_movable: bool = False
 ) -> Any:
-    """Return int32 ``[n_poses, max_n_blocks]`` movable mask, or ``None`` if collapsed."""
+    """Return int32 NumPy ``[n_poses, max_n_blocks]`` movable mask, or ``None``."""
     import numpy as np
     from tmol_core.runtime import backend_for_array
 
@@ -335,4 +335,19 @@ def normalized_movable_blocks(
         )
     if collapse_all_movable and bool(np.all(mask[real] != 0)):
         return None
+    return mask
+
+
+def normalized_movable_blocks(
+    pose_stack: Any, movable_blocks: Any, *, collapse_all_movable: bool = False
+) -> Any:
+    """Return int32 ``[n_poses, max_n_blocks]`` movable mask, or ``None`` if collapsed."""
+    from tmol_core.runtime import backend_for_array
+
+    mask = _normalized_movable_blocks_np(
+        pose_stack, movable_blocks, collapse_all_movable=collapse_all_movable
+    )
+    if mask is None:
+        return None
+    b = backend_for_array(pose_stack.coords)
     return b.from_numpy(mask, device=pose_stack.device, dtype=b.dtype("int32"))

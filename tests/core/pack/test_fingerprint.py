@@ -404,3 +404,88 @@ def test_conjugated_sampler_expired_nested_annotation_key_not_reused():
             _packing_annotation_key(chem_db, (s_bad,), (ConjugatedChiSamplerBase,))
             is None
         )
+
+
+def test_fingerprint_cache_shares_across_patched_dbs_and_tracks_atomic_numbers():
+    import gc
+    import weakref
+    import attr
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import ResidueTypeSet
+    from tmol_core.pack.fingerprint import (
+        annotate_residue_type_with_sampler_fingerprints,
+    )
+    from tmol_core.pack.kinematics import annotate_residue_rotamer_kinematics
+
+    class _StubSampler:
+        def sampler_name(self):
+            return "StubSampler"
+
+        def defines_rotamers_for_residue_type(self, rt):
+            return True
+
+        def first_sc_atoms_for_residue_type(self, rt):
+            return ("OG",)
+
+    chem = default_patched_chemical_database()
+    rts = ResidueTypeSet.from_database(chem)
+    ser = next(r for r in rts.residue_types if r.name == "SER")
+    annotate_residue_rotamer_kinematics(
+        ser, lambda coords, *_: np.zeros((len(coords), 9), dtype=np.float32)
+    )
+    samplers = [_StubSampler()]
+
+    annotate_residue_type_with_sampler_fingerprints(ser, samplers, chem)
+    slot = next(iter(ser.mc_fingerprints))
+    fp1 = ser.mc_fingerprints[slot]
+
+    # Patched DB with unchanged atomic numbers shares the cached immutable
+    # fingerprint basis without sharing mutable mapping dicts across DBs.
+    raw0 = chem.residues[0]
+    chem2 = chem.with_added_residues(
+        [
+            attr.evolve(
+                raw0,
+                name="TMPFP",
+                base_name="TMPFP",
+                name3="TFP",
+                io_equiv_class="TFP",
+            )
+        ]
+    )
+    annotate_residue_type_with_sampler_fingerprints(ser, samplers, chem2)
+    fp2 = ser.mc_fingerprints[slot]
+    assert fp2.fingerprint is fp1.fingerprint
+    assert fp2.mc_at_fingerprints is fp1.mc_at_fingerprints
+    assert fp2.at_for_fingerprint == fp1.at_for_fingerprint
+    assert fp2.at_for_fingerprint is not fp1.at_for_fingerprint
+
+    # Mutating a returned MCFingerprint's mapping dict must not corrupt a
+    # subsequent call on a distinct equal-content database.
+    orig_mapping = dict(fp1.at_for_fingerprint)
+    orig_mc_ats = fp1.mc_ats.copy()
+    first_key = next(iter(fp1.at_for_fingerprint))
+    fp1.at_for_fingerprint[first_key] = -999
+    fp1.mc_ats[0] = -999
+    chem3 = attr.evolve(chem)
+    annotate_residue_type_with_sampler_fingerprints(ser, samplers, chem3)
+    fp3 = ser.mc_fingerprints[slot]
+    assert fp3.at_for_fingerprint == orig_mapping
+    np.testing.assert_array_equal(fp3.mc_ats, orig_mc_ats)
+
+    # Mutated atomic number in chem_db must invalidate and recompute.
+    mut_elems = tuple(
+        attr.evolve(e, atomic_number=99) if e.name == "O" else e
+        for e in chem.element_types
+    )
+    chem_mut = attr.evolve(chem, element_types=mut_elems)
+    annotate_residue_type_with_sampler_fingerprints(ser, samplers, chem_mut)
+    fp_mut = ser.mc_fingerprints[slot]
+    assert fp_mut is not fp1
+    assert any(af.element == 99 for af in fp_mut.mc_at_fingerprints)
+
+    # Zero strong references to temporary chem_db objects.
+    refs = (weakref.ref(chem2), weakref.ref(chem3), weakref.ref(chem_mut))
+    del chem2, chem3, chem_mut
+    gc.collect()
+    assert all(ref() is None for ref in refs)

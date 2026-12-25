@@ -1,17 +1,40 @@
 """Chemical retained-atom identities and sampler-owned packing copy plans."""
 
+from collections import OrderedDict
 import math
 
 import attr
 import numpy
 from typing import Generic, Mapping, Tuple, TypeVar, Union
-from tmol_core.cache import AnnotationKey, _cached_annotation, _store_annotation
+from tmol_core.cache import AnnotationKey
 from tmol_core.pack.sidechain import sidechain_region
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 IndexArray = TypeVar("IndexArray")
 
 _CHEM_DB_ATOMIC_NUMBERS_CACHE = WeakIdentityLRU(capacity=32)
+_FINGERPRINT_BASIS_CAPACITY = 8
+_FINGERPRINT_HISTORY_CAPACITY = 16
+
+
+def _lru_get(owner, attr_name: str, key):
+    cache = getattr(owner, attr_name, None)
+    if not isinstance(cache, OrderedDict) or key not in cache:
+        return None
+    cache.move_to_end(key)
+    return cache[key]
+
+
+def _lru_set(owner, attr_name: str, key, value, capacity: int):
+    cache = getattr(owner, attr_name, None)
+    if not isinstance(cache, OrderedDict):
+        cache = OrderedDict()
+        setattr(owner, attr_name, cache)
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > capacity:
+        cache.popitem(last=False)
+    return value
 
 
 def _atomic_number_for_atom_type(chem_db) -> dict[str, int]:
@@ -321,47 +344,71 @@ def annotate_residue_type_with_sampler_fingerprints(
     samplers,
     chem_db,
 ):
-    # Publish only the current task's ownership configurations. The bounded
-    # history preserves fingerprints when shared types alternate databases;
-    # weak identity keys neither retain databases nor alias equal copies.
+    # Publish only the current task's ownership configurations. Fingerprints
+    # depend on chem_db solely through each atom's atomic number, so keying the
+    # bounded per-residue caches on that signature shares work across ligand-
+    # patched databases without retaining chem_db.
     records, fingerprints, labels, aliases = {}, {}, {}, {}
     names = [sampler.sampler_name() for sampler in samplers]
     all_atom_fps = None
     if restype.properties.polymer.is_polymer:
+        atomic_numbers = _atomic_number_for_atom_type(chem_db)
+        z_sig = tuple(atomic_numbers[a.atom_type] for a in restype.atoms)
+        history = getattr(restype, "_mc_fingerprint_history", None)
+        if not isinstance(history, WeakIdentityLRU):
+            history = WeakIdentityLRU(capacity=_FINGERPRINT_HISTORY_CAPACITY)
+            restype._mc_fingerprint_history = history
         for index, sampler in enumerate(samplers):
             if not sampler.defines_rotamers_for_residue_type(restype):
                 continue
             name = names[index]
             slot = name if names.count(name) == 1 else id(sampler)
             roots = tuple(sorted(set(sampler.first_sc_atoms_for_residue_type(restype))))
-            key = AnnotationKey.from_sources(chem_db, settings=roots)
-            value = _cached_annotation(restype, "_mc_fingerprint_history", key)
-            if value is None:
-                if all_atom_fps is None:
-                    basis_key = AnnotationKey.from_sources(chem_db)
-                    basis = getattr(restype, "_mc_atom_fingerprint_basis", None)
-                    if basis is None or not basis_key.matches(basis[0]):
-                        basis = (
-                            basis_key,
-                            create_mainchain_fingerprint(restype, (), chem_db)[1],
+            key = (z_sig, roots)
+
+            def _build_mc_fingerprint(key=key, roots=roots):
+                nonlocal all_atom_fps
+                template = _lru_get(restype, "_mc_fingerprint_templates", key)
+                if template is None:
+                    if all_atom_fps is None:
+                        all_atom_fps = _lru_get(
+                            restype, "_mc_atom_fingerprint_basis", z_sig
                         )
-                        restype._mc_atom_fingerprint_basis = basis
-                    all_atom_fps = basis[1]
-                _, sidechain_atoms = _mainchain_region(restype, roots)
-                mc_ats = numpy.nonzero(sidechain_atoms == 0)[0]
-                mc_at_fps = tuple(all_atom_fps[at] for at in mc_ats)
-                at_for_fp = {all_atom_fps[at]: int(at) for at in mc_ats}
-                value = _store_annotation(
-                    restype,
-                    "_mc_fingerprint_history",
-                    key,
-                    MCFingerprint(
-                        mc_ats=mc_ats,
-                        mc_at_fingerprints=mc_at_fps,
-                        fingerprint=tuple(sorted(mc_at_fps, key=_atom_fingerprint_key)),
-                        at_for_fingerprint=at_for_fp,
-                    ),
+                        if all_atom_fps is None:
+                            all_atom_fps = _lru_set(
+                                restype,
+                                "_mc_atom_fingerprint_basis",
+                                z_sig,
+                                create_mainchain_fingerprint(restype, (), chem_db)[1],
+                                _FINGERPRINT_BASIS_CAPACITY,
+                            )
+                    _, sidechain_atoms = _mainchain_region(restype, roots)
+                    mc_ats = numpy.nonzero(sidechain_atoms == 0)[0]
+                    mc_ats.flags.writeable = False
+                    mc_at_fps = tuple(all_atom_fps[at] for at in mc_ats)
+                    sorted_fp = tuple(sorted(mc_at_fps, key=_atom_fingerprint_key))
+                    at_for_fp_items = tuple(
+                        (all_atom_fps[at], int(at)) for at in mc_ats
+                    )
+                    template = _lru_set(
+                        restype,
+                        "_mc_fingerprint_templates",
+                        key,
+                        (mc_ats, mc_at_fps, sorted_fp, at_for_fp_items),
+                        _FINGERPRINT_HISTORY_CAPACITY,
+                    )
+                tmpl_mc_ats, tmpl_mc_at_fps, tmpl_sorted_fp, tmpl_at_items = template
+                return MCFingerprint(
+                    mc_ats=tmpl_mc_ats.copy(),
+                    mc_at_fingerprints=tmpl_mc_at_fps,
+                    fingerprint=tmpl_sorted_fp,
+                    at_for_fingerprint=dict(tmpl_at_items),
                 )
+
+            try:
+                value = history.get_or_create(chem_db, key, _build_mc_fingerprint)
+            except TypeError:
+                value = _build_mc_fingerprint()
             records[slot] = (key, value)
             fingerprints[slot] = value
             labels[slot] = (name, index)
