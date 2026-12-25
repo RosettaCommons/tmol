@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <tmol/score/common/bonded.hh>
 #include <tmol/score/common/connection.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -14,6 +16,7 @@ namespace tmol::score::genbonded::potentials {
 using portable::Vec;
 
 inline constexpr int GB_MAX_HIER_DEPTH = 5;
+inline constexpr int GB_COMPACT_TABLE_MAGIC = -2;
 
 template <typename Real, typename Int, Device D>
 struct GenBondedTables {
@@ -52,6 +55,55 @@ namespace detail {
 // Parameter indices are ranked by database multiplicity and source order.
 // Both directions and concrete bond bins are already in the shared CPU index.
 template <typename Int, tmol::Device D>
+TMOL_DEVICE_FUNC int inter_block_torsion_lookup_compact(
+    Int t1,
+    Int t2,
+    Int t3,
+    Int t4,
+    Int bond_bin,
+    TView<Vec<Int, 6>, 1, D> const& table) {
+  auto const header = table[0];
+  int const n_types = int(header[1]);
+  if (t1 < 0 || t2 < 0 || t3 < 0 || t4 < 0 || t1 >= n_types || t2 >= n_types
+      || t3 >= n_types || t4 >= n_types || bond_bin < 1 || bond_bin > 8)
+    return -1;
+  int const m2 = int(table[1 + t2][0]);
+  int const m3 = int(table[1 + t3][0]);
+  if (m2 < 0 || m3 < 0) return -1;
+  int64_t const n_mid = int64_t(header[2]);
+  int64_t const mid_table_row = int64_t(header[3]);
+  int64_t const slot =
+      (int64_t(m2) * n_mid + int64_t(m3)) * int64_t(8) + int64_t(bond_bin - 1);
+  int const entry = int(table[mid_table_row + slot / 6][int(slot % 6)]);
+  if (entry == -1) return -1;
+  if (entry < -1) return -(entry + 2);
+
+  auto const meta1 = table[1 + t1];
+  auto const meta4 = table[1 + t4];
+  uint32_t const m1_lo = static_cast<uint32_t>(meta1[1]);
+  uint32_t const m1_hi = static_cast<uint32_t>(meta1[2]);
+  uint32_t const m4_lo = static_cast<uint32_t>(meta4[1]);
+  uint32_t const m4_hi = static_cast<uint32_t>(meta4[2]);
+
+  int64_t const rules_row = int64_t(header[4]) + int64_t(entry & 0xFFFF);
+  int const n_rows = (entry >> 16) & 0x7FFF;
+  for (int r = 0; r < n_rows; ++r) {
+    auto const row = table[rules_row + r];
+#pragma unroll
+    for (int c = 0; c < 6; ++c) {
+      int const rule = int(row[c]);
+      if (rule < 0) return -1;
+      int const b1 = (rule >> 6) & 63;
+      int const b4 = rule & 63;
+      bool const hit1 = (((b1 < 32 ? m1_lo : m1_hi) >> (b1 & 31)) & 1u) != 0u;
+      bool const hit4 = (((b4 < 32 ? m4_lo : m4_hi) >> (b4 & 31)) & 1u) != 0u;
+      if (hit1 && hit4) return rule >> 12;
+    }
+  }
+  return -1;
+}
+
+template <typename Int, tmol::Device D>
 TMOL_DEVICE_FUNC int inter_block_torsion_lookup(
     Vec<Int, GB_MAX_HIER_DEPTH> h1,
     Vec<Int, GB_MAX_HIER_DEPTH> h2,
@@ -59,6 +111,9 @@ TMOL_DEVICE_FUNC int inter_block_torsion_lookup(
     Vec<Int, GB_MAX_HIER_DEPTH> h4,
     Int bond_bin,
     TView<Vec<Int, 6>, 1, D> hash_keys) {
+  if (hash_keys.size(0) > 0 && hash_keys[0][0] == GB_COMPACT_TABLE_MAGIC)
+    return inter_block_torsion_lookup_compact<Int, D>(
+        h1[0], h2[0], h3[0], h4[0], bond_bin, hash_keys);
   int best = -1;
   for (int i = 0; i < GB_MAX_HIER_DEPTH && h1[i] != -1; ++i) {
     for (int j = 0; j < GB_MAX_HIER_DEPTH && h2[j] != -1; ++j) {
@@ -75,6 +130,82 @@ TMOL_DEVICE_FUNC int inter_block_torsion_lookup(
   return best;
 }
 
+template <typename Int>
+TMOL_DEVICE_FUNC int unpack_improper_depth(Vec<Int, 5> const& words, int idx) {
+  int const slot = idx >> 3;
+  uint32_t const w = static_cast<uint32_t>(
+      slot == 0   ? words[0]
+      : slot == 1 ? words[1]
+      : slot == 2 ? words[2]
+                  : words[3]);
+  return int((w >> ((idx & 7) << 2)) & 0xFu);
+}
+
+template <typename Int, tmol::Device D>
+TMOL_DEVICE_FUNC int inter_block_improper_lookup_compact(
+    Int tc, Int t1, Int t2, Int t3, TView<Vec<Int, 5>, 1, D> const& table) {
+  static_assert(
+      GB_MAX_HIER_DEPTH <= 5,
+      "Compact improper depth check assumes 3 * (GB_MAX_HIER_DEPTH - 1) < 15");
+  auto const header = table[0];
+  int const n_types = int(header[1]);
+  if (tc < 0 || t1 < 0 || t2 < 0 || t3 < 0 || tc >= n_types || t1 >= n_types
+      || t2 >= n_types || t3 >= n_types)
+    return -1;
+  int const entry = int(table[1 + tc][4]);
+  if (entry < 0) return -1;
+
+  auto const d1 = table[1 + t1];
+  auto const d2 = table[1 + t2];
+  auto const d3 = table[1 + t3];
+  int64_t const rules_row = int64_t(header[2]) + int64_t(entry & 0xFFFF);
+  int const n_rules = (entry >> 16) & 0x7FFF;
+
+  int best_val_idx = -1;
+  int best_key = 0x7FFFFFFF;
+  for (int r = 0; r < n_rules; ++r) {
+    auto const rule = table[rules_row + r];
+    int const ic = int(rule[0]);
+    if (ic >= (best_key >> 9)) break;
+    int const u1 = int(rule[1]);
+    int const a1 = unpack_improper_depth(d1, u1);
+    int const b1 = unpack_improper_depth(d2, u1);
+    int const c1 = unpack_improper_depth(d3, u1);
+    if ((a1 & b1 & c1) == 15) continue;
+
+    int const u2 = int(rule[2]);
+    int const a2 = unpack_improper_depth(d1, u2);
+    int const b2 = unpack_improper_depth(d2, u2);
+    int const c2 = unpack_improper_depth(d3, u2);
+    if ((a2 & b2 & c2) == 15) continue;
+
+    int const u3 = int(rule[3]);
+    int const a3 = unpack_improper_depth(d1, u3);
+    int const b3 = unpack_improper_depth(d2, u3);
+    int const c3 = unpack_improper_depth(d3, u3);
+    if ((a3 & b3 & c3) == 15) continue;
+
+    int const val_idx = int(rule[4]);
+    auto try_perm = [&](int i1, int i2, int i3) {
+      int const s = i1 + i2 + i3;
+      if (s < 15) {
+        int const key = ((ic + s) << 9) | (ic << 6) | (i1 << 3) | i2;
+        if (key < best_key) {
+          best_key = key;
+          best_val_idx = val_idx;
+        }
+      }
+    };
+    try_perm(a1, b2, c3);
+    try_perm(a1, b3, c2);
+    try_perm(a2, b1, c3);
+    try_perm(a2, b3, c1);
+    try_perm(a3, b1, c2);
+    try_perm(a3, b2, c1);
+  }
+  return best_val_idx;
+}
+
 template <typename Int, tmol::Device D>
 TMOL_DEVICE_FUNC int inter_block_improper_lookup(
     Vec<Int, GB_MAX_HIER_DEPTH> hc,
@@ -82,6 +213,9 @@ TMOL_DEVICE_FUNC int inter_block_improper_lookup(
     Vec<Int, GB_MAX_HIER_DEPTH> h2,
     Vec<Int, GB_MAX_HIER_DEPTH> h3,
     TView<Vec<Int, 5>, 1, D> hash_keys) {
+  if (hash_keys.size(0) > 0 && hash_keys[0][0] == GB_COMPACT_TABLE_MAGIC)
+    return inter_block_improper_lookup_compact<Int, D>(
+        hc[0], h1[0], h2[0], h3[0], hash_keys);
   int best_val_idx = -1;
   int best_score = 1000000;
   for (int ic = 0; ic < GB_MAX_HIER_DEPTH; ++ic) {
@@ -158,6 +292,15 @@ TMOL_DEVICE_FUNC int inter_block_improper(
       neighbor_offset[0] + neighbor_local[0],
       neighbor_offset[1] + neighbor_local[1],
       neighbor_offset[2] + neighbor_local[2]};
+  if (t.improper_keys.size(0) > 0
+      && t.improper_keys[0][0] == GB_COMPACT_TABLE_MAGIC) {
+    return inter_block_improper_lookup_compact<Int, D>(
+        t.hierarchy[center_bt][direct[0][0]][0],
+        t.hierarchy[neighbor_bt[0]][neighbor_local[0]][0],
+        t.hierarchy[neighbor_bt[1]][neighbor_local[1]][0],
+        t.hierarchy[neighbor_bt[2]][neighbor_local[2]][0],
+        t.improper_keys);
+  }
   return inter_block_improper_lookup<Int, D>(
       t.hierarchy[center_bt][direct[0][0]],
       t.hierarchy[neighbor_bt[0]][neighbor_local[0]],
@@ -207,6 +350,13 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
   // already be scored as backbone omega.
   if (len_a == 2 && (t.claimed[a.type][a.conn] || t.claimed[b.type][b.conn]))
     return -1;
+  // For 3+1 paths preparation leaves a zero bin on claimed local axes.
+  // For 2+2 the central pair still determines ownership.
+  int const bin = len_a == 3   ? t.bins[a.type][a.conn][ia + 1]
+                  : len_b == 3 ? t.bins[b.type][b.conn][ib + 1]
+                               : t.bins[a.type][a.conn][0];
+  if (bin == 0) return -1;
+
   Vec<Int, 3> path_a_rev = {path_a[2], path_a[1], path_a[0]};
   Vec<Int, 4> local_indices, local_block_types;
   common::join_tail_head(local_indices, path_a_rev, len_a, path_b, len_b);
@@ -216,12 +366,6 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
     local_block_types[pos] = endpoint.type;
   }
 
-  // For 3+1 paths preparation leaves a zero bin on claimed local axes.
-  // For 2+2 the central pair still determines ownership.
-  int const bin = len_a == 3   ? t.bins[a.type][a.conn][ia + 1]
-                  : len_b == 3 ? t.bins[b.type][b.conn][ib + 1]
-                               : t.bins[a.type][a.conn][0];
-  if (bin == 0) return -1;
   if (len_a == 2 && t.is_rosetta[a.type][local_indices[1]]
       && t.is_rosetta[b.type][local_indices[2]])
     return -1;
@@ -259,11 +403,21 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
     }
   }
 
+  source_parameter = false;
+  if (t.torsion_keys.size(0) > 0
+      && t.torsion_keys[0][0] == GB_COMPACT_TABLE_MAGIC) {
+    return inter_block_torsion_lookup_compact<Int, D>(
+        t.hierarchy[local_block_types[0]][local_indices[0]][0],
+        t.hierarchy[local_block_types[1]][local_indices[1]][0],
+        t.hierarchy[local_block_types[2]][local_indices[2]][0],
+        t.hierarchy[local_block_types[3]][local_indices[3]][0],
+        bin,
+        t.torsion_keys);
+  }
   Vec<Int, GB_MAX_HIER_DEPTH> hierarchy[4];
   for (int pos = 0; pos < 4; ++pos) {
     hierarchy[pos] = t.hierarchy[local_block_types[pos]][local_indices[pos]];
   }
-  source_parameter = false;
   return inter_block_torsion_lookup<Int, D>(
       hierarchy[0],
       hierarchy[1],

@@ -612,7 +612,7 @@ TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 extern "C" {
-int tmol_jax_native_abi_version() { return 13; }
+int tmol_jax_native_abi_version() { return 14; }
 uint64_t tmol_whole_pose_plan_workspace_bytes(
     uint64_t term_mask,
     int64_t poses,
