@@ -105,7 +105,7 @@ with torch.device(device), torch.autograd.set_multithreading_enabled(False):
 
 def test_conformer_generation_under_other_default_device():
     pytest.importorskip("rdkit")
-    from tmol.ligand._rdkit_backend import _conformer
+    from tmol_core.ligand._rdkit_backend import _conformer
 
     with torch.device("meta"):
         molecule = _conformer("CC(=O)Oc1ccccc1C(=O)O", seed=None)

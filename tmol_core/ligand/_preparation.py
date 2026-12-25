@@ -41,6 +41,7 @@ from tmol_core.ligand._detect import (
     NonStandardResidueInfo,
     _FORMAL_CHARGE_SPECIFIED_ANNOTATION,
     _detect_nonstandard_residues,
+    _ff_minimization_fingerprint,
     _is_polymer_linking_component_type,
     _with_resolved_coordinates,
     nonstandard_residue_info_from_smiles_via_mol2,
@@ -502,16 +503,25 @@ def prepare_single_ligand(
     _sanitize_tolerant(protonated)
 
     if geometry == "optimize":
-        from tmol_core.ligand._rdkit_backend import _forcefield_minimize
+        already_minimized = getattr(
+            ligand_info, "_ff_minimized_fingerprint", None
+        ) == _ff_minimization_fingerprint(ligand_info.atom_array)
+        if not already_minimized:
+            from tmol_core.ligand._rdkit_backend import (
+                MINIMIZE_STEPS,
+                _forcefield_minimize,
+            )
 
-        # Allow RDKit's full default budget for conformers far from equilibrium.
-        # MMFF typing can change aromaticity. Transfer only the positions.
-        relaxed = Chem.Mol(protonated)
-        _forcefield_minimize(relaxed, steps=200)
-        positions = relaxed.GetConformer().GetPositions()
-        if not np.isfinite(positions).all():
-            raise ValueError(f"{ligand_info.res_name}: nonfinite optimized coordinates")
-        protonated.GetConformer().SetPositions(positions)
+            # Allow RDKit's full default budget for conformers far from equilibrium.
+            # MMFF typing can change aromaticity. Transfer only the positions.
+            relaxed = Chem.Mol(protonated)
+            _forcefield_minimize(relaxed, steps=MINIMIZE_STEPS)
+            positions = relaxed.GetConformer().GetPositions()
+            if not np.isfinite(positions).all():
+                raise ValueError(
+                    f"{ligand_info.res_name}: nonfinite optimized coordinates"
+                )
+            protonated.GetConformer().SetPositions(positions)
         for applied in _correct_generated_geometry(protonated):
             logger.info("%s: %s", ligand_info.res_name, applied)
 

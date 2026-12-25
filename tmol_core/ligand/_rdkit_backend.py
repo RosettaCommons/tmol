@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
@@ -32,7 +34,11 @@ from tmol_core.ligand.execution import (
 logger = logging.getLogger(__name__)
 
 # Force-field cleanup after the distance-geometry embed.
-MINIMIZE_STEPS = 50
+MINIMIZE_STEPS = 400
+
+_UNSET = object()
+_CACHE_MISS = object()
+_LAST_FF_CONVERGED = threading.local()
 
 # Partial charges partition the molecule's formal charge, so their sum has to
 # reproduce it. Allow only for floating-point accumulation.
@@ -50,6 +56,7 @@ class ChargedMol2:
     mol2: str
     formal_charges: tuple[int, ...]
     partial_charges: tuple[float, ...]
+    ff_converged: bool = False
 
 
 def _normalize_azide(smiles: str) -> str:
@@ -84,15 +91,20 @@ def _smiles_to_mol(smiles: str) -> Chem.Mol:
 
 
 # Conformer generation
-def _forcefield(mol: Chem.Mol):
+def _forcefield(mol: Chem.Mol, *, mmff_props=_UNSET):
     """Return MMFF94 or UFF and the centers whose coordination must stay fixed.
 
     UFF leaves out the terms of atoms it cannot type (e.g. the octahedral S of
     SF5); None if it types no atom or cannot be set up without them.
     """
-    props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+    hypervalent = {a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() in (5, 6)}
+    props = (
+        AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+        if mmff_props is _UNSET
+        else mmff_props
+    )
     if props is not None:
-        return AllChem.MMFFGetMoleculeForceField(mol, props), set()
+        return AllChem.MMFFGetMoleculeForceField(mol, props), hypervalent
     untyped = {
         i
         for i in range(mol.GetNumAtoms())
@@ -110,14 +122,17 @@ def _forcefield(mol: Chem.Mol):
             "their built positions",
             sorted(i + 1 for i in untyped),
         )
-    # UFF can distort trigonal-bipyramidal stereochemistry. Protect the same
-    # coordination shells during embedding cleanup and reference relaxation.
-    return ff, untyped | {a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 5}
+    # Force fields can distort trigonal-bipyramidal and octahedral coordination.
+    # Protect the same coordination shells during embedding cleanup and relaxation.
+    return ff, untyped | hypervalent
 
 
-def _forcefield_minimize(mol: Chem.Mol, *, steps: int) -> None:
-    """Minimize in place while holding fixed centers and their bonded neighbors."""
-    ff, centers = _forcefield(mol)
+def _forcefield_minimize(mol: Chem.Mol, *, steps: int, mmff_props=_UNSET) -> bool:
+    """Minimize in place while holding fixed centers and their bonded neighbors.
+
+    Returns True when the RDKit force-field minimizer reports convergence (status 0).
+    """
+    ff, centers = _forcefield(mol, mmff_props=mmff_props)
     if ff is None:
         raise ValueError("no force field could minimize the ligand")
     held = set(centers)
@@ -126,27 +141,71 @@ def _forcefield_minimize(mol: Chem.Mol, *, steps: int) -> None:
     for i in held:
         ff.AddFixedPoint(i)
     ff.Initialize()
-    ff.Minimize(maxIts=steps)
+    return ff.Minimize(maxIts=steps) == 0
 
 
 _SEEDED_COORDINATES_GENERATION = 0
+_MMFF94_CHARGES_CACHE: OrderedDict[tuple, Optional[tuple[float, ...]]] = OrderedDict()
+_MMFF94_CHARGES_CACHE_LOCK = threading.Lock()
+_MMFF94_CHARGES_CACHE_MAXSIZE = 128
+
+
+def _mmff94_charge_cache_key(smiles: str, mol: Chem.Mol) -> tuple:
+    return (
+        smiles,
+        tuple((a.GetAtomicNum(), a.GetFormalCharge()) for a in mol.GetAtoms()),
+        tuple(
+            (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), int(b.GetBondType()))
+            for b in mol.GetBonds()
+        ),
+    )
+
+
+def _cache_mmff94_charges(smiles: str, mol: Chem.Mol, mmff_props) -> None:
+    charges = (
+        None
+        if mmff_props is None
+        else tuple(mmff_props.GetMMFFPartialCharge(i) for i in range(mol.GetNumAtoms()))
+    )
+    key = _mmff94_charge_cache_key(smiles, mol)
+    with _MMFF94_CHARGES_CACHE_LOCK:
+        if _MMFF94_CHARGES_CACHE_MAXSIZE <= 0:
+            _MMFF94_CHARGES_CACHE.clear()
+            return
+        _MMFF94_CHARGES_CACHE[key] = charges
+        _MMFF94_CHARGES_CACHE.move_to_end(key)
+        while len(_MMFF94_CHARGES_CACHE) > _MMFF94_CHARGES_CACHE_MAXSIZE:
+            _MMFF94_CHARGES_CACHE.popitem(last=False)
+
+
+def _get_cached_mmff94_charges(smiles: str, mol: Chem.Mol):
+    key = _mmff94_charge_cache_key(smiles, mol)
+    with _MMFF94_CHARGES_CACHE_LOCK:
+        cached = _MMFF94_CHARGES_CACHE.get(key, _CACHE_MISS)
+        if cached is not _CACHE_MISS:
+            _MMFF94_CHARGES_CACHE.move_to_end(key)
+    return cached
 
 
 @lru_cache(maxsize=128)
 def _seeded_coordinates_cached(
     smiles: str, seed: int, conformer_execution=None
-) -> np.ndarray:
+) -> tuple[np.ndarray, bool]:
+    _LAST_FF_CONVERGED.value = False
     with use_conformer_execution(conformer_execution):
-        return _generate_coordinates(smiles, seed)
+        coords = _generate_coordinates(smiles, seed)
+    return coords, bool(getattr(_LAST_FF_CONVERGED, "value", False))
 
 
 def _seeded_coordinates(smiles: str, seed: int, conformer_execution=None) -> np.ndarray:
-    return _seeded_coordinates_cached(smiles, seed, conformer_execution)
+    return _seeded_coordinates_cached(smiles, seed, conformer_execution)[0]
 
 
 def _clear_seeded_coordinates_cache() -> None:
     global _SEEDED_COORDINATES_GENERATION
     _SEEDED_COORDINATES_GENERATION += 1
+    with _MMFF94_CHARGES_CACHE_LOCK:
+        _MMFF94_CHARGES_CACHE.clear()
     _seeded_coordinates_cached.cache_clear()
 
 
@@ -166,11 +225,16 @@ def _generate_coordinates(
         else conformer_execution
     )
     mol = _smiles_to_mol(smiles)
-    coords = _embed_ligand(mol, smiles, seed=seed, execution=execution)
+    mmff_props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+    _cache_mmff94_charges(smiles, mol, mmff_props)
+    coords = _embed_ligand(
+        mol, smiles, seed=seed, execution=execution, mmff_props=mmff_props
+    )
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.SetPositions(np.asarray(coords, dtype=np.float64))
     mol.AddConformer(conformer, assignId=True)
-    _forcefield_minimize(mol, steps=MINIMIZE_STEPS)
+    converged = _forcefield_minimize(mol, steps=MINIMIZE_STEPS, mmff_props=mmff_props)
+    _LAST_FF_CONVERGED.value = converged
     positions = mol.GetConformer().GetPositions()
     positions.setflags(write=False)
     return positions
@@ -185,22 +249,34 @@ def _conformer(smiles: str, seed: Optional[int], conformer_execution=None) -> Ch
     )
     mol = _smiles_to_mol(smiles)
     if seed is None:
+        _LAST_FF_CONVERGED.value = False
         with use_conformer_execution(execution):
             coords = _generate_coordinates(smiles, seed)
+        converged = bool(getattr(_LAST_FF_CONVERGED, "value", False))
     else:
-        coords = _seeded_coordinates(smiles, seed, execution)
+        coords, converged = _seeded_coordinates_cached(smiles, seed, execution)
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.SetPositions(np.array(coords, dtype=np.float64))
     mol.AddConformer(conformer, assignId=True)
+    mol.SetBoolProp("_tmol_ff_converged", converged)
     return mol
 
 
 # Partial charges
-def _mmff94_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
-    props = AllChem.MMFFGetMoleculeProperties(Chem.Mol(mol), mmffVariant="MMFF94")
+def _mmff94_partial_charges(
+    mol: Chem.Mol, *, mmff_props=_UNSET
+) -> Optional[list[float]]:
+    props = (
+        AllChem.MMFFGetMoleculeProperties(Chem.Mol(mol), mmffVariant="MMFF94")
+        if mmff_props is _UNSET
+        else mmff_props
+    )
     if props is None:
         return None
     return [props.GetMMFFPartialCharge(i) for i in range(mol.GetNumAtoms())]
+
+
+_DEFAULT_MMFF94_PARTIAL_CHARGES = _mmff94_partial_charges
 
 
 # Electronegativity equalization (Bultinck et al., J. Phys. Chem. A 2002, 106,
@@ -246,9 +322,10 @@ def _eem_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
     ).T
     distance = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
     np.fill_diagonal(distance, 1.0)
+    if not np.isfinite(distance).all() or np.any(distance <= 1e-8):
+        return None
     system = np.zeros((n + 1, n + 1))
-    with np.errstate(divide="ignore"):
-        system[:n, :n] = _EEM_KAPPA / distance
+    system[:n, :n] = _EEM_KAPPA / distance
     np.fill_diagonal(system[:n, :n], b)
     system[:n, n] = -1.0
     system[n, :n] = 1.0
@@ -278,7 +355,14 @@ def _partial_charges(mol: Chem.Mol, smiles: str) -> tuple[str, list[float]]:
     Raises:
         ValueError: If neither model gives usable charges.
     """
-    charges = _mmff94_partial_charges(mol)
+    if _mmff94_partial_charges is _DEFAULT_MMFF94_PARTIAL_CHARGES:
+        cached = _get_cached_mmff94_charges(smiles, mol)
+    else:
+        cached = _CACHE_MISS
+    if cached is not _CACHE_MISS:
+        charges = None if cached is None else list(cached)
+    else:
+        charges = _mmff94_partial_charges(mol)
     if _usable(charges, mol):
         return "MMFF94_CHARGES", charges
     charges = _eem_partial_charges(mol)
@@ -612,8 +696,12 @@ def smiles_to_charged_mol2(
             f"failed to generate 3D coordinates for SMILES {smiles!r}"
         ) from exc
     charge_type, charges = _partial_charges(mol, smiles)
+    ff_converged = bool(
+        mol.HasProp("_tmol_ff_converged") and mol.GetBoolProp("_tmol_ff_converged")
+    )
     return ChargedMol2(
         mol2=_write_mol2(mol, charges, charge_type),
         formal_charges=tuple(a.GetFormalCharge() for a in mol.GetAtoms()),
         partial_charges=tuple(float(q) for q in charges),
+        ff_converged=ff_converged,
     )

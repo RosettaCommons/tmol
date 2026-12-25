@@ -123,6 +123,54 @@ class NonStandardResidueInfo:
     connection_partners: Optional[dict] = attr.ib(
         default=None, eq=False, hash=False, kw_only=True
     )
+    # Chemistry+geometry fingerprint when coordinates already converged under FF.
+    _ff_minimized_fingerprint: Optional[tuple] = attr.ib(
+        init=False, default=None, eq=False, hash=False, repr=False
+    )
+
+
+def _ff_minimization_fingerprint(atom_array: struc.AtomArray) -> tuple:
+    """Compact chemistry and coordinate fingerprint for FF minimization reuse."""
+    categories = atom_array.get_annotation_categories()
+    charges = (
+        np.ascontiguousarray(
+            atom_array.get_annotation("charge"), dtype=np.int64
+        ).tobytes()
+        if "charge" in categories
+        else b""
+    )
+    aromatic = (
+        np.ascontiguousarray(
+            atom_array.get_annotation("tmol_aromatic"), dtype=bool
+        ).tobytes()
+        if "tmol_aromatic" in categories
+        else b""
+    )
+    subtypes = (
+        tuple(str(s) for s in atom_array.get_annotation("tmol_subtype"))
+        if "tmol_subtype" in categories
+        else ()
+    )
+    source_subtypes = (
+        tuple(str(s) for s in atom_array.get_annotation("tmol_source_subtype"))
+        if "tmol_source_subtype" in categories
+        else ()
+    )
+    bonds = (
+        np.ascontiguousarray(atom_array.bonds.as_array()).tobytes()
+        if atom_array.bonds is not None
+        else b""
+    )
+    quantized_coords = np.round(np.asarray(atom_array.coord, dtype=np.float64), 4) + 0.0
+    return (
+        np.ascontiguousarray(quantized_coords, dtype=np.float64).tobytes(),
+        tuple(str(e) for e in atom_array.element),
+        bonds,
+        charges,
+        aromatic,
+        subtypes,
+        source_subtypes,
+    )
 
 
 def _missing_declared_atoms(residue):
@@ -890,7 +938,7 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     info.atom_array.set_annotation(
         "charge", np.array(generated.formal_charges, dtype=np.int8)
     )
-    return attr.evolve(
+    result = attr.evolve(
         info,
         source_atom_order=source_order,
         protonation=ProtonationProperties(
@@ -903,6 +951,13 @@ def nonstandard_residue_info_from_smiles_via_mol2(
         # values so rounding error cannot accumulate over larger ligands.
         partial_charges=dict(zip(info.atom_array.atom_name, generated.partial_charges)),
     )
+    if generated.ff_converged:
+        object.__setattr__(
+            result,
+            "_ff_minimized_fingerprint",
+            _ff_minimization_fingerprint(result.atom_array),
+        )
+    return result
 
 
 def _component_types_from_annotations(atom_array, explicit=None):
