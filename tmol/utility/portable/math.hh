@@ -154,10 +154,40 @@ template <typename T>
 TMOL_HOST_DEVICE_FUNC T quiet_nan() {
   return as_type<float>(0x7fc00000u);
 }
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T finite_max() {
+  return as_type<float>(0x7f7fffffu);
+}
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T min_normal() {
+  return as_type<float>(0x00800000u);
+}
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T epsilon() {
+  return as_type<float>(0x34000000u);
+}
 #else
 template <typename T>
 TMOL_HOST_DEVICE_FUNC T quiet_nan() {
   return ::std::numeric_limits<T>::quiet_NaN();
+}
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T finite_max() {
+  return ::std::numeric_limits<T>::max();
+}
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T min_normal() {
+  return ::std::numeric_limits<T>::min();
+}
+
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T epsilon() {
+  return ::std::numeric_limits<T>::epsilon();
 }
 #endif
 

@@ -93,7 +93,8 @@ struct CartBondedTables {
       impropers<nt>(tid, a_tag, b_tag_block, record);
       __syncwarp();
       // Canonicalize term order so cached reduction does not depend on
-      // warp-level atomicAdd execution order under independent thread scheduling.
+      // warp-level atomicAdd execution order under independent thread
+      // scheduling.
       if (tid == 0 && cache.count > 1
           && cache.count <= CudaConnectionCache::max_terms) {
         auto term_less = [](typename CudaConnectionCache::Term const& u,

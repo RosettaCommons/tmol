@@ -470,7 +470,7 @@ void execute_dlpack_rotamer_candidates(
       auto nrb = in.template v<I, 2>(4, {-1, -1});
       int64_t p = nrb.size(0), m = nrb.size(1);
       auto rob = in.template v<I, 2>(5, {p, m});
-      constexpr int64_t sphere_cols = D == Device::MPS ? 4 : 10;
+      constexpr int64_t sphere_cols = 10;
       auto rsph = OwnedPack<Real, 2, D>::zeros({n, sphere_cols});
       auto bsph = OwnedPack<Real, 3, D>::zeros({p, m, sphere_cols});
       RotSpheresCtxT<score::common::TViewBinder<D>::template View, Real, I>

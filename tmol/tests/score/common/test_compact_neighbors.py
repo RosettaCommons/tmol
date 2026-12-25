@@ -112,6 +112,7 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
 
     def i32(vals):
         return torch.tensor(vals, dtype=torch.int32, device=torch_device)
+
     offsets = i32([0, 2, 4])
     first_bt = i32([[0, 0]])
     rot_bt = i32([0, 0, 0])
@@ -123,18 +124,14 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
     rot_spheres, block_spheres = bridge.rotamer_spheres(
         coords, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
     )
-    expected_cols = 4 if torch_device.type == "mps" else 10
-    assert rot_spheres.shape == (3, expected_cols)
-    assert block_spheres.shape == (1, 2, expected_cols)
+    assert rot_spheres.shape == (3, 10)
+    assert block_spheres.shape == (1, 2, 10)
 
     pairs = bridge.rotamer_dispatch_page(
         block_spheres, [first_bt, counts, starts, rot_spheres, groups], 3.0, 0, 3
     )
     pair_list = list(zip(pairs[1].cpu().tolist(), pairs[2].cpu().tolist()))
-    if expected_cols == 10:
-        assert pair_list == [(0, 0), (0, 2), (1, 1), (2, 2)]
-    else:
-        assert (0, 2) in pair_list
+    assert pair_list == [(0, 0), (0, 2), (1, 1), (2, 2)]
 
     # Zero reach disables AABB gap pruning and stays finite-safe.
     zero_pairs = bridge.rotamer_dispatch_page(
@@ -231,9 +228,7 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
     sub_pairs = bridge.rotamer_dispatch_page(
         s_bs, [t_first_bt, t_counts, t_starts, s_rs, groups], 4.0e-23, 0, 3
     )
-    assert (0, 1) in list(
-        zip(sub_pairs[1].cpu().tolist(), sub_pairs[2].cpu().tolist())
-    )
+    assert (0, 1) in list(zip(sub_pairs[1].cpu().tolist(), sub_pairs[2].cpu().tolist()))
 
     # Subnormal coordinates under CUDA --use_fast_math flush-to-zero must stay
     # conservative across 4-col and 10-col block/rotamer bound combinations.
@@ -256,7 +251,11 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
             (f_bs[..., :4].contiguous(), f_rs[:, :4].contiguous()),
         ):
             ftz_pairs = bridge.rotamer_dispatch_page(
-                bs_in, [t_first_bt, t_counts, t_starts, rs_in, groups], 1.125 * tiny, 1, 2
+                bs_in,
+                [t_first_bt, t_counts, t_starts, rs_in, groups],
+                1.125 * tiny,
+                1,
+                2,
             )
             assert list(
                 zip(ftz_pairs[1].cpu().tolist(), ftz_pairs[2].cpu().tolist())
@@ -318,7 +317,9 @@ def test_custom_hbond_cutoff_matches_pose_rotamer_and_export(
     pose64, rotamers, term = _current_rotamers(pose64, custom_db)
     rotamers = attr.evolve(rotamers, coords=rotamers.coords.double())
 
-    direct_pose = float(term.render_whole_pose_scoring_module(pose64)(pose64.coords).sum())
+    direct_pose = float(
+        term.render_whole_pose_scoring_module(pose64)(pose64.coords).sum()
+    )
 
     sfn = ScoreFunction(custom_db, device=torch_device)
     sfn.set_weight(ScoreType.hbond, 1.0)
