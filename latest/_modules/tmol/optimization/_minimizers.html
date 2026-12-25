@@ -537,6 +537,10 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_scorer_requires_eager_terms</span><span class="p">(</span><span class="n">scorer</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="s2">"_requires_eager_terms"</span><span class="p">,</span> <span class="k">lambda</span><span class="p">:</span> <span class="kc">True</span><span class="p">)())</span>
+
+
 <span class="k">class</span><span class="w"> </span><span class="nc">_ReusableSfxnNetwork</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Shared topology-reuse predicates and weight updates for score networks."""</span>
 
@@ -645,15 +649,6 @@
             <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">coord_mask</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_init_score_tracking</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">wpsm</span><span class="p">)</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="n">cuda_graph</span>
-            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="n">wpsm</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
-        <span class="p">):</span>
-            <span class="n">enable_plan</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">wpsm</span><span class="p">,</span> <span class="s2">"enable_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">enable_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">enable_plan</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)):</span>
-                <span class="n">mode</span> <span class="o">=</span> <span class="n">cuda_graph</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="s2">"forward_backward"</span>
-                <span class="n">wpsm</span><span class="o">.</span><span class="n">enable_cuda_graphs</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">mode</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_indices</span> <span class="o">=</span> <span class="n">_frozen_atom_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span> <span class="o">=</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span>
@@ -673,6 +668,16 @@
         <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_all_coords_movable</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_coords</span><span class="o">.</span><span class="n">view_as</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">cuda_graph</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_coords</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">0</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">_scorer_requires_eager_terms</span><span class="p">(</span><span class="n">wpsm</span><span class="p">)</span>
+        <span class="p">):</span>
+            <span class="n">enable_plan</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">wpsm</span><span class="p">,</span> <span class="s2">"enable_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">enable_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">enable_plan</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)):</span>
+                <span class="n">mode</span> <span class="o">=</span> <span class="n">cuda_graph</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="s2">"forward_backward"</span>
+                <span class="n">wpsm</span><span class="o">.</span><span class="n">enable_cuda_graphs</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">mode</span><span class="p">)</span>
         <span class="n">pose_for_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">div</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_coord_flat_idx</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">rounding_mode</span><span class="o">=</span><span class="s2">"floor"</span>
         <span class="p">)</span>
@@ -717,7 +722,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">masked_coords</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="kc">True</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">direct_value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_direct_value_and_grad</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">use_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">vg_fn</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="p">,</span> <span class="s2">"value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">vg_fn</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
@@ -730,7 +737,10 @@
                 <span class="n">coords</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">coords</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">view_as</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span><span class="p">)</span>
-            <span class="n">res</span> <span class="o">=</span> <span class="n">vg_fn</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">copy_grad</span> <span class="k">else</span> <span class="n">vg_fn</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">copy_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">use_graph</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">res</span> <span class="o">=</span> <span class="n">vg_fn</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">copy_grad</span> <span class="k">else</span> <span class="n">vg_fn</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">copy_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">res</span> <span class="o">=</span> <span class="n">vg_fn</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">,</span> <span class="n">use_graph</span><span class="o">=</span><span class="n">use_graph</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">res</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">return</span> <span class="kc">None</span>
             <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">res</span>
@@ -740,6 +750,9 @@
                 <span class="k">else</span> <span class="n">grad</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">grad</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])[</span><span class="bp">self</span><span class="o">.</span><span class="n">_coord_flat_idx</span><span class="p">]</span>
             <span class="p">)</span>
             <span class="k">return</span> <span class="n">energy</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">direct_value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_value_and_grad</span><span class="p">(</span><span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_all_coords_movable</span><span class="p">:</span>
@@ -825,12 +838,14 @@
         <span class="n">dof_mask</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">fold_forest</span><span class="p">:</span> <span class="n">FoldForest</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">move_map</span><span class="p">:</span> <span class="n">MoveMap</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">kin_dtype</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">kin_dtype</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span>
         <span class="n">_check_same_device</span><span class="p">(</span>
             <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
             <span class="p">(</span><span class="s2">"score_function"</span><span class="p">,</span> <span class="n">score_function</span><span class="p">),</span>
@@ -907,14 +922,20 @@
             <span class="p">]</span>
             <span class="o">|</span> <span class="kc">None</span>
         <span class="p">)</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_use_direct_plan_cuda_graph</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span> <span class="o">=</span> <span class="n">plan</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">and</span> <span class="n">wpsm</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">()</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">cuda_graph</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">0</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">and</span> <span class="n">_scorer_requires_eager_terms</span><span class="p">(</span><span class="n">wpsm</span><span class="p">))</span>
         <span class="p">):</span>
             <span class="n">mode</span> <span class="o">=</span> <span class="s2">"forward_backward"</span> <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">cuda_graph</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
-                <span class="n">mode</span> <span class="o">==</span> <span class="s2">"forward_backward"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"forward_backward"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_use_direct_plan_cuda_graph</span><span class="p">(</span>
+                <span class="n">plan</span>
             <span class="p">):</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_use_direct_plan_cuda_graph</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="k">else</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">enable_cuda_graphs</span><span class="p">(</span><span class="n">mode</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_dofs_from_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
@@ -969,10 +990,18 @@
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="n">dof_grad</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span><span class="p">]</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_can_use_direct_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">0</span>
+            <span class="ow">and</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">_extra_terms</span>
+            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="p">,</span> <span class="s2">"value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">plan</span><span class="o">.</span><span class="n">_extra_terms</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_use_direct_plan_cuda_graph</span><span class="p">(</span><span class="n">plan</span><span class="p">):</span>
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">True</span>
@@ -1000,33 +1029,58 @@
             <span class="p">)</span>
         <span class="k">return</span> <span class="kc">True</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">direct_value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_requires_eager_terms</span><span class="p">():</span>
-                <span class="k">return</span> <span class="kc">None</span>
-            <span class="n">graph</span><span class="p">,</span> <span class="n">static_in</span><span class="p">,</span> <span class="n">static_e</span><span class="p">,</span> <span class="n">static_g</span><span class="p">,</span> <span class="n">captured_weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">weights</span> <span class="ow">is</span> <span class="n">captured_weights</span><span class="p">:</span>
-                <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-                    <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_current_stream_capturing</span><span class="p">():</span>
-                        <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span>
-                            <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">for_graph_capture</span><span class="o">=</span><span class="kc">True</span>
-                        <span class="p">)</span>
-                        <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span>
-                        <span class="k">return</span> <span class="n">energy</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_direct_value_and_grad</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">use_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">_scorer_requires_eager_terms</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">want_graph</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_use_direct_plan_cuda_graph</span> <span class="k">if</span> <span class="n">use_graph</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">use_graph</span>
+        <span class="p">)</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="n">capturing</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">index</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_device</span><span class="p">():</span>
+                    <span class="n">capturing</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_current_stream_capturing</span><span class="p">()</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
+                        <span class="n">capturing</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_current_stream_capturing</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">capturing</span><span class="p">:</span>
+                <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">for_graph_capture</span><span class="o">=</span><span class="kc">True</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="n">res</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="k">return</span> <span class="kc">None</span>
+                <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">res</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span>
+                <span class="k">return</span> <span class="n">energy</span>
+            <span class="k">if</span> <span class="n">want_graph</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_direct_plan_cuda_graph</span><span class="p">:</span>
+                <span class="k">if</span> <span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span><span class="p">[</span><span class="mi">4</span><span class="p">]</span>
+                <span class="p">):</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="o">=</span> <span class="kc">None</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_plan</span><span class="p">)</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">graph</span><span class="p">,</span> <span class="n">static_in</span><span class="p">,</span> <span class="n">static_e</span><span class="p">,</span> <span class="n">static_g</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span>
                     <span class="n">static_in</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
                     <span class="n">graph</span><span class="o">.</span><span class="n">replay</span><span class="p">()</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">static_g</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span> <span class="k">if</span> <span class="n">copy_grad</span> <span class="k">else</span> <span class="n">static_g</span>
                     <span class="k">return</span> <span class="n">static_e</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-            <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
+            <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_eval_body</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">for_graph_capture</span><span class="o">=</span><span class="p">(</span><span class="n">use_graph</span> <span class="ow">is</span> <span class="kc">False</span><span class="p">)</span>
+            <span class="p">)</span>
             <span class="k">if</span> <span class="n">res</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">return</span> <span class="kc">None</span>
             <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">res</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span>
             <span class="k">return</span> <span class="n">energy</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">direct_value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_value_and_grad</span><span class="p">(</span><span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">)</span>
 
 <div class="viewcode-block" id="KinForestSfxnNetwork.enable_cuda_graphs">
 <a class="viewcode-back" href="../../../api/optimization.html#tmol.optimization.KinForestSfxnNetwork.enable_cuda_graphs">[docs]</a>
@@ -1036,6 +1090,8 @@
 <span class="w">        </span><span class="sd">"""Capture DOF-to-score evaluation for this fixed topology."""</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"CUDA graphs require CUDA degrees of freedom"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span>
         <span class="n">graph_module</span> <span class="o">=</span> <span class="n">_KinematicScoringModule</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">(</span>
@@ -1149,7 +1205,7 @@
     <span class="n">mm</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span>
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">KinForestSfxnNetwork</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build a differentiable kinematic scoring network for a pose stack."""</span>
@@ -1214,7 +1270,27 @@
             <span class="n">optimizer_kwargs</span><span class="p">[</span><span class="s2">"n_segments"</span><span class="p">]</span> <span class="o">=</span> <span class="n">n_segments</span>
 
     <span class="n">optimizer</span> <span class="o">=</span> <span class="n">optimizer_cls</span><span class="p">(</span><span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">**</span><span class="n">optimizer_kwargs</span><span class="p">)</span>
-    <span class="n">direct_vg</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"direct_value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">()):</span>
+        <span class="k">return</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">pose_stack_from_dofs</span><span class="p">()</span>
+    <span class="n">direct_vg_internal</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_direct_value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">direct_vg</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">direct_vg_internal</span>
+        <span class="k">if</span> <span class="n">direct_vg_internal</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="k">else</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"direct_value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">scorer</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"whole_pose_scoring_module"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">graph_objective</span> <span class="o">=</span> <span class="ow">not</span> <span class="p">(</span>
+        <span class="n">scorer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">_scorer_requires_eager_terms</span><span class="p">(</span><span class="n">scorer</span><span class="p">)</span>
+    <span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
+        <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_use_direct_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+        <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_direct_cg"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="s2">"_use_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">use_outer_graph</span> <span class="o">=</span> <span class="nb">isinstance</span><span class="p">(</span>
+        <span class="n">optimizer</span><span class="p">,</span> <span class="n">LBFGS_Armijo</span>
+    <span class="p">)</span> <span class="ow">and</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">_will_capture_outer_graph</span><span class="p">(</span>
+        <span class="n">graph_objective</span><span class="o">=</span><span class="n">graph_objective</span><span class="p">,</span> <span class="n">segmented</span><span class="o">=</span><span class="n">segmented</span>
+    <span class="p">)</span>
     <span class="c1"># SegmentedLBFGSPolicy always copies flat_grad into owned prev_flat_grad</span>
     <span class="c1"># before invoking closure() again, so avoiding the CUDA-graph grad clone is safe.</span>
     <span class="n">copy_grad</span> <span class="o">=</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">optimizer</span><span class="p">,</span> <span class="n">LBFGS_Armijo</span><span class="p">)</span>
@@ -1223,7 +1299,14 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">closure</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">nonlocal</span> <span class="n">used_aliased_grad</span>
         <span class="k">if</span> <span class="n">direct_vg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">E</span> <span class="o">=</span> <span class="n">direct_vg</span><span class="p">(</span><span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">)</span>
+            <span class="n">E</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">direct_vg_internal</span><span class="p">(</span>
+                    <span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">,</span>
+                    <span class="n">use_graph</span><span class="o">=</span><span class="kc">False</span> <span class="k">if</span> <span class="n">use_outer_graph</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="n">direct_vg_internal</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                <span class="k">else</span> <span class="n">direct_vg</span><span class="p">(</span><span class="n">copy_grad</span><span class="o">=</span><span class="n">copy_grad</span><span class="p">)</span>
+            <span class="p">)</span>
             <span class="k">if</span> <span class="n">E</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="n">used_aliased_grad</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">copy_grad</span>
                 <span class="k">return</span> <span class="n">E</span> <span class="k">if</span> <span class="n">segmented</span> <span class="k">else</span> <span class="n">E</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
@@ -1234,10 +1317,9 @@
         <span class="n">total</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">E</span> <span class="k">if</span> <span class="n">segmented</span> <span class="k">else</span> <span class="n">total</span>
 
-    <span class="n">scorer</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"whole_pose_scoring_module"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="n">closure</span><span class="o">.</span><span class="n">_graph_objective</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span>
-        <span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_direct_cg"</span><span class="p">,</span> <span class="kc">None</span>
-    <span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="s2">"_use_plan_cuda_graph"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+    <span class="n">closure</span><span class="o">.</span><span class="n">_graph_objective</span> <span class="o">=</span> <span class="n">graph_objective</span>
+    <span class="n">closure</span><span class="o">.</span><span class="n">_graph_owner</span> <span class="o">=</span> <span class="n">sfxn_module</span>
+    <span class="n">closure</span><span class="o">.</span><span class="n">_graph_weights</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">scorer</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">scorer</span><span class="o">.</span><span class="n">weights</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">value_only_closure</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
@@ -1324,6 +1406,7 @@
             <span class="c1"># A different ring size changes wrap order. Reallocate like a fresh run.</span>
             <span class="k">del</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state</span><span class="p">[</span><span class="n">param</span><span class="p">]</span>
             <span class="n">optimizer</span><span class="o">.</span><span class="n">_sy_cache</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="n">optimizer</span><span class="o">.</span><span class="n">_outer_graph_cache</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="n">optimizer</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LBFGS_Armijo</span><span class="p">:</span>
@@ -1362,6 +1445,8 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Release topology-specific scoring and optimizer state."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">optimizer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">optimizer</span><span class="o">.</span><span class="n">release</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">last_optimizer_reused</span> <span class="o">=</span> <span class="kc">False</span>
@@ -1398,7 +1483,7 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+        <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">)</span>
@@ -1418,8 +1503,19 @@
         <span class="n">_check_same_device</span><span class="p">(</span>
             <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"sfxn"</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">),</span> <span class="p">(</span><span class="s2">"move_map"</span><span class="p">,</span> <span class="n">move_map</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">_reset</span><span class="p">(</span>
-            <span class="n">sfxn</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">,</span> <span class="n">move_map</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span>
+        <span class="n">resolved_kin_dtype</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="o">!=</span> <span class="n">resolved_kin_dtype</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">_reset</span><span class="p">(</span>
+                <span class="n">sfxn</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="p">,</span>
+                <span class="n">fold_forest</span><span class="p">,</span>
+                <span class="n">move_map</span><span class="p">,</span>
+                <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span><span class="p">,</span>
+            <span class="p">)</span>
         <span class="p">):</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="o">=</span> <span class="n">_build_kinforest_network</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span>
@@ -1428,7 +1524,7 @@
                 <span class="n">move_map</span><span class="p">,</span>
                 <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
                 <span class="n">cuda_graph</span><span class="o">=</span><span class="s2">"forward_backward"</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">cuda_graph</span> <span class="k">else</span> <span class="kc">False</span><span class="p">,</span>
-                <span class="n">kin_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span><span class="p">,</span>
+                <span class="n">kin_dtype</span><span class="o">=</span><span class="n">resolved_kin_dtype</span><span class="p">,</span>
                 <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_run_network</span><span class="p">(</span><span class="n">optimizer_cls</span><span class="p">,</span> <span class="n">optimizer_kwargs</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
@@ -1473,7 +1569,7 @@
     <span class="n">move_map</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span>
     <span class="n">optimizer_cls</span><span class="p">:</span> <span class="nb">type</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">]</span> <span class="o">=</span> <span class="n">LBFGS_Armijo</span><span class="p">,</span>
     <span class="n">optimizer_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>

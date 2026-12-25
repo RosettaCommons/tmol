@@ -506,6 +506,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
@@ -547,25 +548,21 @@
     <span class="p">{</span>
         <span class="s2">"fa_rep_pack_frac"</span><span class="p">:</span> <span class="mf">0.040</span><span class="p">,</span>
         <span class="s2">"fa_rep_min_frac"</span><span class="p">:</span> <span class="mf">0.051</span><span class="p">,</span>
-        <span class="s2">"cst_frac"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">,</span>
         <span class="s2">"min_rtol"</span><span class="p">:</span> <span class="mf">0.01</span><span class="p">,</span>
     <span class="p">},</span>
     <span class="p">{</span>
         <span class="s2">"fa_rep_pack_frac"</span><span class="p">:</span> <span class="mf">0.265</span><span class="p">,</span>
         <span class="s2">"fa_rep_min_frac"</span><span class="p">:</span> <span class="mf">0.280</span><span class="p">,</span>
-        <span class="s2">"cst_frac"</span><span class="p">:</span> <span class="mf">0.5</span><span class="p">,</span>
         <span class="s2">"min_rtol"</span><span class="p">:</span> <span class="mf">0.01</span><span class="p">,</span>
     <span class="p">},</span>
     <span class="p">{</span>
         <span class="s2">"fa_rep_pack_frac"</span><span class="p">:</span> <span class="mf">0.559</span><span class="p">,</span>
         <span class="s2">"fa_rep_min_frac"</span><span class="p">:</span> <span class="mf">0.581</span><span class="p">,</span>
-        <span class="s2">"cst_frac"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">,</span>
         <span class="s2">"min_rtol"</span><span class="p">:</span> <span class="mf">0.01</span><span class="p">,</span>
     <span class="p">},</span>
     <span class="p">{</span>
         <span class="s2">"fa_rep_pack_frac"</span><span class="p">:</span> <span class="mf">1.000</span><span class="p">,</span>
         <span class="s2">"fa_rep_min_frac"</span><span class="p">:</span> <span class="mf">1.000</span><span class="p">,</span>
-        <span class="s2">"cst_frac"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">,</span>
         <span class="s2">"min_rtol"</span><span class="p">:</span> <span class="mf">5e-4</span><span class="p">,</span>
     <span class="p">},</span>
 <span class="p">]</span>
@@ -618,9 +615,13 @@
             <span class="n">pack_frac</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="s2">"fa_rep_pack_frac"</span><span class="p">])</span>
             <span class="n">min_frac</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="s2">"fa_rep_min_frac"</span><span class="p">])</span>
             <span class="n">constraint</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">constraint_fraction</span><span class="p">(</span><span class="n">i</span><span class="p">)</span>
-                <span class="k">if</span> <span class="s2">"cst_frac"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">entry</span>
-                <span class="k">else</span> <span class="nb">float</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="s2">"cst_frac"</span><span class="p">])</span>
+                <span class="mf">0.0</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">constrain</span>
+                <span class="k">else</span> <span class="p">(</span>
+                    <span class="n">constraint_fraction</span><span class="p">(</span><span class="n">i</span><span class="p">)</span>
+                    <span class="k">if</span> <span class="s2">"cst_frac"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">entry</span>
+                    <span class="k">else</span> <span class="nb">float</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="s2">"cst_frac"</span><span class="p">])</span>
+                <span class="p">)</span>
             <span class="p">)</span>
             <span class="n">min_rtol</span> <span class="o">=</span> <span class="n">entry</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"min_rtol"</span><span class="p">)</span>
             <span class="n">min_rtol</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">min_rtol</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">float</span><span class="p">(</span><span class="n">min_rtol</span><span class="p">)</span>
@@ -975,6 +976,24 @@
         <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="o">**</span><span class="n">updates</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_filter_optimizer_defaults</span><span class="p">(</span>
+    <span class="n">optimizer_cls</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">defaults</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+    <span class="k">if</span> <span class="n">optimizer_cls</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">defaults</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="n">defaults</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">params</span> <span class="o">=</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span><span class="n">optimizer_cls</span><span class="p">)</span><span class="o">.</span><span class="n">parameters</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="n">defaults</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">VAR_KEYWORD</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">params</span><span class="o">.</span><span class="n">values</span><span class="p">()):</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="n">defaults</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">{</span>
+        <span class="n">k</span><span class="p">:</span> <span class="n">v</span>
+        <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">defaults</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">params</span> <span class="ow">and</span> <span class="n">params</span><span class="p">[</span><span class="n">k</span><span class="p">]</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">POSITIONAL_ONLY</span>
+    <span class="p">}</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_graph_mode</span><span class="p">(</span><span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">(</span>
@@ -1015,11 +1034,14 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_stage_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rtol</span><span class="p">):</span>
         <span class="n">options</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"strong_wolfe"</span><span class="p">:</span>
-            <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">_optimizer_defaults</span><span class="p">,</span>
-                <span class="o">**</span><span class="p">(</span><span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer_kwargs"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">{}),</span>
-            <span class="p">}</span>
+            <span class="n">defaults</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_optimizer_defaults</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">rtol</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">defaults</span><span class="p">[</span><span class="s2">"rtol"</span><span class="p">]</span> <span class="o">=</span> <span class="n">rtol</span>
+            <span class="n">defaults</span> <span class="o">=</span> <span class="n">_filter_optimizer_defaults</span><span class="p">(</span>
+                <span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer_cls"</span><span class="p">),</span> <span class="n">defaults</span>
+            <span class="p">)</span>
+            <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span><span class="o">**</span><span class="n">defaults</span><span class="p">,</span> <span class="o">**</span><span class="p">(</span><span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer_kwargs"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">{})}</span>
+            <span class="k">if</span> <span class="n">rtol</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="s2">"rtol"</span> <span class="ow">in</span> <span class="n">defaults</span><span class="p">:</span>
                 <span class="n">settings</span><span class="p">[</span><span class="s2">"rtol"</span><span class="p">]</span> <span class="o">=</span> <span class="n">rtol</span>
             <span class="n">options</span><span class="p">[</span><span class="s2">"optimizer_kwargs"</span><span class="p">]</span> <span class="o">=</span> <span class="n">settings</span>
         <span class="k">return</span> <span class="n">options</span>
@@ -1108,17 +1130,18 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="o">=</span> <span class="kc">None</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_create_minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">runtime</span><span class="o">.</span><span class="n">create_kinematic_minimizer</span><span class="p">()</span>
+
 <div class="viewcode-block" id="KinematicRelaxMinimizer.release_retained_state">
 <a class="viewcode-back" href="../../api/top_level.html#tmol.KinematicRelaxMinimizer.release_retained_state">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Release scorer, optimizer, and cached default topology state."""</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">release_retained_state</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_default_topo_refs</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_default_move_map</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_default_fold_forest</span> <span class="o">=</span> <span class="kc">None</span></div>
 
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_create_minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">runtime</span><span class="o">.</span><span class="n">create_kinematic_minimizer</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
