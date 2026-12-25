@@ -155,7 +155,8 @@ std::vector<Tensor> build_grid(
           && receptor_coords.size(0) > 0 && receptor_coords.is_contiguous()
           && (receptor_coords.scalar_type() == tmol::native::kFloat32
               || receptor_coords.scalar_type() == tmol::native::kFloat64),
-      "receptor_coords must be contiguous float32/float64 with shape [n_atoms > 0, 3]");
+      "receptor_coords must be contiguous float32/float64 with shape [n_atoms "
+      "> 0, 3]");
   TORCH_CHECK(
       probe_atom_types.dim() == 1 && probe_atom_types.size(0) > 0,
       "at least one probe type is required");
@@ -230,7 +231,8 @@ std::vector<Tensor> build_grid(
           && elec_global_params.is_contiguous()
           && elec_global_params.scalar_type() == real_dtype
           && elec_global_params.dim() == 2 && elec_global_params.size(0) == 1,
-      "global parameter tensors must be contiguous CPU [1, *] tensors matching receptor dtype");
+      "global parameter tensors must be contiguous CPU [1, *] tensors matching "
+      "receptor dtype");
   auto const* weights =
       host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
@@ -327,7 +329,8 @@ TView<float, 1, Dev> view_optional_scale_1d(
       t.dim() == 1 && t.is_contiguous()
           && t.scalar_type() == tmol::native::ScalarType::Float
           && t.device() == grid.device() && t.size(0) == grid.size(0),
-      "grid scale tensor must be contiguous 1D float32 on the grid device with matching channel count");
+      "grid scale tensor must be contiguous 1D float32 on the grid device with "
+      "matching channel count");
   int64_t sizes[1] = {t.size(0)};
   int64_t strides[1] = {t.stride(0)};
   return TView<float, 1, Dev>(

@@ -16,8 +16,9 @@ struct CUDAGuard {
 #ifdef TORCH_TARGET_VERSION
   torch::stable::accelerator::DeviceGuard guard;
   explicit CUDAGuard(Device device)
-      : guard(static_cast<torch::stable::accelerator::DeviceIndex>(
-            device.index())) {}
+      : guard(
+            static_cast<torch::stable::accelerator::DeviceIndex>(
+                device.index())) {}
   explicit CUDAGuard(int device)
       : guard(static_cast<torch::stable::accelerator::DeviceIndex>(device)) {}
 #else

@@ -510,9 +510,7 @@ def test_grid_build_tile_boundaries_zero_dist_and_zero_lk(dtype, with_waters, n_
     options = (
         dict(
             receptor_waters=waters,
-            lk_ball_weights=torch.tensor(
-                [0.9, -0.4, -0.3, 0.25], dtype=torch.float64
-            ),
+            lk_ball_weights=torch.tensor([0.9, -0.4, -0.3, 0.25], dtype=torch.float64),
         )
         if with_waters
         else {}
