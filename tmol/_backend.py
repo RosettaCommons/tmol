@@ -262,18 +262,33 @@ class TorchBackend(Backend):
         verbose,
         optimizer_kwargs=None,
         max_iter=None,
+        optimizer_cls=None,
         **options,
     ):
-        from tmol_core.relax import _resolve_graph_mode
+        from tmol_core.relax import _filter_optimizer_defaults, _resolve_graph_mode
 
         runner = minimizer._minimizer_for(self)
         runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
-        settings = {"verbose": verbose, **(optimizer_kwargs or {})}
+        if hasattr(runner, "kin_dtype"):
+            if "kin_dtype" in options:
+                runner.kin_dtype = options.pop("kin_dtype")
+            if "movable_blocks" in options:
+                runner.movable_blocks = options.pop("movable_blocks")
+        if options:
+            unknown = ", ".join(repr(k) for k in sorted(options))
+            raise TypeError(
+                f"{type(minimizer).__name__} got unexpected option(s): {unknown}"
+            )
+        default_settings = _filter_optimizer_defaults(
+            optimizer_cls, {"verbose": verbose}
+        )
+        settings = {**default_settings, **(optimizer_kwargs or {})}
         if max_iter is not None:
             settings.setdefault("max_iter", max_iter)
-        return runner(
-            pose_stack, sfxn, *args, verbose=verbose, optimizer_kwargs=settings
-        )
+        call_kwargs = {"verbose": verbose, "optimizer_kwargs": settings}
+        if optimizer_cls is not None:
+            call_kwargs["optimizer_cls"] = optimizer_cls
+        return runner(pose_stack, sfxn, *args, **call_kwargs)
 
 
 register_backend("torch", TorchBackend)

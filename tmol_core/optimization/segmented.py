@@ -184,10 +184,12 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
         ctx.any_needs_reset = any_failed
 
     def _update_convergence(self, ctx):
+        max_grad = self._seg_amax(self._abs(ctx.flat_grad))
+        finite_state = self._isfinite(ctx.loss_vec) & self._isfinite(max_grad)
         newly_converged = self._zeros_like(ctx.converged)
         small_grad = None
         if ctx.gradtol is not None:
-            small_grad = self._seg_amax(self._abs(ctx.flat_grad)) <= ctx.gradtol
+            small_grad = max_grad <= ctx.gradtol
             if ctx.atol is None and ctx.rtol is None:
                 # With energy tests disabled, the gradient is the convergence
                 # criterion, including initially stationary segments.
@@ -220,7 +222,7 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
             if small_grad is not None:
                 energy_converged &= small_grad
             newly_converged |= energy_converged
-        ctx.converged |= newly_converged & ~ctx.stalled
+        ctx.converged |= newly_converged & finite_state & ~ctx.stalled
         return self._count_true(self._inactive(ctx))
 
     def _check_segment_convergence(self, ctx, n_iter):

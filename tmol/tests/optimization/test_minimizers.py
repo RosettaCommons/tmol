@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import torch
 import pytest
 import attrs
@@ -265,3 +269,126 @@ def test_reused_lbfgs_rejects_invalid_settings_like_fresh(torch_device):
         assert factory.optimizer.param_groups[0]["rtol"] == 0.0
     with pytest.raises(TypeError):
         factory([network.x], **layout, unknown_option=1)
+
+
+def test_run_kin_min_inherits_pose_coord_dtype(
+    jagged_stack_of_465_res_ubqs: PoseStack,
+    ff_3_jagged_ubq_465res_H,
+    torch_device,
+):
+    from tmol import run_kin_min
+    from tmol.optimization._minimizers import KinematicMinimizer
+
+    pose64 = attrs.evolve(
+        jagged_stack_of_465_res_ubqs,
+        coords=jagged_stack_of_465_res_ubqs.coords.double(),
+    )
+    ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
+    sfxn = beta2016_score_function(device=torch_device)
+    mm = MoveMap.from_pose_stack(pose64)
+    mm.move_all_named_torsions = True
+
+    out = run_kin_min(pose64, sfxn, ff, mm, optimizer_kwargs={"max_iter": 3})
+    assert out.coords.dtype == torch.float64
+    assert torch.isfinite(out.coords).all()
+
+    minimizer = KinematicMinimizer(cuda_graph=torch_device.type == "cuda")
+    out2 = minimizer(pose64, sfxn, ff, mm, optimizer_kwargs={"max_iter": 3})
+    assert minimizer.network.kin_dtype == torch.float64
+    assert out2.coords.dtype == torch.float64
+    assert torch.isfinite(out2.coords).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_zero_dof_minimization_skips_cuda_graph_capture(ubq_pdb):
+    from tmol import pose_stack_from_file, run_cart_min, run_kin_min
+
+    device = torch.device("cuda")
+    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
+    sfxn = beta2016_score_function(device=device)
+    ff = FoldForest.reasonable_fold_forest(pose)
+    empty_mm = MoveMap.from_pose_stack(pose)
+    empty_mask = torch.zeros_like(pose.real_atoms)
+
+    captures = 0
+    orig_begin = torch.cuda.CUDAGraph.capture_begin
+
+    def counted_begin(self, *args, **kwargs):
+        nonlocal captures
+        captures += 1
+        return orig_begin(self, *args, **kwargs)
+
+    torch.cuda.CUDAGraph.capture_begin = counted_begin
+    try:
+        kin_out = run_kin_min(pose, sfxn, ff, empty_mm, cuda_graph=True)
+        cart_out = run_cart_min(pose, sfxn, coord_mask=empty_mask, cuda_graph=True)
+    finally:
+        torch.cuda.CUDAGraph.capture_begin = orig_begin
+
+    assert captures == 0
+    torch.testing.assert_close(kin_out.coords, pose.coords, atol=0, rtol=0)
+    torch.testing.assert_close(cart_out.coords, pose.coords, atol=0, rtol=0)
+
+
+def test_cpu_minimization_without_cuda_devices(ubq_pdb):
+    code = (
+        "import sys, torch\n"
+        "from tmol import (\n"
+        "    FoldForest, MoveMap, beta2016_score_function,\n"
+        "    pose_stack_from_file, run_cart_min, run_kin_min,\n"
+        ")\n"
+        "assert not torch.cuda.is_available()\n"
+        "device = torch.device('cpu')\n"
+        "pose = pose_stack_from_file(sys.argv[1], device=device, residue_end=15)\n"
+        "sfxn = beta2016_score_function(device=device)\n"
+        "ff = FoldForest.reasonable_fold_forest(pose)\n"
+        "mm = MoveMap.from_pose_stack(pose)\n"
+        "mm.move_all_named_torsions = True\n"
+        "kin_out = run_kin_min(pose, sfxn, ff, mm, optimizer_kwargs={'max_iter': 2}, cuda_graph=False)\n"
+        "cart_out = run_cart_min(pose, sfxn, optimizer_kwargs={'max_iter': 2}, cuda_graph=False)\n"
+        "assert torch.isfinite(kin_out.coords).all()\n"
+        "assert torch.isfinite(cart_out.coords).all()\n"
+    )
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(ubq_pdb)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_minimization_with_offloaded_whole_pose_scorer(ubq_pdb, monkeypatch):
+    from tmol import pose_stack_from_file, run_cart_min, run_kin_min
+    from tmol.score._mps_offload import OffloadedWholePoseScoringModule, OffloadPlan
+
+    device = torch.device("cpu")
+    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
+    pose64 = attrs.evolve(pose, coords=pose.coords.double())
+    sfxn = beta2016_score_function(device=device)
+    orig_render = sfxn.render_whole_pose_scoring_module
+
+    def render_offloaded(ps, **kwargs):
+        cpu = orig_render(ps, **kwargs)
+        plan = OffloadPlan(
+            host_indices=(),
+            gpu_indices=tuple(range(len(cpu.term_modules))),
+            host_lanes=torch.empty(0, dtype=torch.int64),
+            gpu_lanes=torch.arange(cpu.weights.numel(), dtype=torch.int64),
+        )
+        return OffloadedWholePoseScoringModule(plan, cpu, None, cpu)
+
+    monkeypatch.setattr(sfxn, "render_whole_pose_scoring_module", render_offloaded)
+    ff = FoldForest.reasonable_fold_forest(pose64)
+    mm = MoveMap.from_pose_stack(pose64)
+    mm.move_all_named_torsions = True
+
+    kin_out = run_kin_min(
+        pose64, sfxn, ff, mm, optimizer_kwargs={"max_iter": 2}, cuda_graph=False
+    )
+    cart_out = run_cart_min(
+        pose64, sfxn, optimizer_kwargs={"max_iter": 2}, cuda_graph=False
+    )
+    assert torch.isfinite(kin_out.coords).all()
+    assert torch.isfinite(cart_out.coords).all()

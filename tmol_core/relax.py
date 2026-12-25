@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import numbers
 import time
 import warnings
@@ -40,25 +41,21 @@ DEFAULT_RELAX_SCHEDULE = [
     {
         "fa_rep_pack_frac": 0.040,
         "fa_rep_min_frac": 0.051,
-        "cst_frac": 1.0,
         "min_rtol": 0.01,
     },
     {
         "fa_rep_pack_frac": 0.265,
         "fa_rep_min_frac": 0.280,
-        "cst_frac": 0.5,
         "min_rtol": 0.01,
     },
     {
         "fa_rep_pack_frac": 0.559,
         "fa_rep_min_frac": 0.581,
-        "cst_frac": 0.0,
         "min_rtol": 0.01,
     },
     {
         "fa_rep_pack_frac": 1.000,
         "fa_rep_min_frac": 1.000,
-        "cst_frac": 0.0,
         "min_rtol": 5e-4,
     },
 ]
@@ -111,9 +108,13 @@ def _normalize_schedule(
             pack_frac = float(entry["fa_rep_pack_frac"])
             min_frac = float(entry["fa_rep_min_frac"])
             constraint = (
-                constraint_fraction(i)
-                if "cst_frac" not in entry
-                else float(entry["cst_frac"])
+                0.0
+                if not constrain
+                else (
+                    constraint_fraction(i)
+                    if "cst_frac" not in entry
+                    else float(entry["cst_frac"])
+                )
             )
             min_rtol = entry.get("min_rtol")
             min_rtol = None if min_rtol is None else float(min_rtol)
@@ -468,6 +469,24 @@ def _select_better_pose(best_pose_stack, candidate_pose_stack, better_mask, bett
         return attr.evolve(best_pose_stack, **updates)
 
 
+def _filter_optimizer_defaults(
+    optimizer_cls: Any, defaults: dict[str, Any]
+) -> dict[str, Any]:
+    if optimizer_cls is None or not defaults:
+        return dict(defaults)
+    try:
+        params = inspect.signature(optimizer_cls).parameters
+    except (TypeError, ValueError):
+        return dict(defaults)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(defaults)
+    return {
+        k: v
+        for k, v in defaults.items()
+        if k in params and params[k].kind is not inspect.Parameter.POSITIONAL_ONLY
+    }
+
+
 def _resolve_graph_mode(cuda_graph: bool | None, pose_stack: Any) -> bool:
     be = backend_for_pose(pose_stack)
     return (
@@ -508,11 +527,14 @@ class _RelaxMinimizer:
     def _stage_options(self, rtol):
         options = self.options.copy()
         if options.get("optimizer") != "strong_wolfe":
-            settings = {
-                **self._optimizer_defaults,
-                **(options.get("optimizer_kwargs") or {}),
-            }
+            defaults = dict(self._optimizer_defaults)
             if rtol is not None:
+                defaults["rtol"] = rtol
+            defaults = _filter_optimizer_defaults(
+                options.get("optimizer_cls"), defaults
+            )
+            settings = {**defaults, **(options.get("optimizer_kwargs") or {})}
+            if rtol is not None and "rtol" in defaults:
                 settings["rtol"] = rtol
             options["optimizer_kwargs"] = settings
         return options
@@ -596,14 +618,15 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
         self._default_move_map = None
         self._default_fold_forest = None
 
+    def _create_minimizer(self, runtime: Any) -> Any:
+        return runtime.create_kinematic_minimizer()
+
     def release_retained_state(self) -> None:
+        """Release scorer, optimizer, and cached default topology state."""
         super().release_retained_state()
         self._default_topo_refs = None
         self._default_move_map = None
         self._default_fold_forest = None
-
-    def _create_minimizer(self, runtime: Any) -> Any:
-        return runtime.create_kinematic_minimizer()
 
     def __call__(
         self,

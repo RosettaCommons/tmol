@@ -1,6 +1,7 @@
 """PyTorch segmented L-BFGS optimizer with compiled Armijo line search."""
 
 from typing import Any
+import weakref
 
 import torch
 from torch.optim import Optimizer
@@ -265,6 +266,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         self._lbfgs_small_buf = None
         self._step_gpu_buf = None
         self._cuda_fast_bufs = None
+        self._outer_graph_cache = None
         param = self._params[0]
         if segment_ids is None:
             segment_ids = torch.zeros(
@@ -291,8 +293,21 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         super().__setstate__(state)
         # Rebuild from the restored history, even when its shape is unchanged.
         self._sy_cache = None
+        self._outer_graph_cache = None
         group = self.param_groups[0]
         migrate_settings(group, float(torch.finfo(group["params"][0].dtype).eps ** 0.5))
+
+    def release(self) -> None:
+        """Release cached CUDA graphs and temporary scratch buffers."""
+        self._outer_graph_cache = None
+        self._cuda_fast_bufs = None
+        self._sy_cache = None
+        self._lbfgs_q_buf = None
+        self._lbfgs_small_buf = None
+        self._step_gpu_buf = None
+        self._sum_scratch = None
+        self._double_history_scratch = None
+        self._last_loss_vec = None
 
     def reset(self) -> None:
         """Reset trajectory state while retaining shape-compatible scratch."""
@@ -303,8 +318,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             return
         state["func_evals"] = state["n_iter"] = 0
         state["history_start"] = state["history_count"] = 0
-        for name in ("t", "prev_flat_grad", "prev_loss_vec"):
-            state.pop(name, None)
+        state.pop("prev_loss_vec", None)
         if state.get("x_ref") is not None:
             state["x_ref"].copy_(param.data.view(-1))
         for name in ("converged", "stalled", "needs_reset", "was_reset", "small_steps"):
@@ -421,6 +435,8 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             return loss
 
         wrapped._graph_objective = getattr(closure, "_graph_objective", False)
+        wrapped._graph_owner = getattr(closure, "_graph_owner", None)
+        wrapped._graph_weights = getattr(closure, "_graph_weights", None)
         return wrapped
 
     def _setup_group(self):
@@ -452,6 +468,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     _zero = staticmethod(torch.Tensor.zero_)
     _where = staticmethod(torch.where)
     _abs = staticmethod(torch.abs)
+    _isfinite = staticmethod(torch.isfinite)
     _sign = staticmethod(torch.sign)
     _zeros_like = staticmethod(torch.zeros_like)
     _any_true = staticmethod(_any_true)
@@ -461,7 +478,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     _count_true = staticmethod(lambda m: int(m.sum().item()))
     _total_loss = staticmethod(lambda loss: float(loss.detach().sum()))
     _cap_step = staticmethod(lambda step, maximum: step.clamp(max=maximum))
-    _freeze_direction = staticmethod(lambda d, active: d.mul_(active.to(d.dtype)))
+    _freeze_direction = staticmethod(lambda d, active: d.masked_fill_(~active, 0))
     _current_gradient = staticmethod(lambda ctx: ctx.param.grad.data.view(-1))
 
     def _initial_step(self, x, value):
@@ -469,7 +486,11 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
 
     def _update_trial(self, ctx, step):
         if self._n_segments == 1 and step.device.type == "cpu":
-            torch.add(ctx.x_backup, ctx.d, alpha=float(step.item()), out=ctx.x)
+            alpha = float(step.item())
+            if alpha == 0.0:
+                ctx.x.copy_(ctx.x_backup)
+            else:
+                torch.add(ctx.x_backup, ctx.d, alpha=alpha, out=ctx.x)
             return
         if step.device != ctx.x.device:
             if (
@@ -485,14 +506,15 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             step = self._step_gpu_buf
         if self._segments_are_dense:
             shape = (self._n_segments, self._segment_size)
-            torch.addcmul(
-                ctx.x_backup.view(shape),
-                ctx.d.view(shape),
-                step.view(-1, 1),
-                out=ctx.x.view(shape),
-            )
+            step_2d = step.view(-1, 1)
+            x_backup_2d = ctx.x_backup.view(shape)
+            x_2d = ctx.x.view(shape)
+            torch.addcmul(x_backup_2d, ctx.d.view(shape), step_2d, out=x_2d)
+            torch.where(step_2d == 0, x_backup_2d, x_2d, out=x_2d)
         else:
-            torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
+            step_elem = self._per_element(step)
+            torch.addcmul(ctx.x_backup, ctx.d, step_elem, out=ctx.x)
+            torch.where(step_elem == 0, ctx.x_backup, ctx.x, out=ctx.x)
 
     def _segment_line_search(self, ctx, linefn_vec):
         # On CUDA with <= 64 segments, run the tiny Armijo state machine on CPU
@@ -769,6 +791,30 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             )
         )
 
+    def _will_capture_outer_graph(
+        self, *, graph_objective: bool, segmented: bool
+    ) -> bool:
+        if not graph_objective or not segmented:
+            return False
+        group = self.param_groups[0]
+        param = self._params[0]
+        max_iter = group["max_iter"]
+        if max_iter < 16:
+            return False
+        n_iter = self.state.get(param, {}).get("n_iter", 0)
+        capacity = min(group["history_size"], max(1, n_iter + max_iter - 1))
+        return (
+            param.device.type == "cuda"
+            and self._segments_are_dense
+            and not self.value_only_line_search
+            and not self.verbose
+            and param.dtype in (torch.float32, torch.float64)
+            and param.is_contiguous()
+            and 1 <= self._n_segments <= 65535
+            and self._segment_size > 0
+            and 1 <= capacity <= 256
+        )
+
     def _can_use_cuda_fast_path(self, ctx) -> bool:
         return (
             ctx.x.device.type == "cuda"
@@ -810,6 +856,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             status = torch.empty((poses,), dtype=torch.int64, device=dev)
             ls_bools = torch.empty((4, poses), dtype=torch.bool, device=dev)
             grad_accepted = torch.empty((poses * seg_size,), dtype=dtype, device=dev)
+            flat_grad_buf = torch.empty((poses * seg_size,), dtype=dtype, device=dev)
             hist_meta = torch.empty((7,), dtype=torch.int32, device=dev)
             params_dev = torch.empty((10,), dtype=torch.float64, device=dev)
             hist_meta_host = torch.empty(
@@ -823,12 +870,14 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 status,
                 ls_bools,
                 grad_accepted,
+                flat_grad_buf,
                 hist_meta,
                 params_dev,
                 hist_meta_host,
                 params_host,
             )
             self._cuda_fast_bufs = bufs
+            self._outer_graph_cache = None
         return bufs
 
     def _prepare_cuda_fast_step(self, ctx):
@@ -841,6 +890,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         if q_buf is None or q_buf.shape != (poses, seg_size) or q_buf.device != dev:
             q_buf = torch.empty((poses, seg_size), dtype=torch.float64, device=dev)
             self._lbfgs_q_buf = q_buf
+            self._outer_graph_cache = None
         small_need = 4 * poses * Y.shape[1]
         small_buf = self._lbfgs_small_buf
         if (
@@ -850,6 +900,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         ):
             small_buf = torch.empty((small_need,), dtype=torch.float64, device=dev)
             self._lbfgs_small_buf = small_buf
+            self._outer_graph_cache = None
 
         if ctx.prev_flat_grad is None:
             ctx.prev_flat_grad = torch.empty_like(ctx.flat_grad)
@@ -857,7 +908,17 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             ctx.t = torch.empty((poses,), dtype=ctx.x.dtype, device=dev)
 
         bufs = self._ensure_cuda_fast_bufs(ctx)
-        ls_scalars, _, _, _, hist_meta, params_dev, hist_meta_host, params_host = bufs
+        (
+            ls_scalars,
+            _,
+            _,
+            _,
+            _,
+            hist_meta,
+            params_dev,
+            hist_meta_host,
+            params_host,
+        ) = bufs
 
         ls_scalars[4].copy_(ctx.loss_vec)
         hist_meta_host[0] = int(ctx.history_count)
@@ -902,6 +963,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             status,
             ls_bools,
             grad_accepted,
+            flat_grad_buf,
             hist_meta,
             params_dev,
             hist_meta_host,
@@ -918,11 +980,37 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         start_hist_count = int(ctx.history_count)
         n_iter = 0
         last_flags = 0
-        flat_grad = ctx.flat_grad
 
         # Only internal graph objectives tolerate extra evaluations at the
         # final coordinates. Arbitrary closures can have observable side effects.
         interval = 16 if closure._graph_objective else 1
+        will_graph = interval > 1 and ctx.max_iter >= interval
+        if will_graph:
+            flat_grad_buf.copy_(ctx.flat_grad)
+            flat_grad = flat_grad_buf
+        else:
+            flat_grad = ctx.flat_grad
+
+        owner = getattr(closure, "_graph_owner", None)
+        weights = getattr(closure, "_graph_weights", None)
+        cache_key = (
+            None
+            if not will_graph or owner is None
+            else (
+                id(owner),
+                ctx.x.data_ptr(),
+                0 if weights is None else weights.data_ptr(),
+                m_cap,
+                ctx.x.dtype,
+                dev,
+                ctx.old_dirs_mat.data_ptr(),
+                Y.data_ptr(),
+                ctx.t.data_ptr(),
+                ctx.prev_flat_grad.data_ptr(),
+                flat_grad_buf.data_ptr(),
+            )
+        )
+
         submitted = 0
         poll_at = min(interval, ctx.max_iter)
 
@@ -959,8 +1047,8 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             )
             closure()
             new_grad = ctx.param.grad.data.view(-1)
-            if graph is not None:
-                # Feed the accepted gradient back into the next replay.
+            if will_graph:
+                # Feed the accepted gradient back into persistent scratch for replay.
                 flat_grad.copy_(new_grad)
             else:
                 flat_grad = new_grad
@@ -1020,17 +1108,32 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             global_iter = int(ctx.state["n_iter"]) + submitted
             # The first evaluation initializes the ring. Later replays use
             # its full capacity as a launch bound and read its size on device.
-            if submitted == 2 and interval > 1 and ctx.max_iter >= interval:
-                stream = torch.cuda.Stream(device=dev)
-                stream.wait_stream(torch.cuda.current_stream(dev))
-                graph = torch.cuda.CUDAGraph()
-                with capture_guard(), torch.cuda.stream(stream):
-                    graph.capture_begin(capture_error_mode="thread_local")
-                    try:
-                        evaluate(2, m_cap)
-                    finally:
-                        graph.capture_end()
-                torch.cuda.current_stream(dev).wait_stream(stream)
+            if submitted == 2 and will_graph:
+                cached = self._outer_graph_cache
+                if (
+                    cache_key is not None
+                    and cached is not None
+                    and cached[0] == cache_key
+                    and cached[1]() is owner
+                ):
+                    graph = cached[2]
+                else:
+                    stream = torch.cuda.Stream(device=dev)
+                    stream.wait_stream(torch.cuda.current_stream(dev))
+                    graph = torch.cuda.CUDAGraph()
+                    with capture_guard(), torch.cuda.stream(stream):
+                        graph.capture_begin(capture_error_mode="thread_local")
+                        try:
+                            evaluate(2, m_cap)
+                        finally:
+                            graph.capture_end()
+                    torch.cuda.current_stream(dev).wait_stream(stream)
+                    if cache_key is not None:
+                        self._outer_graph_cache = (
+                            cache_key,
+                            weakref.ref(owner),
+                            graph,
+                        )
             if graph is None:
                 evaluate(global_iter, min(m_cap, start_hist_count + submitted))
             else:
@@ -1068,8 +1171,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             ctx.prev_loss_vec = ls_scalars[7].clone()
             ctx.loss_vec = ls_scalars[4].clone()
             ctx.flat_grad = flat_grad
-            if graph is not None:
-                ctx.param.grad = flat_grad.view_as(ctx.param)
+            if will_graph:
+                ctx.param.grad = flat_grad.view_as(ctx.param).clone()
+                self._last_loss_vec = None
 
         ctx.state.update((name, getattr(ctx, name)) for name in self._step_fields)
         return ctx.orig_loss

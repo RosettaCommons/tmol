@@ -237,3 +237,61 @@ def test_jax_update_convergence_huge_fp32_no_overflow(backend):
             jnp.float32(rtol_val),
         )
         assert bool(converged[0]) is expected, (loss_val, prev_val, rtol_val)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_jax_armijo_nonfinite_preserves_backup_coords(backend, compiled):
+    if backend.name not in ("jax-cpu", "jax-cuda"):
+        pytest.skip("JAX-specific LBFGS_Armijo nonfinite regression")
+    import jax
+    import jax.numpy as jnp
+    from tmol_jax.optimization.armijo import armijo_minimize
+
+    # 1. Two poses, pose 1 has NaN gradient, default gradtol=None:
+    # pose 0 converges to 0.0, pose 1 stays unconverged at 0.85 (never NaN).
+    x0 = jnp.array([2.0, 0.85], dtype=jnp.float32)
+    seg_ids = jnp.array([0, 1], dtype=jnp.int32)
+
+    def _nan_val(x, _ops=None):
+        return jnp.array([0.5 * x[0] * x[0], 0.5 * x[1] * x[1]], dtype=jnp.float32)
+
+    def _nan_vg(x, _ops=None):
+        loss = _nan_val(x)
+        grad = jnp.array([x[0], jnp.nan], dtype=jnp.float32)
+        return loss, grad
+
+    res = armijo_minimize(
+        _nan_val,
+        x0,
+        segment_ids=seg_ids,
+        value_and_grad=_nan_vg,
+        value_only=_nan_val,
+        _compiled_objective=(_nan_val, _nan_vg, (), False) if compiled else None,
+        max_iter=10,
+    )
+    assert np.array_equal(np.asarray(res["converged"]), np.array([True, False]))
+    np.testing.assert_allclose(np.asarray(res["x"]), np.array([0.0, 0.85]), atol=1e-5)
+
+    # 2. Divergent -exp(100*x) starting at x=0.85 in FP32 must keep finite coords.
+    x_div = jnp.array([0.85], dtype=jnp.float32)
+
+    def _div_val(x, _ops=None):
+        return -jnp.exp(jnp.float32(100.0) * x)
+
+    _div_vg_single = jax.value_and_grad(lambda x: -jnp.exp(jnp.float32(100.0) * x[0]))
+
+    def _div_vg(x, _ops=None):
+        v, g = _div_vg_single(x)
+        return jnp.array([v], dtype=jnp.float32), g
+
+    res_div = armijo_minimize(
+        _div_val,
+        x_div,
+        value_and_grad=_div_vg,
+        value_only=_div_val,
+        _compiled_objective=(_div_val, _div_vg, (), False) if compiled else None,
+        max_iter=10,
+    )
+    assert not bool(np.asarray(res_div["converged"]).any())
+    assert np.all(np.isfinite(np.asarray(res_div["x"])))
+    assert np.all(np.isfinite(np.asarray(res_div["per_segment_fun"])))
