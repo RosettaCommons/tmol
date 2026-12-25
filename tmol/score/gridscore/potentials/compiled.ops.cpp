@@ -36,6 +36,30 @@ ContextManager interpolation_context;
 
 namespace {
 
+struct ScopedCUDAGuard {
+#ifdef WITH_CUDA
+  std::optional<tmol::native::CUDAGuard> guard;
+  explicit ScopedCUDAGuard(Tensor const& t) {
+    if (t.is_cuda()) guard.emplace(t.device());
+  }
+#else
+  explicit ScopedCUDAGuard(Tensor const&) {}
+#endif
+};
+
+void check_positive_scalar(
+    double value, tmol::native::ScalarType dtype, char const* name) {
+  bool ok = std::isfinite(value) && value > 0.0;
+  if (ok && dtype == tmol::native::ScalarType::Float) {
+    float const f = static_cast<float>(value);
+    ok = std::isfinite(f) && f > 0.0f;
+  }
+  TORCH_CHECK(
+      ok,
+      name,
+      " must be finite, positive, and representable in coordinate dtype");
+}
+
 // Only offsets inside one channel are narrowed in the CUDA stencil loops.
 void check_grid_plane(Tensor const& grid) {
   int64_t const nx = grid.size(1), ny = grid.size(2), nz = grid.size(3);
@@ -125,15 +149,22 @@ std::vector<Tensor> build_grid(
     Tensor dims,
     double voxel_spacing,
     bool build_lk_ball) {
+  ScopedCUDAGuard cuda_guard(receptor_coords);
   TORCH_CHECK(
       receptor_coords.dim() == 2 && receptor_coords.size(1) == 3
-          && receptor_coords.size(0) > 0,
-      "receptor_coords must have shape [n_atoms > 0, 3]");
+          && receptor_coords.size(0) > 0 && receptor_coords.is_contiguous()
+          && (receptor_coords.scalar_type() == tmol::native::kFloat32
+              || receptor_coords.scalar_type() == tmol::native::kFloat64),
+      "receptor_coords must be contiguous float32/float64 with shape [n_atoms "
+      "> 0, 3]");
   TORCH_CHECK(
-      probe_atom_types.size(0) > 0, "at least one probe type is required");
-  TORCH_CHECK(
-      std::isfinite(voxel_spacing) && voxel_spacing > 0,
-      "voxel_spacing must be finite and positive");
+      probe_atom_types.dim() == 1 && probe_atom_types.size(0) > 0,
+      "at least one probe type is required");
+  check_positive_scalar(
+      voxel_spacing, receptor_coords.scalar_type(), "voxel_spacing");
+  auto const dev = receptor_coords.device();
+  auto const real_dtype = receptor_coords.scalar_type();
+  int64_t const n_receptor = receptor_coords.size(0);
   int64_t const* dims_ptr = host_values<int64_t>(dims, 3, "dims");
   int64_t const nx = dims_ptr[0], ny = dims_ptr[1], nz = dims_ptr[2];
   int64_t const n_probes = probe_atom_types.size(0);
@@ -146,11 +177,62 @@ std::vector<Tensor> build_grid(
       n_voxels <= (std::numeric_limits<int32_t>::max() - 1) / n_probes,
       "grid dimensions must fit 32-bit work indices");
   TORCH_CHECK(
-      !build_lk_ball
-          || (receptor_waters.dim() == 3
-              && receptor_waters.size(0) == receptor_coords.size(0)
-              && receptor_waters.size(1) == 4 && receptor_waters.size(2) == 3),
+      receptor_waters.dim() == 3
+          && (!build_lk_ball
+              || (receptor_waters.size(0) == n_receptor
+                  && receptor_waters.size(1) == 4
+                  && receptor_waters.size(2) == 3)),
       "LK-Ball requires receptor_waters with shape [n_atoms, 4, 3]");
+  auto check_dev_real = [&](Tensor const& t, char const* name) {
+    TORCH_CHECK(
+        t.device() == dev && t.scalar_type() == real_dtype && t.is_contiguous(),
+        name,
+        " must be contiguous on the receptor device with matching dtype");
+  };
+  auto check_dev_i64 = [&](Tensor const& t, char const* name) {
+    TORCH_CHECK(
+        t.device() == dev && t.scalar_type() == tmol::native::ScalarType::Long
+            && t.is_contiguous(),
+        name,
+        " must be contiguous int64 on the receptor device");
+  };
+  check_dev_i64(receptor_atom_types, "receptor_atom_types");
+  check_dev_real(receptor_charges, "receptor_charges");
+  check_dev_real(receptor_waters, "receptor_waters");
+  check_dev_i64(probe_atom_types, "probe_atom_types");
+  check_dev_real(ljlk_type_params, "ljlk_type_params");
+  check_dev_i64(cell_offsets, "cell_offsets");
+  check_dev_i64(cell_indices, "cell_indices");
+  check_dev_real(cell_origin, "cell_origin");
+  check_dev_i64(cell_dims, "cell_dims");
+  check_dev_real(origin, "origin");
+  TORCH_CHECK(
+      receptor_atom_types.dim() == 1
+          && receptor_atom_types.size(0) == n_receptor
+          && receptor_charges.dim() == 1
+          && receptor_charges.size(0) == n_receptor,
+      "receptor_atom_types and receptor_charges must have shape [n_atoms]");
+  TORCH_CHECK(
+      ljlk_type_params.dim() == 2 && ljlk_type_params.size(0) > 0,
+      "ljlk_type_params must be a non-empty 2D table");
+  TORCH_CHECK(
+      cell_offsets.dim() == 1 && cell_offsets.size(0) >= 2
+          && cell_indices.dim() == 1,
+      "cell_offsets (len >= 2) and cell_indices must be 1D");
+  TORCH_CHECK(
+      cell_origin.dim() == 1 && cell_origin.size(0) == 3 && cell_dims.dim() == 1
+          && cell_dims.size(0) == 3 && origin.dim() == 1 && origin.size(0) == 3,
+      "cell_origin, cell_dims, and origin must have shape [3]");
+  TORCH_CHECK(
+      ljlk_global_params.device().is_cpu() && ljlk_global_params.is_contiguous()
+          && ljlk_global_params.scalar_type() == real_dtype
+          && ljlk_global_params.dim() == 2 && ljlk_global_params.size(0) == 1
+          && elec_global_params.device().is_cpu()
+          && elec_global_params.is_contiguous()
+          && elec_global_params.scalar_type() == real_dtype
+          && elec_global_params.dim() == 2 && elec_global_params.size(0) == 1,
+      "global parameter tensors must be contiguous CPU [1, *] tensors matching "
+      "receptor dtype");
   auto const* weights =
       host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
@@ -240,13 +322,15 @@ TView<Storage, 4, Dev> view_grid_storage_4d(Tensor const& t) {
 }
 
 template <tmol::Device Dev>
-TView<float, 1, Dev> view_optional_scale_1d(Tensor const& t) {
+TView<float, 1, Dev> view_optional_scale_1d(
+    Tensor const& t, Tensor const& grid) {
   if (!t.defined() || t.numel() == 0) return TView<float, 1, Dev>();
   TORCH_CHECK(
       t.dim() == 1 && t.is_contiguous()
           && t.scalar_type() == tmol::native::ScalarType::Float
-          && Dev == t.device().type(),
-      "grid scale tensor must be contiguous 1D float32 on the compute device");
+          && t.device() == grid.device() && t.size(0) == grid.size(0),
+      "grid scale tensor must be contiguous 1D float32 on the grid device with "
+      "matching channel count");
   int64_t sizes[1] = {t.size(0)};
   int64_t strides[1] = {t.stride(0)};
   return TView<float, 1, Dev>(
@@ -361,6 +445,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives_scaled(
     Tensor indices,
     Tensor grid_indices,
     double out_of_bounds_penalty) {
+  ScopedCUDAGuard cuda_guard(indices);
   check_interp_inputs(
       coefficients, indices, grid_indices, out_of_bounds_penalty, true);
   Tensor values, derivatives, penalties, penalty_derivatives;
@@ -383,7 +468,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives_scaled(
                 view_tensor<Vec<float, 3>, 1, Dev>(indices),
                 view_tensor<int64_t, 1, Dev>(grid_indices),
                 float(out_of_bounds_penalty),
-                view_optional_scale_1d<Dev>(scales));
+                view_optional_scale_1d<Dev>(scales, coefficients));
         values = std::get<0>(result).tensor;
         derivatives = std::get<1>(result).tensor;
         penalties = std::get<2>(result).tensor;
@@ -401,6 +486,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives(
     return interpolate_with_derivatives_scaled(
         coefficients, Tensor(), indices, grid_indices, out_of_bounds_penalty);
   }
+  ScopedCUDAGuard cuda_guard(coefficients);
   check_interp_inputs(
       coefficients, indices, grid_indices, out_of_bounds_penalty, false);
   Tensor values, derivatives, penalties, penalty_derivatives;
@@ -443,6 +529,7 @@ std::tuple<Tensor, Tensor> live_hbond(
     Tensor pair_params,
     Tensor pair_polynomials,
     Tensor global_params) {
+  ScopedCUDAGuard cuda_guard(ligand_coords);
   LiveInputs inputs(ligand_coords);
   inputs.real(receptor_donors, "receptor_donors");
   inputs.real(receptor_acceptors, "receptor_acceptors");
@@ -584,6 +671,7 @@ std::tuple<Tensor, Tensor> live_lk_ball(
     Tensor receptor_polar_cell_indices,
     Tensor global_params,
     bool use_cell_list) {
+  ScopedCUDAGuard cuda_guard(ligand_coords);
   LiveInputs inputs(ligand_coords);
   inputs.real(ligand_atom_params, "ligand_atom_params");
   inputs.real(ligand_water_params, "ligand_water_params");
@@ -811,6 +899,7 @@ std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
     double voxel_spacing,
     Tensor weights,
     double out_of_bounds_penalty) {
+  ScopedCUDAGuard cuda_guard(coords);
   check_atom_grid_inputs(
       coords,
       grid_atoms,
@@ -851,11 +940,11 @@ std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
                 float(voxel_spacing),
                 view_tensor<float, 1, Dev>(weights),
                 float(out_of_bounds_penalty),
-                view_optional_scale_1d<Dev>(atr_scale),
-                view_optional_scale_1d<Dev>(rep_scale),
-                view_optional_scale_1d<Dev>(sol_scale),
-                view_optional_scale_1d<Dev>(elec_scale),
-                view_optional_scale_1d<Dev>(lk_ball_scale));
+                view_optional_scale_1d<Dev>(atr_scale, atr),
+                view_optional_scale_1d<Dev>(rep_scale, rep),
+                view_optional_scale_1d<Dev>(sol_scale, sol),
+                view_optional_scale_1d<Dev>(elec_scale, elec),
+                view_optional_scale_1d<Dev>(lk_ball_scale, lk_ball));
         energy = std::get<0>(result).tensor;
         gradient = std::get<1>(result).tensor;
       });
@@ -897,6 +986,7 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
         weights,
         out_of_bounds_penalty);
   }
+  ScopedCUDAGuard cuda_guard(coords);
   check_atom_grid_inputs(
       coords,
       grid_atoms,
@@ -955,6 +1045,7 @@ Tensor grid_score_waters_scaled(
     bool bridge_enabled,
     Tensor energy,
     Tensor gradient) {
+  ScopedCUDAGuard cuda_guard(coords);
   check_water_grid_inputs(
       coords,
       polar_atoms,
@@ -998,8 +1089,8 @@ Tensor grid_score_waters_scaled(
                 view_tensor<float, 1, Dev>(energy),
                 view_tensor<GridVec<float, 3>, 2, Dev>(gradient),
                 nullptr,
-                view_optional_scale_1d<Dev>(water_scale),
-                view_optional_scale_1d<Dev>(bridge_scale));
+                view_optional_scale_1d<Dev>(water_scale, water_grid),
+                view_optional_scale_1d<Dev>(bridge_scale, bridge_grid));
       });
   return energy;
 }
@@ -1023,10 +1114,7 @@ Tensor grid_score_waters_packed(
     Tensor energy,
     Tensor gradient,
     Tensor packed) {
-#ifdef WITH_CUDA
-  std::optional<tmol::native::CUDAGuard> guard;
-  if (coords.is_cuda()) guard.emplace(coords.device());
-#endif
+  ScopedCUDAGuard cuda_guard(coords);
   if (packed.defined()) {
     TORCH_CHECK(
         coords.is_cuda() && coords.scalar_type() == tmol::native::kFloat32

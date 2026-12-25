@@ -920,8 +920,8 @@ def compute_receptor_grids(
     LK-Ball requires four water slots per receptor atom, padded with NaNs.
 
     ``fa_rep`` is transformed, typed grids are ``[probe, x, y, z]``. Inputs are
-    CPU tensors (float64 coordinates and charges, int64 types); a CSR cell list
-    over the receptor atoms bounds the neighbor search on the device.
+    CPU tensors (float32 or float64 coordinates and charges, int64 types); a CSR
+    cell list over the receptor atoms bounds the neighbor search on the device.
     """
     from .potentials.compiled import build_grid as build_grid_op
 
@@ -931,7 +931,10 @@ def compute_receptor_grids(
     fields["is_hydrogen"] = torch.zeros_like(fields["lj_radius"])  # unused by grids
     ljlk_type_params = torch.stack(ljlk_type_columns(fields, torch.sqrt), dim=1)
     elec_global_params = torch.from_numpy(
-        native_elec_global_parameters(elec_global_params.cpu(), dtype=np.float64)
+        native_elec_global_parameters(
+            elec_global_params.cpu(),
+            dtype=np.float32 if receptor_coords.dtype == torch.float32 else np.float64,
+        )
     )
     max_dis = float(max(ljlk_global_params[0, 0], elec_global_params[0, 4]))
     cell_origin, cell_dims = cell_grid(receptor_coords, max_dis)
