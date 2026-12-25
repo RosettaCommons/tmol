@@ -39,6 +39,6 @@ def _get_block_parent_connectivity_from_toposort(*tensors):
 
 
 def _minimizer_map_from_movemap(kinforest_id, max_n_atoms, *rest):
-    mask = sum(1 << i for i, flag in enumerate(rest[12:18]) if flag)
-    tensors = [kinforest_id, *rest[:12], *rest[18:]]
+    mask = sum(1 << i for i, flag in enumerate(rest[13:19]) if flag)
+    tensors = [kinforest_id, *rest[:13], *rest[19:]]
     return _bridge.kin_stencil(9, tensors, int(max_n_atoms), mask)[0]

@@ -446,6 +446,7 @@ class PoseStackKinematics:
             data[14],
             data[15],
             data[13],
+            host.n_atoms,
             host.n_torsions,
             stencils["uaid_for_torsion_by_inconn"],
             host.is_torsion_mc,

@@ -589,17 +589,17 @@ std::vector<Tensor> kin_stencil_dev(
                   tv<I, 2, D>(a[6]),
                   tv<bool, 2, D>(a[7]),
                   tv<I, 1, D>(a[8]),
-                  tv<UnresolvedAtomID<I>, 3, D>(a[9]),
-                  tv<bool, 2, D>(a[10]),
-                  tv<I, 2, D>(a[11]),
-                  tv<I, 3, D>(a[12]),
+                  tv<I, 1, D>(a[9]),
+                  tv<UnresolvedAtomID<I>, 3, D>(a[10]),
+                  tv<bool, 2, D>(a[11]),
+                  tv<I, 2, D>(a[12]),
+                  tv<I, 3, D>(a[13]),
                   (i1 & 1) != 0,
                   (i1 & 2) != 0,
                   (i1 & 4) != 0,
                   (i1 & 8) != 0,
                   (i1 & 16) != 0,
                   (i1 & 32) != 0,
-                  tv<bool, 2, D>(a[13]),
                   tv<bool, 2, D>(a[14]),
                   tv<bool, 2, D>(a[15]),
                   tv<bool, 2, D>(a[16]),
@@ -609,7 +609,7 @@ std::vector<Tensor> kin_stencil_dev(
                   tv<bool, 2, D>(a[20]),
                   tv<bool, 2, D>(a[21]),
                   tv<bool, 2, D>(a[22]),
-                  tv<bool, 3, D>(a[23]),
+                  tv<bool, 2, D>(a[23]),
                   tv<bool, 3, D>(a[24]),
                   tv<bool, 3, D>(a[25]),
                   tv<bool, 3, D>(a[26]),
@@ -619,8 +619,9 @@ std::vector<Tensor> kin_stencil_dev(
                   tv<bool, 3, D>(a[30]),
                   tv<bool, 3, D>(a[31]),
                   tv<bool, 3, D>(a[32]),
-                  tv<bool, 4, D>(a[33]),
-                  tv<bool, 4, D>(a[34]))
+                  tv<bool, 3, D>(a[33]),
+                  tv<bool, 4, D>(a[34]),
+                  tv<bool, 4, D>(a[35]))
                   .tensor};
     default:
       TORCH_CHECK(false, "unknown kin_stencil op");

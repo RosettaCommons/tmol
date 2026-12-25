@@ -678,6 +678,7 @@ class MinimizerMap:
             kmd.pose_stack_atom_for_jump,
             kmd.pose_stack_atom_for_root_jump,
             kmd.keep_atom_fixed,
+            pbt.n_atoms,
             pbt.n_torsions,
             pbt.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn,
             pbt.is_torsion_mc,
